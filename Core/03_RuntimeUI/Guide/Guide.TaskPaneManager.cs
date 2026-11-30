@@ -139,6 +139,19 @@ public static class GuideTaskPaneManager
         return entry;
     }
 
+    /// <summary>Snapshot + spotlight tip key of the Cell Guide pane for the active workbook window (Dictionary picker).</summary>
+    public static (CellGuideSnapshot? Snapshot, string? SpotlightTipKey) GetActiveGuideContext()
+    {
+        try
+        {
+            var entry = FindForActiveWindow();
+            if (entry != null && !entry.Control.IsDisposed)
+                return (entry.Control.CurrentSnapshot, entry.Control.CurrentSpotlightTipKey);
+        }
+        catch { }
+        return (null, null);
+    }
+
     private static PaneEntry? FindForActiveWindow()
     {
         if (_panes.Count == 0) return null;

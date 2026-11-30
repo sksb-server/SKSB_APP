@@ -5,6 +5,7 @@ using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using System.Text;
 using SKSB_App.Core.Localization;
+using SKSB_App.Core.RuntimeUI.SheetTooltip;
 
 /// <summary>Outcome of one "Pick Text on Screen" session.</summary>
 public sealed class ScreenPickResult
@@ -16,7 +17,15 @@ public sealed class ScreenPickResult
     public string? CapturedText { get; init; }
     public string? HelpText { get; init; }
 
-    /// <summary>Text-bearing elements near the click (WinForms + UI Automation), ordered by ascending distance.</summary>
+    /// <summary>True when the click landed on a WinForms control owned by this process (candidates are container-scoped).</summary>
+    public bool IsInProcessWinForms { get; init; }
+
+    /// <summary>Worksheet tab name when the click landed on a sheet tab / Sheet Tooltip popup.</summary>
+    public string? SheetTabName { get; init; }
+    public string? SheetDescriptionKey { get; init; }
+    public string? SheetBadgeKey { get; init; }
+
+    /// <summary>Text-bearing elements in the clicked logical container (WinForms) or near the click (UI Automation fallback), ordered by ascending distance.</summary>
     public List<ScreenPickCandidate> NearbyCandidates { get; init; } = new();
 }
 
@@ -267,6 +276,12 @@ public static class ScreenTextPickerSession
             if (rect.IsEmpty && local.ControlBounds.HasValue) rect = local.ControlBounds.Value;
             _overlay.ShowHighlight(rect);
 
+            if (!string.IsNullOrEmpty(local.SheetTabName))
+            {
+                _banner.SetPreview(PreviewKind.Found, local.SheetTabName);
+                return;
+            }
+
             if (local.IsExcelGrid)
             {
                 _banner.SetPreview(PreviewKind.ExcelCell, null);
@@ -287,6 +302,7 @@ public static class ScreenTextPickerSession
             // Clicks on the HUD banner itself are swallowed but ignored.
             if (_banner.Bounds.Contains(pt)) return;
 
+            _overlay.HideHighlight();
             var local = InspectLocal(pt);
             if (local.IsOwnPickerWindow) return;
 
@@ -298,10 +314,15 @@ public static class ScreenTextPickerSession
             List<ScreenPickCandidate> winFormsNearby = ScanNearbyWinForms(pt);
             Rectangle bannerBounds = _banner.Bounds;
 
+            // Contextual targets (Excel grid, in-process WinForms) never use pixel-ring sampling.
+            bool skipPixelSampling = local.IsExcelGrid || local.IsInProcessWinForms || !string.IsNullOrEmpty(local.SheetDescriptionKey);
+
             var uiaTask = Task.Run(() =>
             {
                 UiaHit exact = UiaInspector.Inspect(pt);
-                List<ScreenPickCandidate> nearby = SampleNearbyUia(pt, bannerBounds);
+                List<ScreenPickCandidate> nearby = skipPixelSampling
+                    ? new List<ScreenPickCandidate>()
+                    : SampleNearbyUia(pt, bannerBounds);
                 return (Exact: exact, Nearby: nearby);
             });
             uiaTask.ContinueWith(t =>
@@ -332,6 +353,10 @@ public static class ScreenTextPickerSession
             {
                 Cancelled = false,
                 IsExcelGridCell = local.IsExcelGrid,
+                IsInProcessWinForms = local.IsInProcessWinForms,
+                SheetTabName = local.SheetTabName,
+                SheetDescriptionKey = local.SheetDescriptionKey,
+                SheetBadgeKey = local.SheetBadgeKey,
                 ScreenPoint = pt,
                 ControlTag = local.Tag,
                 CapturedText = captured,
@@ -345,6 +370,9 @@ public static class ScreenTextPickerSession
         // 4b. PROXIMITY SAMPLING (click only)
         // =====================================================================
         private const double WinFormsProximityRadiusPx = 90.0;
+
+        /// <summary>Tag set on logical cards (e.g. Cell Guide cards) so proximity is scoped to the card.</summary>
+        private const string PickerCardTag = "picker::card";
 
         /// <summary>Ring offsets (radius 36px and 72px, 8 compass points each) sampled through UI Automation.</summary>
         private static readonly Point[] UiaSampleOffsets =
@@ -374,8 +402,49 @@ public static class ScreenTextPickerSession
                 }
                 if (ReferenceEquals(root, _banner) || ReferenceEquals(root, _overlay)) return list;
 
+                // Same drill-down as InspectLocal.
+                Control deepest = ctl;
+                for (int guard = 0; guard < 32; guard++)
+                {
+                    Control? child;
+                    try { child = deepest.GetChildAtPoint(deepest.PointToClient(pt), GetChildAtPointSkip.Invisible); }
+                    catch { child = null; }
+                    if (child == null || ReferenceEquals(child, deepest)) break;
+                    deepest = child;
+                }
+
+                // Contextual scope: nearest tagged card, else GroupBox, else enclosing panel; pixel radius only as last resort.
+                Control scope = root;
+                bool contextual = false;
+                Control? panelScope = null;
+                for (Control? c = deepest; c != null; c = c.Parent)
+                {
+                    if (c.Tag is string s && string.Equals(s, PickerCardTag, StringComparison.OrdinalIgnoreCase))
+                    {
+                        scope = c; contextual = true;
+                        break;
+                    }
+                }
+                if (!contextual)
+                {
+                    for (Control? c = deepest; c != null; c = c.Parent)
+                    {
+                        if (c is GroupBox) { scope = c; contextual = true; break; }
+                    }
+                }
+                if (!contextual)
+                {
+                    for (Control? c = deepest.Parent; c != null; c = c.Parent)
+                    {
+                        if (c is Form) break;
+                        if (c is Panel or FlowLayoutPanel or TableLayoutPanel) { panelScope = c; break; }
+                    }
+                    if (panelScope != null) { scope = panelScope; contextual = true; }
+                }
+
                 var stack = new Stack<Control>();
-                stack.Push(root);
+                stack.Push(scope);
+                if (contextual) list.AddRange(BuildWinFormsCandidate(pt, scope, requireRadius: false));
                 while (stack.Count > 0)
                 {
                     Control parent = stack.Pop();
@@ -383,31 +452,7 @@ public static class ScreenTextPickerSession
                     {
                         if (!c.Visible) continue;
                         stack.Push(c);
-
-                        Rectangle r;
-                        try { r = c.RectangleToScreen(c.ClientRectangle); }
-                        catch { continue; }
-                        if (r.Width <= 0 || r.Height <= 0) continue;
-
-                        double dist = DistanceToRect(pt, r);
-                        if (dist > WinFormsProximityRadiusPx) continue;
-
-                        string? tag = c.Tag is string t
-                            && (t.StartsWith("ui::", StringComparison.OrdinalIgnoreCase)
-                                || t.StartsWith("tooltips::", StringComparison.OrdinalIgnoreCase))
-                            ? t
-                            : null;
-                        string? text;
-                        try { text = NullIfBlank(c.Text?.Trim()); } catch { text = null; }
-                        if (tag == null && text == null) continue;
-
-                        list.Add(new ScreenPickCandidate
-                        {
-                            DirectTag = tag,
-                            ElementName = text,
-                            ElementHelpText = null,
-                            DistancePx = dist
-                        });
+                        list.AddRange(BuildWinFormsCandidate(pt, c, requireRadius: !contextual));
                     }
                 }
             }
@@ -416,6 +461,32 @@ public static class ScreenTextPickerSession
                 Debug.WriteLine($"[ScreenPicker] WinForms proximity scan failed: {ex.Message}");
             }
             return list;
+        }
+
+        /// <summary>Builds a candidate for <paramref name="c"/> (tag or text), or none; optionally enforces the 90px fallback radius.</summary>
+        private static IEnumerable<ScreenPickCandidate> BuildWinFormsCandidate(Point pt, Control c, bool requireRadius)
+        {
+            Rectangle r;
+            try { r = c.RectangleToScreen(c.ClientRectangle); }
+            catch { return Array.Empty<ScreenPickCandidate>(); }
+            if (r.Width <= 0 || r.Height <= 0) return Array.Empty<ScreenPickCandidate>();
+
+            double dist = DistanceToRect(pt, r);
+            if (requireRadius && dist > WinFormsProximityRadiusPx) return Array.Empty<ScreenPickCandidate>();
+
+            string? tag = c.Tag is string t
+                && (t.StartsWith("ui::", StringComparison.OrdinalIgnoreCase)
+                    || t.StartsWith("tooltips::", StringComparison.OrdinalIgnoreCase))
+                ? t
+                : null;
+            string? text;
+            try { text = NullIfBlank(c.Text?.Trim()); } catch { text = null; }
+            if (tag == null && text == null) return Array.Empty<ScreenPickCandidate>();
+
+            return new[]
+            {
+                new ScreenPickCandidate { DirectTag = tag, ElementName = text, ElementHelpText = null, DistancePx = dist }
+            };
         }
 
         /// <summary>Thread-pool (MTA): samples two rings of points around the click through UI Automation.</summary>
@@ -515,6 +586,15 @@ public static class ScreenTextPickerSession
                     return hit;
                 }
 
+                if (SheetTooltipWatcher.TryResolveAtPoint(pt, out var sheetEntry, out Rectangle sheetBounds))
+                {
+                    hit.SheetTabName = sheetEntry.SheetName;
+                    hit.SheetDescriptionKey = sheetEntry.DescriptionKey;
+                    hit.SheetBadgeKey = sheetEntry.Mode == SheetMode.Input ? "sheet.badge.input" : "sheet.badge.readonly";
+                    if (!sheetBounds.IsEmpty) hit.ControlBounds = sheetBounds;
+                    return hit;
+                }
+
                 hit.IsExcelGrid = IsExcelGridWindow(hwnd);
 
                 Control? ctl = Control.FromHandle(hwnd);
@@ -526,6 +606,7 @@ public static class ScreenTextPickerSession
                     hit.IsOwnPickerWindow = true;
                     return hit;
                 }
+                hit.IsInProcessWinForms = true;
 
                 // Drill down to the deepest visible child under the point.
                 Control deepest = ctl;
@@ -608,6 +689,10 @@ public static class ScreenTextPickerSession
         public string? Tag { get; set; }
         public string? Text { get; set; }
         public Rectangle? ControlBounds { get; set; }
+        public bool IsInProcessWinForms { get; set; }
+        public string? SheetTabName { get; set; }
+        public string? SheetDescriptionKey { get; set; }
+        public string? SheetBadgeKey { get; set; }
     }
 
     private readonly struct UiaHit

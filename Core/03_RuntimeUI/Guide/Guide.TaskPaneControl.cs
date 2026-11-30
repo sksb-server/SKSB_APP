@@ -40,7 +40,6 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
     private static readonly (Color Back, Color Fore) BadgeWarning = (Color.FromArgb(254, 247, 224), Color.FromArgb(176, 96, 0));
     private static readonly (Color Back, Color Fore) BadgeOptional = (Color.FromArgb(241, 243, 244), Color.FromArgb(95, 99, 104));
     private static readonly (Color Back, Color Fore) BadgeLocked = (Color.FromArgb(232, 234, 237), Color.FromArgb(60, 64, 67));
-    private static readonly (Color Back, Color Fore) BadgeCalculated = (Color.FromArgb(243, 232, 253), Color.FromArgb(132, 48, 206));
     private static readonly (Color Back, Color Fore) BadgeDropdown = (Color.FromArgb(232, 240, 254), Color.FromArgb(25, 103, 210));
     private static readonly (Color Back, Color Fore) BadgeSync = (Color.FromArgb(230, 244, 234), Color.FromArgb(19, 115, 51));
     private static readonly (Color Back, Color Fore) BadgeType = (Color.FromArgb(228, 247, 251), Color.FromArgb(0, 113, 140));
@@ -460,9 +459,14 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
 
             var s = _snapshot;
             if (!_tipDismissed)
+            {
                 AddRow(BuildSpotlightTipCard(width));
+            }
             else
+            {
+                CurrentSpotlightTipKey = null;
                 AddRow(BuildShowTipLink(width));
+            }
 
             switch (s.Zone)
             {
@@ -554,7 +558,7 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
                 Loc.TryTip(sourceKey, out string evalSource) && !string.IsNullOrWhiteSpace(evalSource))
             {
                 string headingKey = IsStaffIdentityColumn(s.ColumnHeader) ? "guide.friendly.howFilled" : "guide.friendly.howCalculated";
-                card.Controls.Add(MakeMiniHeading(Loc.Tip(headingKey), inner));
+                card.Controls.Add(MakeMiniHeading(Loc.Tip(headingKey), inner, headingKey));
                 var sourceLabel = MakeLabel(evalSource, inner, TextPrimary);
                 sourceLabel.Tag = TooltipTag(sourceKey);
                 card.Controls.Add(sourceLabel);
@@ -565,29 +569,46 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
                                 s.CalculatedFromSources.Count > 0 || s.RollupDescriptions.Count > 0;
 
             string line;
+            string lineKey;
             if (s.CalculatedFromSources.Count > 0)
-                line = Loc.Tip("guide.friendly.calcFrom", JoinHeaders(s.TableName, s.CalculatedFromSources));
+            {
+                lineKey = "guide.friendly.calcFrom";
+                line = Loc.Tip(lineKey, JoinHeaders(s.TableName, s.CalculatedFromSources));
+            }
             else if (s.RollupDescriptions.Count > 0)
-                line = Loc.Tip("guide.friendly.rollupFrom", string.Join(", ", s.RollupDescriptions.Select(FriendlyRollupName).Distinct(StringComparer.OrdinalIgnoreCase)));
+            {
+                lineKey = "guide.friendly.rollupFrom";
+                line = Loc.Tip(lineKey, string.Join(", ", s.RollupDescriptions.Select(FriendlyRollupName).Distinct(StringComparer.OrdinalIgnoreCase)));
+            }
             else if (s.SyncedFromSources.Count > 0)
-                line = Loc.Tip("guide.friendly.syncedFrom", JoinHeaders(s.TableName, s.SyncedFromSources));
+            {
+                lineKey = "guide.friendly.syncedFrom";
+                line = Loc.Tip(lineKey, JoinHeaders(s.TableName, s.SyncedFromSources));
+            }
             else if (!string.IsNullOrWhiteSpace(s.FormulaHint))
-                line = Loc.Tip("guide.friendly.formula", s.FormulaHint!);
+            {
+                lineKey = "guide.friendly.formula";
+                line = Loc.Tip(lineKey, s.FormulaHint!);
+            }
             else
-                line = Loc.Tip("guide.friendly.autoManaged");
+            {
+                lineKey = "guide.friendly.autoManaged";
+                line = Loc.Tip(lineKey);
+            }
 
-            card.Controls.Add(MakeMiniHeading(Loc.Tip(isCalculated ? "guide.friendly.howCalculated" : "guide.friendly.howFilled"), inner));
-            card.Controls.Add(MakeLabel(line, inner, TextPrimary));
+            string outHeadingKey = isCalculated ? "guide.friendly.howCalculated" : "guide.friendly.howFilled";
+            card.Controls.Add(MakeMiniHeading(Loc.Tip(outHeadingKey), inner, outHeadingKey));
+            card.Controls.Add(MakeTaggedLabel(line, inner, TextPrimary, lineKey));
             return;
         }
 
-        card.Controls.Add(MakeMiniHeading(Loc.Tip("guide.friendly.howToEnter"), inner));
+        card.Controls.Add(MakeMiniHeading(Loc.Tip("guide.friendly.howToEnter"), inner, "guide.friendly.howToEnter"));
         card.Controls.Add(MakeLabel(BuildEnterLine(s), inner, TextPrimary));
 
         if (s.AffectedColumns.Count > 0)
         {
-            card.Controls.Add(MakeMiniHeading(Loc.Tip("guide.friendly.whatAffects"), inner));
-            card.Controls.Add(MakeLabel(Loc.Tip("guide.friendly.affects", JoinHeaders(s.TableName, s.AffectedColumns)), inner, TextPrimary));
+            card.Controls.Add(MakeMiniHeading(Loc.Tip("guide.friendly.whatAffects"), inner, "guide.friendly.whatAffects"));
+            card.Controls.Add(MakeTaggedLabel(Loc.Tip("guide.friendly.affects", JoinHeaders(s.TableName, s.AffectedColumns)), inner, TextPrimary, "guide.friendly.affects"));
         }
     }
 
@@ -646,7 +667,9 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         if (s.Zone == CellZone.Data || s.Zone == CellZone.Total || s.Zone == CellZone.Header)
         {
             var status = NewCard(width);
-            status.Controls.Add(MakeSectionHeader(Loc.Tip("guide.inspect.status"), inner));
+            var statusHeader = MakeSectionHeader(Loc.Tip("guide.inspect.status"), inner);
+            statusHeader.Tag = TooltipTag("guide.inspect.status");
+            status.Controls.Add(statusHeader);
             if (s.Zone == CellZone.Data || s.Zone == CellZone.Total)
                 status.Controls.Add(BuildBadges(s, inner));
             foreach (string tip in BuildFieldTips(s))
@@ -667,7 +690,9 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
             if (rules.Count > 0)
             {
                 var card = NewCard(width);
-                card.Controls.Add(MakeSectionHeader(Loc.Tip("guide.section.rules"), inner));
+                var rulesHeader = MakeSectionHeader(Loc.Tip("guide.section.rules"), inner);
+                rulesHeader.Tag = TooltipTag("guide.section.rules");
+                card.Controls.Add(rulesHeader);
                 foreach (string line in rules)
                     card.Controls.Add(MakeLabel("• " + line, inner, TextPrimary));
                 AddRow(card);
@@ -678,11 +703,13 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         if (s.TableNature.HasValue)
         {
             var card = NewCard(width);
-            card.Controls.Add(MakeSectionHeader(Loc.Tip("guide.section.table"), inner));
+            var tableHeader = MakeSectionHeader(Loc.Tip("guide.section.table"), inner);
+            tableHeader.Tag = TooltipTag("guide.section.table");
+            card.Controls.Add(tableHeader);
             string natureKey = s.TableNature.Value == TableNature.Additive ? "additive" : "absolute";
-            card.Controls.Add(MakeLabel(Loc.Tip($"guide.nature.{natureKey}.desc"), inner, TextPrimary));
+            card.Controls.Add(MakeTaggedLabel(Loc.Tip($"guide.nature.{natureKey}.desc"), inner, TextPrimary, $"guide.nature.{natureKey}.desc"));
             if (s.IsHistoryPreservingTable)
-                card.Controls.Add(MakeLabel(Loc.Tip("guide.nature.history.desc"), inner, TextMuted));
+                card.Controls.Add(MakeTaggedLabel(Loc.Tip("guide.nature.history.desc"), inner, TextMuted, "guide.nature.history.desc"));
             AddRow(card);
         }
 
@@ -694,15 +721,7 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
     {
         string key;
         (Color Back, Color Fore) colors;
-        if (s.IsStrictlyCalculated || (s.HasExcelFormula && !s.IsReadOnly)) { key = "guide.role.calculated"; colors = BadgeCalculated; }
-        else if (s.IsReadOnly)
-        {
-            if (!IsStaffIdentityColumn(s.ColumnHeader) &&
-                ResolveColumnLocKey(s.TableName, s.ColumnHeader, "source") is { } sourceKey &&
-                Loc.TryTip(sourceKey, out string evalSource) && !string.IsNullOrWhiteSpace(evalSource))
-            { key = "guide.role.calculated"; colors = BadgeCalculated; }
-            else { key = "guide.role.readonly"; colors = BadgeLocked; }
-        }
+        if (s.IsStrictlyCalculated || s.IsReadOnly || s.HasExcelFormula) { key = "guide.role.readonly"; colors = BadgeLocked; }
         else if (s.IsRequired) { key = "guide.role.required"; colors = BadgeRequired; }
         else { key = "guide.role.input"; colors = BadgeDropdown; }
 
@@ -743,7 +762,16 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
     // =========================================================================
     private const string TooltipTagPrefix = "tooltips::";
 
+    /// <summary>Marks a logical card so the screen picker scopes proximity to it (matches Dictionary.ScreenPicker).</summary>
+    private const string PickerCardTag = "picker::card";
+
     private static string TooltipTag(string key) => TooltipTagPrefix + key;
+
+    /// <summary>Snapshot currently rendered by the pane (pure managed data).</summary>
+    public CellGuideSnapshot CurrentSnapshot => _snapshot;
+
+    /// <summary>Spotlight tip key currently shown, or null when the tip is hidden.</summary>
+    public string? CurrentSpotlightTipKey { get; private set; }
 
     /// <summary>
     /// Resolves the dictionary key that supplies a column's name / desc: <c>col.&lt;table&gt;.&lt;col&gt;.&lt;suffix&gt;</c>
@@ -791,8 +819,7 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         }
         if (s.Zone != CellZone.Data) return tips;
 
-        if (s.IsStrictlyCalculated) tips.Add(Loc.Tip("guide.tip.calculated"));
-        else if (s.IsReadOnly) tips.Add(Loc.Tip("guide.tip.readonly"));
+        if (s.IsStrictlyCalculated || s.IsReadOnly) tips.Add(Loc.Tip("guide.tip.readonly"));
         else if (s.HasRule)
         {
             if (s.IsRequired) tips.Add(Loc.Tip("guide.tip.required"));
@@ -838,6 +865,13 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
 
     private static string? FormatDescription(CellGuideSnapshot s)
     {
+        string? key = FormatDescriptionKey(s);
+        return key == null ? null : Loc.Tip(key);
+    }
+
+    /// <summary>Dictionary key (<c>guide.format.*</c>) of the format description for a column, or null.</summary>
+    internal static string? FormatDescriptionKey(CellGuideSnapshot s)
+    {
         string? key = s.FormatKind switch
         {
             ColumnFormatKind.Text => "guide.format.text",
@@ -861,10 +895,17 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         };
         if (key == null && s.IsDateColumn) key = "guide.format.date";
         if (key == null && s.IsNumericColumn) key = "guide.format.number";
-        return key == null ? null : Loc.Tip(key);
+        return key;
     }
 
     private static string? FormatExample(CellGuideSnapshot s)
+    {
+        string? key = FormatExampleKey(s);
+        return key == null ? null : Loc.Tip(key);
+    }
+
+    /// <summary>Dictionary key (<c>guide.example.*</c>) of the example value for a column, or null.</summary>
+    internal static string? FormatExampleKey(CellGuideSnapshot s)
     {
         string? key = s.FormatKind switch
         {
@@ -878,7 +919,7 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
             _ => null
         };
         if (key == null && s.IsDateColumn) key = "guide.example.date";
-        return key == null ? null : Loc.Tip(key);
+        return key;
     }
 
     private static string ColumnName(string? tableName, string header)
@@ -910,7 +951,8 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
             Padding = new Padding(10, 8, 10, 8),
             Margin = new Padding(0, 0, 0, 8),
             MinimumSize = new Size(width, 0),
-            MaximumSize = new Size(width, 0)
+            MaximumSize = new Size(width, 0),
+            Tag = PickerCardTag
         };
         card.Paint += PaintCardBorder;
         return card;
@@ -1080,6 +1122,7 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
     private Control BuildSpotlightTipCard(int width)
     {
         var (tipKey, isContextual) = ResolveSpotlightTip();
+        CurrentSpotlightTipKey = tipKey;
 
         var card = new FlowLayoutPanel
         {
@@ -1091,14 +1134,16 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
             Padding = new Padding(10, 7, 10, 7),
             Margin = new Padding(0, 0, 0, 8),
             MinimumSize = new Size(width, 0),
-            MaximumSize = new Size(width, 0)
+            MaximumSize = new Size(width, 0),
+            Tag = PickerCardTag
         };
         card.Paint += PaintTipCardBorder;
 
-        var header = MakeLabel(
-            Loc.Tip(isContextual ? "guide.spotlight.headerContext" : "guide.spotlight.headerTip").ToUpperInvariant(),
+        string headerKey = isContextual ? "guide.spotlight.headerContext" : "guide.spotlight.headerTip";
+        var header = MakeLabel(Loc.Tip(headerKey).ToUpperInvariant(),
             CardInner(width), TipCardAccent, size: 8F, bold: true);
         header.Margin = new Padding(0, 0, 0, 3);
+        header.Tag = TooltipTag(headerKey);
         card.Controls.Add(header);
 
         var tipBody = MakeLabel(Loc.Tip(tipKey), CardInner(width), TextPrimary);
@@ -1125,7 +1170,8 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
             LinkBehavior = LinkBehavior.HoverUnderline,
             Font = new Font("Segoe UI", 8.5F, FontStyle.Regular, GraphicsUnit.Point),
             Margin = Padding.Empty,
-            UseMnemonic = false
+            UseMnemonic = false,
+            Tag = TooltipTag("guide.spotlight.next")
         };
         nextLink.LinkClicked += OnNextTipClicked;
         footer.Controls.Add(nextLink);
@@ -1139,7 +1185,8 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
             LinkBehavior = LinkBehavior.HoverUnderline,
             Font = new Font("Segoe UI", 8.5F, FontStyle.Regular, GraphicsUnit.Point),
             Margin = new Padding(10, 0, 0, 0),
-            UseMnemonic = false
+            UseMnemonic = false,
+            Tag = TooltipTag("guide.spotlight.hide")
         };
         hideLink.LinkClicked += OnHideTipClicked;
         footer.Controls.Add(hideLink);
@@ -1160,7 +1207,8 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
             LinkBehavior = LinkBehavior.HoverUnderline,
             Font = new Font("Segoe UI", 8.5F, FontStyle.Regular, GraphicsUnit.Point),
             Margin = new Padding(0, 0, 0, 6),
-            UseMnemonic = false
+            UseMnemonic = false,
+            Tag = TooltipTag("guide.spotlight.show")
         };
         showTip.LinkClicked += OnShowTipClicked;
         return showTip;
@@ -1236,10 +1284,18 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         return label;
     }
 
-    private static Label MakeMiniHeading(string text, int width)
+    private static Label MakeMiniHeading(string text, int width, string? tagKey = null)
     {
         var label = MakeLabel(text, width, TextPrimary, bold: true);
         label.Margin = new Padding(0, 6, 0, 0);
+        if (tagKey != null) label.Tag = TooltipTag(tagKey);
+        return label;
+    }
+
+    private static Label MakeTaggedLabel(string text, int width, Color color, string tagKey, bool italic = false)
+    {
+        var label = MakeLabel(text, width, color, italic: italic);
+        label.Tag = TooltipTag(tagKey);
         return label;
     }
 
@@ -1253,7 +1309,8 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             BackColor = PaneBack,
             Margin = new Padding(0, 0, 0, 6),
-            MaximumSize = new Size(width, 0)
+            MaximumSize = new Size(width, 0),
+            Tag = PickerCardTag
         };
 
         var parts = new List<string>();
@@ -1267,7 +1324,9 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         {
             string natureKey = s.TableNature.Value == TableNature.Additive ? "additive" : "absolute";
             var colors = s.TableNature.Value == TableNature.Additive ? BadgeSync : BadgeDropdown;
-            strip.Controls.Add(MakeBadge(Loc.Tip($"guide.nature.{natureKey}.name"), colors));
+            var natureBadge = MakeBadge(Loc.Tip($"guide.nature.{natureKey}.name"), colors);
+            natureBadge.Tag = TooltipTag($"guide.nature.{natureKey}.name");
+            strip.Controls.Add(natureBadge);
         }
 
         if (!string.IsNullOrWhiteSpace(originalHeader))
@@ -1291,21 +1350,27 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
             MaximumSize = new Size(width, 0)
         };
 
-        if (s.IsStrictlyCalculated) panel.Controls.Add(MakeBadge(Loc.Tip("guide.badge.calculated"), BadgeCalculated));
-        else if (s.IsReadOnly) panel.Controls.Add(MakeBadge(Loc.Tip("guide.badge.readonly"), BadgeLocked));
-        else if (s.HasRule)
+        void AddBadge(string key, (Color Back, Color Fore) colors)
         {
-            if (s.IsRequired) panel.Controls.Add(MakeBadge(Loc.Tip("guide.badge.required"), BadgeRequired));
-            else if (s.IsWarningOnly) panel.Controls.Add(MakeBadge(Loc.Tip("guide.badge.warning"), BadgeWarning));
-            else panel.Controls.Add(MakeBadge(Loc.Tip("guide.badge.optional"), BadgeOptional));
+            var badge = MakeBadge(Loc.Tip(key), colors);
+            badge.Tag = TooltipTag(key);
+            panel.Controls.Add(badge);
         }
 
-        if (!s.IsLocked && s.IsMultiSelect) panel.Controls.Add(MakeBadge(Loc.Tip("guide.badge.multiselect"), BadgeDropdown));
-        else if (!s.IsLocked && s.HasDropdown) panel.Controls.Add(MakeBadge(Loc.Tip("guide.badge.dropdown"), BadgeDropdown));
-        if (s.SyncedFromSources.Count > 0) panel.Controls.Add(MakeBadge(Loc.Tip("guide.badge.autosync"), BadgeSync));
-        if (s.HasDefaultValue && !s.IsLocked) panel.Controls.Add(MakeBadge(Loc.Tip("guide.badge.default"), BadgeSync));
-        if (s.IsDateColumn) panel.Controls.Add(MakeBadge(Loc.Tip("guide.badge.date"), BadgeType));
-        else if (s.IsNumericColumn) panel.Controls.Add(MakeBadge(Loc.Tip("guide.badge.number"), BadgeType));
+        if (s.IsStrictlyCalculated || s.IsReadOnly) AddBadge("guide.badge.readonly", BadgeLocked);
+        else if (s.HasRule)
+        {
+            if (s.IsRequired) AddBadge("guide.badge.required", BadgeRequired);
+            else if (s.IsWarningOnly) AddBadge("guide.badge.warning", BadgeWarning);
+            else AddBadge("guide.badge.optional", BadgeOptional);
+        }
+
+        if (!s.IsLocked && s.IsMultiSelect) AddBadge("guide.badge.multiselect", BadgeDropdown);
+        else if (!s.IsLocked && s.HasDropdown) AddBadge("guide.badge.dropdown", BadgeDropdown);
+        if (s.SyncedFromSources.Count > 0) AddBadge("guide.badge.autosync", BadgeSync);
+        if (s.HasDefaultValue && !s.IsLocked) AddBadge("guide.badge.default", BadgeSync);
+        if (s.IsDateColumn) AddBadge("guide.badge.date", BadgeType);
+        else if (s.IsNumericColumn) AddBadge("guide.badge.number", BadgeType);
 
         return panel;
     }

@@ -1,6 +1,17 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.2.2",
+        "date":  "2026-11-30",
+        "notes":  [
+                      "Project Manager: Added AI-powered PDF import to extract single or bulk project letters directly into the sheet",
+                      "Project Manager: Added a daily Project Summary view showing workers, vehicles, times, and odometer dates",
+                      "Project Manager: Simplified project tables by removing unused Auto-Schedule and shift/hour columns",
+                      "Collective Dictionary: Improved screen picker accuracy for Excel headers, comments, sheet tabs, and Cell Guide tips",
+                      "Tooltips \u0026 Localization: Unified read-only column notes and updated translations across all 5 languages"
+                  ]
+    },
+    {
         "version":  "1.2.1",
         "date":  "2026-11-30",
         "notes":  [

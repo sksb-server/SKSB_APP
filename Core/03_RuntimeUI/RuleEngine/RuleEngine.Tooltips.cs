@@ -44,15 +44,10 @@ public static partial class RuleRegistry
         if (rule == null) return null;
 
         // ---- Output / Calculated / Read-only fields (never mention RoundDownStep) ----
-        if (rule.IsStrictlyCalculated)
-        {
-            return (Loc.Tip("note.calculated.title"),
-                $"{rule.DisplayFormula ?? Loc.Tip("note.calculated.defaultBody")}\n{Loc.Tip("note.calculated.managed")}");
-        }
-
-        if (rule.IsReadOnly)
+        if (rule.IsStrictlyCalculated || rule.IsReadOnly)
         {
             string? source = Loc.ResolveColumnSource(rule.TableName, rule.HeaderName);
+            if (string.IsNullOrWhiteSpace(source) && rule.IsStrictlyCalculated) source = rule.DisplayFormula;
             string body = string.IsNullOrWhiteSpace(source)
                 ? Loc.Tip("note.readonly.body")
                 : $"{source}\n{Loc.Tip("note.readonly.body")}";
@@ -159,6 +154,117 @@ public static partial class RuleRegistry
         catch { }
 
         return (title, string.Join("\n", lines));
+    }
+
+    /// <summary>Every <c>note.*</c> key that <see cref="BuildColumnTooltip"/> may emit for a column (Dictionary picker).</summary>
+    internal static List<string> GetColumnTooltipKeys(string? tableName, string? columnHeader, bool hasExcelFormula = false)
+    {
+        if (string.IsNullOrWhiteSpace(tableName) || string.IsNullOrWhiteSpace(columnHeader)) return new List<string>();
+        PropertyRuleDescriptor? rule;
+        try { rule = GetRule(tableName, columnHeader); }
+        catch { rule = null; }
+        return rule == null ? new List<string>() : GetColumnTooltipKeys(rule, hasExcelFormula);
+    }
+
+    /// <summary>Mirrors <see cref="BuildColumnTooltip"/> 1-to-1, returning localization keys (deduplicated, ordered).</summary>
+    internal static List<string> GetColumnTooltipKeys(PropertyRuleDescriptor rule, bool hasExcelFormula)
+    {
+        var keys = new List<string>();
+        if (rule == null) return keys;
+
+        void Add(string key)
+        {
+            if (!keys.Contains(key)) keys.Add(key);
+        }
+
+        if (rule.IsStrictlyCalculated || rule.IsReadOnly)
+        {
+            Add("note.readonly.title");
+            Add("note.readonly.body");
+            return keys;
+        }
+
+        if (hasExcelFormula)
+        {
+            Add("note.formula.title");
+            Add("note.formula.body");
+            return keys;
+        }
+
+        bool isNric = string.Equals(rule.Property?.Name, "NRIC", StringComparison.OrdinalIgnoreCase);
+        Type baseType = Nullable.GetUnderlyingType(rule.PropertyType) ?? rule.PropertyType;
+
+        if (rule.IsRequired && !rule.IsWarningOnly) Add("note.required");
+
+        if (isNric) Add("note.nric");
+        else if (rule.IsNumericColumn && rule.EffectiveFormatKind != ColumnFormatKind.Id)
+            Add(rule.AllowNonNegativeZero ? "note.numericNonNeg" : "note.numeric");
+
+        if (rule.IsDateColumn) Add("note.date");
+        if (baseType == typeof(TimeOnly) || rule.EffectiveFormatKind == ColumnFormatKind.Time) Add("note.time");
+        if (baseType == typeof(bool)) Add("note.yesNo");
+
+        if (!string.IsNullOrWhiteSpace(rule.DateMustBeGreaterThanHeader))
+            Add(rule.DateMustBeGreaterThanAllowEqual ? "note.dateOnOrAfter" : "note.dateAfter");
+
+        if (rule.Sources.Length > 0)
+        {
+            if (rule.IsMultiSelect) Add(rule.IsWarningOnly ? "note.multiDropdownCustom" : "note.multiDropdown");
+            else Add(rule.IsWarningOnly ? "note.dropdownCustom" : "note.dropdown");
+        }
+
+        if (rule.SyncRules.Count > 0 && rule.SyncRules.Any(s => !string.IsNullOrWhiteSpace(s.TargetHeader)))
+            Add("note.autoFills");
+
+        if (GetSyncSourcesForColumn(rule.TableName, rule.HeaderName).Count > 0)
+            Add("note.autoFilledBy");
+
+        var def = rule.DefaultRule;
+        if (def != null && def.Kind != DefaultKind.None)
+        {
+            switch (def.Kind)
+            {
+                case DefaultKind.AutoIncrement: Add("note.default.nextId"); break;
+                case DefaultKind.Today: Add("note.default.today"); break;
+                case DefaultKind.Literal: Add("note.default.literal"); break;
+                case DefaultKind.DateOffsetDays:
+                    Add("note.default.dateOffset");
+                    Add("note.unit.days");
+                    if (def.ReferenceHeader == null) Add("note.unit.today");
+                    break;
+                case DefaultKind.DateOffsetMonths:
+                    Add("note.default.dateOffset");
+                    Add("note.unit.months");
+                    if (def.ReferenceHeader == null) Add("note.unit.today");
+                    break;
+                default: Add("note.default.generic"); break;
+            }
+        }
+
+        if (!rule.IsStrictlyCalculated && rule.HasCSharpFormula) Add("note.autoDefaultFormula");
+        if (!rule.IsLocked && rule.RoundDownStep > 0) Add("note.roundDown");
+
+        switch (rule.Transform)
+        {
+            case TransformKind.UpperCase: Add("note.transform.upper"); break;
+            case TransformKind.Trim: Add("note.transform.trim"); break;
+            case TransformKind.ShortNameFirstLast: Add("note.transform.shortFirstLast"); break;
+        }
+
+        foreach (var guard in rule.StateGuards)
+        {
+            if (guard == null || guard.Condition == StateConditionKind.None) continue;
+            Add(guard.Condition switch
+            {
+                StateConditionKind.ColumnNotEmpty => "note.guard.notEmpty",
+                StateConditionKind.DateExpired => "note.guard.dateExpired",
+                StateConditionKind.DateReached => "note.guard.dateReached",
+                _ => "note.guard.other"
+            });
+        }
+
+        if (keys.Count == 0) Add("note.optionalText");
+        return keys;
     }
 
     private static string? DescribeDefault(ColumnDefaultAttribute? def)

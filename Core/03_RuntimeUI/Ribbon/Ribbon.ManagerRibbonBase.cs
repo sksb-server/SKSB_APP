@@ -40,6 +40,9 @@ public abstract class ManagerRibbonBase : ExcelRibbon
     private static Action? _statusChangedHandler; // pinned static delegate (CLAUDE.md Rule 4)
     private static ISaveContract? _statusContract;
 
+    /// <summary>Module name of the active Manager add-in (e.g. "Schedule Manager"); null when none (Portal).</summary>
+    public static string? ActiveModuleName => _statusContract?.ModuleName;
+
     private static bool _languageHooked;
     private static Action? _languageChangedHandler; // pinned static delegate (CLAUDE.md Rule 4)
 
@@ -938,22 +941,122 @@ public abstract class ManagerRibbonBase : ExcelRibbon
     /// </summary>
     private static CellGuideSnapshot? ResolveExcelCellAtPoint(Point pt)
     {
+        CellGuideSnapshot? result = null;
         try
         {
             dynamic xlApp = ExcelDnaUtil.Application;
             dynamic? win = xlApp?.ActiveWindow;
             if (win == null) return null;
-            dynamic? obj = win.RangeFromPoint(pt.X, pt.Y);
-            if (obj == null) return null;
-            dynamic? ws = null;
-            try { ws = obj.Worksheet; } catch { return null; }
-            if (ws == null) return null;
-            return (CellGuideSnapshot)CellContextInspector.Inspect(ws, obj);
+
+            // Nudged probes: AutoFilter button sits at the right of a header; top border of a header sits above the cell.
+            dynamic? obj = TryRangeFromPoint(win, pt.X, pt.Y)
+                ?? TryRangeFromPoint(win, pt.X - 18, pt.Y)
+                ?? TryRangeFromPoint(win, pt.X, pt.Y + 10);
+
+            if (obj == null)
+            {
+                try
+                {
+                    foreach (dynamic other in xlApp!.Windows)
+                    {
+                        try
+                        {
+                            if (!(bool)other.Visible) continue;
+                            obj = TryRangeFromPoint(other, pt.X, pt.Y);
+                            if (obj != null) break;
+                        }
+                        catch { }
+                    }
+                }
+                catch { }
+            }
+
+            if (obj != null)
+            {
+                dynamic? ws = null;
+                try { ws = obj.Worksheet; } catch { ws = null; }
+
+                if (ws != null)
+                {
+                    result = (CellGuideSnapshot)CellContextInspector.Inspect(ws, obj);
+                }
+                else
+                {
+                    // Shape: Header Note / Comment popup or AutoFilter button.
+                    dynamic? parentWs = null;
+                    try { parentWs = obj.Parent; } catch { }
+
+                    dynamic? ownerRange = TryResolveCommentOwnerCell(parentWs, obj);
+                    if (ownerRange == null)
+                    {
+                        try { ownerRange = obj.TopLeftCell; } catch { ownerRange = null; }
+                    }
+
+                    if (ownerRange != null)
+                    {
+                        dynamic? rangeWs = null;
+                        try { rangeWs = ownerRange.Worksheet; } catch { }
+                        dynamic? inspectWs = rangeWs ?? parentWs;
+                        if (inspectWs != null)
+                            result = (CellGuideSnapshot)CellContextInspector.Inspect(inspectWs, ownerRange);
+                    }
+                }
+            }
         }
-        catch
+        catch (Exception ex)
         {
+            AppLogger.Info($"[Dictionary] ResolveExcelCellAtPoint failed: {ex.Message}");
             return null;
         }
+
+        if (result == null)
+            AppLogger.Info($"[Dictionary] ResolveExcelCellAtPoint: no cell/shape resolved at ({pt.X},{pt.Y}).");
+        return result;
+    }
+
+    private static dynamic? TryRangeFromPoint(dynamic win, int x, int y)
+    {
+        try { return win.RangeFromPoint(x, y); }
+        catch { return null; }
+    }
+
+    /// <summary>Finds the Range owning the Note/Comment whose popup Shape is <paramref name="shape"/>.</summary>
+    private static dynamic? TryResolveCommentOwnerCell(dynamic? parentWs, dynamic shape)
+    {
+        if (parentWs == null) return null;
+        try
+        {
+            string? shapeName = null;
+            int shapeId = -1;
+            try { shapeName = (string)shape.Name; } catch { }
+            try { shapeId = (int)shape.ID; } catch { }
+
+            dynamic comments = parentWs.Comments;
+            int count = (int)comments.Count;
+            for (int i = 1; i <= count; i++)
+            {
+                try
+                {
+                    dynamic c = comments[i];
+                    dynamic cs = c.Shape;
+                    bool match = false;
+                    try { if (shapeId >= 0 && (int)cs.ID == shapeId) match = true; } catch { }
+                    if (!match)
+                    {
+                        try
+                        {
+                            match = shapeName != null
+                                && string.Equals((string)cs.Name, shapeName, StringComparison.OrdinalIgnoreCase);
+                        }
+                        catch { }
+                    }
+                    if (match) return c.Parent;
+                }
+                catch { }
+            }
+        }
+        catch { }
+        return null;
     }
 
     // =========================================================================

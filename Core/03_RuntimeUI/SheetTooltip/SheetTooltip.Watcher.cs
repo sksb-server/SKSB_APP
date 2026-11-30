@@ -26,6 +26,7 @@ public static class SheetTooltipWatcher
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int vKey);
     [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(POINT pt);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool IsWindowVisible(IntPtr hWnd);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
     [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr hWnd);
@@ -198,7 +199,7 @@ public static class SheetTooltipWatcher
         double dpiScale = GetDpiScale(hitHwnd);
         if (pt.Y < winRect.Bottom - ScalePx(52, dpiScale) || pt.Y > winRect.Bottom) { Hide(); return; }
 
-        if (!TryGetTabUnderPoint(nativePt, out string? name, out int tx, out int ty) ||
+        if (!TryGetTabUnderPoint(nativePt, out string? name, out int tx, out int ty, out _, out _) ||
             !SheetTooltipCatalog.TryGet(name, out var entry))
         {
             Hide();
@@ -226,9 +227,9 @@ public static class SheetTooltipWatcher
     }
 
     /// <summary>Resolves the worksheet tab under the point via MSAA (ROLE_SYSTEM_PAGETAB).</summary>
-    private static bool TryGetTabUnderPoint(POINT pt, out string? name, out int tx, out int ty)
+    private static bool TryGetTabUnderPoint(POINT pt, out string? name, out int tx, out int ty, out int tw, out int th)
     {
-        name = null; tx = 0; ty = 0;
+        name = null; tx = 0; ty = 0; tw = 0; th = 0;
         IAccessible? acc = null;
         IAccessible? parent = null;
         try
@@ -248,8 +249,8 @@ public static class SheetTooltipWatcher
             }
 
             name = targetAcc.get_accName(targetChildId);
-            targetAcc.accLocation(out int x, out int y, out _, out _, targetChildId);
-            tx = x; ty = y;
+            targetAcc.accLocation(out int x, out int y, out int w, out int h, targetChildId);
+            tx = x; ty = y; tw = w; th = h;
             return !string.IsNullOrWhiteSpace(name);
         }
         catch
@@ -260,6 +261,47 @@ public static class SheetTooltipWatcher
         {
             try { if (parent != null) Marshal.ReleaseComObject(parent); } catch { }
             try { if (acc != null) Marshal.ReleaseComObject(acc); } catch { }
+        }
+    }
+
+    /// <summary>
+    /// Resolves the sheet tooltip entry at a screen point: either the floating tooltip itself (when visible)
+    /// or the worksheet tab under the cursor. Used by the Collective Dictionary screen picker.
+    /// </summary>
+    public static bool TryResolveAtPoint(Point pt, out SheetTooltipEntry entry, out Rectangle bounds)
+    {
+        entry = default;
+        bounds = Rectangle.Empty;
+        try
+        {
+            if (_visibleSheetName != null && _form != null && !_form.IsDisposed && _form.IsHandleCreated
+                && IsWindowVisible(_form.Handle) && GetWindowRect(_form.Handle, out RECT formRect)
+                && pt.X >= formRect.Left && pt.X <= formRect.Right && pt.Y >= formRect.Top && pt.Y <= formRect.Bottom
+                && SheetTooltipCatalog.TryGet(_visibleSheetName, out entry))
+            {
+                bounds = Rectangle.FromLTRB(formRect.Left, formRect.Top, formRect.Right, formRect.Bottom);
+                return true;
+            }
+
+            var nativePt = new POINT { X = pt.X, Y = pt.Y };
+            IntPtr hitHwnd = WindowFromPoint(nativePt);
+            if (!string.Equals(GetWindowClass(hitHwnd), "EXCEL7", StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (!GetWindowRect(hitHwnd, out RECT winRect)) return false;
+            double dpiScale = GetDpiScale(hitHwnd);
+            if (pt.Y < winRect.Bottom - ScalePx(64, dpiScale) || pt.Y > winRect.Bottom) return false;
+
+            if (TryGetTabUnderPoint(nativePt, out string? name, out int tx, out int ty, out int tw, out int th)
+                && SheetTooltipCatalog.TryGet(name, out entry))
+            {
+                bounds = tw > 0 && th > 0 ? new Rectangle(tx, ty, tw, th) : Rectangle.Empty;
+                return true;
+            }
+            return false;
+        }
+        catch
+        {
+            return false;
         }
     }
 

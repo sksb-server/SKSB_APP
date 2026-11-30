@@ -30,12 +30,12 @@ internal sealed record VehicleInfo(
     IReadOnlyList<VehicleRenewalSpan> Insurances, IReadOnlyList<VehicleRenewalSpan> Permits,
     IReadOnlyList<VehicleMaintenanceSpan> Maintenances);
 /// <summary>
-/// A project as the board sees it. <see cref="AutoSchedule"/> is false for Internal projects and for General projects
-/// with Auto-Schedule = FALSE: those are never auto-listed on the board but can be picked manually.
+/// A project as the board sees it. Active General projects are always auto-listed on the board; Internal projects
+/// are never auto-listed but can be picked manually.
 /// </summary>
 internal sealed record ProjectInfo(
     string Id, string Name, IReadOnlyList<ProjectType> Types,
-    ProjectStatus Status, ProjectCategory Category, bool AutoSchedule,
+    ProjectStatus Status, ProjectCategory Category,
     DateOnly StartDate, DateOnly TargetEndDate, DateOnly? ActualEndDate);
 
 /// <summary>
@@ -200,13 +200,13 @@ internal static class Roster
         p.Status == ProjectStatus.Active && p.StartDate <= date && date <= (p.ActualEndDate ?? p.TargetEndDate);
 
     /// <summary>
-    /// Auto-scheduled projects that are Active on <paramref name="date"/> (started, and not past the actual / target end
-    /// date), ordered iJob -> MWO -> PVT -> Other, then by project ID. Internal projects and projects with
-    /// Auto-Schedule = FALSE are excluded (see <see cref="ActiveManualProjectsOn"/>) but stay in <see cref="Projects"/>.
+    /// General projects that are Active on <paramref name="date"/> (started, and not past the actual / target end
+    /// date), always auto-listed on the board, ordered iJob -> MWO -> PVT -> Other, then by project ID. Internal projects
+    /// are excluded (see <see cref="ActiveManualProjectsOn"/>) but stay in <see cref="Projects"/>.
     /// </summary>
     public static IReadOnlyList<ProjectInfo> ActiveProjectsOn(DateOnly date) =>
         Projects
-            .Where(p => p.Category != ProjectCategory.Internal && p.AutoSchedule && IsActiveWindow(p, date))
+            .Where(p => p.Category != ProjectCategory.Internal && IsActiveWindow(p, date))
             .OrderBy(p => p.Category switch
             {
                 ProjectCategory.iJob => 0, ProjectCategory.MWO => 1, ProjectCategory.PVT => 2, ProjectCategory.Other => 3, _ => 4
@@ -215,14 +215,12 @@ internal static class Roster
             .ToList();
 
     /// <summary>
-    /// Active projects on <paramref name="date"/> that are only ever placed on the board by hand: Internal projects and
-    /// General projects with Auto-Schedule = FALSE. General projects first, then Internal, then by project ID.
+    /// Active Internal projects on <paramref name="date"/>, which are only ever placed on the board by hand, ordered by project ID.
     /// </summary>
     public static IReadOnlyList<ProjectInfo> ActiveManualProjectsOn(DateOnly date) =>
         Projects
-            .Where(p => (p.Category == ProjectCategory.Internal || !p.AutoSchedule) && IsActiveWindow(p, date))
-            .OrderBy(p => p.Category == ProjectCategory.Internal ? 1 : 0)
-            .ThenBy(p => p.Id, StringComparer.OrdinalIgnoreCase)
+            .Where(p => p.Category == ProjectCategory.Internal && IsActiveWindow(p, date))
+            .OrderBy(p => p.Id, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
     public static void Invalidate() => _loadedAt = DateTime.MinValue;
@@ -317,26 +315,24 @@ internal static class Roster
                     maintenances.GetValueOrDefault(plate) ?? new()));
             }
 
-            // project_name / auto_schedule come from the General / Internal Projects migration.
+            // project_name comes from the General / Internal Projects migration.
             ServerDispatcher.EnsureProjectSchema();
             _projects = new List<ProjectInfo>();
-            foreach (var r in db.Query<dynamic>("SELECT project_id, project_name, project_type, status, category, auto_schedule, start_date, target_end_date, actual_end_date FROM project_master ORDER BY project_id;"))
+            foreach (var r in db.Query<dynamic>("SELECT project_id, project_name, project_type, status, category, start_date, target_end_date, actual_end_date FROM project_master ORDER BY project_id;"))
             {
                 string id = ((string)r.project_id).Trim().ToUpperInvariant();
                 string? name = r.project_name;
                 string? types = r.project_type;
                 string? statusText = r.status;
                 string? categoryText = r.category;
-                object? autoRaw = r.auto_schedule;
                 object? start = r.start_date;
                 object? target = r.target_end_date;
                 object? actual = r.actual_end_date;
                 var pc = Enum.TryParse<ProjectCategory>(categoryText, true, out var parsedCategory) ? parsedCategory : ProjectCategory.None;
-                bool auto = autoRaw is bool b ? b : pc != ProjectCategory.Internal;
                 _projects.Add(new ProjectInfo(
                     id, name?.Trim() ?? string.Empty, ParseProjectTypes(types),
                     Enum.TryParse<ProjectStatus>(statusText, true, out var ps) ? ps : ProjectStatus.None,
-                    pc, pc != ProjectCategory.Internal && auto,
+                    pc,
                     ToDate(start) ?? DateOnly.MinValue, ToDate(target) ?? DateOnly.MaxValue, ToDate(actual)));
             }
         }
@@ -398,7 +394,6 @@ internal static class Roster
                 (p.ProjectDetails.ProjectName ?? string.Empty).Trim(),
                 p.ProjectDetails.ProjectType.Where(t => t != ProjectType.None).ToList(),
                 p.ProjectDetails.Status, p.Category,
-                p.Category != ProjectCategory.Internal && p.ProjectDetails.AutoSchedule,
                 p.ProjectDetails.StartDate, p.ProjectDetails.TargetEndDate, p.ProjectDetails.ActualEndDate))
             .ToList();
     }

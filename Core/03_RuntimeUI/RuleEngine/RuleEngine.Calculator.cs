@@ -238,7 +238,9 @@ public static class RuleCalculator
             foreach (var p in t.GetProperties(BindingFlags.Public | BindingFlags.Instance))
             {
                 if (!p.CanWrite || p.GetIndexParameters().Length > 0) continue;
-                double step = p.GetCustomAttribute<ColumnRuleAttribute>()?.RoundDownStep ?? 0.0;
+                double step = p.GetCustomAttributes<ColumnRuleAttribute>()
+                    .Select(r => r.RoundDownStep)
+                    .FirstOrDefault(s => s > 0);
                 if (step > 0) plan.Rounding.Add(new RoundProp(p, step));
                 var calc = p.GetCustomAttribute<ColumnCalculateAttribute>();
                 if (calc != null) plan.Calcs.Add(new CalcProp(p, calc, step));

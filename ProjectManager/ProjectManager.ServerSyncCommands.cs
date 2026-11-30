@@ -142,7 +142,7 @@ internal static class ServerSyncCommands
         lock (_savedCodesSync) return _savedProjectCodes.ToArray();
     }
 
-    // Field order and formatting are a fingerprint invariant: AutoSchedule stays "True"/"False" and a null
+    // Field order and formatting are a fingerprint invariant: a null
     // StaffID stays "0", so baselines captured before the shared RowDelta helpers keep matching.
     private static string ProjectFingerprint(ProjectRecord p)
     {
@@ -151,7 +151,6 @@ internal static class ServerSyncCommands
             RowDelta.NormUpperKey(p.ProjectCode),
             p.Category.ToString(),
             RowDelta.Norm(d.ProjectName),
-            d.AutoSchedule.ToString(),
             RowDelta.Norm(d.ReferenceNo),
             string.Join(",", (d.ProjectType ?? new List<ProjectType>()).Where(t => t != ProjectType.None).Distinct().Select(t => t.ToString())),
             d.Priority.ToString(),
@@ -229,7 +228,7 @@ internal static class ServerSyncCommands
     internal static List<ProjectRecord> FetchProjectRecords() =>
         ServerSyncHelper.FetchAuthoritativeList(Module, "ProjectRecord (project_master)", db =>
         {
-            // project_name / auto_schedule / nullable company_id (General + Internal Projects layout).
+            // project_name / nullable company_id (General + Internal Projects layout).
             ServerDispatcher.EnsureProjectSchema();
 
             var rawProjects = db.Query<dynamic>("SELECT * FROM project_master ORDER BY project_id;").ToList();
@@ -421,9 +420,6 @@ internal static class ServerSyncCommands
         object? staffId = p.staff_id;
         object? companyId = p.company_id;
         object? actualEnd = p.actual_end_date;
-        object? autoRaw = Col((object)p, "auto_schedule");
-        bool autoSchedule = category != ProjectCategory.Internal
-            && (autoRaw == null || autoRaw is DBNull || Convert.ToBoolean(autoRaw, CultureInfo.InvariantCulture));
 
         return new ProjectRecord
         {
@@ -432,7 +428,6 @@ internal static class ServerSyncCommands
             ProjectDetails = new ProjectDetails
             {
                 ProjectName = Str(Col((object)p, "project_name")),
-                AutoSchedule = autoSchedule,
                 ReferenceNo = Str(p.reference_no),
                 ProjectType = types,
                 Priority = priority,
@@ -452,9 +447,6 @@ internal static class ServerSyncCommands
                 ActualReturn = Dec(p.actual_return),
                 Remarks = Str(p.remarks),
                 DaysWorked = p.days_worked != null ? Convert.ToInt32(p.days_worked) : 0,
-                TotalRegularShifts = DecN(Col((object)p, "total_regular_shifts") ?? Col((object)p, "total_shifts")),
-                TotalHours = DecN(Col((object)p, "total_hours") ?? Col((object)p, "flattened_hours")),
-                OvertimeShifts = Col((object)p, "overtime_shifts") is object os ? Convert.ToInt32(os) : null,
                 TotalOvertimeHours = DecN(Col((object)p, "total_overtime_hours")),
                 TotalOdometer = DecN(p.total_odometer),
                 FuelCost = DecN(p.fuel_cost),
@@ -465,6 +457,220 @@ internal static class ServerSyncCommands
             },
             ServerUpdatedAt = RowDelta.ReadUpdatedAt((object)p)
         };
+    }
+
+    // =========================================================================
+    // 2a2. PROJECT SUMMARY ROWS (derived view, one row per working day)
+    // =========================================================================
+    private static TimeOnly? SummaryTime(object? v) => v switch
+    {
+        TimeOnly t => t,
+        TimeSpan ts => TimeOnly.FromTimeSpan(ts),
+        DateTime dt => TimeOnly.FromDateTime(dt),
+        _ => null
+    };
+
+    private static List<string> SummaryStrings(object? v) =>
+        v is IEnumerable<string> list
+            ? list.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim()).ToList()
+            : new List<string>();
+
+    internal static List<ProjectSummaryRow> FetchProjectSummaryRows(ProjectRecord project)
+    {
+        var rows = new List<ProjectSummaryRow>();
+        if (project == null || string.IsNullOrWhiteSpace(project.ProjectCode)) return rows;
+        if (!ServerEnvironment.IsOnline) return rows;
+
+        string codeUpper = project.ProjectCode.Trim().ToUpperInvariant();
+        try
+        {
+            try { ServerDispatcher.EnsureScheduleSchema(); } catch { }
+            var db = new PostgreSqlService();
+
+            // 1. The project's schedule slots.
+            var slotsByDate = new Dictionary<DateOnly, List<(List<string> Workers, List<string> Vehicles, TimeOnly? Start, TimeOnly? End)>>();
+            foreach (var r in db.Query<dynamic>(
+                "SELECT schedule_date, workers, vehicles, actual_start_time, actual_end_time FROM daily_project_schedules WHERE upper(trim(project_id)) = @Code ORDER BY schedule_date DESC, shift, slot_index;",
+                new { Code = codeUpper }))
+            {
+                DateOnly date = ServerSyncHelper.DateOrDefault((object?)r.schedule_date, DateOnly.MinValue);
+                if (date == DateOnly.MinValue) continue;
+                if (!slotsByDate.TryGetValue(date, out var list))
+                    slotsByDate[date] = list = new();
+                list.Add((SummaryStrings((object?)r.workers), SummaryStrings((object?)r.vehicles),
+                          SummaryTime((object?)r.actual_start_time), SummaryTime((object?)r.actual_end_time)));
+            }
+
+            // 2. Dates where the project is only tagged on a vehicle odometer entry.
+            var dates = new HashSet<DateOnly>(slotsByDate.Keys);
+            try
+            {
+                foreach (var r in db.Query<dynamic>(
+                    "SELECT DISTINCT date FROM vehicle_odometers WHERE upper(trim(COALESCE(project, ''))) = @Code;",
+                    new { Code = codeUpper }))
+                {
+                    DateOnly d = ServerSyncHelper.DateOrDefault((object?)r.date, DateOnly.MinValue);
+                    if (d != DateOnly.MinValue) dates.Add(d);
+                }
+            }
+            catch (Exception ex)
+            {
+                if (ServerEnvironment.IsConnectionException(ex)) throw;
+                AppLogger.Warn($"[{Module}] Project summary: vehicle_odometers project dates skipped: {ex.Message}");
+            }
+            if (dates.Count == 0) return rows;
+
+            DateTime[] dateArr = dates.Select(d => d.ToDateTime(TimeOnly.MinValue)).ToArray();
+
+            // 3. Holidays.
+            var holidays = new HashSet<DateOnly>();
+            try
+            {
+                foreach (var r in db.Query<dynamic>(
+                    "SELECT schedule_date, is_holiday FROM daily_schedule_settings WHERE schedule_date = ANY(@Dates);", new { Dates = dateArr }))
+                {
+                    if (r.is_holiday != null && Convert.ToBoolean((object)r.is_holiday))
+                        holidays.Add(ServerSyncHelper.DateOrDefault((object?)r.schedule_date, DateOnly.MinValue));
+                }
+                foreach (var r in db.Query<dynamic>(
+                    "SELECT holiday_date FROM public_holidays WHERE holiday_date = ANY(@Dates);", new { Dates = dateArr }))
+                    holidays.Add(ServerSyncHelper.DateOrDefault((object?)r.holiday_date, DateOnly.MinValue));
+            }
+            catch (Exception ex)
+            {
+                if (ServerEnvironment.IsConnectionException(ex)) throw;
+                AppLogger.Warn($"[{Module}] Project summary: holiday lookup skipped: {ex.Message}");
+            }
+
+            // 4. Attendance, keyed by (date, staff_id).
+            var attendance = new Dictionary<(DateOnly Date, long StaffId), dynamic>();
+            try
+            {
+                foreach (var a in db.Query<dynamic>(
+                    @"SELECT schedule_date, staff_id, clock_in_time, clock_out_time, regular_shift, additional_shifts, ot_hours, additional_ot_hours,
+                             COALESCE(project_check_ins, '') AS project_check_ins, COALESCE(planned_projects, '') AS planned_projects, projects_done
+                      FROM daily_attendances WHERE schedule_date = ANY(@Dates);", new { Dates = dateArr }))
+                {
+                    if (a.staff_id == null) continue;
+                    DateOnly d = ServerSyncHelper.DateOrDefault((object?)a.schedule_date, DateOnly.MinValue);
+                    attendance[(d, Convert.ToInt64((object)a.staff_id, CultureInfo.InvariantCulture))] = a;
+                }
+            }
+            catch (Exception ex)
+            {
+                if (ServerEnvironment.IsConnectionException(ex)) throw;
+                AppLogger.Warn($"[{Module}] Project summary: attendance lookup skipped: {ex.Message}");
+            }
+
+            var staffList = StaffLookupHelper.LoadCachedStaff();
+            var nameMap = StaffLookupHelper.BuildExactNameMap(staffList);
+            long? StaffIdOf(string worker) =>
+                nameMap.TryGetValue(StaffLookupHelper.NormalizeName(worker), out long id) ? id : null;
+
+            // 5. Odometer rows for every date / plate / project tag at once.
+            var plateTypes = ServerSyncHelper.LoadVehiclePlateDirectory(Module)
+                .ToDictionary(v => v.Plate, v => v.Type, StringComparer.OrdinalIgnoreCase);
+            var allPlates = slotsByDate.Values.SelectMany(l => l).SelectMany(s => s.Vehicles)
+                .Select(p => p.Trim().ToUpperInvariant()).Distinct().ToArray();
+            var odoRows = new List<(DateOnly Date, string Plate, string Project, decimal Delta, decimal Amount)>();
+            try
+            {
+                foreach (var o in db.Query<dynamic>(
+                    @"SELECT date, vehicle_plate, odometer_before, current_odometer, amount, COALESCE(project, '') AS project
+                      FROM vehicle_odometers
+                      WHERE date = ANY(@Dates) AND (upper(trim(vehicle_plate)) = ANY(@Plates) OR upper(trim(COALESCE(project, ''))) = @Code);",
+                    new { Dates = dateArr, Plates = allPlates, Code = codeUpper }))
+                {
+                    decimal before = ServerSyncHelper.Dec((object?)o.odometer_before);
+                    decimal current = ServerSyncHelper.Dec((object?)o.current_odometer);
+                    odoRows.Add((ServerSyncHelper.DateOrDefault((object?)o.date, DateOnly.MinValue),
+                                 ((string?)(o.vehicle_plate ?? string.Empty)).Trim().ToUpperInvariant(),
+                                 ((string?)(o.project ?? string.Empty)).Trim().ToUpperInvariant(),
+                                 before > 0 && current > before ? current - before : 0m,
+                                 ServerSyncHelper.Dec((object?)o.amount)));
+                }
+            }
+            catch (Exception ex)
+            {
+                if (ServerEnvironment.IsConnectionException(ex)) throw;
+                AppLogger.Warn($"[{Module}] Project summary: odometer lookup skipped: {ex.Message}");
+            }
+
+            // 6. Assemble one row per date.
+            foreach (DateOnly date in dates)
+            {
+                slotsByDate.TryGetValue(date, out var slots);
+                slots ??= new();
+
+                var workerNames = slots.SelectMany(s => s.Workers).Select(w => w.Trim()).Where(w => w.Length > 0).ToList();
+                string teamLead = workerNames.FirstOrDefault() ?? string.Empty;
+                var distinctWorkers = workerNames.Select(StaffLookupHelper.NormalizeName).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                var staffIds = distinctWorkers.Select(StaffIdOf).Where(i => i.HasValue).Select(i => i!.Value).Distinct().ToList();
+                var att = staffIds.Where(id => attendance.ContainsKey((date, id))).Select(id => attendance[(date, id)]).ToList();
+
+                TimeOnly? start = slots.Select(s => s.Start).Where(t => t.HasValue).Min();
+                TimeOnly? end = slots.Select(s => s.End).Where(t => t.HasValue).Max();
+                if (start == null && end == null)
+                {
+                    start = att.Select(a => SummaryTime((object?)a.clock_in_time)).Where(t => t.HasValue).Min();
+                    end = att.Select(a => SummaryTime((object?)a.clock_out_time)).Where(t => t.HasValue).Max();
+                }
+
+                decimal regular = 0m, otShifts = 0m, otHours = 0m, addOt = 0m;
+                foreach (var a in att)
+                {
+                    var projects = SplitProjectCodes((a.project_check_ins as object)?.ToString());
+                    if (projects.Count == 0) projects = NormalizeDistinct((object?)a.projects_done as IEnumerable<string>);
+                    int count = Math.Max(1, projects.Count);
+                    decimal Half(object? v) => count == 1 ? ServerSyncHelper.Dec(v)
+                        : Math.Round(ServerSyncHelper.Dec(v) / count * 2m, MidpointRounding.AwayFromZero) / 2m;
+                    decimal Hours(object? v) => count == 1 ? ServerSyncHelper.Dec(v)
+                        : Math.Round(ServerSyncHelper.Dec(v) / count, 2, MidpointRounding.AwayFromZero);
+                    regular += Half((object?)a.regular_shift);
+                    otShifts += Half((object?)a.additional_shifts);
+                    otHours += Hours((object?)a.ot_hours);
+                    addOt += Hours((object?)a.additional_ot_hours);
+                }
+
+                var plates = slots.SelectMany(s => s.Vehicles).Select(p => p.Trim().ToUpperInvariant()).Where(p => p.Length > 0).ToHashSet();
+                foreach (var o in odoRows.Where(o => o.Date == date && o.Project == codeUpper && o.Plate.Length > 0)) plates.Add(o.Plate);
+                var vehiclesUsed = plates.OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToList();
+
+                var vehicleTypes = vehiclesUsed
+                    .Select(p => plateTypes.TryGetValue(p, out var t) ? t : string.Empty)
+                    .Select(t => Enum.TryParse<VehicleType>(t, true, out var vt) ? vt : VehicleType.None)
+                    .Where(vt => vt != VehicleType.None).Distinct().ToList();
+
+                var matched = odoRows.Where(o => o.Date == date &&
+                    (o.Project == codeUpper || (o.Project.Length == 0 && plates.Contains(o.Plate)))).ToList();
+
+                rows.Add(new ProjectSummaryRow
+                {
+                    Date = date,
+                    TeamLead = teamLead,
+                    TimeStart = start ?? TimeOnly.MinValue,
+                    TimeEnd = end ?? TimeOnly.MinValue,
+                    Workers = distinctWorkers.Count > 0 ? distinctWorkers.Count : att.Count,
+                    RegularShifts = regular,
+                    OvertimeShifts = otShifts,
+                    OvertimeHours = otHours,
+                    AdditionalOTHours = addOt,
+                    IsHoliday = holidays.Contains(date),
+                    VehiclesUsed = vehiclesUsed,
+                    VehicleTypes = vehicleTypes,
+                    OdometerUsed = matched.Count > 0 ? matched.Sum(o => o.Delta) : null,
+                    FuelCost = matched.Count > 0 ? matched.Sum(o => o.Amount) : null,
+                    LabourCost = null,
+                    ClaimsMade = null,
+                    PendingClaims = null
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[{Module}] FetchProjectSummaryRows failed for {codeUpper}: {ex.Message}");
+        }
+        return rows.OrderByDescending(r => r.Date).ToList();
     }
 
     // =========================================================================

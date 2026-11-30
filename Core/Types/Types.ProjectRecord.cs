@@ -146,11 +146,6 @@ public record ProjectDetails
     [ExcelColumn("Project Name")]
     public string ProjectName { get; set; } = string.Empty;
 
-    /// <summary>Whether the schedule board may auto-assign this project; always false for Internal projects.</summary>
-    [ExcelColumn("Auto-Schedule")]
-    [ColumnDefault(DefaultKind.Literal, literalValue: "TRUE", TableName = "GeneralProjectsTable")]
-    public bool AutoSchedule { get; set; } = true;
-
     [ExcelColumn("Reference No")]
     public string ReferenceNo { get; set; } = string.Empty;
 
@@ -234,16 +229,6 @@ public record ProjectDetails
     // ---- Work / cost totals (plain columns; Actual Project Cost and Profit / Margin are calculated below) ----
     [ExcelColumn("Days Worked")]
     public int? DaysWorked { get; set; }
-
-    /// <summary>Sum of Regular Shifts across every daily summary row.</summary>
-    [ExcelColumn("Total Regular Shifts")]
-    public decimal? TotalRegularShifts { get; set; }
-
-    [ExcelColumn("Total Hours")]
-    public decimal? TotalHours { get; set; }
-
-    [ExcelColumn("Overtime Shifts")]
-    public int? OvertimeShifts { get; set; }
 
     [ExcelColumn("Total Overtime Hours")]
     public decimal? TotalOvertimeHours { get; set; }

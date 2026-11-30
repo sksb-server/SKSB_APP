@@ -1349,7 +1349,7 @@ internal static class ScheduleBoardMapper
 
     /// <summary>
     /// Project Header options, in order: "✕ Remove Slot" (only when the slot holds a project), auto-scheduled projects
-    /// Active on the date, manual-only Active projects (Internal / Auto-Schedule = FALSE), then every other project
+    /// Active on the date, manual-only Active projects (Internal), then every other project
     /// greyed out. Section is a running rank so the order above is preserved.
     /// </summary>
     private static CustomDropdownResult BuildHeaderDropdown(dynamic cell, DateOnly date, CellLocation loc)

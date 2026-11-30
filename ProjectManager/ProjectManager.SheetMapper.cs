@@ -58,7 +58,7 @@ internal static partial class SheetMapper
         PreValidationHook = (wb, masters, errors, warnings) => ExtractCompaniesForValidation((object)wb, errors),
         CustomValidator = (wb, masters, errors, warnings) => ValidateProjects(masters, errors, warnings),
 
-        OnPopulateAuxiliaryTables = (wb, masters) => PopulateCompanies((object)wb),
+        OnPopulateAuxiliaryTables = (wb, masters) => { PopulateCompanies((object)wb); InitializeProjectSummaryContext((object)wb, masters); },
 
         RecalculateAfterPopulate = true,
 
@@ -114,9 +114,8 @@ internal static partial class SheetMapper
 
                     if (sheet.IsInternal)
                     {
-                        // Non-operational: never auto-scheduled, never billed to a client SQL Account project.
+                        // Non-operational: never billed to a client SQL Account project.
                         record.Category = ProjectCategory.Internal;
-                        record.ProjectDetails.AutoSchedule = false;
                         record.ProjectDetails.SqlAccountProjectCode = "----";
                     }
                     else if (record.Category == ProjectCategory.Internal)

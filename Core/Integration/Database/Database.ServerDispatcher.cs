@@ -1591,11 +1591,7 @@ WHERE vehicle_plate = @VehiclePlate
             string serverTypes = JoinProjectTypes(server.ProjectType);
             long serverStaff = server.StaffID ?? 0;
 
-            string serverAutoRaw = Text(row, "auto_schedule");
-            bool serverAuto = bool.TryParse(serverAutoRaw, out var sa) ? sa : local.Category != ProjectCategory.Internal;
-
             AddText(diffs, "Project Name", Text(row, "project_name"), d.ProjectName);
-            Add(diffs, "Auto-Schedule", serverAuto ? "TRUE" : "FALSE", d.AutoSchedule ? "TRUE" : "FALSE", serverAuto);
             AddText(diffs, "Reference No", server.ReferenceNo, d.ReferenceNo);
             Add(diffs, "Type", ShowText(serverTypes), ShowText(JoinProjectTypes(d.ProjectType)), serverTypes.Length == 0 ? null : serverTypes);
             AddEnum(diffs, "Priority", server.Priority, d.Priority);
@@ -2016,7 +2012,6 @@ WHERE vehicle_plate = @VehiclePlate
         public string ProjectId { get; init; } = string.Empty;
         public string Category { get; init; } = string.Empty;
         public string ProjectName { get; init; } = string.Empty;
-        public bool AutoSchedule { get; init; } = true;
         public string ReferenceNo { get; init; } = string.Empty;
         public string ProjectType { get; init; } = string.Empty;
         public string Priority { get; init; } = string.Empty;
@@ -2036,9 +2031,6 @@ WHERE vehicle_plate = @VehiclePlate
         public decimal ActualReturn { get; init; }
         public string Remarks { get; init; } = string.Empty;
         public int? DaysWorked { get; init; }
-        public decimal? TotalRegularShifts { get; init; }
-        public decimal? TotalHours { get; init; }
-        public int? OvertimeShifts { get; init; }
         public decimal? TotalOvertimeHours { get; init; }
         public decimal? TotalOdometer { get; init; }
         public decimal? FuelCost { get; init; }
@@ -2066,7 +2058,6 @@ WHERE vehicle_plate = @VehiclePlate
             ProjectId = NormalizeProjectCode(p.ProjectCode),
             Category = p.Category.ToString(),
             ProjectName = d.ProjectName?.Trim() ?? string.Empty,
-            AutoSchedule = p.Category != ProjectCategory.Internal && d.AutoSchedule,
             ReferenceNo = d.ReferenceNo ?? string.Empty,
             ProjectType = string.Join(", ", (d.ProjectType ?? new List<ProjectType>()).Select(t => t.ToString())),
             Priority = d.Priority.ToString(),
@@ -2086,9 +2077,6 @@ WHERE vehicle_plate = @VehiclePlate
             ActualReturn = d.ActualReturn,
             Remarks = d.Remarks ?? string.Empty,
             DaysWorked = d.DaysWorked,
-            TotalRegularShifts = d.TotalRegularShifts,
-            TotalHours = d.TotalHours,
-            OvertimeShifts = d.OvertimeShifts,
             TotalOvertimeHours = d.TotalOvertimeHours,
             TotalOdometer = d.TotalOdometer,
             FuelCost = d.FuelCost,
@@ -2126,20 +2114,19 @@ WHERE vehicle_plate = @VehiclePlate
 INSERT INTO project_master (
     project_id, category, reference_no, project_type, priority, status, company_id, company_name, staff_id, pic,
     district, address, start_date, target_end_date, actual_end_date, estimated_cost, promised_return, actual_return,
-    remarks, days_worked, total_regular_shifts, total_hours, overtime_shifts, total_overtime_hours, total_odometer, fuel_cost, labour_cost, claim_cost,
-    actual_project_cost, profit_margin, sql_account_project_code, project_name, auto_schedule, updated_at
+    remarks, days_worked, total_overtime_hours, total_odometer, fuel_cost, labour_cost, claim_cost,
+    actual_project_cost, profit_margin, sql_account_project_code, project_name, updated_at
 ) VALUES (
     @ProjectId, @Category, @ReferenceNo, @ProjectType, @Priority, @Status, @CompanyId, @CompanyName, @StaffId, @Pic,
     @District, @Address, @StartDate, @TargetEndDate, @ActualEndDate, @EstimatedCost, @PromisedReturn, @ActualReturn,
-    @Remarks, @DaysWorked, @TotalRegularShifts, @TotalHours, @OvertimeShifts, @TotalOvertimeHours, @TotalOdometer, @FuelCost, @LabourCost, @ClaimCost,
-    @ActualProjectCost, @ProfitMargin, @SqlAccountProjectCode, @ProjectName, @AutoSchedule, clock_timestamp()
+    @Remarks, @DaysWorked, @TotalOvertimeHours, @TotalOdometer, @FuelCost, @LabourCost, @ClaimCost,
+    @ActualProjectCost, @ProfitMargin, @SqlAccountProjectCode, @ProjectName, clock_timestamp()
 )";
 
     private const string SqlProjectUpsert = SqlProjectInsert + @"
 ON CONFLICT (project_id) DO UPDATE SET
     category            = EXCLUDED.category,
     project_name        = EXCLUDED.project_name,
-    auto_schedule       = EXCLUDED.auto_schedule,
     reference_no        = EXCLUDED.reference_no,
     project_type        = EXCLUDED.project_type,
     priority            = EXCLUDED.priority,
@@ -2158,9 +2145,6 @@ ON CONFLICT (project_id) DO UPDATE SET
     actual_return       = EXCLUDED.actual_return,
     remarks             = EXCLUDED.remarks,
     days_worked         = EXCLUDED.days_worked,
-    total_regular_shifts = EXCLUDED.total_regular_shifts,
-    total_hours         = EXCLUDED.total_hours,
-    overtime_shifts     = EXCLUDED.overtime_shifts,
     total_overtime_hours = EXCLUDED.total_overtime_hours,
     total_odometer      = EXCLUDED.total_odometer,
     fuel_cost           = EXCLUDED.fuel_cost,
@@ -2178,7 +2162,6 @@ ON CONFLICT (project_id) DO NOTHING;";
 UPDATE project_master SET
     category            = @Category,
     project_name        = @ProjectName,
-    auto_schedule       = @AutoSchedule,
     reference_no        = @ReferenceNo,
     project_type        = @ProjectType,
     priority            = @Priority,
@@ -2197,9 +2180,6 @@ UPDATE project_master SET
     actual_return       = @ActualReturn,
     remarks             = @Remarks,
     days_worked         = @DaysWorked,
-    total_regular_shifts = @TotalRegularShifts,
-    total_hours         = @TotalHours,
-    overtime_shifts     = @OvertimeShifts,
     total_overtime_hours = @TotalOvertimeHours,
     total_odometer      = @TotalOdometer,
     fuel_cost           = @FuelCost,
@@ -2356,7 +2336,7 @@ WHERE project_id = @ProjectId
 
     /// <summary>
     /// Runs the project_master migration once per process (General / Internal Projects layout: project_name,
-    /// auto_schedule, nullable company_id). Called before the first project fetch; saves also run it in-transaction.
+    /// nullable company_id). Called before the first project fetch; saves also run it in-transaction.
     /// </summary>
     public static void EnsureProjectSchema()
     {
@@ -2394,9 +2374,6 @@ ALTER TABLE project_master ADD COLUMN IF NOT EXISTS promised_return     NUMERIC(
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS actual_return       NUMERIC(14,2) DEFAULT 0;
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS remarks             TEXT          DEFAULT '';
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS days_worked         INT           DEFAULT 0;
-ALTER TABLE project_master ADD COLUMN IF NOT EXISTS total_regular_shifts NUMERIC(14,1) DEFAULT 0;
-ALTER TABLE project_master ADD COLUMN IF NOT EXISTS total_hours         NUMERIC(14,2) DEFAULT 0;
-ALTER TABLE project_master ADD COLUMN IF NOT EXISTS overtime_shifts     INT           DEFAULT 0;
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS total_overtime_hours NUMERIC(14,2) DEFAULT 0;
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS total_odometer      NUMERIC(14,1) DEFAULT 0;
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS fuel_cost           NUMERIC(14,2) DEFAULT 0;
@@ -2407,7 +2384,6 @@ ALTER TABLE project_master ADD COLUMN IF NOT EXISTS profit_margin       NUMERIC(
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS sql_account_project_code VARCHAR(80);
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS updated_at          TIMESTAMPTZ   DEFAULT CURRENT_TIMESTAMP;
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS project_name        TEXT          NOT NULL DEFAULT '';
-ALTER TABLE project_master ADD COLUMN IF NOT EXISTS auto_schedule       BOOLEAN       NOT NULL DEFAULT TRUE;
 ALTER TABLE project_master ALTER COLUMN company_id DROP NOT NULL;", transaction: trans);
         _projectSchemaEnsured = true;
     }

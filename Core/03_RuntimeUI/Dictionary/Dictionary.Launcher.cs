@@ -2,6 +2,7 @@ namespace SKSB_App.Core.RuntimeUI.Dictionary;
 
 using SKSB_App.Core.Localization;
 using SKSB_App.Core.RuntimeUI.Guide;
+using SKSB_App.Core.RuntimeUI.Ribbon;
 
 /// <summary>
 /// Entry point for the Collective Dictionary: shows the dialog and, whenever the user asks to
@@ -65,7 +66,14 @@ public static class DictionaryLauncher
                 try { excelCell = excelCellResolver(pick.ScreenPoint); } catch { excelCell = null; }
             }
 
-            return LocalizationTextMatcher.MatchFromProximityPick(pick, excelCell, langCode);
+            string? activeModule = null;
+            try { activeModule = ManagerRibbonBase.ActiveModuleName; } catch { }
+
+            CellGuideSnapshot? activeGuideSnapshot = null;
+            string? activeSpotlightKey = null;
+            try { (activeGuideSnapshot, activeSpotlightKey) = GuideTaskPaneManager.GetActiveGuideContext(); } catch { }
+
+            return LocalizationTextMatcher.MatchFromProximityPick(pick, excelCell, langCode, activeModule, activeGuideSnapshot, activeSpotlightKey);
         }
         catch (Exception ex)
         {

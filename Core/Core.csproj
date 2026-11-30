@@ -16,6 +16,7 @@
 	  <EmbeddedResource Include="Integration\Database\Schema\schedule_schema.sql" LogicalName="schedule_schema.sql" />
 	  <EmbeddedResource Include="Integration\Database\Schema\bug_report_schema.sql" LogicalName="bug_report_schema.sql" />
 	  <EmbeddedResource Include="Integration\Database\Schema\collective_dictionary_schema.sql" LogicalName="collective_dictionary_schema.sql" />
+	  <EmbeddedResource Include="Integration\Database\Schema\app_settings_schema.sql" LogicalName="app_settings_schema.sql" />
 	</ItemGroup>
 
 	<!-- Localization: embedded dictionaries (Loc fallback) + loose copies (admin-editable overrides).

@@ -1175,7 +1175,8 @@ public sealed class CollectiveDictionaryDialog : Form
             DropDownStyle = ComboBoxStyle.DropDownList,
             Dock = DockStyle.Fill,
             Font = new Font("Segoe UI", 9.5f, FontStyle.Regular),
-            Margin = new Padding(0)
+            Margin = new Padding(0),
+            MaxDropDownItems = 14
         };
 
         _suppressPickerDropdown = true;

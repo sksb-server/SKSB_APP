@@ -70,11 +70,13 @@ public class Events : ManagerEventsBase<List<ProjectRecord>>
     {
         base.AutoOpen();
         ParameterCells.RegisterChangeObserver(SheetObserver);
+        SheetMapper.RegisterSummaryHooks();
         DynamicCostToggle.Register();
     }
 
     public override void AutoClose()
     {
+        SheetMapper.UnregisterSummaryHooks();
         DynamicCostToggle.Unregister();
         ParameterCells.UnregisterChangeObserver(SheetObserver);
         base.AutoClose();
