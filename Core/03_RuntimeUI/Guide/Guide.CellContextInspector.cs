@@ -1,7 +1,5 @@
 namespace SKSB_App.Core.RuntimeUI.Guide;
 
-using System;
-using System.Linq;
 using SKSB_App.Core.RuntimeUI.RuleEngine;
 using SKSB_App.Core.RuntimeUI.TableRowManager;
 using SKSB_App.Core.Types.Attributes;

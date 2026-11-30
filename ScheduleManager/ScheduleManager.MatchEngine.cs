@@ -1,9 +1,6 @@
 namespace SKSB_App.ScheduleManager;
 
-using System;
-using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using SKSB_App.Core.Types;
@@ -26,7 +23,7 @@ internal sealed record WorkerProfile(
     int DaysWorkedThisWeek,
     bool IsUnavailableToday);
 
-internal sealed record MatchResult(int Percent, bool Blocked, string Reason);
+internal sealed record MatchResult(int Percent, bool Blocked);
 
 /// <summary>
 /// Scores workers (and whole teams) against a slot. Weights add up to 100:
@@ -62,7 +59,6 @@ internal static class ScheduleMatchEngine
         }
 
         double score = 0;
-        var notes = new List<string>();
 
         // Primary skill (30)
         var inactive = BoardContext.DescribeInactivePrimarySkillLicense(pref, slot.Date);
@@ -82,7 +78,6 @@ internal static class ScheduleMatchEngine
             string primaryName = string.IsNullOrWhiteSpace(pref?.PrimarySkill) ? "none" : pref!.PrimarySkill.Trim();
             lines?.Add(inactive != null ? $"Primary Skill: +0 / 30 (⚠ {inactive.Value.Detail})" : $"Primary Skill: +0 / 30 ({primaryName})");
         }
-        if (inactive != null) notes.Add(inactive.Value.ShortNote);
 
         // Licensed + other skills coverage (20)
         if (required.Count == 0)
@@ -131,14 +126,12 @@ internal static class ScheduleMatchEngine
         }
         else
         {
-            notes.Add("prefers other shift");
             lines?.Add($"Preferred Shift: +0 / 10 (prefers {BandOf(pref.PreferredShift)})");
         }
 
         // Rest day (10)
         if (pref != null && pref.RestDayPreference != Days.None && ToDays(slot.Date.DayOfWeek) == pref.RestDayPreference)
         {
-            notes.Add("rest day");
             lines?.Add($"Rest Day: +0 / 10 (rest day: {pref.RestDayPreference})");
         }
         else
@@ -151,7 +144,6 @@ internal static class ScheduleMatchEngine
         bool hasCap = pref != null && pref.MaxDaysPerWeek > 0;
         if (hasCap && worker.DaysWorkedThisWeek >= pref!.MaxDaysPerWeek)
         {
-            notes.Add("weekly cap reached");
             lines?.Add($"Weekly Cap: +0 / 10 ({worker.DaysWorkedThisWeek}/{pref.MaxDaysPerWeek} days)");
         }
         else
@@ -165,12 +157,10 @@ internal static class ScheduleMatchEngine
         slot.OtherShiftAssignmentCounts.TryGetValue(worker.Staff.Id, out int otherShiftCount);
         if (worker.IsUnavailableToday)
         {
-            notes.Add("unavailable");
             lines?.Add("Availability: +0 / 5 (unavailable)");
         }
         else if (sameShiftCount > 0)
         {
-            notes.Add(sameShiftCount == 1 ? "already on 1 project this shift" : $"already on {sameShiftCount} projects this shift");
             lines?.Add($"Availability: +0 / 5 ({sameShiftCount} other project(s) this shift)");
         }
         else
@@ -178,8 +168,6 @@ internal static class ScheduleMatchEngine
             score += 5;
             lines?.Add("Availability: +5 / 5");
         }
-        if (otherShiftCount > 0)
-            notes.Add(otherShiftCount == 1 ? "already on 1 project other shift" : $"already on {otherShiftCount} projects other shift");
 
         // Multi-project decay
         double load = sameShiftCount + (0.5 * otherShiftCount);
@@ -198,7 +186,6 @@ internal static class ScheduleMatchEngine
         if (blacklisted)
         {
             score -= 40;
-            notes.Add("blacklisted skill");
             lines?.Add($"Blacklist Penalty: -40 ({string.Join(", ", blacklistedSkills)})");
         }
 
@@ -206,7 +193,7 @@ internal static class ScheduleMatchEngine
         if (!activeOn) lines?.Add($"⚠ Inactive staff on {slot.Date.ToString("dd/MM/yyyy", inv)}");
 
         int percent = (int)Math.Round(Math.Clamp(score, 0, 100));
-        var result = new MatchResult(percent, blacklisted || worker.IsUnavailableToday || !activeOn, string.Join(", ", notes));
+        var result = new MatchResult(percent, blacklisted || worker.IsUnavailableToday || !activeOn);
 
         string? breakdown = null;
         if (lines != null)
@@ -223,9 +210,9 @@ internal static class ScheduleMatchEngine
     /// <summary>A team's score is the mean of its members' scores.</summary>
     public static MatchResult ScoreTeam(IReadOnlyList<WorkerProfile> members, SlotContext slot)
     {
-        if (members.Count == 0) return new MatchResult(0, true, "no members");
+        if (members.Count == 0) return new MatchResult(0, true);
         var results = members.Select(m => Score(m, slot)).ToList();
-        return new MatchResult((int)Math.Round(results.Average(r => r.Percent)), results.All(r => r.Blocked), string.Empty);
+        return new MatchResult((int)Math.Round(results.Average(r => r.Percent)), results.All(r => r.Blocked));
     }
 
     // =========================================================================

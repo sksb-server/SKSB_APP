@@ -1,11 +1,7 @@
 namespace SKSB_App.Core.WorkbookSave.Entry;
 
 using SKSB_App.Core.Diagnostics;
-using System;
-using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
-using System.Windows.Forms;
 using ExcelDna.Integration;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Localization;
@@ -91,9 +87,7 @@ public static class SaveEntry
                 if (validationErrors.Count > 0 || (!bypassWarnings && validationWarnings.Count > 0))
                 {
                     // Unfreeze + hide floating widgets, then hand the issues to the non-blocking docked pane.
-                    SKSB_App.Core.RuntimeUI.DropDown.Arrow.HideAll();
-                    try { xlApp.EnableEvents = true; } catch { }
-                    try { xlApp.ScreenUpdating = true; } catch { }
+                    SheetOperations.UnfreezeForModal((object)xlApp);
 
                     AppLogger.Info($"[{contract.ModuleName}] Save blocked by validation: {validationErrors.Count} error(s), {validationWarnings.Count} warning(s).");
                     if (showIssuesOverride != null)
@@ -146,9 +140,7 @@ public static class SaveEntry
                 // Rule 2 modal exception: unfreeze + hide floating widgets first.
                 if (!forceOverwrite)
                 {
-                    SKSB_App.Core.RuntimeUI.DropDown.Arrow.HideAll();
-                    try { xlApp.EnableEvents = true; } catch { }
-                    try { xlApp.ScreenUpdating = true; } catch { }
+                    SheetOperations.UnfreezeForModal((object)xlApp);
 
                     using var debugPrompt = new ExitConflictDialog(
                         contract.ModuleName,
@@ -195,9 +187,7 @@ public static class SaveEntry
                 {
                     // Nothing was saved. List the field-level diffs in the docked pane (Conflict Mode): no popup.
                     AppLogger.Warn($"[{contract.ModuleName}] Save rolled back: {conflicts.Count} concurrency conflict(s).");
-                    SKSB_App.Core.RuntimeUI.DropDown.Arrow.HideAll();
-                    try { xlApp.EnableEvents = true; } catch { }
-                    try { xlApp.ScreenUpdating = true; } catch { }
+                    SheetOperations.UnfreezeForModal((object)xlApp);
 
                     if (showConflictsOverride != null)
                     {
@@ -253,9 +243,7 @@ public static class SaveEntry
                 }
 
                 // Rule 2 modal exception: unfreeze + hide floating widgets before showing the dialog.
-                SKSB_App.Core.RuntimeUI.DropDown.Arrow.HideAll();
-                try { xlApp.EnableEvents = true; } catch { }
-                try { xlApp.ScreenUpdating = true; } catch { }
+                SheetOperations.UnfreezeForModal((object)xlApp);
 
                 using var conflictDialog = new ExitConflictDialog(
                     contract.ModuleName,
@@ -495,19 +483,10 @@ public static class SaveEntry
         var targets = conflictIssues.Where(i => i.IsConcurrencyConflict && i.ExcelRow > 0 && i.ExcelCol > 0).ToList();
 
         dynamic xlApp = ExcelDnaUtil.Application;
-        bool origUpdating = true;
-        bool origEvents = true;
-        object? origCalc = null;
-        try { origUpdating = (bool)xlApp.ScreenUpdating; } catch { }
-        try { origEvents = (bool)xlApp.EnableEvents; } catch { }
-        try { origCalc = (object)xlApp.Calculation; } catch { }
-
         int written = 0;
         try
         {
-            try { xlApp.ScreenUpdating = false; } catch { }
-            try { xlApp.EnableEvents = false; } catch { }
-            try { xlApp.Calculation = -4135; } catch { } // xlCalculationManual
+            using var freeze = SheetOperations.Freeze((object)xlApp);
 
             dynamic wb = wbObj;
             foreach (var group in targets.GroupBy(i => i.SheetName, StringComparer.OrdinalIgnoreCase))
@@ -540,12 +519,6 @@ public static class SaveEntry
         catch (Exception ex)
         {
             AppLogger.Error("[SaveEntry] Keep Server Values failed", ex);
-        }
-        finally
-        {
-            try { if (origCalc != null) xlApp.Calculation = origCalc; else xlApp.Calculation = -4105; } catch { } // xlCalculationAutomatic
-            try { xlApp.EnableEvents = origEvents; } catch { }
-            try { xlApp.ScreenUpdating = origUpdating; } catch { }
         }
 
         AppLogger.Info($"[SaveEntry] Keep Server Values: wrote {written}/{targets.Count} conflicting cell(s).");
@@ -659,18 +632,13 @@ public static class SaveEntry
     private static (List<ValidationIssue> Errors, List<ValidationIssue> Warnings) RunValidation<T>(SaveContract<T> contract)
     {
         dynamic xlApp = ExcelDnaUtil.Application;
-        bool origUpdating = true;
-        bool origEvents = true;
-        try { origUpdating = (bool)xlApp.ScreenUpdating; } catch { }
-        try { origEvents = (bool)xlApp.EnableEvents; } catch { }
-
         try
         {
             using var progress = LoadingOverlay.BeginScope(
                 Loc.T("save.overlay.checkingTitle", Loc.ModuleDisplayName(contract.ModuleName)),
                 Loc.T("save.overlay.extracting"),
                 operationKey: $"{contract.ModuleName} — Checking Issues");
-            try { xlApp.ScreenUpdating = false; } catch { }
+            using var freeze = SheetOperations.Freeze((object)xlApp, freezeCalculation: false);
 
             var (_, errors, warnings) = contract.ExtractAndValidate();
             warnings ??= new List<ValidationIssue>();
@@ -685,11 +653,6 @@ public static class SaveEntry
             return (
                 new List<ValidationIssue> { new(ValidationSeverity.Error, string.Empty, string.Empty, 0, 0, string.Empty, Loc.T("save.err.validationFailed", ex.Message)) },
                 new List<ValidationIssue>());
-        }
-        finally
-        {
-            try { xlApp.EnableEvents = origEvents; } catch { }
-            try { xlApp.ScreenUpdating = origUpdating; } catch { }
         }
     }
 
@@ -852,9 +815,7 @@ public static class SaveEntry
                     AppLogger.Warn($"[{contract.ModuleName}] Close: save rolled back by {conflicts.Count} concurrency conflict(s).");
                     var conflictIssues = BuildConflictIssues((object)wb, conflicts);
 
-                    SKSB_App.Core.RuntimeUI.DropDown.Arrow.HideAll();
-                    try { xlApp.EnableEvents = true; } catch { }
-                    try { xlApp.ScreenUpdating = true; } catch { }
+                    SheetOperations.UnfreezeForModal((object)xlApp);
                     cancel = true;
                     showingIssuePane = true;
 
@@ -1024,9 +985,7 @@ public static class SaveEntry
         catch (Exception ex)
         {
             AppLogger.Error($"[{contract.ModuleName}] Save Draft & Close failed", ex);
-            SKSB_App.Core.RuntimeUI.DropDown.Arrow.HideAll();
-            try { xlApp.EnableEvents = true; } catch { }
-            try { xlApp.ScreenUpdating = true; } catch { }
+            SheetOperations.UnfreezeForModal((object)xlApp);
             MessageBox.Show(
                 Loc.T("save.draft.failedBody", ex.Message),
                 Loc.T("save.draft.failedTitle", displayModule), MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -1038,9 +997,7 @@ public static class SaveEntry
         ManagerRibbonBase.InvalidateRibbon();
 
         // Rule 2 modal exception: unfreeze + hide floating widgets before the notification.
-        SKSB_App.Core.RuntimeUI.DropDown.Arrow.HideAll();
-        try { xlApp.EnableEvents = true; } catch { }
-        try { xlApp.ScreenUpdating = true; } catch { }
+        SheetOperations.UnfreezeForModal((object)xlApp);
         SaveNotificationDialog.ShowOffline(
             contract.ModuleName,
             Loc.T("save.draft.savedBody"));
@@ -1073,9 +1030,7 @@ public static class SaveEntry
         if (!contract.HasLocalDraft) return null;
         return () =>
         {
-            SKSB_App.Core.RuntimeUI.DropDown.Arrow.HideAll();
-            try { ((dynamic)ExcelDnaUtil.Application).ScreenUpdating = true; } catch { }
-            try { ((dynamic)ExcelDnaUtil.Application).EnableEvents = true; } catch { }
+            SheetOperations.UnfreezeForModal();
 
             var answer = MessageBox.Show(
                 Loc.T("save.draft.discardConfirmBody"),

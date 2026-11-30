@@ -1,9 +1,6 @@
 ﻿namespace SKSB_App.Core.RuntimeUI.DropDown;
 
-using System;
-using System.Drawing;
 using System.Text.RegularExpressions;
-using System.Windows.Forms;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.RuntimeUI.RuleEngine;
@@ -11,19 +8,6 @@ using SKSB_App.Core.RuntimeUI.RuleEngine;
 public static class Commands
 {
     public const string DropDownStyleName = "DropDown";
-
-    public static void ApplyDropdownStyle()
-    {
-        dynamic xlApp = ExcelDnaUtil.Application;
-        dynamic selection = xlApp.Selection;
-        if (selection == null) return;
-
-        try
-        {
-            selection.Validation.Delete();
-        }
-        catch { }
-    }
 
     public static void InspectAndConfigure(dynamic cell)
     {
@@ -220,82 +204,5 @@ public static class Commands
             return string.Empty;
         }
         catch { return string.Empty; }
-    }
-
-    public static void EnsureNamedStyleExists(dynamic xlApp, string styleName)
-    {
-        // Intentionally a no-op: dropdown cells no longer receive a custom named style.
-    }
-
-    private static Config? _copiedConfig;
-
-    public static void CopySelectedCellMetadata()
-    {
-        try
-        {
-            dynamic xlApp = ExcelDnaUtil.Application;
-            dynamic activeCell = xlApp.ActiveCell;
-            if (activeCell == null) return;
-
-            var rule = RuleRegistry.GetRuleForCell(activeCell);
-            if (rule != null)
-            {
-                MessageBox.Show(
-                    $"Column '{rule.HeaderName}' on table '{rule.TableName}' is managed automatically by C# [ColumnRule] attributes.\n\n" +
-                    $"  Sources: {(rule.Sources.Length > 0 ? string.Join(", ", rule.Sources) : "(None / Default Only)")}\n" +
-                    $"  Default: {rule.DefaultRule?.Kind.ToString() ?? "None"}\n" +
-                    $"  Syncs: {rule.SyncRules.Count}\n" +
-                    $"  State Guards: {rule.StateGuards.Count}\n" +
-                    $"  Formula: {rule.DisplayFormula ?? "(None)"}" +
-                    (rule.RoundDownStep > 0 ? $"\n  Round Down Step: {rule.RoundDownStep}" : string.Empty),
-                    "C# Attribute Rule Active",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Information);
-                return;
-            }
-
-            var cfg = Metadata.ReadConfig(activeCell);
-            if (cfg.IsEmpty)
-            {
-                MessageBox.Show("Selected cell has no custom dropdown configuration to copy.",
-                                "Copy Dropdown Metadata", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-
-            _copiedConfig = cfg;
-            MessageBox.Show($"Copied dropdown configuration from {activeCell.Address}!",
-                            "Metadata Copied", MessageBoxButtons.OK, MessageBoxIcon.Information);
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show($"Failed to copy metadata: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-        }
-    }
-
-    public static void PasteSelectedCellMetadata()
-    {
-        if (_copiedConfig == null || _copiedConfig.IsEmpty)
-        {
-            MessageBox.Show("No legacy dropdown configuration has been copied yet.",
-                            "Paste Dropdown Metadata", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            return;
-        }
-
-        try
-        {
-            dynamic xlApp = ExcelDnaUtil.Application;
-            dynamic selection = xlApp.Selection;
-            if (selection == null) return;
-
-            foreach (dynamic cell in selection.Cells)
-            {
-                Metadata.WriteConfig(cell, _copiedConfig);
-                try { cell.Validation.Delete(); } catch { }
-            }
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show($"Failed to paste metadata: {ex.Message}", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-        }
     }
 }

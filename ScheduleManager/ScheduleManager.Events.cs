@@ -1,7 +1,5 @@
 namespace SKSB_App.ScheduleManager;
 
-using System;
-using System.Linq;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.RuntimeUI.DropDown;

@@ -1,8 +1,5 @@
 namespace SKSB_App.StaffManager;
 
-using System;
-using System.Collections.Generic;
-using System.Linq;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.RuntimeUI.DropDown;
@@ -17,7 +14,6 @@ public static partial class SheetMapper
     // 1. CONSTANTS & CACHED STATE
     // =========================================================================
     private static readonly string[] SummarySheetAliases = { "Staff Summary", "StaffSummary" };
-    private const string SummaryTableName = "StaffSummaryTable";
     private static readonly string[] SummaryTableFallbackNames = { "StaffSummaryTable", "SkillLicensesTable58" };
     private const string SummaryStaffIdCell = "A2";
     private const string SummaryStaffNameCell = "B2";
@@ -25,11 +21,14 @@ public static partial class SheetMapper
 
     private static List<StaffRecord> _summaryStaffCache = new();
 
-    private static readonly Action<dynamic, dynamic> _summaryObserver = OnSummarySheetChanged;
-    private static bool _summaryHooked;
-    private static bool _isRefreshingSummary;
-    private static bool _summaryChangeQueued;
-    private static string _pendingSummarySource = SummaryDepartmentCell;
+    // 3-way sync A2 <-> B2 <-> C2; a burst of edits coalesces with A2 beating B2 beating C2.
+    private static readonly SummarySheetObserver SummaryObserver = new(
+        () => Events.StaffSyncDescriptor,
+        SummarySheetAliases,
+        new[] { SummaryStaffIdCell, SummaryStaffNameCell, SummaryDepartmentCell },
+        EnsureSummaryCache,
+        ApplySummarySelection,
+        "StaffManager");
 
     // =========================================================================
     // 2. DEPARTMENT HELPERS
@@ -52,7 +51,7 @@ public static partial class SheetMapper
                                 || FindStaffByName(ws.Range[SummaryStaffNameCell].Value2) != null;
             if (!hasSelection) return;
 
-            RunFrozen(() => ApplySummarySelection(ws, SummaryStaffIdCell));
+            SummaryObserver.ApplyFrozen(ws, SummaryStaffIdCell);
         }
         catch (Exception ex)
         {
@@ -81,11 +80,9 @@ public static partial class SheetMapper
     // =========================================================================
     internal static void RegisterSummaryHooks()
     {
-        if (_summaryHooked) return;
-        _summaryHooked = true;
-        ParameterCells.RegisterChangeObserver(_summaryObserver);
+        if (!SummaryObserver.Register()) return;
 
-        CustomDropdowns.Register(c => IsSummaryCell(c, SummaryStaffIdCell), _ =>
+        CustomDropdowns.Register(c => SummaryObserver.IsCell(c, SummaryStaffIdCell), _ =>
         {
             EnsureSummaryCache();
             // Every staff is listed; those outside the selected Department (C2) are greyed out below the matching ones.
@@ -107,7 +104,7 @@ public static partial class SheetMapper
             });
         });
 
-        CustomDropdowns.Register(c => IsSummaryCell(c, SummaryStaffNameCell), _ =>
+        CustomDropdowns.Register(c => SummaryObserver.IsCell(c, SummaryStaffNameCell), _ =>
         {
             EnsureSummaryCache();
             string selectedDepartment = SelectedDepartment();
@@ -128,7 +125,7 @@ public static partial class SheetMapper
             return new CustomDropdownResult(options, (cell, opt) => { cell.Value2 = opt.Raw; });
         });
 
-        CustomDropdowns.Register(c => IsSummaryCell(c, SummaryDepartmentCell), _ =>
+        CustomDropdowns.Register(c => SummaryObserver.IsCell(c, SummaryDepartmentCell), _ =>
         {
             EnsureSummaryCache();
             var options = _summaryStaffCache.Select(DepartmentOf)
@@ -142,110 +139,16 @@ public static partial class SheetMapper
 
     internal static void UnregisterSummaryHooks()
     {
-        ParameterCells.UnregisterChangeObserver(_summaryObserver);
-        _summaryHooked = false;
+        SummaryObserver.Unregister();
     }
 
-    private static string SelectedDepartment()
-    {
-        try
-        {
-            dynamic xlApp = ExcelDnaUtil.Application;
-            dynamic? ws = FindSummarySheet(xlApp.ActiveWorkbook);
-            if (ws != null) return ToText(ws.Range[SummaryDepartmentCell].Value2);
-        }
-        catch { }
-        return string.Empty;
-    }
+    private static string SelectedDepartment() => SummaryObserver.ReadActiveCellText(SummaryDepartmentCell);
 
     private static bool StaffMatchesDepartment(StaffRecord s, string department) =>
         department.Length == 0 || DepartmentOf(s).Equals(department, StringComparison.OrdinalIgnoreCase);
 
-    private static bool IsSummaryContext() =>
-        !SheetOperations.IsMasterTemplateFile() && !SheetOperations.IsTemplateEditMode
-        && SheetOperations.IsModuleWorkbook(null, Events.StaffSyncDescriptor);
-
-    private static bool IsSummaryCell(dynamic cell, string address)
-    {
-        try
-        {
-            if (!IsSummaryContext()) return false;
-            string sheetName = (string)cell.Worksheet.Name;
-            if (!SummarySheetAliases.Any(a => a.Equals(sheetName, StringComparison.OrdinalIgnoreCase))) return false;
-            return string.Equals((string)cell.Address(false, false), address, StringComparison.OrdinalIgnoreCase);
-        }
-        catch { return false; }
-    }
-
-    private static dynamic? FindSummarySheet(dynamic? wb)
-    {
-        if (wb == null) return null;
-        foreach (var alias in SummarySheetAliases)
-        {
-            try { dynamic ws = wb.Sheets[alias]; if (ws != null) return ws; } catch { }
-        }
-        return null;
-    }
-
     // =========================================================================
-    // 5. CHANGE OBSERVER (3-way sync A2 <-> B2 <-> C2)
-    // =========================================================================
-    private static bool Hits(dynamic xlApp, dynamic target, dynamic range)
-    {
-        try { return range != null && xlApp.Intersect(target, range) != null; }
-        catch { return false; }
-    }
-
-    private static void OnSummarySheetChanged(dynamic sh, dynamic target)
-    {
-        try
-        {
-            if (_isRefreshingSummary) return;
-            if (SheetOperations.IsMasterTemplateFile() || SheetOperations.IsTemplateEditMode) return;
-            if (!SheetOperations.IsModuleWorkbook(null, Events.StaffSyncDescriptor)) return;
-
-            string sheetName = (string)sh.Name;
-            if (!SummarySheetAliases.Any(a => a.Equals(sheetName, StringComparison.OrdinalIgnoreCase))) return;
-
-            dynamic xlApp = ExcelDnaUtil.Application;
-            string? source = null;
-            if (Hits(xlApp, target, sh.Range[SummaryStaffIdCell])) source = SummaryStaffIdCell;
-            else if (Hits(xlApp, target, sh.Range[SummaryStaffNameCell])) source = SummaryStaffNameCell;
-            else if (Hits(xlApp, target, sh.Range[SummaryDepartmentCell])) source = SummaryDepartmentCell;
-            if (source == null) return;
-
-            // Coalesce a burst of edits: A2 beats B2 beats C2.
-            if (!_summaryChangeQueued || source == SummaryStaffIdCell
-                || (source == SummaryStaffNameCell && _pendingSummarySource == SummaryDepartmentCell))
-                _pendingSummarySource = source;
-            if (_summaryChangeQueued) return;
-            _summaryChangeQueued = true;
-
-            ExcelAsyncUtil.QueueAsMacro(() =>
-            {
-                _summaryChangeQueued = false;
-                try
-                {
-                    dynamic app = ExcelDnaUtil.Application;
-                    dynamic? ws = FindSummarySheet(app.ActiveWorkbook);
-                    if (ws == null) return;
-                    EnsureSummaryCache();
-                    RunFrozen(() => ApplySummarySelection(ws, _pendingSummarySource));
-                }
-                catch (Exception ex)
-                {
-                    AppLogger.Error("[StaffManager] Staff Summary refresh failed", ex);
-                }
-            });
-        }
-        catch (Exception ex)
-        {
-            AppLogger.Warn($"[StaffManager] Staff Summary observer warning: {ex.Message}");
-        }
-    }
-
-    // =========================================================================
-    // 6. SELECTION LOGIC
+    // 5. SELECTION LOGIC (observer + freeze + re-entrancy guard: SummarySheetObserver)
     // =========================================================================
     private static string ToText(object? v) => v?.ToString()?.Trim() ?? string.Empty;
 
@@ -280,42 +183,33 @@ public static partial class SheetMapper
 
     private static void ApplySummarySelection(dynamic ws, string source)
     {
-        bool prev = _isRefreshingSummary;
-        _isRefreshingSummary = true;
-        try
+        StaffRecord? staff;
+        if (source == SummaryStaffIdCell)
         {
-            StaffRecord? staff;
-            if (source == SummaryStaffIdCell)
-            {
-                staff = FindStaffById(ws.Range[SummaryStaffIdCell].Value2);
-                if (staff == null) { ClearSummary(ws, clearId: false, clearName: true, clearDepartment: true); return; }
-            }
-            else if (source == SummaryStaffNameCell)
-            {
-                staff = FindStaffByName(ws.Range[SummaryStaffNameCell].Value2);
-                if (staff == null) { ClearSummary(ws, clearId: true, clearName: false, clearDepartment: true); return; }
-            }
-            else
-            {
-                string department = ToText(ws.Range[SummaryDepartmentCell].Value2);
-                if (department.Length == 0) return; // all staff selectable again; keep the current selection
-
-                var matching = _summaryStaffCache
-                    .Where(s => DepartmentOf(s).Equals(department, StringComparison.OrdinalIgnoreCase)).ToList();
-
-                var current = FindStaffById(ws.Range[SummaryStaffIdCell].Value2);
-                if (current != null && matching.Any(m => m.StaffID == current.StaffID)) return;
-                if (matching.Count == 1) staff = matching[0];
-                else { ClearSummary(ws, clearId: true, clearName: true, clearDepartment: false); return; }
-            }
-
-            WriteTopBar(ws, staff);
-            TableMapper.PopulateTableSafe<StaffSummaryRow>((object)ws, ServerSyncCommands.FetchStaffSummaryRows(staff), SummaryTableFallbackNames);
+            staff = FindStaffById(ws.Range[SummaryStaffIdCell].Value2);
+            if (staff == null) { ClearSummary(ws, clearId: false, clearName: true, clearDepartment: true); return; }
         }
-        finally
+        else if (source == SummaryStaffNameCell)
         {
-            _isRefreshingSummary = prev;
+            staff = FindStaffByName(ws.Range[SummaryStaffNameCell].Value2);
+            if (staff == null) { ClearSummary(ws, clearId: true, clearName: false, clearDepartment: true); return; }
         }
+        else
+        {
+            string department = ToText(ws.Range[SummaryDepartmentCell].Value2);
+            if (department.Length == 0) return; // all staff selectable again; keep the current selection
+
+            var matching = _summaryStaffCache
+                .Where(s => DepartmentOf(s).Equals(department, StringComparison.OrdinalIgnoreCase)).ToList();
+
+            var current = FindStaffById(ws.Range[SummaryStaffIdCell].Value2);
+            if (current != null && matching.Any(m => m.StaffID == current.StaffID)) return;
+            if (matching.Count == 1) staff = matching[0];
+            else { ClearSummary(ws, clearId: true, clearName: true, clearDepartment: false); return; }
+        }
+
+        WriteTopBar(ws, staff);
+        TableMapper.PopulateTableSafe<StaffSummaryRow>((object)ws, ServerSyncCommands.FetchStaffSummaryRows(staff), SummaryTableFallbackNames);
     }
 
     private static void WriteTopBar(dynamic ws, StaffRecord staff)
@@ -332,29 +226,5 @@ public static partial class SheetMapper
         if (clearName) { try { ws.Range[SummaryStaffNameCell].ClearContents(); } catch { } }
         if (clearDepartment) { try { ws.Range[SummaryDepartmentCell].ClearContents(); } catch { } }
         TableMapper.PopulateTableSafe<StaffSummaryRow>((object)ws, new List<StaffSummaryRow>(), SummaryTableFallbackNames);
-    }
-
-    // =========================================================================
-    // 7. COM FREEZE (Rule 2)
-    // =========================================================================
-    private static void RunFrozen(Action body)
-    {
-        dynamic xlApp = ExcelDnaUtil.Application;
-        bool origEvents = true;
-        bool origUpdating = true;
-        int origCalculation = -4105;
-        try { origEvents = (bool)xlApp.EnableEvents; xlApp.EnableEvents = false; } catch { }
-        try { origUpdating = (bool)xlApp.ScreenUpdating; xlApp.ScreenUpdating = false; } catch { }
-        try { origCalculation = (int)xlApp.Calculation; xlApp.Calculation = -4135; } catch { }
-        try
-        {
-            body();
-        }
-        finally
-        {
-            try { xlApp.Calculation = origCalculation; } catch { }
-            try { xlApp.EnableEvents = origEvents; } catch { }
-            try { xlApp.ScreenUpdating = origUpdating; } catch { }
-        }
     }
 }

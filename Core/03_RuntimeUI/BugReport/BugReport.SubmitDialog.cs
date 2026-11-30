@@ -1,23 +1,9 @@
 namespace SKSB_App.Core.RuntimeUI.BugReport;
 
-using System;
-using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Drawing;
-using System.IO;
-using System.Linq;
-using System.Threading.Tasks;
-using System.Windows.Forms;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Localization;
-
-/// <summary>Wraps a raw HWND (e.g. <c>ExcelDnaUtil.WindowHandle</c>) so it can parent a WinForms dialog.</summary>
-public sealed class BugReportOwnerWindow : IWin32Window
-{
-    public BugReportOwnerWindow(IntPtr handle) => Handle = handle;
-    public IntPtr Handle { get; }
-}
 
 /// <summary>
 /// Modal "Report a Bug" dialog shared by Portal.exe and every Manager workbook Ribbon.

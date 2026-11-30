@@ -1,11 +1,7 @@
 namespace SKSB_App.Core.Integration.Erp;
 
-using System;
-using System.Collections.Generic;
-using System.Data;
-using System.Globalization;
 using FirebirdSql.Data.FirebirdClient;
-using SKSB_App.Core.Diagnostics;
+using static SKSB_App.Core.Integration.Erp.ErpHelper;
 
 // =========================================================================
 // 1. ACCOUNTING DTOs (read-only projection of SQL Accounting tables)
@@ -35,20 +31,11 @@ public class FirebirdAccountingService
     public const int ConnectionTimeoutSeconds = 5;
     public const int CommandTimeoutSeconds = 10;
 
+    private const string ServiceTag = "SQL Accounting";
     private const string SqlProjects = "SELECT CODE, DESCRIPTION, ISACTIVE FROM PROJECT ORDER BY CODE";
 
-    public static string BuildConnectionString(string host) => new FbConnectionStringBuilder
-    {
-        DataSource = host,
-        Port = Port,
-        Database = DatabasePath,
-        UserID = UserId,
-        Password = Password,
-        Charset = "UTF8",
-        ConnectionTimeout = ConnectionTimeoutSeconds,
-        Pooling = false,
-        Dialect = 3
-    }.ToString();
+    public static string BuildConnectionString(string host) =>
+        BuildFirebirdConnectionString(host, Port, DatabasePath, UserId, Password, ConnectionTimeoutSeconds);
 
     // =========================================================================
     // 3. PROJECT FETCH (primary host -> fallback host)
@@ -72,49 +59,7 @@ public class FirebirdAccountingService
     }
 
     /// <summary>Runs <paramref name="body"/> in a read-only transaction on the primary host, then the fallback IP.</summary>
-    private static T RunReadOnly<T>(string label, Func<FbConnection, FbTransaction, T> body)
-    {
-        var failures = new List<string>();
-        foreach (string host in new[] { PrimaryHost, FallbackHost })
-        {
-            try
-            {
-                using var conn = new FbConnection(BuildConnectionString(host));
-                conn.Open();
-                using var trans = conn.BeginTransaction(new FbTransactionOptions
-                {
-                    TransactionBehavior = FbTransactionBehavior.Read | FbTransactionBehavior.ReadCommitted | FbTransactionBehavior.RecVersion
-                });
-
-                T result = body(conn, trans);
-                // Read-only transaction: nothing to commit, roll back to release the snapshot cleanly.
-                try { trans.Rollback(); } catch { }
-                AppLogger.Info($"[SQL Accounting] Read {label} from {host}.");
-                return result;
-            }
-            catch (Exception ex)
-            {
-                AppLogger.Warn($"[SQL Accounting] Host '{host}' failed reading {label}: {ex.Message}");
-                failures.Add($"{host}: {ex.Message}");
-            }
-        }
-        throw new InvalidOperationException("SQL Accounting database is unreachable (" + string.Join(" | ", failures) + ").");
-    }
-
-    // =========================================================================
-    // 4. READER HELPERS
-    // =========================================================================
-    private static string Str(IDataRecord r, int i) =>
-        r.IsDBNull(i) ? string.Empty : (Convert.ToString(r.GetValue(i), CultureInfo.InvariantCulture) ?? string.Empty).Trim();
-
-    /// <summary>SQL Accounting booleans are stored as 'T'/'F' chars (or 1/0 smallints, depending on version).</summary>
-    private static bool Bool(IDataRecord r, int i)
-    {
-        if (r.IsDBNull(i)) return false;
-        object v = r.GetValue(i);
-        if (v is bool b) return b;
-        string s = (Convert.ToString(v, CultureInfo.InvariantCulture) ?? string.Empty).Trim();
-        return s.Equals("T", StringComparison.OrdinalIgnoreCase) || s.Equals("Y", StringComparison.OrdinalIgnoreCase) ||
-               s.Equals("TRUE", StringComparison.OrdinalIgnoreCase) || s == "1";
-    }
+    private static T RunReadOnly<T>(string label, Func<FbConnection, FbTransaction, T> body) =>
+        RunFirebirdReadOnly(ServiceTag, PrimaryHost, FallbackHost, BuildConnectionString, label,
+            (conn, trans, _) => body(conn, trans));
 }

@@ -1,11 +1,8 @@
 namespace SKSB_App.Core.RuntimeUI.RuleEngine;
 
-using System;
 using System.Collections;
 using System.Collections.Concurrent;
-using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
 using System.Reflection;
 using SKSB_App.Core.RuntimeUI.DateFilter;
 using SKSB_App.Core.RuntimeUI.TableRowManager;
@@ -75,57 +72,6 @@ public static class RuleCalculator
     {
         if (step <= 0m) return value;
         return Math.Floor((value / step) + 0.0000001m) * step;
-    }
-
-    // =========================================================================
-    // 2.2 SHEET PARAMETERS
-    // =========================================================================
-
-    /// <summary>
-    /// Reads a [SheetParameter] value: the primary cell on <paramref name="worksheet"/>, then the fallback
-    /// sheet/cell, then the attribute default. Non-positive cell values count as "not set".
-    /// </summary>
-    public static decimal ReadSheetParameter(
-        object? wb, object? worksheet, IReadOnlyList<SheetParameterAttribute> parameters, string paramName)
-    {
-        var p = parameters?.FirstOrDefault(x => x.Name.Equals(paramName, StringComparison.OrdinalIgnoreCase));
-        if (p == null) return 0m;
-
-        try
-        {
-            if (worksheet != null)
-            {
-                dynamic ws = worksheet;
-                decimal v = ToDecimal((object?)ws.Range[p.CellAddress].Value2);
-                if (v > 0m) return v;
-            }
-        }
-        catch { }
-
-        try
-        {
-            if (wb != null && !string.IsNullOrWhiteSpace(p.FallbackSheet) && !string.IsNullOrWhiteSpace(p.FallbackAddress))
-            {
-                dynamic book = wb;
-                dynamic fb = book.Worksheets[p.FallbackSheet];
-                decimal v = ToDecimal((object?)fb.Range[p.FallbackAddress].Value2);
-                if (v > 0m) return v;
-            }
-        }
-        catch { }
-
-        return (decimal)p.DefaultValue;
-    }
-
-    /// <summary>Reads every declared parameter once (a handful of COM calls per table, none per row).</summary>
-    public static Dictionary<string, decimal> ReadSheetParameters(
-        object? wb, object? worksheet, IReadOnlyList<SheetParameterAttribute> parameters)
-    {
-        var result = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
-        if (parameters == null) return result;
-        foreach (var p in parameters)
-            result[p.Name] = ReadSheetParameter(wb, worksheet, parameters, p.Name);
-        return result;
     }
 
     // =========================================================================
@@ -234,12 +180,12 @@ public static class RuleCalculator
 
     /// <summary>Evaluates a rule's expression, then applies DecimalPlaces and RoundDownStep. null => no value.</summary>
     public static decimal? EvaluateColumnRule(
-        PropertyRuleDescriptor rule, string[] colHeaders, object?[] rawObjects, Func<string, decimal> parameterResolver)
+        PropertyRuleDescriptor rule, string[] colHeaders, object?[] rawObjects, Func<string, decimal>? parameterResolver = null)
     {
         var calc = rule.CalculateRule;
         if (calc == null) return null;
         string expr = GetColumnExpressionOverride(rule.TableName, rule.HeaderName) ?? calc.Expression;
-        decimal? v = EvaluateRowExpressionNullable(expr, colHeaders, rawObjects, parameterResolver);
+        decimal? v = EvaluateRowExpressionNullable(expr, colHeaders, rawObjects, parameterResolver ?? (_ => 0m));
         return v.HasValue ? FinalizeValue(v.Value, calc.DecimalPlaces, rule.RoundDownStep) : null;
     }
 
@@ -336,20 +282,8 @@ public static class RuleCalculator
         }
     }
 
-    private static Func<string, decimal> BuildParameterResolver(
-        IReadOnlyDictionary<string, decimal>? parameters, IEnumerable<Type> types)
-    {
-        var defaults = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
-        foreach (var t in types)
-            foreach (var a in t.GetCustomAttributes<SheetParameterAttribute>(true))
-                defaults.TryAdd(a.Name, (decimal)a.DefaultValue);
-
-        return name =>
-        {
-            if (parameters != null && parameters.TryGetValue(name, out var v) && v > 0m) return v;
-            return defaults.TryGetValue(name, out var d) ? d : 0m;
-        };
-    }
+    private static Func<string, decimal> BuildParameterResolver(IReadOnlyDictionary<string, decimal>? parameters) =>
+        name => parameters != null && parameters.TryGetValue(name, out var v) && v > 0m ? v : 0m;
 
     private static Func<string, object?> BuildObjectResolver(IReadOnlyList<object> targets) =>
         name =>
@@ -383,7 +317,7 @@ public static class RuleCalculator
 
         if (plan.Calcs.Count == 0) return;
 
-        var resolveParam = BuildParameterResolver(parameters, targets.Select(t => t.GetType()));
+        var resolveParam = BuildParameterResolver(parameters);
         var resolveColumn = BuildObjectResolver(targets);
 
         for (int pass = 0; pass < 2; pass++)
@@ -477,7 +411,6 @@ public static class RuleCalculator
         var joined = new List<string>();
         bool anyDate = false;
         DateOnly bestDate = default;
-        bool anyItems = false;
         string? fallbackKey = rollups.Select(r => r.FallbackKey).FirstOrDefault(k => !string.IsNullOrWhiteSpace(k));
 
         foreach (var rollup in rollups)
@@ -522,7 +455,6 @@ public static class RuleCalculator
 
             decimal? part = RollupNumber(items, sources, rollup.Kind);
             if (part.HasValue) { total += part.Value; anyData = true; }
-            anyItems |= items.Count > 0;
         }
 
         if (targetType == typeof(DateOnly))
@@ -574,13 +506,6 @@ public static class RuleCalculator
 
         if (sources.Count == 0) return null;
 
-        if (kind == RollupKind.DistinctCount)
-        {
-            int d = items.Select(i => sources[0].GetValue(i)).Where(Present)
-                         .Select(v => v!.ToString()!).Distinct(StringComparer.OrdinalIgnoreCase).Count();
-            return d == 0 ? null : d;
-        }
-
         // One value per row (sum of its non-null sources); rows without any value do not take part.
         var perItem = items
             .Select(i => sources.Select(sp => ToNullableDecimal(sp.GetValue(i))).Where(x => x.HasValue).Select(x => x!.Value).ToList())
@@ -594,7 +519,6 @@ public static class RuleCalculator
             RollupKind.Sum => perItem.Sum(),
             RollupKind.Min => perItem.Min(),
             RollupKind.Max or RollupKind.PriorMax => perItem.Max(),
-            RollupKind.Average => perItem.Average(),
             _ => null
         };
     }
@@ -769,14 +693,6 @@ public static class RuleCalculator
                                 if (n > 0) { total += n; anyData = true; }
                                 break;
                             }
-                        case RollupKind.DistinctCount:
-                            if (srcCols.Count > 0)
-                            {
-                                int n = matches.Select(s => KeyText(data[s, srcCols[0]])).Where(v => v.Length > 0)
-                                               .Distinct(StringComparer.OrdinalIgnoreCase).Count();
-                                if (n > 0) { total += n; anyData = true; }
-                            }
-                            break;
                         case RollupKind.DistinctJoin:
                             if (srcCols.Count > 0)
                                 foreach (var v in matches.Select(s => KeyText(data[s, srcCols[0]])))
@@ -791,7 +707,6 @@ public static class RuleCalculator
                                 {
                                     RollupKind.Sum => values.Sum(),
                                     RollupKind.Min => values.Min(),
-                                    RollupKind.Average => values.Average(),
                                     _ => values.Max() // Max, PriorMax
                                 };
                                 break;

@@ -1,7 +1,5 @@
 ﻿namespace SKSB_App.Core.Types.Attributes;
 
-using System;
-
 [AttributeUsage(AttributeTargets.Property, AllowMultiple = false, Inherited = true)]
 public sealed class ExcelColumnAttribute : Attribute
 {

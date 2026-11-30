@@ -1,8 +1,5 @@
 namespace SKSB_App.Core.RuntimeUI.DropDown;
 
-using System;
-using System.Collections.Generic;
-using System.Linq;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.RuntimeUI.RuleEngine;
 
@@ -96,8 +93,6 @@ public static class CustomDropdowns
 
     /// <summary>Providers registered by every add-in in this process (diagnostics).</summary>
     public static int ProviderCount => Snapshot().Length;
-
-    public static bool AppliesTo(dynamic singleCell) => TryMatch((object)singleCell, out bool _);
 
     public static bool TryMatch(dynamic singleCell, out bool allowOnLockedCell)
     {

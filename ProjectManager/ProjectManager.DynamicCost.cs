@@ -1,8 +1,5 @@
 namespace SKSB_App.ProjectManager;
 
-using System;
-using System.Collections.Generic;
-using System.Linq;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.RuntimeUI.DropDown;
@@ -179,22 +176,9 @@ internal static class DynamicCostToggle
 
     private static void RecalculateTable(dynamic cell, string tableName)
     {
-        dynamic? xlApp = null;
-        try { xlApp = ExcelDnaUtil.Application; } catch { }
-
-        bool origEvents = true;
-        bool origScreenUpdating = true;
-        int origCalc = -4105;
-
-        try { if (xlApp != null) origEvents = (bool)xlApp.EnableEvents; } catch { }
-        try { if (xlApp != null) origScreenUpdating = (bool)xlApp.ScreenUpdating; } catch { }
-        try { if (xlApp != null) origCalc = (int)xlApp.Calculation; } catch { }
-
         try
         {
-            try { if (xlApp != null) xlApp.EnableEvents = false; } catch { }
-            try { if (xlApp != null) xlApp.ScreenUpdating = false; } catch { }
-            try { if (xlApp != null) xlApp.Calculation = -4135; } catch { }
+            using var _ = SheetOperations.Freeze();
 
             dynamic? table = null;
             try { table = cell.ListObject; } catch { }
@@ -268,12 +252,6 @@ internal static class DynamicCostToggle
         catch (Exception ex)
         {
             AppLogger.Error($"[DynamicCostToggle] RecalculateTable({tableName}) failed", ex);
-        }
-        finally
-        {
-            try { if (xlApp != null) xlApp.Calculation = origCalc; } catch { }
-            try { if (xlApp != null) xlApp.ScreenUpdating = origScreenUpdating; } catch { }
-            try { if (xlApp != null) xlApp.EnableEvents = origEvents; } catch { }
         }
     }
 

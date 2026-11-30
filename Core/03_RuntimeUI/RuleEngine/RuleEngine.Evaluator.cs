@@ -1,10 +1,7 @@
 namespace SKSB_App.Core.RuntimeUI.RuleEngine;
 
-using System;
 using System.Collections.Concurrent;
-using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Types.Attributes;
@@ -84,15 +81,208 @@ public static class RuleEvaluator
     }
 
     /// <summary>
+    /// Reads one table row's headers and values (1-indexed arrays of length <paramref name="colCount"/> + 1)
+    /// using two bulk range reads (header row + data row).
+    /// </summary>
+    private static void ReadSingleRowCells(
+        dynamic ws, int headerRow, int excelRow, int startCol, int colCount,
+        out string[] colHeaders, out object?[] rawObjects, out string[] rowValues)
+    {
+        colHeaders = new string[colCount + 1];
+        rawObjects = new object?[colCount + 1];
+        rowValues = new string[colCount + 1];
+        if (colCount <= 0) return;
+
+        int endCol = startCol + colCount - 1;
+        object[,] headerGrid = TableMapper.GetRange2DValues(ws.Range[ws.Cells[headerRow, startCol], ws.Cells[headerRow, endCol]], 1, colCount);
+        object[,] rowGrid = TableMapper.GetRange2DValues(ws.Range[ws.Cells[excelRow, startCol], ws.Cells[excelRow, endCol]], 1, colCount);
+        // GetRange2DValues always yields 1-based data ([1, c]); guard bounds for scalar / empty fallbacks.
+        int hcMax = headerGrid.GetUpperBound(1), rcMax = rowGrid.GetUpperBound(1);
+
+        for (int c = 1; c <= colCount; c++)
+        {
+            colHeaders[c] = (c <= hcMax ? headerGrid[1, c]?.ToString()?.Trim() : null) ?? string.Empty;
+            object? valObj = c <= rcMax ? rowGrid[1, c] : null;
+            rawObjects[c] = valObj;
+            rowValues[c] = SheetMapperHelper.CleanCellText(valObj);
+        }
+    }
+
+    /// <summary>
+    /// True when the row contains at least one genuine user-entered value (ignores locked, formula, blank,
+    /// zero/dash/"None" placeholders and literal-default values). <paramref name="isFormulaCol"/> is only
+    /// consulted for otherwise-qualifying cells.
+    /// </summary>
+    private static bool HasRowUserInput(int colCount, PropertyRuleDescriptor?[] colRules, string[] rowValues, Func<int, bool> isFormulaCol)
+    {
+        for (int c = 1; c <= colCount; c++)
+        {
+            var rule = colRules[c];
+            if (rule?.IsLocked == true) continue;
+
+            string clean = rowValues[c];
+            if (string.IsNullOrWhiteSpace(clean)) continue;
+            if (clean == "0" || clean == "0.00" || clean == "-" || clean == "—" ||
+                clean.Equals("None", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (rule?.DefaultRule?.Kind == DefaultKind.Literal &&
+                string.Equals(clean, rule.DefaultRule.LiteralValue, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (isFormulaCol(c)) continue;
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Shared in-memory row pipeline used by both <see cref="EvaluateAndHealRow"/> (interactive, immediate writes)
+    /// and <see cref="EvaluateAndHealTable"/> (bulk, buffered writes):
+    /// Partner Sync fill -> [ColumnDefault] -> [ColumnCalculate] (2 passes) -> [ColumnStateGuard].
+    /// </summary>
+    /// <param name="isFormulaCol">Bulk-mode formula column map; <c>null</c> in single-row mode (sync/guard targets are not skipped).</param>
+    /// <param name="isFormulaColCheck">Formula probe for [ColumnDefault]; only invoked for active defaults on blank cells.</param>
+    /// <param name="editedRelCol">Directly edited column (interactive mode) for calculate confirmations; <c>null</c> in bulk mode.</param>
+    private static void EvaluateRowSharedPipeline(
+        int colCount,
+        string[] colHeaders,
+        PropertyRuleDescriptor?[] colRules,
+        string[] rowValues,
+        object?[] rawObjects,
+        bool[]? isFormulaCol,
+        Func<int, bool> isFormulaColCheck,
+        Func<string, string, string, string?> lookupSync,
+        Func<int, ColumnDefaultAttribute, object?> computeDefault,
+        bool hasCalculateRules,
+        int? editedRelCol,
+        bool interactive,
+        Action<int, object, PropertyRuleDescriptor?> writeCell,
+        Action<int, string>? onNotice)
+    {
+        // A) Fill Missing Partner Syncs Across the Row
+        for (int c = 1; c <= colCount; c++)
+        {
+            var rule = colRules[c];
+            string val = rowValues[c];
+            if (rule == null || string.IsNullOrWhiteSpace(val) || rule.SyncRules.Count == 0) continue;
+
+            foreach (var sync in rule.SyncRules)
+            {
+                int targetRelCol = FindColumnByHeader(colHeaders, sync.TargetHeader);
+                if (targetRelCol < 1) continue;
+                if (isFormulaCol != null && isFormulaCol[targetRelCol]) continue;
+
+                var targetRule = colRules[targetRelCol];
+                string currentTargetVal = rowValues[targetRelCol];
+                string? lookedUp = lookupSync(val, sync.LookupSource, sync.ResultSource);
+
+                if (!string.IsNullOrWhiteSpace(lookedUp))
+                {
+                    bool isMismatch = !string.IsNullOrWhiteSpace(currentTargetVal) &&
+                                      !RuleDataCache.ValuesMatch(currentTargetVal, lookedUp);
+
+                    if (string.IsNullOrWhiteSpace(currentTargetVal) || (isMismatch && (targetRule?.IsWarningOnly ?? false)))
+                    {
+                        writeCell(targetRelCol, lookedUp!, targetRule);
+                        rowValues[targetRelCol] = lookedUp!;
+                        rawObjects[targetRelCol] = lookedUp;
+                        if (isMismatch)
+                            onNotice?.Invoke(targetRelCol, $"Auto-corrected '{currentTargetVal}' to '{lookedUp}' based on {colHeaders[c]} '{val}'.");
+                    }
+                }
+            }
+        }
+
+        // B) Apply [ColumnDefault]
+        for (int c = 1; c <= colCount; c++)
+        {
+            var rule = colRules[c];
+            if (rule?.DefaultRule == null || rule.DefaultRule.Kind == DefaultKind.None) continue;
+            if (!string.IsNullOrWhiteSpace(rowValues[c])) continue;
+            if (isFormulaColCheck(c)) continue;
+
+            object? defaultVal = computeDefault(c, rule.DefaultRule);
+            if (defaultVal != null)
+            {
+                writeCell(c, defaultVal, rule);
+                rawObjects[c] = defaultVal;
+                rowValues[c] = FormatDisplayValue(defaultVal, rule);
+                onNotice?.Invoke(c, $"Defaulted to '{rowValues[c]}'.");
+            }
+        }
+
+        // C) Evaluate [ColumnCalculate] (2 passes so dependent columns settle)
+        if (hasCalculateRules)
+        {
+            for (int pass = 0; pass < 2; pass++)
+            {
+                for (int c = 1; c <= colCount; c++)
+                {
+                    var rule = colRules[c];
+                    if (rule?.CalculateRule == null) continue;
+
+                    bool isDefaultOnly = rule.CalculateRule.Mode == CalculationMode.DefaultOnly;
+                    bool directlyEdited = interactive && editedRelCol == c;
+
+                    if (isDefaultOnly &&
+                        !(string.IsNullOrWhiteSpace(rowValues[c]) || rowValues[c] == "0" || rowValues[c] == "0.00"))
+                        continue;
+
+                    // null => "no value" (em-dash); 0 => a genuine zero
+                    decimal? computed = RuleCalculator.EvaluateColumnRule(rule, colHeaders, rawObjects);
+                    if (isDefaultOnly && (!computed.HasValue || computed.Value == 0m)) continue;
+
+                    bool differs = RuleCalculator.ToNullableDecimal(rawObjects[c]) != computed;
+                    if (!differs && !(directlyEdited && !isDefaultOnly)) continue;
+
+                    if (differs)
+                    {
+                        object written = computed.HasValue ? (double)computed.Value : NullDash;
+                        writeCell(c, written, rule);
+                        rawObjects[c] = written;
+                        rowValues[c] = SheetMapperHelper.CleanCellText(written);
+                    }
+
+                    if (directlyEdited && !isDefaultOnly && pass == 0)
+                    {
+                        SheetOperations.ShowStatusConfirmation(
+                            $"Formula evaluated cell [{rule.HeaderName}]: {rule.DisplayFormula} = {(computed.HasValue ? computed.Value.ToString(CultureInfo.InvariantCulture) : NullDash)}");
+                    }
+                }
+            }
+        }
+
+        // D) Enforce [ColumnStateGuard]
+        for (int c = 1; c <= colCount; c++)
+        {
+            var rule = colRules[c];
+            if (isFormulaCol != null && isFormulaCol[c]) continue;
+            if (rule == null || rule.StateGuards.Count == 0) continue;
+
+            string currentVal = rowValues[c];
+            string? enforcedValue = EvaluateStateGuardsForCell(colHeaders, rawObjects, rowValues, rule, currentVal, out string? guardReason);
+            if (!string.IsNullOrWhiteSpace(enforcedValue) && !RuleDataCache.ValuesMatch(currentVal, enforcedValue))
+            {
+                writeCell(c, enforcedValue!, rule);
+                rowValues[c] = enforcedValue!;
+                rawObjects[c] = enforcedValue;
+                if (!string.IsNullOrWhiteSpace(guardReason))
+                {
+                    if (interactive) SheetOperations.ShowStatusConfirmation(guardReason!);
+                    onNotice?.Invoke(c, guardReason!);
+                }
+            }
+        }
+    }
+
+    /// <summary>
     /// Live self-healing row evaluation: runs on SheetChange and Dropdown selection.
     /// Executes:
     /// 1) Transform on edited cell (e.g. UpperCase plate/VIN, ShortName formatting)
     /// 2) Two-way [ColumnSync] lookups into partner columns
     /// 3) [ColumnDefault] auto-defaults on blank cells (once the row has user input)
     /// 4) [ColumnStateGuard] state enforcement (e.g. forcing "Expired" if date < Today, or reverting "Expired" to "Active" if dates are valid)
-    /// </summary>
-    /// <summary>
-    /// Live self-healing row evaluation: runs on SheetChange and Dropdown selection.
     /// </summary>
     public static List<string> EvaluateAndHealRow(
         dynamic worksheet,
@@ -106,13 +296,9 @@ public static class RuleEvaluator
         try
         {
             _isEvaluating = true;
-            dynamic xlApp = ExcelDnaUtil.Application;
             dynamic wb = worksheet!.Parent;
 
-            bool origEvents = true;
-            try { origEvents = (bool)xlApp.EnableEvents; xlApp.EnableEvents = false; } catch { }
-
-            try
+            using (SheetOperations.FreezeEventsOnly())
             {
                 string tableName = table!.Name?.ToString() ?? string.Empty;
                 int headerRow = (int)table.HeaderRowRange.Row;
@@ -128,51 +314,21 @@ public static class RuleEvaluator
                 int bodyLastRow = bodyFirstRow + (int)bodyRange.Rows.Count - 1;
                 if (excelRow < bodyFirstRow || excelRow > bodyLastRow) return notices;
 
-                var colHeaders = new string[colCount + 1];
+                ReadSingleRowCells((object)worksheet, headerRow, excelRow, startCol, colCount,
+                    out string[] colHeaders, out object?[] rawObjects, out string[] rowValues);
+
                 var colRules = new PropertyRuleDescriptor?[colCount + 1];
-                var rowValues = new string[colCount + 1];
-                var rawObjects = new object?[colCount + 1];
-
                 for (int c = 1; c <= colCount; c++)
+                    colRules[c] = RuleRegistry.GetRule(tableName, colHeaders[c]);
+
+                Func<int, bool> isFormulaCellLive = c =>
                 {
-                    int absCol = startCol + c - 1;
-                    string h = worksheet.Cells[headerRow, absCol].Value2?.ToString()?.Trim() ?? string.Empty;
-                    colHeaders[c] = h;
-                    colRules[c] = RuleRegistry.GetRule(tableName, h);
+                    string f = worksheet.Cells[excelRow, startCol + c - 1].Formula?.ToString() ?? string.Empty;
+                    return f.StartsWith("=", StringComparison.Ordinal);
+                };
 
-                    object? valObj = worksheet.Cells[excelRow, absCol].Value2;
-                    rawObjects[c] = valObj;
-                    rowValues[c] = SheetMapperHelper.CleanCellText(valObj);
-                }
+                if (!HasRowUserInput(colCount, colRules, rowValues, isFormulaCellLive)) return notices;
 
-                bool rowHasUserInput = false;
-                for (int c = 1; c <= colCount; c++)
-                {
-                    int absCol = startCol + c - 1;
-                    var rule = colRules[c];
-                    if (rule?.IsLocked == true) continue;
-
-                    string f = worksheet.Cells[excelRow, absCol].Formula?.ToString() ?? string.Empty;
-                    if (f.StartsWith("=")) continue;
-
-                    string clean = rowValues[c];
-                    if (string.IsNullOrWhiteSpace(clean)) continue;
-                    if (clean == "0" || clean == "0.00" || clean == "-" || clean == "\u2014" ||
-                        clean.Equals("None", StringComparison.OrdinalIgnoreCase))
-                        continue;
-
-                    if (rule?.DefaultRule?.Kind == DefaultKind.Literal &&
-                        string.Equals(clean, rule.DefaultRule.LiteralValue, StringComparison.OrdinalIgnoreCase))
-                        continue;
-
-                    rowHasUserInput = true;
-                    break;
-                }
-
-                if (!rowHasUserInput) return notices;
-
-                // Extract the heal logic into an Action
-                Action healAction = new Action(() =>
                 {
                     // STEP 1: Apply Transform & Explicit Sync from the Edited Column
                     if (editedAbsoluteCol.HasValue)
@@ -226,134 +382,23 @@ public static class RuleEvaluator
                         }
                     }
 
-                    // STEP 2: Fill Missing Partner Syncs Across the Row
-                    for (int c = 1; c <= colCount; c++)
-                    {
-                        var rule = colRules[c];
-                        string val = rowValues[c];
-                        if (rule == null || string.IsNullOrWhiteSpace(val) || rule.SyncRules.Count == 0) continue;
-
-                        foreach (var sync in rule.SyncRules)
-                        {
-                            int targetRelCol = FindColumnByHeader(colHeaders, sync.TargetHeader);
-                            if (targetRelCol < 1) continue;
-
-                            var targetRule = colRules[targetRelCol];
-                            string currentTargetVal = rowValues[targetRelCol];
-                            string? lookedUp = RuleDataCache.LookupValue(wb, val, sync.LookupSource, sync.ResultSource);
-
-                            if (!string.IsNullOrWhiteSpace(lookedUp))
-                            {
-                                bool isMismatch = !string.IsNullOrWhiteSpace(currentTargetVal) && !RuleDataCache.ValuesMatch(currentTargetVal, lookedUp);
-                                if (string.IsNullOrWhiteSpace(currentTargetVal) || (isMismatch && (targetRule?.IsWarningOnly ?? false)))
-                                {
-                                    int targetAbsCol = startCol + targetRelCol - 1;
-                                    WriteCellSafe(worksheet.Cells[excelRow, targetAbsCol], lookedUp, targetRule);
-                                    rowValues[targetRelCol] = lookedUp;
-                                    rawObjects[targetRelCol] = lookedUp;
-                                    if (isMismatch) notices.Add($"Row {excelRow} [{colHeaders[targetRelCol]}]: Auto-corrected '{currentTargetVal}' to '{lookedUp}' based on {colHeaders[c]} '{val}'.");
-                                }
-                            }
-                        }
-                    }
-
-                    // STEP 3: Apply [ColumnDefault]
-                    for (int c = 1; c <= colCount; c++)
-                    {
-                        int absCol = startCol + c - 1;
-                        var rule = colRules[c];
-                        if (rule?.DefaultRule == null || rule.DefaultRule.Kind == DefaultKind.None) continue;
-                        if (!string.IsNullOrWhiteSpace(rowValues[c])) continue;
-
-                        string cellFormula = worksheet.Cells[excelRow, absCol].Formula?.ToString() ?? string.Empty;
-                        if (cellFormula.StartsWith("=")) continue;
-
-                        object? defaultVal = ComputeDefaultValue(table, c, colHeaders, rawObjects, rule.DefaultRule);
-                        if (defaultVal != null)
-                        {
-                            WriteCellSafe(worksheet.Cells[excelRow, absCol], defaultVal, rule);
-                            rawObjects[c] = defaultVal;
-                            rowValues[c] = FormatDisplayValue(defaultVal, rule);
-                            notices.Add($"Row {excelRow} [{colHeaders[c]}]: Defaulted to '{rowValues[c]}'.");
-                        }
-                    }
-
-                    // STEP 3b: Evaluate [ColumnCalculate] (2 passes so dependent columns settle)
-                    if (colRules.Any(r => r?.CalculateRule != null))
-                    {
-                        var sheetParams = RuleCalculator.ReadSheetParameters((object?)wb, (object?)worksheet, FirstSheetParameters(colRules));
-                        Func<string, decimal> resolveParam = n => sheetParams.TryGetValue(n, out var pv) ? pv : 0m;
-
-                        for (int pass = 0; pass < 2; pass++)
-                        {
-                            for (int c = 1; c <= colCount; c++)
-                            {
-                                var rule = colRules[c];
-                                if (rule?.CalculateRule == null) continue;
-
-                                int absCol = startCol + c - 1;
-                                bool isDefaultOnly = rule.CalculateRule.Mode == CalculationMode.DefaultOnly;
-                                bool directlyEdited = editedAbsoluteCol == absCol;
-
-                                if (isDefaultOnly &&
-                                    !(string.IsNullOrWhiteSpace(rowValues[c]) || rowValues[c] == "0" || rowValues[c] == "0.00"))
-                                    continue;
-
-                                // null => "no value" (em-dash); 0 => a genuine zero
-                                decimal? computed = RuleCalculator.EvaluateColumnRule(rule, colHeaders, rawObjects, resolveParam);
-                                if (isDefaultOnly && (!computed.HasValue || computed.Value == 0m)) continue;
-
-                                bool differs = RuleCalculator.ToNullableDecimal(rawObjects[c]) != computed;
-                                if (!differs && !(directlyEdited && !isDefaultOnly)) continue;
-
-                                if (differs)
-                                {
-                                    object written = computed.HasValue ? (double)computed.Value : NullDash;
-                                    WriteCellSafe(worksheet.Cells[excelRow, absCol], written, rule);
-                                    rawObjects[c] = written;
-                                    rowValues[c] = SheetMapperHelper.CleanCellText(written);
-                                }
-
-                                if (directlyEdited && !isDefaultOnly && pass == 0)
-                                {
-                                    SheetOperations.ShowStatusConfirmation(
-                                        $"Formula evaluated cell [{rule.HeaderName}]: {rule.DisplayFormula} = {(computed.HasValue ? computed.Value.ToString(CultureInfo.InvariantCulture) : NullDash)}");
-                                }
-                            }
-                        }
-                    }
-
-                    // STEP 4: Enforce [ColumnStateGuard]
-                    for (int c = 1; c <= colCount; c++)
-                    {
-                        int absCol = startCol + c - 1;
-                        var rule = colRules[c];
-                        if (rule == null || rule.StateGuards.Count == 0) continue;
-
-                        string currentVal = rowValues[c];
-                        string? enforcedValue = EvaluateStateGuardsForCell(colHeaders, rawObjects, rowValues, rule, currentVal, out string? guardReason);
-                        if (!string.IsNullOrWhiteSpace(enforcedValue) && !RuleDataCache.ValuesMatch(currentVal, enforcedValue))
-                        {
-                            WriteCellSafe(worksheet.Cells[excelRow, absCol], enforcedValue, rule);
-                            rowValues[c] = enforcedValue;
-                            rawObjects[c] = enforcedValue;
-                            if (!string.IsNullOrWhiteSpace(guardReason))
-                            {
-                                SheetOperations.ShowStatusConfirmation(guardReason);
-                                notices.Add($"Row {excelRow} [{colHeaders[c]}]: {guardReason}");
-                            }
-                        }
-                    }
+                    // STEPS 2-4: Partner Syncs, [ColumnDefault], [ColumnCalculate], [ColumnStateGuard] (shared pipeline)
+                    int? editedRelCol = editedAbsoluteCol.HasValue ? editedAbsoluteCol.Value - startCol + 1 : null;
+                    EvaluateRowSharedPipeline(
+                        colCount, colHeaders, colRules, rowValues, rawObjects,
+                        isFormulaCol: null,
+                        isFormulaColCheck: isFormulaCellLive,
+                        lookupSync: (val, lookupSrc, resultSrc) => (string?)RuleDataCache.LookupValue(wb, val, lookupSrc, resultSrc),
+                        computeDefault: (c, defaultRule) => (object?)ComputeDefaultValue(table, c, colHeaders, rawObjects, defaultRule),
+                        hasCalculateRules: colRules.Any(r => r?.CalculateRule != null),
+                        editedRelCol: editedRelCol,
+                        interactive: true,
+                        writeCell: (relCol, value, rule) => WriteCellSafe(worksheet.Cells[excelRow, startCol + relCol - 1], value, rule),
+                        onNotice: (relCol, msg) => notices.Add($"Row {excelRow} [{colHeaders[relCol]}]: {msg}"));
 
                     // STEP 5: Unit display for odometer cells (hrs for machinery, km for road vehicles)
                     ApplyOdometerUnitFormat(worksheet, excelRow, startCol, colCount, colHeaders, rowValues);
-                });
-
-                healAction();
-            }
-            finally
-            {
-                try { xlApp.EnableEvents = origEvents; } catch { }
+                }
             }
         }
         catch (Exception ex)
@@ -419,8 +464,6 @@ public static class RuleEvaluator
             object[,] dataGrid = TableMapper.GetRange2DValues(body, rowCount, colCount);
 
             // 3b. Pre-cache sheet parameters once per table (0 COM calls inside the row loop)
-            var sheetParams = RuleCalculator.ReadSheetParameters((object?)wb, (object?)worksheet, FirstSheetParameters(colRules));
-            Func<string, decimal> resolveParam = n => sheetParams.TryGetValue(n, out var pv) ? pv : 0m;
 
             // 4. Pre-build O(1) lookup dictionaries for all SyncRules on this table
             var lookupDictCache = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
@@ -489,35 +532,31 @@ public static class RuleEvaluator
                     });
             }
 
+            // Shared pipeline delegates (0 COM calls inside the row loop)
+            Func<int, bool> isFormulaColCheck = c => isFormulaCol[c];
+            Func<string, string, string, string?> lookupSyncBulk = (val, lookupSrc, resultSrc) =>
+            {
+                var map = GetLookupMap(lookupSrc, resultSrc);
+                if (!map.TryGetValue(val.Trim(), out string? lookedUp))
+                    map.TryGetValue(val.Trim().Replace(" ", "_"), out lookedUp);
+                return lookedUp;
+            };
+            bool hasCalculateRules = colRules.Any(r => r?.CalculateRule != null);
+
             // 5. Pure In-Memory Row Healing Loop
             for (int r = 1; r <= rowCount; r++)
             {
                 int excelRow = startRow + r - 1;
                 var rowValues = new string[colCount + 1];
                 var rawObjects = new object?[colCount + 1];
-                bool rowHasUserInput = false;
                 for (int c = 1; c <= colCount; c++)
                 {
                     object? valObj = dataGrid[r, c];
                     rawObjects[c] = valObj;
-                    string clean = SheetMapperHelper.CleanCellText(valObj);
-                    rowValues[c] = clean;
-
-                    if (isFormulaCol[c] || string.IsNullOrWhiteSpace(clean)) continue;
-                    if (clean == "0" || clean == "0.00" || clean == "-" || clean == "\u2014" ||
-                        clean.Equals("None", StringComparison.OrdinalIgnoreCase))
-                        continue;
-
-                    var rule = colRules[c];
-                    if (rule?.IsLocked == true) continue;
-                    if (rule?.DefaultRule?.Kind == DefaultKind.Literal &&
-                        string.Equals(clean, rule.DefaultRule.LiteralValue, StringComparison.OrdinalIgnoreCase))
-                        continue;
-
-                    rowHasUserInput = true;
+                    rowValues[c] = SheetMapperHelper.CleanCellText(valObj);
                 }
 
-                if (!rowHasUserInput) continue;
+                if (!HasRowUserInput(colCount, colRules, rowValues, isFormulaColCheck)) continue;
 
                 bool emitNotices = warningDateFilter == null || dateCol < 1 ||
                     RuleDataCache.MatchesWarningDateFilter(dataGrid[r, dateCol], timeCol >= 1 ? dataGrid[r, timeCol] : null, warningDateFilter);
@@ -576,128 +615,33 @@ public static class RuleEvaluator
                     }
                 }
 
-                // STEP A: Fill Missing Partner Syncs Across the Row
-                for (int c = 1; c <= colCount; c++)
-                {
-                    var rule = colRules[c];
-                    string val = rowValues[c];
-                    if (rule == null || string.IsNullOrWhiteSpace(val) || rule.SyncRules.Count == 0) continue;
-
-                    foreach (var sync in rule.SyncRules)
-                    {
-                        int targetRelCol = FindColumnByHeader(colHeaders, sync.TargetHeader);
-                        if (targetRelCol < 1 || isFormulaCol[targetRelCol]) continue;
-
-                        var targetRule = colRules[targetRelCol];
-                        string currentTargetVal = rowValues[targetRelCol];
-
-                        var map = GetLookupMap(sync.LookupSource, sync.ResultSource);
-                        if (!map.TryGetValue(val.Trim(), out string? lookedUp))
-                            map.TryGetValue(val.Trim().Replace(" ", "_"), out lookedUp);
-
-                        if (!string.IsNullOrWhiteSpace(lookedUp))
-                        {
-                            bool isMismatch = !string.IsNullOrWhiteSpace(currentTargetVal) &&
-                                              !RuleDataCache.ValuesMatch(currentTargetVal, lookedUp);
-
-                            if (string.IsNullOrWhiteSpace(currentTargetVal) || (isMismatch && (targetRule?.IsWarningOnly ?? false)))
-                            {
-                                dirtyWrites.Add((excelRow, startCol + targetRelCol - 1, lookedUp, targetRule));
-                                rowValues[targetRelCol] = lookedUp;
-                                rawObjects[targetRelCol] = lookedUp;
-                                if (isMismatch && emitNotices)
-                                {
-                                    allNotices.Add(new ValidationIssue(ValidationSeverity.Warning, sheetName, tableName, excelRow, startCol + targetRelCol - 1, colHeaders[targetRelCol], $"Auto-corrected '{currentTargetVal}' to '{lookedUp}' based on {colHeaders[c]} '{val}'."));
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // STEP B: Apply [ColumnDefault] in memory
-                for (int c = 1; c <= colCount; c++)
-                {
-                    var rule = colRules[c];
-                    if (isFormulaCol[c] || rule?.DefaultRule == null || rule.DefaultRule.Kind == DefaultKind.None) continue;
-                    if (!string.IsNullOrWhiteSpace(rowValues[c])) continue;
-
-                    object? defaultVal = rule.DefaultRule.Kind == DefaultKind.AutoIncrement
+                // STEPS A-C: Partner Syncs, [ColumnDefault], [ColumnCalculate], [ColumnStateGuard] in memory (shared pipeline)
+                EvaluateRowSharedPipeline(
+                    colCount, colHeaders, colRules, rowValues, rawObjects,
+                    isFormulaCol: isFormulaCol,
+                    isFormulaColCheck: isFormulaColCheck,
+                    lookupSync: lookupSyncBulk,
+                    computeDefault: (c, defaultRule) => defaultRule.Kind == DefaultKind.AutoIncrement
                         ? ++maxAutoIdByCol[c]
-                        : ComputeDefaultValue(table, c, colHeaders, rawObjects, rule.DefaultRule);
-
-                    if (defaultVal != null)
-                    {
-                        dirtyWrites.Add((excelRow, startCol + c - 1, defaultVal, rule));
-                        rawObjects[c] = defaultVal;
-                        rowValues[c] = FormatDisplayValue(defaultVal, rule);
-                        if (emitNotices)
-                            allNotices.Add(new ValidationIssue(ValidationSeverity.Warning, sheetName, tableName, excelRow, startCol + c - 1, colHeaders[c], $"Defaulted to '{rowValues[c]}'."));
-                    }
-                }
-
-                // STEP B2: Evaluate [ColumnCalculate] in memory (2 passes so dependent columns settle)
-                for (int pass = 0; pass < 2; pass++)
-                {
-                    for (int c = 1; c <= colCount; c++)
-                    {
-                        var rule = colRules[c];
-                        if (rule?.CalculateRule == null) continue;
-
-                        bool isDefaultOnly = rule.CalculateRule.Mode == CalculationMode.DefaultOnly;
-                        if (isDefaultOnly &&
-                            !(string.IsNullOrWhiteSpace(rowValues[c]) || rowValues[c] == "0" || rowValues[c] == "0.00"))
-                            continue;
-
-                        decimal? computed = RuleCalculator.EvaluateColumnRule(rule, colHeaders, rawObjects, resolveParam);
-                        if (isDefaultOnly && (!computed.HasValue || computed.Value == 0m)) continue;
-                        if (RuleCalculator.ToNullableDecimal(rawObjects[c]) == computed) continue;
-
-                        object written = computed.HasValue ? (double)computed.Value : NullDash;
-                        dirtyWrites.Add((excelRow, startCol + c - 1, written, rule));
-                        rawObjects[c] = written;
-                        rowValues[c] = SheetMapperHelper.CleanCellText(written);
-                    }
-                }
-
-                // STEP C: Enforce [ColumnStateGuard] in memory
-                for (int c = 1; c <= colCount; c++)
-                {
-                    var rule = colRules[c];
-                    if (isFormulaCol[c] || rule == null || rule.StateGuards.Count == 0) continue;
-
-                    string currentVal = rowValues[c];
-                    string? enforcedValue = EvaluateStateGuardsForCell(colHeaders, rawObjects, rowValues, rule, currentVal, out string? guardReason);
-
-                    if (!string.IsNullOrWhiteSpace(enforcedValue) && !RuleDataCache.ValuesMatch(currentVal, enforcedValue))
-                    {
-                        dirtyWrites.Add((excelRow, startCol + c - 1, enforcedValue, rule));
-                        rowValues[c] = enforcedValue;
-                        rawObjects[c] = enforcedValue;
-                        if (emitNotices && !string.IsNullOrWhiteSpace(guardReason))
-                        {
-                            allNotices.Add(new ValidationIssue(ValidationSeverity.Warning, sheetName, tableName, excelRow, startCol + c - 1, colHeaders[c], guardReason));
-                        }
-                    }
-                }
+                        : (object?)ComputeDefaultValue(table, c, colHeaders, rawObjects, defaultRule),
+                    hasCalculateRules: hasCalculateRules,
+                    editedRelCol: null,
+                    interactive: false,
+                    writeCell: (relCol, value, rule) => dirtyWrites.Add((excelRow, startCol + relCol - 1, value, rule)),
+                    onNotice: emitNotices
+                        ? (relCol, msg) => allNotices.Add(new ValidationIssue(ValidationSeverity.Warning, sheetName, tableName, excelRow, startCol + relCol - 1, colHeaders[relCol], msg))
+                        : null);
             }
 
             // 6. Write to Excel ONLY if at least one cell was actually healed
             if (dirtyWrites.Count > 0)
             {
-                dynamic xlApp = ExcelDnaUtil.Application;
-                bool origEvents = true;
-                try { origEvents = (bool)xlApp.EnableEvents; xlApp.EnableEvents = false; } catch { }
-
-                try
+                using (SheetOperations.FreezeEventsOnly())
                 {
                     foreach (var (excelRow, absCol, val, rule) in dirtyWrites)
                     {
                         WriteCellSafe(worksheet.Cells[excelRow, absCol], val, rule);
                     }
-                }
-                finally
-                {
-                    try { xlApp.EnableEvents = origEvents; } catch { }
                 }
             }
         }
@@ -806,17 +750,12 @@ public static class RuleEvaluator
             int headerRow = (int)table.HeaderRowRange.Row;
             dynamic ws = table.Parent;
 
-            var colHeaders = new string[colCount + 1];
-            var rawObjects = new object?[colCount + 1];
-            var rowValues = new string[colCount + 1];
+            ReadSingleRowCells((object)ws, headerRow, excelRow, startCol, colCount,
+                out string[] colHeaders, out object?[] rawObjects, out _);
             int targetRelCol = 1;
 
             for (int c = 1; c <= colCount; c++)
             {
-                int absCol = startCol + c - 1;
-                colHeaders[c] = ws.Cells[headerRow, absCol].Value2?.ToString()?.Trim() ?? string.Empty;
-                rawObjects[c] = ws.Cells[excelRow, absCol].Value2;
-                rowValues[c] = SheetMapperHelper.CleanCellText(rawObjects[c]);
                 if (RuleRegistry.NormalizeIdentifier(colHeaders[c]).Equals(rule.NormalizedHeader, StringComparison.OrdinalIgnoreCase))
                     targetRelCol = c;
             }
@@ -837,18 +776,10 @@ public static class RuleEvaluator
             int headerRow = (int)table.HeaderRowRange.Row;
             dynamic ws = table.Parent;
 
-            var colHeaders = new string[colCount + 1];
-            var rawObjects = new object?[colCount + 1];
-            for (int c = 1; c <= colCount; c++)
-            {
-                int absCol = startCol + c - 1;
-                colHeaders[c] = ws.Cells[headerRow, absCol].Value2?.ToString()?.Trim() ?? string.Empty;
-                rawObjects[c] = ws.Cells[excelRow, absCol].Value2;
-            }
+            ReadSingleRowCells((object)ws, headerRow, excelRow, startCol, colCount,
+                out string[] colHeaders, out object?[] rawObjects, out _);
 
-            var sheetParams = RuleCalculator.ReadSheetParameters((object?)wb, (object?)ws, rule.SheetParameters);
-            decimal? computed = RuleCalculator.EvaluateColumnRule(
-                rule, colHeaders, rawObjects, n => sheetParams.TryGetValue(n, out var pv) ? pv : 0m);
+            decimal? computed = RuleCalculator.EvaluateColumnRule(rule, colHeaders, rawObjects);
 
             if (computed.HasValue)
             {
@@ -867,17 +798,8 @@ public static class RuleEvaluator
             int colCount = (int)table.ListColumns.Count;
             int headerRow = (int)table.HeaderRowRange.Row;
 
-            var colHeaders = new string[colCount + 1];
-            var rawObjects = new object?[colCount + 1];
-            var rowValues = new string[colCount + 1];
-
-            for (int c = 1; c <= colCount; c++)
-            {
-                int absCol = startCol + c - 1;
-                colHeaders[c] = ws.Cells[headerRow, absCol].Value2?.ToString()?.Trim() ?? string.Empty;
-                rawObjects[c] = ws.Cells[excelRow, absCol].Value2;
-                rowValues[c] = SheetMapperHelper.CleanCellText(rawObjects[c]);
-            }
+            ReadSingleRowCells((object)ws, headerRow, excelRow, startCol, colCount,
+                out string[] colHeaders, out object?[] rawObjects, out string[] rowValues);
 
             // A) Check if a partner column on this row already has a value that constrains this dropdown
             var allowedByPartnerCol = new Dictionary<int, HashSet<string>>();
@@ -916,7 +838,7 @@ public static class RuleEvaluator
 
             foreach (var guard in rule.StateGuards)
             {
-                bool condTrue = EvaluateCondition(guard.Condition, guard.ReferenceHeaders, guard.ExpectedValue, colHeaders, rawObjects, rowValues);
+                bool condTrue = EvaluateCondition(guard.Condition, guard.ReferenceHeaders, colHeaders, rawObjects, rowValues);
                 if (condTrue)
                 {
                     forcedState = guard.ForcedValueWhenTrue;
@@ -1118,7 +1040,7 @@ public static class RuleEvaluator
                 return null; // Keeps currentVal exactly as it is (e.g., "Reserved" or "Decommissioned")
             }
 
-            bool condTrue = EvaluateCondition(guard.Condition, guard.ReferenceHeaders, guard.ExpectedValue, colHeaders, rawObjects, rowValues);
+            bool condTrue = EvaluateCondition(guard.Condition, guard.ReferenceHeaders, colHeaders, rawObjects, rowValues);
             if (condTrue)
             {
                 if (!RuleDataCache.ValuesMatch(currentVal, guard.ForcedValueWhenTrue))
@@ -1179,7 +1101,6 @@ public static class RuleEvaluator
     internal static bool EvaluateCondition(
         StateConditionKind condition,
         string[] referenceHeaders,
-        string? expectedValue,
         string[] colHeaders,
         object?[] rawObjects,
         string[] rowValues)
@@ -1231,11 +1152,6 @@ public static class RuleEvaluator
                     if (!string.IsNullOrWhiteSpace(str) && str != "—" && str != "0")
                         return true;
                     break;
-
-                case StateConditionKind.ColumnEquals:
-                    if (RuleDataCache.ValuesMatch(str, expectedValue))
-                        return true;
-                    break;
             }
         }
 
@@ -1268,8 +1184,7 @@ public static class RuleEvaluator
         {
             TransformKind.Trim => trimmed,
             TransformKind.UpperCase => trimmed.ToUpperInvariant(),
-            TransformKind.ShortNameFirstLast => FormatShortName(trimmed, maxWords: 2),
-            TransformKind.ShortNameThreeWords => FormatShortName(trimmed, maxWords: 3),
+            TransformKind.ShortNameFirstLast => FormatShortName(trimmed),
             _ => trimmed
         };
     }
@@ -1298,11 +1213,6 @@ public static class RuleEvaluator
             .ToList();
 
     public static int CountMultiSelectTokens(string? text) => SplitMultiSelectTokens(text).Count;
-
-    /// <summary>The [SheetParameter] declarations shared by the table's columns (identical on every rule of one table).</summary>
-    private static IReadOnlyList<SheetParameterAttribute> FirstSheetParameters(PropertyRuleDescriptor?[] colRules) =>
-        colRules.FirstOrDefault(r => r != null && r.SheetParameters.Count > 0)?.SheetParameters
-        ?? Array.Empty<SheetParameterAttribute>();
 
     private static void WriteMultiSelectCount(
         dynamic worksheet, int excelRow, int startCol, string[] colHeaders, string[] rowValues,
@@ -1371,13 +1281,12 @@ public static class RuleEvaluator
         return !MalayGivenPrefixes.Contains(parts[1]);
     }
 
-    private static string FormatShortName(string fullName, int maxWords)
+    private static string FormatShortName(string fullName)
     {
         var parts = fullName.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length <= maxWords) return string.Join(" ", parts);
-        if (maxWords == 2 && IsChineseThreeWordName(parts)) return string.Join(" ", parts);
-        if (maxWords == 2) return $"{parts[0]} {parts[^1]}";
-        return $"{parts[0]} {parts[1]} {parts[^1]}";
+        if (parts.Length <= 2) return string.Join(" ", parts);
+        if (IsChineseThreeWordName(parts)) return string.Join(" ", parts);
+        return $"{parts[0]} {parts[^1]}";
     }
 
     /// <summary>The text written for a null value in a dash-capable column (colour scales / icon sets ignore text).</summary>

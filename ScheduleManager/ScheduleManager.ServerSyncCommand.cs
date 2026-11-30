@@ -1,10 +1,6 @@
 namespace SKSB_App.ScheduleManager;
 
-using System;
-using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
-using System.Windows.Forms;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Database;
@@ -12,6 +8,7 @@ using SKSB_App.Core.Integration.Erp;
 using SKSB_App.Core.Localization;
 using SKSB_App.Core.RuntimeUI.DropDown;
 using SKSB_App.Core.Types;
+using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookOpen.Sync;
 using SKSB_App.Core.WorkbookSave.Storage;
 
@@ -108,8 +105,8 @@ internal static class ServerSyncCommands
                 foreach (var row in db.Query<dynamic>(sql, param))
                 {
                     var r = (IDictionary<string, object>)row;
-                    string key = Norm(Convert.ToString(r[keyColumn], CultureInfo.InvariantCulture)).ToUpperInvariant();
-                    map[key] = ToUtcDateTime(r["updated_at"]);
+                    string key = RowDelta.NormUpperKey(Convert.ToString(r[keyColumn], CultureInfo.InvariantCulture));
+                    map[key] = RowDelta.ToUtcDateTime(r["updated_at"]);
                 }
                 return map;
             }
@@ -180,44 +177,42 @@ internal static class ServerSyncCommands
     private static string? _baselineBoardFingerprint;
     private static DateTime? _baselineBoardMaxUpdatedAt;
 
-    private const string Sep = "\u001F";
-
-    private static string Norm(string? s) => (s ?? string.Empty).Trim();
+    // Fingerprint invariant: NormTime (whole seconds, not RowDelta's "HH:mm") and NormList stay local so board and
+    // reference fingerprints remain bit-for-bit identical to the baselines captured before the RowDelta refactor.
     private static string NormList(IEnumerable<string>? items, bool upper = false) =>
         string.Join(",", (items ?? Enumerable.Empty<string>())
             .Where(s => !string.IsNullOrWhiteSpace(s))
             .Select(s => upper ? s.Trim().ToUpperInvariant() : s.Trim()));
-    private static string NormDec(decimal d) => decimal.Round(d, 2).ToString("F2", CultureInfo.InvariantCulture);
 
     /// <summary>Whole seconds (Excel serial times carry floating-point noise).</summary>
     private static string NormTime(TimeOnly? t) =>
         t.HasValue ? ((long)Math.Round(t.Value.ToTimeSpan().TotalSeconds)).ToString(CultureInfo.InvariantCulture) : string.Empty;
 
-    private static string TeamKey(TeamRecord t) => Norm(t.TeamName).ToUpperInvariant();
-    private static string SkillKey(ScheduleSkillRecord s) => Norm(s.SkillName).ToUpperInvariant();
+    private static string TeamKey(TeamRecord t) => RowDelta.NormUpperKey(t.TeamName);
+    private static string SkillKey(ScheduleSkillRecord s) => RowDelta.NormUpperKey(s.SkillName);
 
-    private static string PrefFingerprint(WorkerPreference p) => string.Join(Sep,
+    private static string PrefFingerprint(WorkerPreference p) => RowDelta.JoinFields(
         p.StaffID.ToString(CultureInfo.InvariantCulture),
         NormList(p.Team),
-        Norm(p.PrimarySkill),
+        RowDelta.Norm(p.PrimarySkill),
         NormList(p.OtherSkills),
         NormList(p.BlacklistedSkills),
         p.PreferredVehicleType.ToString(),
-        Norm(p.DedicatedVehiclePlate).ToUpperInvariant(),
+        RowDelta.NormUpperKey(p.DedicatedVehiclePlate),
         p.PreferredShift.ToString(),
         Math.Max(0, p.MaxDaysPerWeek).ToString(CultureInfo.InvariantCulture),
         p.RestDayPreference.ToString());
 
-    private static string TeamFingerprint(TeamRecord t) => string.Join(Sep,
-        Norm(t.TeamName),
+    private static string TeamFingerprint(TeamRecord t) => RowDelta.JoinFields(
+        RowDelta.Norm(t.TeamName),
         t.TeamLeaderStaffID.ToString(CultureInfo.InvariantCulture),
         NormList(t.DefaultVehicles, upper: true));
 
-    private static string SkillFingerprint(ScheduleSkillRecord s) => string.Join(Sep,
-        Norm(s.SkillName),
-        Norm(s.DisplayIcon));
+    private static string SkillFingerprint(ScheduleSkillRecord s) => RowDelta.JoinFields(
+        RowDelta.Norm(s.SkillName),
+        RowDelta.Norm(s.DisplayIcon));
 
-    private static string ProjSkillReqFingerprint(ProjectSkillRequirement r) => string.Join(Sep,
+    private static string ProjSkillReqFingerprint(ProjectSkillRequirement r) => RowDelta.JoinFields(
         r.ProjectType.ToString(),
         NormList(r.Skills),
         string.Join(",", (r.Vehicles ?? new List<VehicleType>()).Where(v => v != VehicleType.None).Distinct().Select(v => v.ToString())));
@@ -242,8 +237,8 @@ internal static class ServerSyncCommands
         {
             parts.Add(string.Join("|",
                 p.Shift.ToString(), p.SlotIndex.ToString(CultureInfo.InvariantCulture),
-                Norm(p.ProjectID).ToUpperInvariant(), Math.Max(0, p.PremixHoles).ToString(CultureInfo.InvariantCulture),
-                NormList(p.Workers), NormList(p.Vehicles, upper: true), Norm(p.Remarks),
+                RowDelta.NormUpperKey(p.ProjectID), Math.Max(0, p.PremixHoles).ToString(CultureInfo.InvariantCulture),
+                NormList(p.Workers), NormList(p.Vehicles, upper: true), RowDelta.Norm(p.Remarks),
                 NormTime(p.ActualStartTime), NormTime(p.ActualEndTime)));
         }
 
@@ -251,30 +246,19 @@ internal static class ServerSyncCommands
         {
             parts.Add(string.Join("|",
                 a.StaffID.ToString(CultureInfo.InvariantCulture), a.AttendanceStatus.ToString(),
-                NormTime(a.ClockInTime), NormTime(a.ClockOutTime), Norm(a.ProjectCheckIns), Norm(a.PlannedProjects),
-                NormDec(a.RegularShift), NormDec(a.AdditionalShifts), NormDec(a.OTHours), NormDec(a.AdditionalOTHours),
+                NormTime(a.ClockInTime), NormTime(a.ClockOutTime), RowDelta.Norm(a.ProjectCheckIns), RowDelta.Norm(a.PlannedProjects),
+                RowDelta.Norm(a.RegularShift), RowDelta.Norm(a.AdditionalShifts), RowDelta.Norm(a.OTHours), RowDelta.Norm(a.AdditionalOTHours),
                 a.IsAllocated ? "1" : "0"));
         }
 
         parts.Add("dismissed:" + NormList(s.DismissedProjects ?? new List<string>(), upper: true));
 
-        return string.Join(Sep, parts);
+        return string.Join(RowDelta.FieldSeparator, parts);
     }
 
     private static DateTime? QueryBoardMaxUpdatedAt(PostgreSqlService db, DateOnly date) =>
-        ToUtcDateTime(db.Query<DateTime?>(ServerDispatcher.SqlScheduleBoardMaxUpdatedAt, new { ScheduleDate = date.ToDateTime(TimeOnly.MinValue) })
+        RowDelta.ToUtcDateTime(db.Query<DateTime?>(ServerDispatcher.SqlScheduleBoardMaxUpdatedAt, new { ScheduleDate = date.ToDateTime(TimeOnly.MinValue) })
             .FirstOrDefault());
-
-    /// <summary>
-    /// Server <c>updated_at</c> as a concurrency token. Kept exactly as Npgsql returned it (UTC for <c>timestamptz</c>,
-    /// Unspecified for <c>timestamp</c>) so it round-trips against the column's own type.
-    /// </summary>
-    private static DateTime? ToUtcDateTime(object? raw) => raw switch
-    {
-        DateTime dt => dt.Kind == DateTimeKind.Local ? DateTime.SpecifyKind(dt.ToUniversalTime(), DateTimeKind.Utc) : dt,
-        DateTimeOffset dto => DateTime.SpecifyKind(dto.UtcDateTime, DateTimeKind.Utc),
-        _ => null
-    };
 
     // =========================================================================
     // 1c. CONCURRENCY CONFLICT RESOLUTION ("Keep Server Values")
@@ -294,57 +278,27 @@ internal static class ServerSyncCommands
             return;
         }
 
-        List<string> KeysFor(string table) => conflicts
-            .Where(c => string.Equals(c.TableName, table, StringComparison.OrdinalIgnoreCase))
-            .Select(c => (c.RawKeyValue ?? string.Empty).Trim())
-            .Where(k => k.Length > 0)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        long[] prefIds = KeysFor("worker_preferences")
-            .Select(k => long.TryParse(k, NumberStyles.Integer, CultureInfo.InvariantCulture, out long id) ? id : 0)
-            .Where(id => id > 0).Distinct().ToArray();
-        string[] teamKeys = KeysFor("teams_master").Select(k => k.ToUpperInvariant()).ToArray();
-        string[] skillKeys = KeysFor("lookup_schedule_skills").Select(k => k.ToUpperInvariant()).ToArray();
-        string[] reqKeys = KeysFor("project_skill_requirements").ToArray();
-        var boardDates = KeysFor("daily_project_schedules")
+        string[] reqKeys = RowDelta.ConflictKeysFor(conflicts, "project_skill_requirements");
+        var boardDates = RowDelta.ConflictKeysFor(conflicts, "daily_project_schedules")
             .Select(k => DateOnly.TryParseExact(k, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) ? (DateOnly?)d : null)
             .Where(d => d.HasValue).Select(d => d!.Value).Distinct().ToList();
-        int refreshed = 0;
 
         try
         {
             var db = new PostgreSqlService();
 
-            if (prefIds.Length > 0)
-            {
-                foreach (var r in db.Query<dynamic>("SELECT * FROM worker_preferences WHERE staff_id = ANY(@Ids);", new { Ids = prefIds }))
-                {
-                    WorkerPreference p = MapPreference(r);
-                    PrefBaseline.UpsertEntry(p.StaffID, PrefFingerprint(p), p.ServerUpdatedAt);
-                    refreshed++;
-                }
-            }
+            int prefCount = RowDelta.RefreshByIds(db, conflicts, "worker_preferences", "staff_id",
+                PrefBaseline, MapPreference, p => p.StaffID, PrefFingerprint, p => p.ServerUpdatedAt);
 
-            if (teamKeys.Length > 0)
-            {
-                foreach (var r in db.Query<dynamic>("SELECT * FROM teams_master WHERE UPPER(TRIM(team_name)) = ANY(@Keys);", new { Keys = teamKeys }))
-                {
-                    TeamRecord t = MapTeam(r);
-                    TeamBaseline.UpsertEntry(TeamKey(t), TeamFingerprint(t), t.ServerUpdatedAt);
-                    refreshed++;
-                }
-            }
+            int teamCount = RowDelta.RefreshByStringKeys(db, conflicts, "teams_master",
+                "SELECT * FROM teams_master WHERE UPPER(TRIM(team_name)) = ANY(@Keys);", upperCaseKeys: true,
+                TeamBaseline, MapTeam, TeamKey, TeamFingerprint, t => t.ServerUpdatedAt);
 
-            if (skillKeys.Length > 0)
-            {
-                foreach (var r in db.Query<dynamic>("SELECT skill_name, display_icon, updated_at FROM lookup_schedule_skills WHERE UPPER(TRIM(skill_name)) = ANY(@Keys);", new { Keys = skillKeys }))
-                {
-                    ScheduleSkillRecord s = MapSkill(r);
-                    SkillBaseline.UpsertEntry(SkillKey(s), SkillFingerprint(s), s.ServerUpdatedAt);
-                    refreshed++;
-                }
-            }
+            int skillCount = RowDelta.RefreshByStringKeys(db, conflicts, "lookup_schedule_skills",
+                "SELECT skill_name, display_icon, updated_at FROM lookup_schedule_skills WHERE UPPER(TRIM(skill_name)) = ANY(@Keys);", upperCaseKeys: true,
+                SkillBaseline, MapSkill, SkillKey, SkillFingerprint, s => s.ServerUpdatedAt);
+
+            int refreshed = prefCount + teamCount + skillCount;
 
             if (reqKeys.Length > 0)
             {
@@ -368,7 +322,7 @@ internal static class ServerSyncCommands
             }
 
             AppLogger.Info($"[{Module}] Keep Server Values: refreshed {refreshed} conflict baseline(s) " +
-                $"(prefs {prefIds.Length}, teams {teamKeys.Length}, skills {skillKeys.Length}, projSkillReqs {reqKeys.Length}, board dates {boardDates.Count}).");
+                $"(prefs {prefCount}, teams {teamCount}, skills {skillCount}, projSkillReqs {reqKeys.Length}, board dates {boardDates.Count}).");
         }
         catch (Exception ex)
         {
@@ -632,10 +586,7 @@ internal static class ServerSyncCommands
         try
         {
             // Modal dialog exception (CLAUDE.md Rule 5.2): Excel must repaint & respond while the dialog is open.
-            dynamic xlApp = ExcelDnaUtil.Application;
-            try { xlApp.ScreenUpdating = true; } catch { }
-            try { xlApp.EnableEvents = true; } catch { }
-            try { Arrow.HideAll(); } catch { }
+            SheetOperations.UnfreezeForModal();
 
             MessageBox.Show(advisory, Loc.T("schedule.calendar.advisoryTitle", Loc.ModuleDisplayName(Module)), MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
@@ -826,16 +777,8 @@ internal static class ServerSyncCommands
     {
         try
         {
-            bool hasIcon = db.Query<string>(
-                "SELECT column_name FROM information_schema.columns WHERE table_name = 'lookup_skill_license_types' AND column_name = 'display_icon';").Any();
-            string iconExpr = hasIcon ? "COALESCE(display_icon, '')" : "''";
-            return db.Query<dynamic>($"SELECT skill_license_type, {iconExpr} AS display_icon FROM lookup_skill_license_types ORDER BY skill_license_type;")
-                .Select(r => new SkillLicenseType
-                {
-                    SkillLicenseName = Text(r.skill_license_type),
-                    DisplayIcon = Text(r.display_icon)
-                })
-                .Where(t => t.SkillLicenseName.Length > 0)
+            return ServerSyncHelper.QuerySkillLicenseTypes(db)
+                .Where(t => !string.IsNullOrWhiteSpace(t.SkillLicenseName))
                 .ToList();
         }
         catch (Exception ex)
@@ -976,17 +919,7 @@ internal static class ServerSyncCommands
     private static void SyncOtherLookupLists()
     {
         // VehiclePlateList and VehiclePlateTypeList stay index-aligned ("PLATE — Type" dropdown labels).
-        var vehicles = Roster.Vehicles.Where(v => v.Plate.Length > 0)
-            .GroupBy(v => v.Plate, StringComparer.OrdinalIgnoreCase).Select(g => g.First())
-            .OrderBy(v => v.Plate, StringComparer.OrdinalIgnoreCase).ToList();
-        if (vehicles.Count > 0)
-        {
-            DataList.SyncAlignedLists(new Dictionary<string, IEnumerable<string>>
-            {
-                ["VehiclePlateList"] = vehicles.Select(v => v.Plate).ToList(),
-                ["VehiclePlateTypeList"] = vehicles.Select(v => v.Type == VehicleType.None ? string.Empty : v.Type.ToString()).ToList(),
-            });
-        }
+        DataList.SyncVehiclePlateLists(Roster.Vehicles.Select(v => (v.Plate, v.Type == VehicleType.None ? string.Empty : v.Type.ToString())));
 
         var projects = Roster.Projects.Select(p => p.Id).Where(p => p.Length > 0).Distinct().ToList();
         if (!projects.Contains(AttendanceRollupService.OfficeProjectName, StringComparer.OrdinalIgnoreCase))
@@ -1118,7 +1051,7 @@ internal static class ServerSyncCommands
         PreferredShift = Parse(r.preferred_shift, Shifts.None),
         MaxDaysPerWeek = Convert.ToInt32(r.max_days_per_week),
         RestDayPreference = Parse(r.rest_day_preference, Days.None),
-        ServerUpdatedAt = ToUtcDateTime((object?)r.updated_at)
+        ServerUpdatedAt = RowDelta.ToUtcDateTime((object?)r.updated_at)
     };
 
     private static TeamRecord MapTeam(dynamic r)
@@ -1129,7 +1062,7 @@ internal static class ServerSyncCommands
             TeamName = Text(r.team_name),
             TeamLeaderStaffID = leader != null ? Convert.ToInt64(leader) : 0,
             DefaultVehicles = Arr(r.default_vehicles),
-            ServerUpdatedAt = ToUtcDateTime((object?)r.updated_at)
+            ServerUpdatedAt = RowDelta.ToUtcDateTime((object?)r.updated_at)
         };
     }
 
@@ -1137,7 +1070,7 @@ internal static class ServerSyncCommands
     {
         SkillName = Text(r.skill_name),
         DisplayIcon = Text(r.display_icon),
-        ServerUpdatedAt = ToUtcDateTime((object?)r.updated_at)
+        ServerUpdatedAt = RowDelta.ToUtcDateTime((object?)r.updated_at)
     };
 
     /// <summary>Null for an unknown / <c>None</c> project type.</summary>
@@ -1154,7 +1087,7 @@ internal static class ServerSyncCommands
                 .Where(v => v != VehicleType.None)
                 .Distinct()
                 .ToList(),
-            ServerUpdatedAt = ToUtcDateTime((object?)r.updated_at)
+            ServerUpdatedAt = RowDelta.ToUtcDateTime((object?)r.updated_at)
         };
     }
 

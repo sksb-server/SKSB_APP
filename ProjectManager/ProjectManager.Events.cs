@@ -4,8 +4,6 @@ using SKSB_App.Core.RuntimeUI.DropDown;
 using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Entry;
 using SKSB_App.Core.WorkbookSave.Entry;
-using System;
-using System.Collections.Generic;
 
 public class Events : ManagerEventsBase<List<ProjectRecord>>
 {

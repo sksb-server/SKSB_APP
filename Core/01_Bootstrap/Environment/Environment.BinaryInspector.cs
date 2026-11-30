@@ -1,7 +1,5 @@
 ﻿namespace SKSB_App.Core.Bootstrap.Environment;
 
-using System.IO;
-
 public enum Bitness
 {
     Unknown,

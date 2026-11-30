@@ -1,8 +1,6 @@
 ﻿namespace SKSB_App.Core.WorkbookSave.Entry;
 
-using System.Drawing;
 using System.Drawing.Drawing2D;
-using System.Windows.Forms;
 using SKSB_App.Core.Localization;
 
 public enum ExitResolution

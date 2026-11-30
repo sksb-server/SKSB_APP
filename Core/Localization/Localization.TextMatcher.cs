@@ -1,9 +1,6 @@
 namespace SKSB_App.Core.Localization;
 
-using System;
 using System.Collections.Concurrent;
-using System.Collections.Generic;
-using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using SKSB_App.Core.RuntimeUI.Dictionary;
@@ -89,12 +86,6 @@ public static class LocalizationTextMatcher
     // =========================================================================
     // 2. SCREEN PICK MATCHING
     // =========================================================================
-    public static List<DictionaryPickerMatch> MatchFromScreenPick(string? controlTag, string? primaryText, string? helpText, string langCode)
-    {
-        var dicts = LoadDicts(langCode);
-        return MatchFromScreenPickCore(dicts, controlTag, primaryText, helpText, allowSubstringFallback: true);
-    }
-
     /// <summary>
     /// Resolves a click plus its proximity samples in strict priority order: Excel cell, exact clicked element,
     /// then nearby elements by ascending distance. Deduplicated (first occurrence wins) and capped.
@@ -356,12 +347,6 @@ public static class LocalizationTextMatcher
     // =========================================================================
     // 3. EXCEL CELL MATCHING
     // =========================================================================
-    public static List<DictionaryPickerMatch> MatchFromExcelCell(CellGuideSnapshot snap, string langCode)
-    {
-        if (snap == null) return new List<DictionaryPickerMatch>();
-        return MatchFromExcelCellCore(LoadDicts(langCode), snap);
-    }
-
     private static List<DictionaryPickerMatch> MatchFromExcelCellCore(DictSet dicts, CellGuideSnapshot snap)
     {
         var results = new Dictionary<(string, string), DictionaryPickerMatch>();

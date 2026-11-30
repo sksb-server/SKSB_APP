@@ -1,13 +1,7 @@
 namespace SKSB_App.Core.RuntimeUI.Progress;
 
-using System;
-using System.Collections.Generic;
-using System.IO;
-using System.Linq;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using System.Threading;
-using System.Threading.Tasks;
 using Npgsql;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Database;
@@ -16,7 +10,6 @@ using SKSB_App.Core.RuntimeUI.BugReport;
 internal readonly record struct LoadingEstimate(double? LocalMs, double? ServerAvgMs)
 {
     public double? EffectiveMs => LocalMs ?? ServerAvgMs;
-    public bool IsServerFallback => !LocalMs.HasValue && ServerAvgMs.HasValue;
 }
 
 /// <summary>
@@ -213,8 +206,6 @@ RETURNING avg_ms;";
         }
     }
 
-    public static double? GetEstimateMs(string operationKey) => GetEstimate(operationKey).EffectiveMs;
-
     public static void RecordDuration(
         string operationKey,
         double elapsedMs,
@@ -306,7 +297,7 @@ RETURNING avg_ms;";
     // =========================================================================
     // 5. SERVER SYNC (background only; never touches Excel COM)
     // =========================================================================
-    private static NpgsqlConnection OpenTelemetryConnection()
+    internal static NpgsqlConnection OpenTelemetryConnection()
     {
         string cs = new NpgsqlConnectionStringBuilder(PostgreSqlService.ReleaseConnectionString)
         {
@@ -499,52 +490,12 @@ GROUP BY operation_key, (machine_name = @Machine), app_version, (recorded_at >= 
             return t1Sum / t1Cnt;
 
         // Tier 2: Current app_version + up to MaxFallbackPreviousVersions recent versions within window (>= MinSamplesForTier)
-        var t2Allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { currentVersion };
-        foreach (string v in buckets
-            .Where(b => b.InWindow && !string.Equals(b.AppVersion, currentVersion, StringComparison.OrdinalIgnoreCase))
-            .GroupBy(b => b.AppVersion, StringComparer.OrdinalIgnoreCase)
-            .OrderByDescending(g => g.Max(x => x.LatestAt))
-            .Take(MaxFallbackPreviousVersions)
-            .Select(g => g.Key))
-        {
-            t2Allowed.Add(v);
-        }
-
-        int t2Cnt = 0;
-        double t2Sum = 0;
-        foreach (var b in buckets)
-        {
-            if (b.InWindow && t2Allowed.Contains(b.AppVersion))
-            {
-                t2Cnt += b.Count;
-                t2Sum += b.SumMs;
-            }
-        }
+        var (t2Cnt, t2Sum) = SumRecentVersionBuckets(buckets, currentVersion, windowOnly: true);
         if (t2Cnt >= MinSamplesForTier)
             return t2Sum / t2Cnt;
 
         // Tier 3: Outside the window (all-time) for current + up to MaxFallbackPreviousVersions recent versions
-        var t3Allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { currentVersion };
-        foreach (string v in buckets
-            .Where(b => !string.Equals(b.AppVersion, currentVersion, StringComparison.OrdinalIgnoreCase))
-            .GroupBy(b => b.AppVersion, StringComparer.OrdinalIgnoreCase)
-            .OrderByDescending(g => g.Max(x => x.LatestAt))
-            .Take(MaxFallbackPreviousVersions)
-            .Select(g => g.Key))
-        {
-            t3Allowed.Add(v);
-        }
-
-        int t3Cnt = 0;
-        double t3Sum = 0;
-        foreach (var b in buckets)
-        {
-            if (t3Allowed.Contains(b.AppVersion))
-            {
-                t3Cnt += b.Count;
-                t3Sum += b.SumMs;
-            }
-        }
+        var (t3Cnt, t3Sum) = SumRecentVersionBuckets(buckets, currentVersion, windowOnly: false);
         if (t3Cnt >= MinSamplesForTier)
             return t3Sum / t3Cnt;
 
@@ -557,6 +508,36 @@ GROUP BY operation_key, (machine_name = @Machine), app_version, (recorded_at >= 
             allSum += b.SumMs;
         }
         return allCnt > 0 ? allSum / allCnt : null;
+    }
+
+    /// <summary>
+    /// Sums samples for <paramref name="currentVersion"/> plus up to <see cref="MaxFallbackPreviousVersions"/> most
+    /// recently seen other versions, optionally restricted to the rolling window.
+    /// </summary>
+    private static (int Count, double SumMs) SumRecentVersionBuckets(List<VersionBucket> buckets, string currentVersion, bool windowOnly)
+    {
+        var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { currentVersion };
+        foreach (string v in buckets
+            .Where(b => (!windowOnly || b.InWindow) && !string.Equals(b.AppVersion, currentVersion, StringComparison.OrdinalIgnoreCase))
+            .GroupBy(b => b.AppVersion, StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(g => g.Max(x => x.LatestAt))
+            .Take(MaxFallbackPreviousVersions)
+            .Select(g => g.Key))
+        {
+            allowed.Add(v);
+        }
+
+        int cnt = 0;
+        double sum = 0;
+        foreach (var b in buckets)
+        {
+            if ((!windowOnly || b.InWindow) && allowed.Contains(b.AppVersion))
+            {
+                cnt += b.Count;
+                sum += b.SumMs;
+            }
+        }
+        return (cnt, sum);
     }
 
 #if !DEBUG

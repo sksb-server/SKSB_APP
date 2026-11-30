@@ -1,10 +1,6 @@
 namespace SKSB_App.ScheduleManager;
 
-using System;
-using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
-using System.Windows.Forms;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Database;
@@ -96,18 +92,6 @@ internal static partial class SheetMapper
                 table.AutoFilter.ShowAllData();
         }
         catch (Exception ex) { AppLogger.Warn($"[ScheduleManager] Could not clear filter on {tableName}: {ex.Message}"); }
-    }
-
-    private static void EnsureAutoFilterEnabled(dynamic sheet, string tableName)
-    {
-        try
-        {
-            dynamic? table = TableMapper.ResolveTable(sheet, tableName);
-            if (table == null) return;
-            table.ShowAutoFilter = true;
-            table.ShowAutoFilterDropDown = true;
-        }
-        catch (Exception ex) { AppLogger.Warn($"[ScheduleManager] Could not enable AutoFilter on {tableName}: {ex.Message}"); }
     }
 
     private static void ApplyDateFilter(dynamic sheet, string tableName, DateOnly date)
@@ -217,7 +201,7 @@ internal static partial class SheetMapper
             NormalizeApprovals(entriesSheet);
 
             LoadingOverlay.Report("Reading preferences, teams & attendance entries...");
-            RunFrozen(() =>
+            SheetOperations.RunFrozen(() =>
             {
                 record.Preferences = TableMapper.ExtractFromTable<WorkerPreference>((object)prefSheet!, "WorkerPreferencesTable");
                 record.Teams = TableMapper.ExtractFromTable<TeamRecord>((object)prefSheet!, "TeamTable");
@@ -250,11 +234,11 @@ internal static partial class SheetMapper
             PruneOrphanedTeamAndSkillReferences(prefSheet!, record);
             BoardContext.SetPreferences(record.Preferences, record.Teams);
             BoardContext.SetProjectSkillRequirements(record.ProjectSkillRequirements);
-            RunFrozen(() => ServerSyncCommands.SyncSkillList());
+            SheetOperations.RunFrozen(() => ServerSyncCommands.SyncSkillList());
             foreach (var t in record.Teams) t.TeamLeaderStaffID = Roster.FindStaff(t.TeamLeader)?.Id ?? 0;
 
             // Dropdown lists strictly match workers employed on the selected date.
-            RunFrozen(() => ServerSyncCommands.SyncStaffLookupLists(date.Value, synchronous: true));
+            SheetOperations.RunFrozen(() => ServerSyncCommands.SyncStaffLookupLists(date.Value, synchronous: true));
 
             // ---- table rule validation (required cells, dropdown sources, formats) ----
             var warningDateFilters = new Dictionary<string, Func<DateOnly, TimeOnly?, bool>>(StringComparer.OrdinalIgnoreCase)
@@ -557,7 +541,7 @@ internal static partial class SheetMapper
             }
 
             if (!dirty) return;
-            RunFrozen(() =>
+            SheetOperations.RunFrozen(() =>
             {
                 dynamic target = entriesSheet.Range[body.Cells[1, approvedCol], body.Cells[rows, approvedCol]];
                 target.Value2 = column;
@@ -636,7 +620,7 @@ internal static partial class SheetMapper
             dynamic? prefSheet = SheetMapperHelper.ResolveSheetSafely(wbObj, PreferenceAliases, "Preference");
             if (board == null) { AppLogger.Warn("[ScheduleManager] Populate skipped: 'Daily Schedule' sheet not found."); return; }
 
-            RunFrozen(() =>
+            SheetOperations.RunFrozen(() =>
             {
                 Roster.Invalidate();
                 DateOnly date = record.DailyScheduleDate;
@@ -757,7 +741,7 @@ internal static partial class SheetMapper
             dynamic? board = SheetMapperHelper.ResolveSheetSafely(wbObj, ScheduleBoardMapper.SheetAliases, ScheduleBoardMapper.DefaultSheetName);
             dynamic? attendanceSheet = SheetMapperHelper.ResolveSheetSafely(wbObj, MasterSheetAliases, "Daily Attendances");
 
-            RunFrozen(() =>
+            SheetOperations.RunFrozen(() =>
             {
                 var dayEntries = record.AttendanceEntries
                     .Where(e => DeviceSyncManager.IsInWorkingDay(e.Date, e.Time, record.DailyScheduleDate, record.DayStartTime, record.NextDayStartTime))
@@ -900,7 +884,7 @@ internal static partial class SheetMapper
 
             // ---- worksheet (bulk 2D column writes) ----
             int sheetRemoved = 0;
-            RunFrozen(() =>
+            SheetOperations.RunFrozen(() =>
             {
                 if (pruneTeams) sheetRemoved += PruneMultiSelectColumn(prefSheet, "WorkerPreferencesTable", "Team", validTeams);
                 if (pruneSkills)
@@ -1178,7 +1162,7 @@ internal static partial class SheetMapper
 
             if (entriesSheet != null) NormalizeApprovals(entriesSheet);
 
-            RunFrozen(() =>
+            SheetOperations.RunFrozen(() =>
             {
                 if (ensureAdminEntries)
                 {
@@ -1287,8 +1271,8 @@ internal static partial class SheetMapper
             {
                 // Top bar: A2 (date) and B2 (day) drive each other. Only decide here; the work is queued for the macro thread.
                 dynamic xlApp = ExcelDnaUtil.Application;
-                bool hitsDate = Hits(xlApp, target, sheet.Range[ScheduleBoardMapper.DateCell]);
-                bool hitsDay = Hits(xlApp, target, sheet.Range[ScheduleBoardMapper.DayCell]);
+                bool hitsDate = SheetOperations.Hits(xlApp, target,sheet.Range[ScheduleBoardMapper.DateCell]);
+                bool hitsDay = SheetOperations.Hits(xlApp, target,sheet.Range[ScheduleBoardMapper.DayCell]);
                 if (hitsDate || hitsDay) { QueueDateChange(hitsDate ? DateSource.Date : DateSource.Day); return; }
                 RegisterRecordEdit();
 
@@ -1298,7 +1282,7 @@ internal static partial class SheetMapper
                     object boardObj = sheet;
                     ExcelAsyncUtil.QueueAsMacro(() =>
                     {
-                        try { RunFrozen(() => ScheduleBoardMapper.ClearLeadCell(boardObj, clearRow, clearCol)); }
+                        try { SheetOperations.RunFrozen(() => ScheduleBoardMapper.ClearLeadCell(boardObj, clearRow, clearCol)); }
                         catch (Exception ex) { AppLogger.Warn($"[ScheduleManager] clearing linked cell failed: {ex.Message}"); }
                         RefreshDerived(reloadContext: false, rollup: true);
                     });
@@ -1340,9 +1324,9 @@ internal static partial class SheetMapper
             if (isAttendance && row <= 2)
             {
                 dynamic xlApp = ExcelDnaUtil.Application;
-                bool hitsDayStart = Hits(xlApp, target, sheet.Range[DayStartCell]);
-                bool hitsLate = Hits(xlApp, target, sheet.Range[LateCutOffCell]);
-                bool hitsOt = Hits(xlApp, target, sheet.Range[OtStartCell]);
+                bool hitsDayStart = SheetOperations.Hits(xlApp, target,sheet.Range[DayStartCell]);
+                bool hitsLate = SheetOperations.Hits(xlApp, target,sheet.Range[LateCutOffCell]);
+                bool hitsOt = SheetOperations.Hits(xlApp, target,sheet.Range[OtStartCell]);
                 if (hitsDayStart || hitsLate || hitsOt)
                 {
                     object attObj = sheet;
@@ -1388,7 +1372,7 @@ internal static partial class SheetMapper
             if (newDayStart == prevDayStart && newLate == prevLate && newOt == prevOt)
             {
                 // Same value (or junk / blank): just put the normalized times back.
-                RunFrozen(() => WriteAttendanceParameters(attendanceSheet, prevDayStart, prevLate, prevOt));
+                SheetOperations.RunFrozen(() => WriteAttendanceParameters(attendanceSheet, prevDayStart, prevLate, prevOt));
                 return;
             }
 
@@ -1408,20 +1392,20 @@ internal static partial class SheetMapper
                     ? $"\n\nWARNING: {when} is a PAST record. Saving will recalculate Late status and OT Hours for every worker on that day."
                     : string.Empty;
 
-                PrepareForModal();
+                SheetOperations.UnfreezeForModal();
                 var answer = MessageBox.Show(
                     $"You set a non-default value for {when}:\n\n{string.Join("\n", notes)}{pastNote}\n\nKeep this value?",
                     "Schedule Manager", MessageBoxButtons.YesNo, isPast ? MessageBoxIcon.Warning : MessageBoxIcon.Question);
 
                 if (answer != DialogResult.Yes)
                 {
-                    RunFrozen(() => WriteAttendanceParameters(attendanceSheet, prevDayStart, prevLate, prevOt));
+                    SheetOperations.RunFrozen(() => WriteAttendanceParameters(attendanceSheet, prevDayStart, prevLate, prevOt));
                     SheetOperations.ShowStatusConfirmation("Attendance parameter change reverted.");
                     return;
                 }
             }
 
-            RunFrozen(() => WriteAttendanceParameters(attendanceSheet, newDayStart, newLate, newOt));
+            SheetOperations.RunFrozen(() => WriteAttendanceParameters(attendanceSheet, newDayStart, newLate, newOt));
             RegisterRecordEdit();
             RefreshDerived(reloadContext: true, rollup: true);
         }
@@ -1429,15 +1413,6 @@ internal static partial class SheetMapper
         {
             AppLogger.Error("[ScheduleManager] Attendance parameter change failed", ex);
         }
-    }
-
-    /// <summary>Rule 2 modal exception: make sure Excel repaints and no dropdown arrow floats over the dialog.</summary>
-    private static void PrepareForModal()
-    {
-        dynamic xlApp = ExcelDnaUtil.Application;
-        try { if (!(bool)xlApp.ScreenUpdating) xlApp.ScreenUpdating = true; } catch { }
-        try { if (!(bool)xlApp.EnableEvents) xlApp.EnableEvents = true; } catch { }
-        try { Arrow.HideAll(); } catch { }
     }
 
     /// <summary>Moves the board to the target date (confirming first) and loads that day.</summary>
@@ -1448,12 +1423,6 @@ internal static partial class SheetMapper
 
     private static bool _dateChangeQueued;
     private static DateSource _pendingDateSource;
-
-    private static bool Hits(dynamic xlApp, dynamic target, dynamic range)
-    {
-        try { return range != null && xlApp.Intersect(target, range) != null; }
-        catch { return false; }
-    }
 
     /// <summary>Coalesces A2 / B2 edits into one macro. A date edit wins over a day edit made in the same burst.</summary>
     private static void QueueDateChange(DateSource source)
@@ -1561,7 +1530,7 @@ internal static partial class SheetMapper
             if (date == null)
             {
                 // Unreadable date / unknown weekday: put the loaded date back rather than leave junk in the top bar.
-                if (_loadedDate.HasValue) RunFrozen(() => ScheduleBoardMapper.WriteDate((object)board!, _loadedDate.Value));
+                if (_loadedDate.HasValue) SheetOperations.RunFrozen(() => ScheduleBoardMapper.WriteDate((object)board!, _loadedDate.Value));
                 SheetOperations.ShowStatusConfirmation(source == DateSource.Day ? "Pick a day of the week (Monday - Sunday)." : "Enter a valid date.");
                 return;
             }
@@ -1569,7 +1538,7 @@ internal static partial class SheetMapper
             if (date == _loadedDate)
             {
                 // A2 and B2 always mirror each other. Events are off inside RunFrozen, so this write cannot re-enter the observer.
-                RunFrozen(() => ScheduleBoardMapper.WriteDate((object)board!, date.Value));
+                SheetOperations.RunFrozen(() => ScheduleBoardMapper.WriteDate((object)board!, date.Value));
                 return;
             }
 
@@ -1593,7 +1562,7 @@ internal static partial class SheetMapper
         {
             if (target == _loadedDate)
             {
-                RunFrozen(() => ScheduleBoardMapper.WriteDate(boardObj, target));
+                SheetOperations.RunFrozen(() => ScheduleBoardMapper.WriteDate(boardObj, target));
                 return;
             }
 
@@ -1603,12 +1572,12 @@ internal static partial class SheetMapper
             if (HasUnsavedChanges && previousDate.HasValue)
             {
                 // Extraction reads A2/B2, so put the outgoing date back first or it would be saved under the new date.
-                RunFrozen(() => ScheduleBoardMapper.WriteDate(boardObj, previousDate.Value));
+                SheetOperations.RunFrozen(() => ScheduleBoardMapper.WriteDate(boardObj, previousDate.Value));
 
                 bool saved = SaveEntry.TrySave(Events.ScheduleSyncDescriptor, showSuccessNotification: false, repopulateAfterSave: false);
                 if (!saved)
                 {
-                    RunFrozen(() => ScheduleBoardMapper.WriteDate(boardObj, previousDate.Value));
+                    SheetOperations.RunFrozen(() => ScheduleBoardMapper.WriteDate(boardObj, previousDate.Value));
                     SheetOperations.ShowStatusConfirmation($"Could not switch to {target:yyyy-MM-dd}; stayed on {previousDate.Value:yyyy-MM-dd}.");
                     return;
                 }
@@ -1653,7 +1622,7 @@ internal static partial class SheetMapper
         bool wrote = false;
 
         NormalizeApprovals(entriesSheet);
-        RunFrozen(() =>
+        SheetOperations.RunFrozen(() =>
         {
             var existing = TableMapper.ExtractFromTable<AttendanceEntry>((object)entriesSheet!, EntriesTableName);
             var (clean, removedExistingDuplicates) = DeviceSyncManager.DeduplicateExisting(existing, dayStart);
@@ -1706,14 +1675,14 @@ internal static partial class SheetMapper
 
         if (persistedEntries.Count == 0)
         {
-            RunFrozen(() => ApplyDateFilter(entriesSheet, EntriesTableName, selectedDate));
+            SheetOperations.RunFrozen(() => ApplyDateFilter(entriesSheet, EntriesTableName, selectedDate));
             return (0, 0);
         }
 
         int totalAdded = 0, addedForDate = 0;
         bool wrote = false;
         NormalizeApprovals(entriesSheet);
-        RunFrozen(() =>
+        SheetOperations.RunFrozen(() =>
         {
             var existing = TableMapper.ExtractFromTable<AttendanceEntry>((object)entriesSheet!, EntriesTableName);
             var (clean, removedExistingDuplicates) = DeviceSyncManager.DeduplicateExisting(existing, DeviceSyncManager.DefaultDayStartTime);
@@ -1756,29 +1725,5 @@ internal static partial class SheetMapper
     {
         RegisterRecordEdit();
         RefreshDerived(reloadContext: true, rollup: true);
-    }
-
-    // =========================================================================
-    // 7. COM FREEZE (Rule 2): events, screen updating and calculation restored in finally
-    // =========================================================================
-    internal static void RunFrozen(Action body)
-    {
-        dynamic xlApp = ExcelDnaUtil.Application;
-        bool origEvents = true;
-        bool origUpdating = true;
-        int origCalculation = -4105; // xlCalculationAutomatic
-        try { origEvents = (bool)xlApp.EnableEvents; xlApp.EnableEvents = false; } catch { }
-        try { origUpdating = (bool)xlApp.ScreenUpdating; xlApp.ScreenUpdating = false; } catch { }
-        try { origCalculation = (int)xlApp.Calculation; xlApp.Calculation = -4135; /* xlCalculationManual */ } catch { }
-        try
-        {
-            body();
-        }
-        finally
-        {
-            try { xlApp.Calculation = origCalculation; } catch { }
-            try { xlApp.EnableEvents = origEvents; } catch { }
-            try { xlApp.ScreenUpdating = origUpdating; } catch { }
-        }
     }
 }

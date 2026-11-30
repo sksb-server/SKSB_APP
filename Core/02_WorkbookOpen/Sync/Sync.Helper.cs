@@ -1,9 +1,6 @@
 ﻿namespace SKSB_App.Core.WorkbookOpen.Sync;
 
-using System;
-using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 
@@ -217,8 +214,6 @@ public static class SyncHelper
                     return;
                 }
 
-                // Inside SyncHelper.SyncNamedLists (Core\02_WorkbookOpen\Sync\Sync.Helper.cs),
-                // replace the foreach loop (lines 166-222) with:
                 int maxColsToScan = 200;
                 object[,]? headerRowGrid = null;
                 if (writeMode == WriteMode.SmartOrganize)

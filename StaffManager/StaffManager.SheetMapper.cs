@@ -1,8 +1,5 @@
 namespace SKSB_App.StaffManager;
 
-using System;
-using System.Collections.Generic;
-using System.Linq;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.RuntimeUI.DropDown;
@@ -11,7 +8,6 @@ using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookOpen.Sync;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
-using SKSB_App.Core.WorkbookSave.Storage;
 using SKSB_App.Core.WorkbookSave.Validation;
 
 public static partial class SheetMapper
@@ -183,7 +179,7 @@ public static partial class SheetMapper
                     beforeBasisByKey[(s.StaffID, row.EffectiveDate)] = row.SalaryBeforeBasis;
             }
 
-            RunFrozen(() =>
+            SheetOperations.RunFrozen(() =>
             {
                 // a. AllStaffsTable[Current Salary]: basis looked up by Staff ID.
                 dynamic? masterWs = SheetMapperHelper.ResolveSheetSafely(wbObj, MasterSheetAliases, MasterSheetName);
@@ -336,25 +332,23 @@ public static partial class SheetMapper
     public static void PopulateSkillLicenseTypesTable(bool showDialogIfFailed = false)
     {
         dynamic xlApp = ExcelDnaUtil.Application;
-        bool origEvents = true;
-        try { origEvents = (bool)xlApp.EnableEvents; xlApp.EnableEvents = false; } catch { }
 
         try
         {
-            dynamic? wb = xlApp.ActiveWorkbook;
-            if (wb == null) return;
+            // Events are restored before the catch block can show a MessageBox.
+            using (SheetOperations.FreezeEventsOnly((object?)xlApp))
+            {
+                dynamic? wb = xlApp.ActiveWorkbook;
+                if (wb == null) return;
 
-            // FetchSkillLicenseTypesFromDb already falls back to the offline cache only when the server is unreachable.
-            WriteSkillLicenseTypes((object)wb, ServerSyncCommands.FetchSkillLicenseTypesFromDb());
+                // FetchSkillLicenseTypesFromDb already falls back to the offline cache only when the server is unreachable.
+                WriteSkillLicenseTypes((object)wb, ServerSyncCommands.FetchSkillLicenseTypesFromDb());
+            }
         }
         catch (Exception ex)
         {
             if (showDialogIfFailed)
                 System.Windows.Forms.MessageBox.Show($"Failed populating skill license types: {ex.Message}");
-        }
-        finally
-        {
-            try { xlApp.EnableEvents = origEvents; } catch { }
         }
     }
 
@@ -447,7 +441,7 @@ public static partial class SheetMapper
 
             dynamic xlApp = ExcelDnaUtil.Application;
             dynamic? typeColBody = GetTypeColumnBody(sh, SkillTypeTableName);
-            if (typeColBody == null || xlApp.Intersect(target, typeColBody) == null) return;
+            if (!SheetOperations.Hits(xlApp, target, typeColBody)) return;
 
             int editedRow = (int)target.Row;
             bool isSingleCell = (int)target.Rows.Count == 1 && (int)target.Columns.Count == 1;
@@ -480,7 +474,7 @@ public static partial class SheetMapper
                             _isCascadingSkillTypeRename = true;
                             try
                             {
-                                RunFrozen(() =>
+                                SheetOperations.RunFrozen(() =>
                                 {
                                     dynamic? bodyCol = GetTypeColumnBody(ws, SkillLicensesTableName);
                                     if (bodyCol != null)

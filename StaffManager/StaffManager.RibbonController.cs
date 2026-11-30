@@ -1,12 +1,6 @@
 namespace SKSB_App.StaffManager;
 
-using System;
-using System.Collections.Generic;
-using System.Drawing;
-using System.Linq;
 using System.Runtime.InteropServices;
-using System.Threading.Tasks;
-using System.Windows.Forms;
 using ExcelDna.Integration;
 using ExcelDna.Integration.CustomUI;
 using SKSB_App.Core.Diagnostics;
@@ -47,7 +41,6 @@ public class RibbonController : ManagerRibbonBase
                           onAction='OnPushStaffToTerminalClicked' />
                 </group>";
 
-    protected override string EmptyLoadMessage => Loc.T("ribbon.load.emptyBody", ModuleDisplayName);
 
     // =========================================================================
     // 2. EXCEL COMMANDS (must live on a non-generic type)

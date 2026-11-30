@@ -1,8 +1,5 @@
 ﻿namespace SKSB_App.Core.RuntimeUI.DateFilter;
 
-using System;
-using System.Linq;
-
 public static class DateFilterHelper
 {
     public static bool IsWithinScope(this DateFilterScope scope, DateOnly targetDate, DateOnly anchorDate)

@@ -6,12 +6,10 @@ using SKSB_App.Core.RuntimeUI.Progress;
 using SKSB_App.Core.RuntimeUI.RuleEngine;
 using SKSB_App.Core.RuntimeUI.TableRowManager;
 using SKSB_App.Core.Types.Attributes;
+using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookSave.Validation;
-using System;
 using System.Collections;
-using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
 using System.Reflection;
 using System.Text.RegularExpressions;
 
@@ -176,10 +174,7 @@ public static class TableMapper
             Loc.T("tableMapper.overlay.writing"));
 
         dynamic xlApp = worksheet!.Application;
-        bool origEvents = true;
-        bool origUpdating = true;
-        try { origEvents = (bool)xlApp.EnableEvents; xlApp.EnableEvents = false; } catch { }
-        try { origUpdating = (bool)xlApp.ScreenUpdating; xlApp.ScreenUpdating = false; } catch { }
+        using var freeze = SheetOperations.Freeze((object)xlApp, freezeCalculation: false);
 
         bool hadTotals = false;
         try { hadTotals = (bool)table.ShowTotals; } catch { }
@@ -273,7 +268,6 @@ public static class TableMapper
                 }
                 catch { }
 
-                // Inside TableMapper.PopulateTableSafe, right after reading archFmt:
                 bool isTimeColumn = IsTimeProperty(binding.Property);
                 bool isOdometerColumn = binding.Property.Name is "CurrentOdometer" or "OdometerBefore" or "OdometerIn" or "OdometerOut" or "OdometerDifference"
                                          || rule?.EffectiveFormatKind == ColumnFormatKind.OdometerDynamic;
@@ -380,8 +374,6 @@ public static class TableMapper
         finally
         {
             if (hadTotals) { try { table.ShowTotals = true; } catch { } }
-            try { xlApp.ScreenUpdating = origUpdating; } catch { }
-            try { xlApp.EnableEvents = origEvents; } catch { }
         }
     }
 

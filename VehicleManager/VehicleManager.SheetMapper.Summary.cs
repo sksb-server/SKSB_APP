@@ -1,8 +1,5 @@
 namespace SKSB_App.VehicleManager;
 
-using System;
-using System.Collections.Generic;
-using System.Linq;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.RuntimeUI.DropDown;
@@ -23,11 +20,14 @@ internal static partial class SheetMapper
 
     private static List<VehicleRecord> _summaryVehicleCache = new();
 
-    private static readonly Action<dynamic, dynamic> _summaryObserver = OnSummarySheetChanged;
-    private static bool _summaryHooked;
-    private static bool _isRefreshingSummary;
-    private static bool _summaryChangeQueued;
-    private static string _pendingSummarySource = SummaryTypeCell;
+    // 2-way sync A2 <-> B2; a burst of edits coalesces with A2 beating B2.
+    private static readonly SummarySheetObserver SummaryObserver = new(
+        () => Events.VehicleSyncDescriptor,
+        SummarySheetAliases,
+        new[] { SummaryPlateCell, SummaryTypeCell },
+        EnsureSummaryCache,
+        ApplySummarySelection,
+        "VehicleManager");
 
     // =========================================================================
     // 2. CONTEXT INITIALISATION (populate-time)
@@ -44,7 +44,7 @@ internal static partial class SheetMapper
             if (ws == null) return;
             if (FindVehicleByPlate(ws.Range[SummaryPlateCell].Value2) == null) return;
 
-            RunFrozen(() => ApplySummarySelection(ws, SummaryPlateCell));
+            SummaryObserver.ApplyFrozen(ws, SummaryPlateCell);
         }
         catch (Exception ex)
         {
@@ -74,11 +74,9 @@ internal static partial class SheetMapper
     // =========================================================================
     internal static void RegisterSummaryHooks()
     {
-        if (_summaryHooked) return;
-        _summaryHooked = true;
-        ParameterCells.RegisterChangeObserver(_summaryObserver);
+        if (!SummaryObserver.Register()) return;
 
-        CustomDropdowns.Register(c => IsSummaryCell(c, SummaryPlateCell), _ =>
+        CustomDropdowns.Register(c => SummaryObserver.IsCell(c, SummaryPlateCell), _ =>
         {
             EnsureSummaryCache();
             // Every vehicle is listed; those outside the selected Vehicle Type (B2) are greyed out below the matching ones.
@@ -97,7 +95,7 @@ internal static partial class SheetMapper
             return new CustomDropdownResult(options, (cell, opt) => { cell.Value2 = opt.Raw; });
         });
 
-        CustomDropdowns.Register(c => IsSummaryCell(c, SummaryTypeCell), _ =>
+        CustomDropdowns.Register(c => SummaryObserver.IsCell(c, SummaryTypeCell), _ =>
         {
             EnsureSummaryCache();
             var options = _summaryVehicleCache
@@ -111,97 +109,13 @@ internal static partial class SheetMapper
 
     internal static void UnregisterSummaryHooks()
     {
-        ParameterCells.UnregisterChangeObserver(_summaryObserver);
-        _summaryHooked = false;
+        SummaryObserver.Unregister();
     }
 
-    private static VehicleType SelectedVehicleType()
-    {
-        try
-        {
-            dynamic xlApp = ExcelDnaUtil.Application;
-            dynamic? ws = FindSummarySheet(xlApp.ActiveWorkbook);
-            if (ws != null) return ParseVehicleType(ToText(ws.Range[SummaryTypeCell].Value2));
-        }
-        catch { }
-        return VehicleType.None;
-    }
-
-    private static bool IsSummaryContext() =>
-        !SheetOperations.IsMasterTemplateFile() && !SheetOperations.IsTemplateEditMode
-        && SheetOperations.IsModuleWorkbook(null, Events.VehicleSyncDescriptor);
-
-    private static bool IsSummaryCell(dynamic cell, string address)
-    {
-        try
-        {
-            if (!IsSummaryContext()) return false;
-            string sheetName = (string)cell.Worksheet.Name;
-            if (!SummarySheetAliases.Any(a => a.Equals(sheetName, StringComparison.OrdinalIgnoreCase))) return false;
-            return string.Equals((string)cell.Address(false, false), address, StringComparison.OrdinalIgnoreCase);
-        }
-        catch { return false; }
-    }
-
-    private static dynamic? FindSummarySheet(dynamic? wb)
-    {
-        if (wb == null) return null;
-        foreach (var alias in SummarySheetAliases)
-        {
-            try { dynamic ws = wb.Sheets[alias]; if (ws != null) return ws; } catch { }
-        }
-        return null;
-    }
+    private static VehicleType SelectedVehicleType() => ParseVehicleType(SummaryObserver.ReadActiveCellText(SummaryTypeCell));
 
     // =========================================================================
-    // 4. CHANGE OBSERVER (2-way sync A2 <-> B2)
-    // =========================================================================
-    private static void OnSummarySheetChanged(dynamic sh, dynamic target)
-    {
-        try
-        {
-            if (_isRefreshingSummary) return;
-            if (!IsSummaryContext()) return;
-
-            string sheetName = (string)sh.Name;
-            if (!SummarySheetAliases.Any(a => a.Equals(sheetName, StringComparison.OrdinalIgnoreCase))) return;
-
-            dynamic xlApp = ExcelDnaUtil.Application;
-            string? source = null;
-            if (Hits(xlApp, target, sh.Range[SummaryPlateCell])) source = SummaryPlateCell;
-            else if (Hits(xlApp, target, sh.Range[SummaryTypeCell])) source = SummaryTypeCell;
-            if (source == null) return;
-
-            // Coalesce a burst of edits: A2 beats B2.
-            if (!_summaryChangeQueued || source == SummaryPlateCell) _pendingSummarySource = source;
-            if (_summaryChangeQueued) return;
-            _summaryChangeQueued = true;
-
-            ExcelAsyncUtil.QueueAsMacro(() =>
-            {
-                _summaryChangeQueued = false;
-                try
-                {
-                    dynamic app = ExcelDnaUtil.Application;
-                    dynamic? ws = FindSummarySheet(app.ActiveWorkbook);
-                    if (ws == null) return;
-                    EnsureSummaryCache();
-                    RunFrozen(() => ApplySummarySelection(ws, _pendingSummarySource));
-                }
-                catch (Exception ex)
-                {
-                    AppLogger.Error("[VehicleManager] Vehicle Summary refresh failed", ex);
-                }
-            });
-        }
-        catch (Exception ex)
-        {
-            AppLogger.Warn($"[VehicleManager] Vehicle Summary observer warning: {ex.Message}");
-        }
-    }
-
-    // =========================================================================
-    // 5. SELECTION LOGIC
+    // 4. SELECTION LOGIC (observer + freeze + re-entrancy guard: SummarySheetObserver)
     // =========================================================================
     private static string ToText(object? v) => v?.ToString()?.Trim() ?? string.Empty;
 
@@ -226,37 +140,28 @@ internal static partial class SheetMapper
 
     private static void ApplySummarySelection(dynamic ws, string source)
     {
-        bool prev = _isRefreshingSummary;
-        _isRefreshingSummary = true;
-        try
+        VehicleRecord? vehicle;
+        if (source == SummaryPlateCell)
         {
-            VehicleRecord? vehicle;
-            if (source == SummaryPlateCell)
-            {
-                vehicle = FindVehicleByPlate(ws.Range[SummaryPlateCell].Value2);
-                if (vehicle == null) { ClearSummary(ws, clearPlate: false, clearType: true); return; }
-            }
-            else
-            {
-                VehicleType type = ParseVehicleType(ToText(ws.Range[SummaryTypeCell].Value2));
-                if (type == VehicleType.None) return; // all vehicles selectable again; keep the current selection
-
-                var matching = _summaryVehicleCache.Where(v => v.VehicleDetail.Type == type).ToList();
-                var current = FindVehicleByPlate(ws.Range[SummaryPlateCell].Value2);
-                if (current != null && current.VehicleDetail.Type == type) return;
-                if (matching.Count == 1) vehicle = matching[0];
-                else { ClearSummary(ws, clearPlate: true, clearType: false); return; }
-            }
-
-            WriteTopBar(ws, vehicle);
-            var rows = ServerSyncCommands.BuildVehicleSummaryRows(vehicle);
-            TableMapper.PopulateTableSafe<VehicleSummaryRow>((object)ws, rows, SummaryTableFallbackNames);
-            ApplyOdometerUsedFormat(ws, vehicle);
+            vehicle = FindVehicleByPlate(ws.Range[SummaryPlateCell].Value2);
+            if (vehicle == null) { ClearSummary(ws, clearPlate: false, clearType: true); return; }
         }
-        finally
+        else
         {
-            _isRefreshingSummary = prev;
+            VehicleType type = ParseVehicleType(ToText(ws.Range[SummaryTypeCell].Value2));
+            if (type == VehicleType.None) return; // all vehicles selectable again; keep the current selection
+
+            var matching = _summaryVehicleCache.Where(v => v.VehicleDetail.Type == type).ToList();
+            var current = FindVehicleByPlate(ws.Range[SummaryPlateCell].Value2);
+            if (current != null && current.VehicleDetail.Type == type) return;
+            if (matching.Count == 1) vehicle = matching[0];
+            else { ClearSummary(ws, clearPlate: true, clearType: false); return; }
         }
+
+        WriteTopBar(ws, vehicle);
+        var rows = ServerSyncCommands.BuildVehicleSummaryRows(vehicle);
+        TableMapper.PopulateTableSafe<VehicleSummaryRow>((object)ws, rows, SummaryTableFallbackNames);
+        ApplyOdometerUsedFormat(ws, vehicle);
     }
 
     private static void ApplyOdometerUsedFormat(dynamic ws, VehicleRecord vehicle)
@@ -296,29 +201,5 @@ internal static partial class SheetMapper
         if (clearPlate) { try { ws.Range[SummaryPlateCell].ClearContents(); } catch { } }
         if (clearType) { try { ws.Range[SummaryTypeCell].ClearContents(); } catch { } }
         TableMapper.PopulateTableSafe<VehicleSummaryRow>((object)ws, new List<VehicleSummaryRow>(), SummaryTableFallbackNames);
-    }
-
-    // =========================================================================
-    // 6. COM FREEZE (Rule 2)
-    // =========================================================================
-    private static void RunFrozen(Action body)
-    {
-        dynamic xlApp = ExcelDnaUtil.Application;
-        bool origEvents = true;
-        bool origUpdating = true;
-        int origCalculation = -4105;
-        try { origEvents = (bool)xlApp.EnableEvents; xlApp.EnableEvents = false; } catch { }
-        try { origUpdating = (bool)xlApp.ScreenUpdating; xlApp.ScreenUpdating = false; } catch { }
-        try { origCalculation = (int)xlApp.Calculation; xlApp.Calculation = -4135; } catch { }
-        try
-        {
-            body();
-        }
-        finally
-        {
-            try { xlApp.Calculation = origCalculation; } catch { }
-            try { xlApp.EnableEvents = origEvents; } catch { }
-            try { xlApp.ScreenUpdating = origUpdating; } catch { }
-        }
     }
 }

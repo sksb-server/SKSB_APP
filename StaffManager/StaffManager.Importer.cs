@@ -1,9 +1,6 @@
 ﻿namespace SKSB_App.StaffManager;
 
-using System;
-using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
 using System.Text.RegularExpressions;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Erp;
@@ -69,9 +66,7 @@ public class StaffImportResult
 {
     public List<StaffRecord> ImportedStaffs { get; set; } = new();
     public List<ImportSkippedRecord> AdvisoryItems { get; set; } = new();
-    public bool PayrollConnected { get; set; }
     public bool ThumbprintChecked { get; set; }
-    public string SourceDescription { get; set; } = string.Empty;
 
     public const string AdvisoryBannerText =
         "Please fix the issues below directly in SQL Payroll (or on the thumbprint controller). " +
@@ -119,8 +114,6 @@ public static class Importer
         var today = DateOnly.FromDateTime(DateTime.Today);
 
         var snapshot = new FirebirdPayrollService().FetchPayrollSnapshot();
-        result.PayrollConnected = true;
-        result.SourceDescription = $"SQL Payroll (PAY-0003.FDB @ {snapshot.ConnectedHost})";
 
         var pgById = (existingPgStaffs ?? new List<StaffRecord>())
             .Where(s => s.StaffID > 0)

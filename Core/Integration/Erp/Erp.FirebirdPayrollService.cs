@@ -1,11 +1,9 @@
 namespace SKSB_App.Core.Integration.Erp;
 
-using System;
-using System.Collections.Generic;
-using System.Data;
 using System.Globalization;
 using FirebirdSql.Data.FirebirdClient;
 using SKSB_App.Core.Diagnostics;
+using static SKSB_App.Core.Integration.Erp.ErpHelper;
 
 // =========================================================================
 // 1. PAYROLL DTOs (read-only projection of SQL Payroll HR tables)
@@ -83,18 +81,10 @@ public class FirebirdPayrollService
     /// <summary>Full LV_APP scans can be large (20k+ rows); give them more headroom than point queries.</summary>
     private const int LeaveScanTimeoutSeconds = 60;
 
-    public static string BuildConnectionString(string host) => new FbConnectionStringBuilder
-    {
-        DataSource = host,
-        Port = Port,
-        Database = DatabasePath,
-        UserID = UserId,
-        Password = Password,
-        Charset = "UTF8",
-        ConnectionTimeout = ConnectionTimeoutSeconds,
-        Pooling = false,
-        Dialect = 3
-    }.ToString();
+    private const string ServiceTag = "SQL Payroll";
+
+    public static string BuildConnectionString(string host) =>
+        BuildFirebirdConnectionString(host, Port, DatabasePath, UserId, Password, ConnectionTimeoutSeconds);
 
     // =========================================================================
     // 3. SNAPSHOT FETCH (primary host -> fallback host)
@@ -102,34 +92,13 @@ public class FirebirdPayrollService
     /// <summary>Reads HR_EMP + wage revision history, trying the primary host first and then the fallback IP.</summary>
     public PayrollSnapshot FetchPayrollSnapshot()
     {
-        var failures = new List<string>();
-        foreach (string host in new[] { PrimaryHost, FallbackHost })
-        {
-            try
-            {
-                var snapshot = FetchFromHost(host);
-                AppLogger.Info($"[SQL Payroll] Read {snapshot.Employees.Count} employee(s), {snapshot.WageHistory.Count} wage revision(s), {snapshot.Leaves.Count} leave row(s) from {host}.");
-                return snapshot;
-            }
-            catch (Exception ex)
-            {
-                AppLogger.Warn($"[SQL Payroll] Host '{host}' failed: {ex.Message}");
-                failures.Add($"{host}: {ex.Message}");
-            }
-        }
-        throw new InvalidOperationException("SQL Payroll database is unreachable (" + string.Join(" | ", failures) + ").");
+        var snapshot = RunFirebirdReadOnly(ServiceTag, PrimaryHost, FallbackHost, BuildConnectionString, label: null, ReadSnapshot);
+        AppLogger.Info($"[SQL Payroll] Read {snapshot.Employees.Count} employee(s), {snapshot.WageHistory.Count} wage revision(s), {snapshot.Leaves.Count} leave row(s) from {snapshot.ConnectedHost}.");
+        return snapshot;
     }
 
-    private static PayrollSnapshot FetchFromHost(string host)
+    private static PayrollSnapshot ReadSnapshot(FbConnection conn, FbTransaction trans, string host)
     {
-        using var conn = new FbConnection(BuildConnectionString(host));
-        conn.Open();
-
-        using var trans = conn.BeginTransaction(new FbTransactionOptions
-        {
-            TransactionBehavior = FbTransactionBehavior.Read | FbTransactionBehavior.ReadCommitted | FbTransactionBehavior.RecVersion
-        });
-
         var employees = new List<PayrollEmployeeRow>();
         using (var cmd = new FbCommand(SqlEmployees, conn, trans) { CommandTimeout = CommandTimeoutSeconds })
         using (var reader = cmd.ExecuteReader())
@@ -168,9 +137,6 @@ public class FirebirdPayrollService
         }
 
         var leaves = ReadAllLeaves(conn, trans);
-
-        // Read-only transaction: nothing to commit, roll back to release the snapshot cleanly.
-        try { trans.Rollback(); } catch { }
         return new PayrollSnapshot(employees, history, host) { Leaves = leaves };
     }
 
@@ -238,78 +204,8 @@ public class FirebirdPayrollService
         });
     }
 
-    /// <summary>Every non-voided leave application (<c>LV_APP</c>), newest first. Throws when unreachable.</summary>
-    public List<PayrollLeaveRow> FetchAllLeaves() => RunReadOnly("all leaves", ReadAllLeaves);
-
     /// <summary>Runs <paramref name="body"/> in a read-only transaction on the primary host, then the fallback IP.</summary>
-    private static T RunReadOnly<T>(string label, Func<FbConnection, FbTransaction, T> body)
-    {
-        var failures = new List<string>();
-        foreach (string host in new[] { PrimaryHost, FallbackHost })
-        {
-            try
-            {
-                using var conn = new FbConnection(BuildConnectionString(host));
-                conn.Open();
-                using var trans = conn.BeginTransaction(new FbTransactionOptions
-                {
-                    TransactionBehavior = FbTransactionBehavior.Read | FbTransactionBehavior.ReadCommitted | FbTransactionBehavior.RecVersion
-                });
-
-                T result = body(conn, trans);
-                try { trans.Rollback(); } catch { }
-                AppLogger.Info($"[SQL Payroll] Read {label} from {host}.");
-                return result;
-            }
-            catch (Exception ex)
-            {
-                AppLogger.Warn($"[SQL Payroll] Host '{host}' failed reading {label}: {ex.Message}");
-                failures.Add($"{host}: {ex.Message}");
-            }
-        }
-        throw new InvalidOperationException("SQL Payroll database is unreachable (" + string.Join(" | ", failures) + ").");
-    }
-
-    // =========================================================================
-    // 5. READER HELPERS
-    // =========================================================================
-    private static long Long(IDataRecord r, int i)
-    {
-        if (r.IsDBNull(i)) return 0;
-        try { return Convert.ToInt64(r.GetValue(i), CultureInfo.InvariantCulture); }
-        catch { return 0; }
-    }
-
-    private static string Str(IDataRecord r, int i) =>
-        r.IsDBNull(i) ? string.Empty : (Convert.ToString(r.GetValue(i), CultureInfo.InvariantCulture) ?? string.Empty).Trim();
-
-    private static DateOnly? Date(IDataRecord r, int i)
-    {
-        if (r.IsDBNull(i)) return null;
-        object v = r.GetValue(i);
-        return v switch
-        {
-            DateTime dt when dt.Year > 1900 => DateOnly.FromDateTime(dt),
-            DateOnly d when d.Year > 1900 => d,
-            _ => null
-        };
-    }
-
-    private static decimal Dec(IDataRecord r, int i)
-    {
-        if (r.IsDBNull(i)) return 0m;
-        try { return Convert.ToDecimal(r.GetValue(i), CultureInfo.InvariantCulture); }
-        catch { return 0m; }
-    }
-
-    /// <summary>SQL Payroll booleans are stored as 'T'/'F' chars (or 1/0 smallints, depending on version).</summary>
-    private static bool Bool(IDataRecord r, int i)
-    {
-        if (r.IsDBNull(i)) return false;
-        object v = r.GetValue(i);
-        if (v is bool b) return b;
-        string s = (Convert.ToString(v, CultureInfo.InvariantCulture) ?? string.Empty).Trim();
-        return s.Equals("T", StringComparison.OrdinalIgnoreCase) || s.Equals("Y", StringComparison.OrdinalIgnoreCase) ||
-               s.Equals("TRUE", StringComparison.OrdinalIgnoreCase) || s == "1";
-    }
+    private static T RunReadOnly<T>(string label, Func<FbConnection, FbTransaction, T> body) =>
+        RunFirebirdReadOnly(ServiceTag, PrimaryHost, FallbackHost, BuildConnectionString, label,
+            (conn, trans, _) => body(conn, trans));
 }

@@ -1,10 +1,5 @@
 namespace SKSB_App.Core.RuntimeUI.RuleEngine;
 
-using System;
-using System.Collections.Generic;
-using System.Drawing;
-using System.Linq;
-using System.Windows.Forms;
 using SKSB_App.Core.Localization;
 using SKSB_App.Core.Types.Attributes;
 
@@ -136,7 +131,6 @@ public static partial class RuleRegistry
             TransformKind.UpperCase => Loc.Tip("note.transform.upper"),
             TransformKind.Trim => Loc.Tip("note.transform.trim"),
             TransformKind.ShortNameFirstLast => Loc.Tip("note.transform.shortFirstLast"),
-            TransformKind.ShortNameThreeWords => Loc.Tip("note.transform.shortThreeWords"),
             _ => null
         };
         if (transformLine != null)
@@ -194,7 +188,6 @@ public static partial class RuleRegistry
             StateConditionKind.ColumnNotEmpty => Loc.Tip("note.guard.notEmpty", forced, refs),
             StateConditionKind.DateExpired => Loc.Tip("note.guard.dateExpired", forced, refs),
             StateConditionKind.DateReached => Loc.Tip("note.guard.dateReached", forced, refs),
-            StateConditionKind.ColumnEquals => Loc.Tip("note.guard.equals", forced, refs, g.ExpectedValue ?? string.Empty),
             _ => Loc.Tip("note.guard.other", forced, refs)
         };
     }

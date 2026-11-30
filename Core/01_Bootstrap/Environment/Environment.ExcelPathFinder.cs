@@ -1,6 +1,5 @@
 ﻿namespace SKSB_App.Core.Bootstrap.Environment;
 
-using System.IO;
 using Microsoft.Win32;
 
 public static class ExcelPathFinder

@@ -3,10 +3,7 @@
 using Dapper;
 using Npgsql;
 using SKSB_App.Core.Diagnostics;
-using System;
-using System.Collections.Generic;
 using System.Data;
-using System.Linq;
 using System.Text;
 
 public class PostgreSqlService
@@ -56,19 +53,6 @@ public class PostgreSqlService
         {
             using var db = CreateConnection();
             return db.Query<T>(sql, param).ToList();
-        });
-    }
-
-    public void ExecuteTransaction<T>(string sql, IEnumerable<T> records)
-    {
-        Guarded(() =>
-        {
-            using var db = CreateConnection();
-            db.Open();
-            using var trans = db.BeginTransaction();
-            db.Execute(sql, records, transaction: trans);
-            trans.Commit();
-            return 0;
         });
     }
 

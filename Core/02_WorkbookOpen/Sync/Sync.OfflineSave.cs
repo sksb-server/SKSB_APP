@@ -9,9 +9,6 @@ using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookSave.Entry;
 using SKSB_App.Core.WorkbookSave.Storage;
 using SKSB_App.Core.WorkbookSave.Validation;
-using System;
-using System.IO;
-using System.Windows.Forms;
 
 public static class OfflineSave
 {
@@ -158,29 +155,13 @@ public static class OfflineSave
                             AppLogger.Info("Committed pending snapshot to server successfully. Calling PopulateWorksheet...");
 
                             // FREEZE SCREEN DURING POPULATION
-                            bool origUpdating = true;
-                            bool origEvents = true;
-                            int origCalculation = -4105;
-                            try { origUpdating = (bool)xlApp.ScreenUpdating; xlApp.ScreenUpdating = false; } catch { }
-                            try { origEvents = (bool)xlApp.EnableEvents; xlApp.EnableEvents = false; } catch { }
-                            try { origCalculation = (int)xlApp.Calculation; xlApp.Calculation = -4135; /* xlCalculationManual */ } catch { }
-                            try
+                            RunPopulateFrozen((object)xlApp, (object?)activeSheetBefore, () =>
                             {
                                 LoadingOverlay.Report($"Fetching {contract.ModuleName} records from server...");
                                 var authoritative = contract.FetchFromServer != null ? contract.FetchFromServer() : default;
                                 LoadingOverlay.Report($"Populating {contract.ModuleName} worksheets...");
                                 contract.PopulateWorksheet?.Invoke(authoritative ?? pendingData!);
-                                if (activeSheetBefore != null)
-                                {
-                                    try { activeSheetBefore.Activate(); } catch { }
-                                }
-                            }
-                            finally
-                            {
-                                try { xlApp.Calculation = origCalculation; } catch { }
-                                try { xlApp.EnableEvents = origEvents; } catch { }
-                                try { xlApp.ScreenUpdating = origUpdating; } catch { }
-                            }
+                            });
 
                             SaveNotificationDialog.ShowSuccess(
                                 contract.ModuleName,
@@ -219,29 +200,11 @@ public static class OfflineSave
                     AppLogger.Info("Calling contract.PopulateWorksheet with server records...");
 
                     // TOP-LEVEL FREEZE FOR THE ENTIRE POPULATE PASS
-                    bool origUpdating = true;
-                    bool origEvents = true;
-                    int origCalculation = -4105; // xlCalculationAutomatic
-                    try { origUpdating = (bool)xlApp.ScreenUpdating; xlApp.ScreenUpdating = false; } catch { }
-                    try { origEvents = (bool)xlApp.EnableEvents; xlApp.EnableEvents = false; } catch { }
-                    try { origCalculation = (int)xlApp.Calculation; xlApp.Calculation = -4135; /* xlCalculationManual */ } catch { }
-
-                    try
+                    RunPopulateFrozen((object)xlApp, (object?)activeSheetBefore, () =>
                     {
                         LoadingOverlay.Report($"Populating {contract.ModuleName} worksheets...");
                         contract.PopulateWorksheet?.Invoke(serverData);
-
-                        if (activeSheetBefore != null)
-                        {
-                            try { activeSheetBefore.Activate(); } catch { }
-                        }
-                    }
-                    finally
-                    {
-                        try { xlApp.Calculation = origCalculation; } catch { }
-                        try { xlApp.EnableEvents = origEvents; } catch { }
-                        try { xlApp.ScreenUpdating = origUpdating; } catch { }
-                    }
+                    });
 
                     SheetOperations.ShowStatusConfirmation(ServerEnvironment.IsOffline
                         ? $"[OFFLINE MODE] {contract.ModuleName} loaded from local offline snapshot (server became unreachable)."
@@ -286,28 +249,12 @@ public static class OfflineSave
 
                 if (data != null && contract.PopulateWorksheet != null)
                 {
-                    bool origUpdating = true;
-                    bool origEvents = true;
-                    int origCalculation = -4105; // xlCalculationAutomatic
-                    try { origUpdating = (bool)xlApp.ScreenUpdating; xlApp.ScreenUpdating = false; } catch { }
-                    try { origEvents = (bool)xlApp.EnableEvents; xlApp.EnableEvents = false; } catch { }
-                    try { origCalculation = (int)xlApp.Calculation; xlApp.Calculation = -4135; /* xlCalculationManual */ } catch { }
-                    try
+                    RunPopulateFrozen((object)xlApp, (object?)activeSheetBefore, () =>
                     {
                         LoadingOverlay.Report($"Populating {contract.ModuleName} worksheets...");
                         contract.PopulateWorksheet(data);
                         loaded = true;
-                        if (activeSheetBefore != null)
-                        {
-                            try { activeSheetBefore.Activate(); } catch { }
-                        }
-                    }
-                    finally
-                    {
-                        try { xlApp.Calculation = origCalculation; } catch { }
-                        try { xlApp.EnableEvents = origEvents; } catch { }
-                        try { xlApp.ScreenUpdating = origUpdating; } catch { }
-                    }
+                    });
                 }
             }
         }
@@ -336,33 +283,30 @@ public static class OfflineSave
 
         if (data != null && (!isEmpty || contract.PopulateStartupWhenEmpty))
         {
-            bool origUpdating = true;
-            bool origEvents = true;
-            int origCalculation = -4105; // xlCalculationAutomatic
-            try { origUpdating = (bool)xlApp.ScreenUpdating; xlApp.ScreenUpdating = false; } catch { }
-            try { origEvents = (bool)xlApp.EnableEvents; xlApp.EnableEvents = false; } catch { }
-            try { origCalculation = (int)xlApp.Calculation; xlApp.Calculation = -4135; /* xlCalculationManual */ } catch { }
-            try
+            RunPopulateFrozen((object)xlApp, (object?)activeSheetBefore, () =>
             {
                 LoadingOverlay.Report("Populating worksheets from offline snapshot...");
                 contract.PopulateWorksheet?.Invoke(data);
-                if (activeSheetBefore != null)
-                {
-                    try { activeSheetBefore.Activate(); } catch { }
-                }
-            }
-            finally
-            {
-                try { xlApp.Calculation = origCalculation; } catch { }
-                try { xlApp.EnableEvents = origEvents; } catch { }
-                try { xlApp.ScreenUpdating = origUpdating; } catch { }
-            }
+            });
         }
 
         SheetOperations.ShowStatusConfirmation(hasPending
             ? $"[OFFLINE MODE] {contract.ModuleName} loaded from local offline snapshot (pending upload queued)."
             : $"[OFFLINE MODE] {contract.ModuleName} loaded from local offline snapshot.");
         RunAfterLoadHook(contract);
+    }
+
+    /// <summary>Runs a populate pass with Excel frozen, then restores the user's original active sheet.</summary>
+    private static void RunPopulateFrozen(object xlApp, dynamic? activeSheetBefore, Action body)
+    {
+        using (SheetOperations.Freeze(xlApp))
+        {
+            body();
+            if (activeSheetBefore != null)
+            {
+                try { activeSheetBefore.Activate(); } catch { }
+            }
+        }
     }
 
     /// <summary>

@@ -1,7 +1,7 @@
 # SKSB_App Codebase Map (Antigravity Lookup Index)
 
-Quick feature, Excel table, C# record, and PostgreSQL table index for translating user requests into exact files.
-*(For Antigravity's use — not auto-loaded by Claude Code.)*
+Fast feature, Excel table, C# record, and PostgreSQL table crosswalk for translating user requests into exact files.
+*(Read on demand — not auto-loaded by Claude Code. For localization lookups, inspect `ui.en.json` / `tooltips.en.json` first rather than all 5 locales.)*
 
 ## 1. Excel Table <-> C# Record <-> PostgreSQL Table Crosswalk
 
@@ -9,52 +9,50 @@ Quick feature, Excel table, C# record, and PostgreSQL table index for translatin
 - `AllStaffsTable` <-> `StaffRecord` (`StaffDetails`) <-> `staff_master`
 - `VehicleLicensesTable` <-> `VehicleLicense` <-> `staff_vehicle_licenses`
 - `SkillLicensesTable` <-> `SkillLicense` <-> `staff_skill_licenses`
-- `SkillLicenseTypesTable` (Lookups) <-> `SkillLicenseType` <-> `skill_license_types`
+- `SkillLicenseTypesTable` (Lookups) <-> `SkillLicenseType` <-> `lookup_skill_license_types`
+- `StaffSalaryTable` / `StaffLeavesTable` <-> `StaffSalary` / `StaffLeave` <-> `staff_salaries` / `staff_leaves`
+- `StaffSummaryTable` (`StaffManager.SheetMapper.Summary.cs`) <-> computed summary sheet
 
 ### VehicleManager (`VehicleManager/VehicleManager.*.cs`, `Core/Types/Types.VehicleRecord.cs`)
 - `AllVehiclesTable` <-> `VehicleRecord` (`VehicleDetail`) <-> `vehicle_master`
-- `MaintenancesTable` <-> `Maintenance` <-> `vehicle_maintenance`
-- `InsurancesTable` <-> `VehicleInsurance` <-> `vehicle_insurances`
-- `InsuranceClaimsTable` <-> `InsuranceClaim` <-> `vehicle_insurance_claims`
-- `PermitsTable` <-> `VehiclePermit` <-> `vehicle_permits`
-- `RoadTaxesTable` <-> `RoadTax` <-> `vehicle_road_taxes`
-- `InspectionsTable` <-> `Inspection` <-> `vehicle_inspections`
-- `OdometersTable` <-> `OdometerLog` <-> `vehicle_odometers`
-- `WorkshopsTable` / `InsuranceCompaniesTable` / `FuelCardsTable` / `FuelCompanyNamesTable` <-> `Workshop` / `InsuranceCompanyRecord` / `FuelCardRecord` / `FuelCompanyNameRecord` <-> `workshops_master` / `insurance_companies` / `fuel_cards` / `fuel_companies`
+- `MaintenancesTable` / `ServicesTable` <-> `Maintenance` / `VehicleServiceRecord` <-> `vehicle_maintenance` / `vehicle_services`
+- `InsurancesTable` / `InsuranceClaimsTable` <-> `VehicleInsurance` / `InsuranceClaim` <-> `vehicle_insurances` / `vehicle_insurance_claims`
+- `PermitsTable` / `RoadTaxesTable` / `InspectionsTable` / `OdometersTable` <-> `VehiclePermit` / `RoadTax` / `Inspection` / `OdometerLog` <-> `vehicle_permits` / `vehicle_road_taxes` / `vehicle_inspections` / `vehicle_odometers`
+- `WorkshopsTable` / `InsuranceCompaniesTable` / `FuelCardsTable` / `FuelCompanyNamesTable` <-> `Workshop` / `InsuranceCompanyRecord` / `FuelCardRecord` / `FuelCompanyNameRecord` <-> `vehicle_workshops` / `vehicle_insurance_companies` / `vehicle_fuel_cards` / `lookup_fuel_companies`
+- `VehicleSummaryTable` (`VehicleManager.SheetMapper.Summary.cs`, `VehicleManager.SheetMapper.Rollup.cs`) <-> computed summary & rollup helpers
 
 ### ProjectManager (`ProjectManager/ProjectManager.*.cs`, `Core/Types/Types.ProjectRecord.cs`)
-- `iJobProjectsTable`, `MWOProjectsTable`, `PVTProjectsTable`, `AllProjectsTable` <-> `ProjectRecord` (`ProjectDetails`) <-> `project_master`
+- `GeneralProjectsTable` (`General Projects`), `InternalProjectsTable` (`Internal Projects`), `AllProjectsTable` <-> `ProjectRecord` (`ProjectDetails`) <-> `project_master` (+ `lookup_sql_account_projects`)
 - `CompaniesTable`, `AllCompaniesTable` <-> `CompanyRecord` <-> `company_master`
-- `ProjectSummaryTable` <-> `ProjectSummaryRow` (computed summary view)
+- `ProjectSummaryTable` & dynamic cost rollups (`ProjectManager.DynamicCost.cs`) <-> `ProjectSummaryRow`
 
 ### ScheduleManager (`ScheduleManager/ScheduleManager.*.cs`, `Core/Types/Types.ScheduleRecord.cs`)
-- Daily Schedule Board (2D grid mapped by `ScheduleBoardMapper.cs`, ranked by `MatchEngine.cs`) <-> `DailyProjectSchedule` <-> `daily_project_schedules`
-- `DailyAttendanceTable` (rolled up by `AttendanceRollup.cs`) <-> `DailyWorkerAttendance` <-> `daily_attendances`
-- `AttendanceEntriesTable` (append-only punches + `Core/ThumbprintSync/DeviceSyncManager.cs`) <-> `AttendanceEntry` <-> `attendance_entries`
-- `WorkerPreferencesTable` <-> `WorkerPreference` <-> `worker_preferences`
-- `TeamTable` <-> `TeamRecord` <-> `teams_master`
-- `ProjectTypeRequirementsTable` / `SkillIconsTable` (Lookups-only) <-> `ProjectTypeRequirement` / `SkillIcon` (workbook-only, not in DB)
+- Daily Schedule Board (`ScheduleManager.ScheduleBoardMapper.cs`, `ScheduleManager.MatchEngine.cs`, `ScheduleManager.Roster.cs`, `ScheduleManager.BoardContext.cs`, `ScheduleManager.BoardPrinter.cs`) <-> `DailyProjectSchedule` <-> `daily_project_schedules`, `daily_schedule_settings`, `public_holidays`
+- `DailyAttendanceTable` (`ScheduleManager.AttendanceRollup.cs`) <-> `DailyWorkerAttendance` <-> `daily_attendances`
+- `AttendanceEntriesTable` + thumbprint sync (`Core/ThumbprintSync/DeviceSyncManager.cs`, `ZkBridge/Program.cs`) <-> `AttendanceEntry` <-> `attendance_entries`
+- `WorkerPreferencesTable` / `TeamTable` <-> `WorkerPreference` / `TeamRecord` <-> `worker_preferences` / `teams_master`
+- `SkillsTable` / `ProjectRequirementsTable` <-> `ScheduleSkillRecord` / `ProjectSkillRequirement` <-> `lookup_schedule_skills` / `project_skill_requirements` *(legacy `ProjectTypeRequirement` staged in `Types.ScheduleRecord.cs`)*
 
 ## 2. Core Subsystem & Symptom Index (`Core/`)
-- **Auto-updater (`SKSB_App.exe`) & Hub (`Portal.exe`)**: `Launcher/Program.cs`, `Portal/PortalForm.cs`, `Portal/Router.cs`, `publish.ps1`, `version.json`
-- **Add-in Startup & COM Hooks**: `Core/02_WorkbookOpen/Entry/Entry.EventsAutoOpen.cs`, `Entry.ManagerEventsBase.cs`
-- **Hidden `Lookups` / `Data` Sheets & Startup Sync**: `Core/02_WorkbookOpen/Sheet/Sheet.Operations.cs`, `Core/02_WorkbookOpen/Sync/Sync.DataList.cs`, `Sync.EnumList.cs`, `Sync.OfflineSave.cs`
-- **Cell Dropdowns, Floating Arrow, Two-Way Column Sync**: `Core/03_RuntimeUI/DropDown/DropDown.Arrow.cs`, `DropDown.Commands.cs`, `DropDown.SyncEngine.cs`, `DropDown.CustomProviders.cs`, `DropDown.Metadata.cs`
-- **Top Bar Date / Day Parameter Cells & Filtering**: `Core/03_RuntimeUI/DropDown/DropDown.ParameterCells.cs`, `Core/03_RuntimeUI/DateFilter/DateFilter.Helper.cs`, `DateFilter.Enum.cs`
-- **Rule Engine, Number Formatting (`0000`, `#`, `—` em-dash), Auto-Defaults, State Guards**: `Core/03_RuntimeUI/RuleEngine/RuleEngine.Registry.cs`, `RuleEngine.Evaluator.cs`, `RuleEngine.Formats.cs`, `RuleEngine.DataCache.cs`, `RuleEngine.Calculator.cs`
-- **Row Add/Delete & Duplicate Import Guard**: `Core/03_RuntimeUI/TableRowManager/TableRowManager.cs`, `TableRowManager.ImportDuplicates.cs`
-- **Animated Loading Progress Overlay (`ScreenUpdating = false`)**: `Core/03_RuntimeUI/Progress/Progress.LoadingOverlay.cs`
-- **Shared Ribbon & Offline Mode Status / Reconnect Button**: `Core/03_RuntimeUI/Ribbon/Ribbon.ManagerRibbonBase.cs`, `Core/Integration/Database/Database.ServerEnvironment.cs`
-- **Template Rules Audit / Exporter / Importer**: `Core/03_RuntimeUI/TemplateEditor/RulesAudit/RulesAudit.*.cs` (auto-exports `*_Rules.md` silently on template save via `Entry.EventsAutoOpen.cs` `WorkbookAfterSave`)
-- **Save Pipeline, DEBUG Save Intercept, Offline Snapshot**: `Core/04_WorkbookSave/Entry/Save.Contract.cs`, `Save.Entry.cs`, `Save.ExitConflictDialog.cs`, `Storage/Storage.OfflineSnapshot.cs`, `Storage.SaveNotificationDialog.cs`
-- **2D Array Table Read/Write & Lookups**: `Core/04_WorkbookSave/SheetMapper/SheetMapper.TableMapper.cs`, `SheetMapperHelper.cs`, `WorkbookMapper.cs`, `StaffLookupHelper.cs`, `VehiclePlateHelper.cs`
-- **Save Validation & Historical/Past-Record Guard**: `Core/04_WorkbookSave/Validation/Validation.RulesExtractor.cs`, `Validation.SummaryDialog.cs`, `Validation.PastRecordGuard.cs`
-- **PostgreSQL / Dapper & Server-Authoritative Fetch**: `Core/Integration/Database/Database.PostgreSqlService.cs`, `Database.ServerDispatcher.cs`, `Database.ServerDispatcher.Schedule.cs`, `Database.ServerSyncHelper.cs`, `Schema/schedule_schema.sql`
-- **ERP / SQL Payroll & Fuel PDF Import**: `Core/Integration/Erp/Erp.*.cs`, `StaffManager/StaffManager.Importer.cs`, `VehicleManager/VehicleManager.SheetMapper.FuelImport.cs`
-- **Declarative Attributes**: `Core/Types/Attributes/Attributes.ColumnRules.cs`, `Attributes.DataAttributes.cs`, `Attributes.ExcelColumn.cs`
-- **Runtime Log (`SKSB_Runtime_Trace.log`)**: `Core/Diagnostics/Diagnoestics.AppLogger.cs`
+- **Updater (`SKSB_App.exe`), Hub (`Portal.exe`) & Scripts**: `Launcher/Program.cs`, `Portal/PortalForm.cs`, `Portal/Router.cs`, `publish.ps1`, `test.ps1`, `version.json`, `release_notes.json`
+- **Bootstrap & Add-in Startup**: `Core/01_Bootstrap/*`, `Core/02_WorkbookOpen/Entry/Entry.EventsAutoOpen.cs`, `Entry.ManagerEventsBase.cs`
+- **Hidden `Lookups` / `Data` Sheets, COM Freeze & Startup Sync**: `Core/02_WorkbookOpen/Sheet/Sheet.Operations.cs` (`Freeze`/`RunFrozen`/`Hits`), `Core/02_WorkbookOpen/Sync/Sync.{DataList,EnumList,OfflineSave}.cs`
+- **Dropdowns, Top-Bar Parameters & Summary Observer**: `Core/03_RuntimeUI/DropDown/DropDown.{Arrow,Commands,SyncEngine,CustomProviders,Metadata,ParameterCells}.cs` (`SummarySheetObserver`), `Core/03_RuntimeUI/DateFilter/DateFilter.{Helper,Enum}.cs`
+- **Rule Engine, Formats & Tooltips**: `Core/03_RuntimeUI/RuleEngine/RuleEngine.{Registry,Evaluator,Formats,DataCache,Calculator,Tooltips}.cs`
+- **Row Manager, Undo & Ribbon**: `Core/03_RuntimeUI/TableRowManager/TableRowManager{,.ImportDuplicates}.cs`, `Core/03_RuntimeUI/Undo/Undo.Manager.cs`, `Core/03_RuntimeUI/Ribbon/Ribbon.ManagerRibbonBase.cs`
+- **Progress, Telemetry & Office Manager UI**: `Core/03_RuntimeUI/Progress/Progress.{LoadingOverlay,LoadingTimeEstimator,OfficeManagerDialog}.cs`
+- **Cell Guide & Spotlight Task Pane**: `Core/03_RuntimeUI/Guide/Guide.{TaskPaneManager,TaskPaneControl,CellContextInspector,CellContext}.cs`
+- **Localization & Collective Dictionary**: `Core/Localization/{ui,tooltips}.{en,ms,zh,id,ms-en}.json`, `Core/Localization/Localization.{Service,CollectiveDictionary,TextMatcher,UserPreferences}.cs`, `Core/03_RuntimeUI/Dictionary/*`, `Schema/collective_dictionary_schema.sql` (`app.localization_*`)
+- **In-App Bug Reporting**: `Core/03_RuntimeUI/BugReport/*`, `Schema/bug_report_schema.sql` (`public.bug_reports`, `bug_report_attachments`)
+- **Template Rules Audit**: `Core/03_RuntimeUI/TemplateEditor/RulesAudit/RulesAudit.{Exporter,Helper}.cs` (exports `*_Rules.md` for low-token template inspection)
+- **Save Pipeline, Drafts & Offline Snapshot**: `Core/04_WorkbookSave/Entry/Save.{Contract,Entry,ExitConflictDialog}.cs`, `Storage/Storage.{OfflineSnapshot,WorkbookDraft,SaveNotificationDialog}.cs`
+- **2D Array Table Mappers & Lookups**: `Core/04_WorkbookSave/SheetMapper/SheetMapper.{TableMapper,SheetMapperHelper,WorkbookMapper,StaffLookupHelper,VehiclePlateHelper}.cs`
+- **Save Validation & Task Pane**: `Core/04_WorkbookSave/Validation/Validation.{RulesExtractor,SummaryDialog,PastRecordGuard,StackedEntryGuard,TaskPaneManager,TaskPaneControl,Issue}.cs`
+- **PostgreSQL, Row-Delta Concurrency & Schemas**: `Core/Integration/Database/Database.{PostgreSqlService,RowDelta,ServerDispatcher,ServerDispatcher.Schedule,ServerSyncHelper,ServerEnvironment}.cs`, `Schema/schedule_schema.sql`
+- **ERP Firebird (SQL Accounting / Payroll), Export & Fuel Import**: `Core/Integration/Erp/Erp.{FirebirdAccountingService,FirebirdPayrollService,Exporter,Helper,ImportResultDialog}.cs`, `StaffManager/StaffManager.Importer.cs`, `VehicleManager/VehicleManager.SheetMapper.FuelImport.cs`
+- **Declarative Attributes & Logging**: `Core/Types/Attributes/Attributes.{ColumnRules,DataAttributes,ExcelColumn}.cs`, `Core/Diagnostics/Diagnoestics.AppLogger.cs`
 
-## 3. Core Domain Invariants (From Past Architecture Decisions)
-- **Online vs. Offline Mode:** Online mode is strictly server-authoritative (`ServerSyncHelper.cs`) and never mixes offline snapshot rows with server rows. Both online and offline saves update `OfflineSnapshot` so offline data is ready if the server drops.
-- **Historical Dates (`ScheduleDate`):** Staff active status and skill/vehicle license validity on schedules must be evaluated as of the selected `ScheduleDate` (so resigned staff or later-expired licenses remain valid on historical dates), gated by `PastRecordGuard` when editing dates before today.
-- **Number Formatting & Computed Placeholders (`—`):** C# (`RuleEngine.Formats.cs`) owns column number formats (`0000` for Staff ID, integer `#` for Company ID, etc.); computed/read-only columns displaying `—` must not fail numeric validation on save.
+## 3. Core Domain Invariants
+- **Online Authority & Optimistic Concurrency:** Online mode is strictly server-authoritative (`ServerSyncHelper.cs`) and saves master/child tables via upsert-only row-delta concurrency (`Database.RowDelta.cs`); both online and offline saves refresh `OfflineSnapshot`.
+- **Historical `ScheduleDate`:** Staff active status and license validity on schedules evaluate as of `ScheduleDate`, gated by `PastRecordGuard` before today.
+- **Number Formats & `—` Placeholders:** `RuleEngine.Formats.cs` owns static column formats (`0000` Staff ID, `#` Company ID); computed `—` placeholders must never fail numeric/date validation on save.

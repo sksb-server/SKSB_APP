@@ -1,10 +1,7 @@
 namespace SKSB_App.Core.WorkbookOpen.Sync;
 
-using System;
 using System.Collections;
-using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
 using System.Linq.Expressions;
 using System.Reflection;
 using SKSB_App.Core.Types.Attributes;
@@ -147,6 +144,28 @@ public static class DataList
             WriteMode.SmartOrganize,
             injectPlaceholderIfEmpty: SheetOperations.IsTemplateEditMode
         );
+    }
+
+    /// <summary>
+    /// Writes the index-aligned <c>VehiclePlateList</c> / <c>VehiclePlateTypeList</c> pair ("PLATE — Type" dropdown
+    /// labels) shared by every Manager: plates are trimmed, upper-cased, de-duplicated and ordered.
+    /// </summary>
+    public static void SyncVehiclePlateLists(IEnumerable<(string Plate, string Type)> vehicles)
+    {
+        var clean = (vehicles ?? Enumerable.Empty<(string Plate, string Type)>())
+            .Where(v => !string.IsNullOrWhiteSpace(v.Plate))
+            .Select(v => (Plate: v.Plate.Trim().ToUpperInvariant(), Type: (v.Type ?? string.Empty).Trim()))
+            .GroupBy(v => v.Plate, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.First())
+            .OrderBy(v => v.Plate, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (clean.Count == 0) return;
+
+        SyncAlignedLists(new Dictionary<string, IEnumerable<string>>
+        {
+            ["VehiclePlateList"] = clean.Select(v => v.Plate).ToList(),
+            ["VehiclePlateTypeList"] = clean.Select(v => v.Type).ToList(),
+        });
     }
 
     /// <summary>

@@ -1,9 +1,6 @@
 namespace SKSB_App.StaffManager;
 
-using System;
-using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
 using System.Text;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
@@ -14,6 +11,7 @@ using SKSB_App.Core.RuntimeUI.Progress;
 using SKSB_App.Core.RuntimeUI.RuleEngine;
 using SKSB_App.Core.Types;
 using SKSB_App.Core.Types.Attributes;
+using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookSave.Storage;
 
 public static class ServerSyncCommands
@@ -43,61 +41,56 @@ public static class ServerSyncCommands
     private static readonly TableBaseline<long> StaffSalaryBaseline = new();
     private static readonly TableBaseline<long> StaffLeaveBaseline = new();
 
-    private static string Norm(string? s) => (s ?? string.Empty).Trim();
-    private static string Norm(DateOnly d) => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-    private static string Norm(DateOnly? d) => d.HasValue ? Norm(d.Value) : string.Empty;
-    private static string Norm(decimal m) => decimal.Round(m, 2).ToString("F2", CultureInfo.InvariantCulture);
-
     private static string StaffFingerprint(StaffRecord s)
     {
         var d = s.StaffDetails ?? new StaffDetails();
-        return string.Join("\u001F",
-            s.StaffID.ToString(CultureInfo.InvariantCulture),
-            Norm(d.StaffName),
-            Norm(d.StaffShortName),
-            Norm(d.Department),
-            d.NRIC.ToString(CultureInfo.InvariantCulture),
-            Norm(d.Passport),
-            Norm(d.Phone),
-            Norm(d.JoinDate),
-            Norm(d.ResignDate),
+        return RowDelta.JoinFields(
+            RowDelta.Norm(s.StaffID),
+            RowDelta.Norm(d.StaffName),
+            RowDelta.Norm(d.StaffShortName),
+            RowDelta.Norm(d.Department),
+            RowDelta.Norm(d.NRIC),
+            RowDelta.Norm(d.Passport),
+            RowDelta.Norm(d.Phone),
+            RowDelta.Norm(d.JoinDate),
+            RowDelta.Norm(d.ResignDate),
             d.ContractStatus.ToString());
     }
 
-    private static string VehicleLicenseFingerprint(VehicleLicense l) => string.Join("\u001F",
-        l.VehicleLicenseID.ToString(CultureInfo.InvariantCulture),
-        l.StaffID.ToString(CultureInfo.InvariantCulture),
+    private static string VehicleLicenseFingerprint(VehicleLicense l) => RowDelta.JoinFields(
+        RowDelta.Norm(l.VehicleLicenseID),
+        RowDelta.Norm(l.StaffID),
         l.VehicleLicenseClass.ToString(),
-        Norm(l.RenewDate),
-        Norm(l.ExpiryDate),
+        RowDelta.Norm(l.RenewDate),
+        RowDelta.Norm(l.ExpiryDate),
         l.VehicleLicenseStatus.ToString(),
-        Norm(l.Cost));
+        RowDelta.Norm(l.Cost));
 
-    private static string SkillLicenseFingerprint(SkillLicense l) => string.Join("\u001F",
-        l.SkillLicenseID.ToString(CultureInfo.InvariantCulture),
-        l.StaffID.ToString(CultureInfo.InvariantCulture),
-        Norm(l.SkillLicenseType),
-        Norm(l.RenewDate),
-        Norm(l.ExpiryDate),
+    private static string SkillLicenseFingerprint(SkillLicense l) => RowDelta.JoinFields(
+        RowDelta.Norm(l.SkillLicenseID),
+        RowDelta.Norm(l.StaffID),
+        RowDelta.Norm(l.SkillLicenseType),
+        RowDelta.Norm(l.RenewDate),
+        RowDelta.Norm(l.ExpiryDate),
         l.SkillLicenseStatus.ToString(),
-        Norm(l.Cost));
+        RowDelta.Norm(l.Cost));
 
-    private static string StaffSalaryFingerprint(StaffSalary s) => string.Join("\u001F",
-        s.SalaryID.ToString(CultureInfo.InvariantCulture),
-        s.StaffID.ToString(CultureInfo.InvariantCulture),
-        Norm(s.EffectiveDate),
-        s.SalaryBefore.HasValue ? Norm(s.SalaryBefore.Value) : string.Empty,
+    private static string StaffSalaryFingerprint(StaffSalary s) => RowDelta.JoinFields(
+        RowDelta.Norm(s.SalaryID),
+        RowDelta.Norm(s.StaffID),
+        RowDelta.Norm(s.EffectiveDate),
+        RowDelta.Norm(s.SalaryBefore),
         s.SalaryBasis.ToString(),
-        Norm(s.SalaryRate),
-        Norm(s.Remarks));
+        RowDelta.Norm(s.SalaryRate),
+        RowDelta.Norm(s.Remarks));
 
-    private static string StaffLeaveFingerprint(StaffLeave l) => string.Join("\u001F",
-        l.LeaveID.ToString(CultureInfo.InvariantCulture),
-        l.StaffID.ToString(CultureInfo.InvariantCulture),
-        Norm(l.LeaveDate),
-        Norm(l.LeaveType),
-        Norm(l.LeaveDay),
-        Norm(l.Description));
+    private static string StaffLeaveFingerprint(StaffLeave l) => RowDelta.JoinFields(
+        RowDelta.Norm(l.LeaveID),
+        RowDelta.Norm(l.StaffID),
+        RowDelta.Norm(l.LeaveDate),
+        RowDelta.Norm(l.LeaveType),
+        RowDelta.Norm(l.LeaveDay),
+        RowDelta.Norm(l.Description));
 
     private static void CaptureBaselines(List<StaffRecord> serverList)
     {
@@ -107,17 +100,6 @@ public static class ServerSyncCommands
         StaffSalaryBaseline.Capture(serverList.SelectMany(s => s.Salaries), w => w.SalaryID, StaffSalaryFingerprint, w => w.ServerUpdatedAt);
         StaffLeaveBaseline.Capture(serverList.SelectMany(s => s.Leaves), l => l.LeaveID, StaffLeaveFingerprint, l => l.ServerUpdatedAt);
     }
-
-    /// <summary>
-    /// Server <c>updated_at</c> as a concurrency token. Kept exactly as Npgsql returned it (UTC for <c>timestamptz</c>,
-    /// Unspecified for <c>timestamp</c>) so it round-trips against the column's own type.
-    /// </summary>
-    private static DateTime? ToUtcDateTime(object? raw) => raw switch
-    {
-        DateTime dt => dt.Kind == DateTimeKind.Local ? DateTime.SpecifyKind(dt.ToUniversalTime(), DateTimeKind.Utc) : dt,
-        DateTimeOffset dto => DateTime.SpecifyKind(dto.UtcDateTime, DateTimeKind.Utc),
-        _ => null
-    };
 
     // =========================================================================
     // 2. SAVE COMMANDS
@@ -219,38 +201,7 @@ public static class ServerSyncCommands
     }
 
     public static List<SkillLicenseType> FetchSkillLicenseTypesFromDb() =>
-        ServerSyncHelper.FetchAuthoritativeList("StaffManager", "SkillLicenseTypesTable", db =>
-        {
-            // Tolerate databases that have not been migrated to the newer column names.
-            const string colSql = @"
-                SELECT column_name
-                FROM information_schema.columns
-                WHERE table_name = 'lookup_skill_license_types';";
-            var existingCols = db.Query<string>(colSql).ToList();
-
-            string nameCol = existingCols.Any(c => c.Equals("skill_license_type", StringComparison.OrdinalIgnoreCase))
-                ? "skill_license_type"
-                : "license_type";
-
-            string idCol = existingCols.Any(c => c.Equals("skill_license_type_id", StringComparison.OrdinalIgnoreCase))
-                ? "skill_license_type_id"
-                : "type_id";
-
-            string iconExpr = existingCols.Any(c => c.Equals("display_icon", StringComparison.OrdinalIgnoreCase))
-                ? "COALESCE(display_icon, '')"
-                : "''";
-
-            string querySql = $@"
-                SELECT
-                    {idCol}   AS SkillLicenseTypeID,
-                    {nameCol} AS SkillLicenseName,
-                    COALESCE(description, '') AS Description,
-                    {iconExpr} AS DisplayIcon
-                FROM lookup_skill_license_types
-                ORDER BY {nameCol};";
-
-            return db.Query<SkillLicenseType>(querySql)?.ToList() ?? new List<SkillLicenseType>();
-        });
+        ServerSyncHelper.FetchAuthoritativeList("StaffManager", "SkillLicenseTypesTable", ServerSyncHelper.QuerySkillLicenseTypes);
 
     // =========================================================================
     // 2b. LOAD (PostgreSQL baseline + optional SQL Payroll resync)
@@ -342,10 +293,7 @@ public static class ServerSyncCommands
         try
         {
             // Modal dialog exception (CLAUDE.md Rule 5.2): Excel must repaint & respond while the dialog is open.
-            dynamic xlApp = ExcelDnaUtil.Application;
-            try { xlApp.ScreenUpdating = true; } catch { }
-            try { xlApp.EnableEvents = true; } catch { }
-            try { Arrow.HideAll(); } catch { }
+            SheetOperations.UnfreezeForModal();
 
             using var dialog = new ImportResultDialog(report, "SQL Payroll (PAY-0003.FDB) + Thumbprint Controller");
             dialog.ShowDialog();
@@ -536,7 +484,7 @@ public static class ServerSyncCommands
             },
             VehicleLicenses = new List<VehicleLicense>(),
             SkillLicenses = new List<SkillLicense>(),
-            ServerUpdatedAt = ToUtcDateTime(ServerSyncHelper.Col((object)w, "updated_at"))
+            ServerUpdatedAt = RowDelta.ReadUpdatedAt((object)w)
         };
     }
 
@@ -550,7 +498,7 @@ public static class ServerSyncCommands
         ExpiryDate = vl.expiry_date != null ? DateOnly.FromDateTime((DateTime)vl.expiry_date) : DateOnly.FromDateTime(DateTime.Today.AddYears(1)),
         VehicleLicenseStatus = Enum.TryParse<VehicleLicenseStatus>((string)(vl.status ?? "Valid"), true, out var ls) ? ls : VehicleLicenseStatus.Valid,
         Cost = vl.cost != null ? Convert.ToDecimal(vl.cost) : 0.00m,
-        ServerUpdatedAt = ToUtcDateTime(ServerSyncHelper.Col((object)vl, "updated_at"))
+        ServerUpdatedAt = RowDelta.ReadUpdatedAt((object)vl)
     };
 
     private static SkillLicense MapSkillLicenseRow(dynamic sl, string staffName) => new SkillLicense
@@ -563,7 +511,7 @@ public static class ServerSyncCommands
         ExpiryDate = sl.expiry_date != null ? DateOnly.FromDateTime((DateTime)sl.expiry_date) : DateOnly.FromDateTime(DateTime.Today.AddYears(1)),
         SkillLicenseStatus = Enum.TryParse<SkillLicenseStatus>((string)(sl.status ?? "Valid"), true, out var ls) ? ls : SkillLicenseStatus.Valid,
         Cost = sl.cost != null ? Convert.ToDecimal(sl.cost) : 0.00m,
-        ServerUpdatedAt = ToUtcDateTime(ServerSyncHelper.Col((object)sl, "updated_at"))
+        ServerUpdatedAt = RowDelta.ReadUpdatedAt((object)sl)
     };
 
     private static StaffSalary MapStaffSalaryRow(dynamic sr, string staffName) => new StaffSalary
@@ -577,7 +525,7 @@ public static class ServerSyncCommands
         SalaryBasis = Enum.TryParse<SalaryBasis>((string)(sr.salary_basis ?? "Monthly"), true, out SalaryBasis sb) ? sb : SalaryBasis.Monthly,
         SalaryRate = sr.salary_rate != null ? Convert.ToDecimal(sr.salary_rate) : 0m,
         Remarks = (string)(sr.remarks ?? string.Empty),
-        ServerUpdatedAt = ToUtcDateTime(ServerSyncHelper.Col((object)sr, "updated_at"))
+        ServerUpdatedAt = RowDelta.ReadUpdatedAt((object)sr)
     };
 
     /// <summary>Maps a <c>staff_leaves</c> row; <see cref="StaffLeave.LeaveID"/> is the SQL Payroll <c>payroll_dockey</c>.</summary>
@@ -590,7 +538,7 @@ public static class ServerSyncCommands
         LeaveType = PayrollLeaveMapper.MapStatus((string)(lr.leave_type ?? string.Empty)).ToString(),
         LeaveDay = lr.leave_day != null ? Convert.ToDecimal(lr.leave_day) : 1m,
         Description = (string)(lr.description ?? string.Empty),
-        ServerUpdatedAt = ToUtcDateTime(ServerSyncHelper.Col((object)lr, "updated_at"))
+        ServerUpdatedAt = RowDelta.ReadUpdatedAt((object)lr)
     };
 
     // =========================================================================
@@ -610,76 +558,23 @@ public static class ServerSyncCommands
             return;
         }
 
-        static long[] IdsFor(IReadOnlyList<ConcurrencyConflict> all, string table) => all
-            .Where(c => string.Equals(c.TableName, table, StringComparison.OrdinalIgnoreCase))
-            .Select(c => long.TryParse((c.RawKeyValue ?? string.Empty).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long id) ? id : 0)
-            .Where(id => id > 0)
-            .Distinct()
-            .ToArray();
-
-        long[] staffIds = IdsFor(conflicts, "staff_master");
-        long[] vehicleIds = IdsFor(conflicts, "staff_vehicle_licenses");
-        long[] skillIds = IdsFor(conflicts, "staff_skill_licenses");
-        long[] salaryIds = IdsFor(conflicts, "staff_salaries");
-        long[] leaveIds = IdsFor(conflicts, "staff_leaves");
-        int refreshed = 0;
-
         try
         {
             var db = new PostgreSqlService();
 
-            if (staffIds.Length > 0)
-            {
-                foreach (var w in db.Query<dynamic>("SELECT * FROM staff_master WHERE staff_id = ANY(@Ids);", new { Ids = staffIds }))
-                {
-                    StaffRecord s = MapStaffRow((object)w);
-                    StaffBaseline.UpsertEntry(s.StaffID, StaffFingerprint(s), s.ServerUpdatedAt);
-                    refreshed++;
-                }
-            }
+            int staff = RowDelta.RefreshByIds(db, conflicts, "staff_master", "staff_id", StaffBaseline,
+                r => MapStaffRow((object)r), s => s.StaffID, StaffFingerprint, s => s.ServerUpdatedAt);
+            int vehicle = RowDelta.RefreshByIds(db, conflicts, "staff_vehicle_licenses", "vehicle_license_id", VehicleLicenseBaseline,
+                r => MapVehicleLicenseRow((object)r, string.Empty), l => l.VehicleLicenseID, VehicleLicenseFingerprint, l => l.ServerUpdatedAt);
+            int skill = RowDelta.RefreshByIds(db, conflicts, "staff_skill_licenses", "skill_license_id", SkillLicenseBaseline,
+                r => MapSkillLicenseRow((object)r, string.Empty), l => l.SkillLicenseID, SkillLicenseFingerprint, l => l.ServerUpdatedAt);
+            int salary = RowDelta.RefreshByIds(db, conflicts, "staff_salaries", "salary_id", StaffSalaryBaseline,
+                r => MapStaffSalaryRow((object)r, string.Empty), s => s.SalaryID, StaffSalaryFingerprint, s => s.ServerUpdatedAt);
+            int leave = RowDelta.RefreshByIds(db, conflicts, "staff_leaves", "payroll_dockey", StaffLeaveBaseline,
+                r => MapStaffLeaveRow((object)r, string.Empty), l => l.LeaveID, StaffLeaveFingerprint, l => l.ServerUpdatedAt);
 
-            if (vehicleIds.Length > 0)
-            {
-                foreach (var vl in db.Query<dynamic>("SELECT * FROM staff_vehicle_licenses WHERE vehicle_license_id = ANY(@Ids);", new { Ids = vehicleIds }))
-                {
-                    VehicleLicense l = MapVehicleLicenseRow((object)vl, string.Empty);
-                    VehicleLicenseBaseline.UpsertEntry(l.VehicleLicenseID, VehicleLicenseFingerprint(l), l.ServerUpdatedAt);
-                    refreshed++;
-                }
-            }
-
-            if (skillIds.Length > 0)
-            {
-                foreach (var sl in db.Query<dynamic>("SELECT * FROM staff_skill_licenses WHERE skill_license_id = ANY(@Ids);", new { Ids = skillIds }))
-                {
-                    SkillLicense l = MapSkillLicenseRow((object)sl, string.Empty);
-                    SkillLicenseBaseline.UpsertEntry(l.SkillLicenseID, SkillLicenseFingerprint(l), l.ServerUpdatedAt);
-                    refreshed++;
-                }
-            }
-
-            if (salaryIds.Length > 0)
-            {
-                foreach (var sr in db.Query<dynamic>("SELECT * FROM staff_salaries WHERE salary_id = ANY(@Ids);", new { Ids = salaryIds }))
-                {
-                    StaffSalary s = MapStaffSalaryRow((object)sr, string.Empty);
-                    StaffSalaryBaseline.UpsertEntry(s.SalaryID, StaffSalaryFingerprint(s), s.ServerUpdatedAt);
-                    refreshed++;
-                }
-            }
-
-            if (leaveIds.Length > 0)
-            {
-                foreach (var lr in db.Query<dynamic>("SELECT * FROM staff_leaves WHERE payroll_dockey = ANY(@Ids);", new { Ids = leaveIds }))
-                {
-                    StaffLeave l = MapStaffLeaveRow((object)lr, string.Empty);
-                    StaffLeaveBaseline.UpsertEntry(l.LeaveID, StaffLeaveFingerprint(l), l.ServerUpdatedAt);
-                    refreshed++;
-                }
-            }
-
-            AppLogger.Info($"[StaffManager] Keep Server Values: refreshed {refreshed} conflict baseline(s) " +
-                $"(staff {staffIds.Length}, vehicle lic {vehicleIds.Length}, skill lic {skillIds.Length}, salaries {salaryIds.Length}, leaves {leaveIds.Length}).");
+            AppLogger.Info($"[StaffManager] Keep Server Values: refreshed {staff + vehicle + skill + salary + leave} conflict baseline(s) " +
+                $"(staff {staff}, vehicle lic {vehicle}, skill lic {skill}, salaries {salary}, leaves {leave}).");
         }
         catch (Exception ex)
         {
@@ -717,14 +612,8 @@ public static class ServerSyncCommands
     /// Project fallback for present workers with no check-ins: planned projects that are still on the board
     /// (greyed-out removed-slot projects never leak), else the worker's on-board projects for that date.
     /// </summary>
-    private static string OnBoardFallback(AttendanceStatus status, string plannedProjects, List<string>? onBoard)
-    {
-        if (status is not (AttendanceStatus.Presence or AttendanceStatus.Late or AttendanceStatus.NightShift)) return string.Empty;
-        if (onBoard == null || onBoard.Count == 0) return string.Empty;
-        var board = new HashSet<string>(onBoard.Select(p => p.Trim()), StringComparer.OrdinalIgnoreCase);
-        var planned = plannedProjects.Split(',').Select(t => t.Trim()).Where(t => t.Length > 0 && board.Contains(t)).ToList();
-        return JoinDistinct(planned.Count > 0 ? planned : onBoard);
-    }
+    private static string OnBoardFallback(AttendanceStatus status, string plannedProjects, List<string>? onBoard) =>
+        string.Join(", ", ServerSyncHelper.ResolveOnBoardProjects(status, plannedProjects, onBoard));
 
     public static List<StaffSummaryRow> FetchStaffSummaryRows(StaffRecord staff)
     {

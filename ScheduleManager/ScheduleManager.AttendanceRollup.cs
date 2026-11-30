@@ -1,9 +1,6 @@
 namespace SKSB_App.ScheduleManager;
 
-using System;
-using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
 using System.Text;
 using SKSB_App.Core.ThumbprintSync;
 using SKSB_App.Core.Types;
@@ -11,14 +8,13 @@ using SKSB_App.Core.Types;
 /// <summary>
 /// Start / end of one project's activity on the board header. <see cref="Start"/> = manual Start override, else the
 /// LATEST worker check-in; <see cref="End"/> = manual End override, else the EARLIEST worker exit among closed spans
-/// (even while other workers are still checked in - they are listed in <see cref="OpenWorkers"/>).
+/// (even while other workers are still checked in - noted in <see cref="EndNote"/>).
 /// </summary>
 internal sealed record ProjectWindow(
     TimeOnly? Start,
     TimeOnly? End,
     IReadOnlyList<string> StartWorkers,
-    IReadOnlyList<WindowContributor> EndContributors,
-    IReadOnlyList<string> OpenWorkers)
+    IReadOnlyList<string> EndContributors)
 {
     /// <summary>True when <see cref="Start"/> was auto-filled from the latest check-in (no manual Start).</summary>
     public bool StartIsFallback { get; init; }
@@ -28,12 +24,6 @@ internal sealed record ProjectWindow(
 
     /// <summary>True when the effective End is before the effective Start.</summary>
     public bool IsInverted { get; init; }
-
-    /// <summary>Auto fallback Start (latest check-in), whether or not a manual Start overrides it.</summary>
-    public TimeOnly? FallbackStart { get; init; }
-
-    /// <summary>Auto fallback End (earliest exit among closed spans), whether or not a manual End overrides it.</summary>
-    public TimeOnly? FallbackEnd { get; init; }
 
     /// <summary>Exact offset of <see cref="Start"/> from the working-day start.</summary>
     public TimeSpan? StartOffset { get; init; }
@@ -48,8 +38,6 @@ internal sealed record ProjectWindow(
     public string EndNote { get; init; } = string.Empty;
 }
 
-/// <summary>A worker whose punch ended a span that set the window's end (check-out, or check-in to another project).</summary>
-internal readonly record struct WindowContributor(string WorkerName, AttendanceEntryType? OutEntryType = null, string? OutProject = null);
 
 /// <summary>
 /// One worker's span on one project, used for the "Check in and out Time" cell. <see cref="InOffset"/> /
@@ -345,16 +333,10 @@ internal static class AttendanceRollupService
         return result;
     }
 
-    /// <summary>Auto-only header window (no manual Start / End; working day assumed to start at 06:00).</summary>
-    internal static ProjectWindow WindowFor(
-        string projectId,
-        Dictionary<(long StaffId, string ProjectId), List<WorkerProjectSpan>> spans) =>
-        WindowFor(projectId, spans, manualStart: null, manualEnd: null, dayStartTime: new TimeOnly(6, 0));
-
     /// <summary>
     /// Header window of a project. Start = <paramref name="manualStart"/>, else the LATEST approved CheckIn of any worker.
     /// End = <paramref name="manualEnd"/>, else the EARLIEST moment a worker left it (CheckOut or check-in elsewhere)
-    /// among closed spans - even while other workers are still checked in (listed in <see cref="ProjectWindow.OpenWorkers"/>).
+    /// among closed spans - even while other workers are still checked in (noted in <see cref="ProjectWindow.EndNote"/>).
     /// </summary>
     internal static ProjectWindow WindowFor(
         string projectId,
@@ -387,16 +369,16 @@ internal static class AttendanceRollupService
         var closed = mine.Where(x => x.Span.Out.HasValue && x.Span.OutOffset.HasValue).ToList();
         TimeOnly? fallbackEnd = null;
         TimeSpan? fallbackEndOffset = null;
-        List<WindowContributor> endContributors = new();
+        List<string> endContributors = new();
         if (closed.Count > 0)
         {
             TimeSpan minOut = closed.Min(x => x.Span.OutOffset!.Value);
             fallbackEnd = closed.First(x => x.Span.OutOffset!.Value == minOut).Span.Out!.Value;
             fallbackEndOffset = minOut;
             endContributors = closed.Where(x => x.Span.OutOffset!.Value == minOut)
-                .Select(x => new WindowContributor(NameFor(x.StaffId), x.Span.OutEntryType, x.Span.OutProject))
-                .Distinct()
-                .OrderBy(c => c.WorkerName, StringComparer.OrdinalIgnoreCase).ToList();
+                .Select(x => NameFor(x.StaffId))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
         }
 
         var openWorkers = mine.Where(x => x.Span.Out == null || x.Span.OutOffset == null)
@@ -471,13 +453,11 @@ internal static class AttendanceRollupService
         if (inverted)
             en.Append(FallbackIcon).Append(" Inverted window: End ").Append(Hm(end)).Append(" is before Start ").Append(Hm(start)).AppendLine("!");
 
-        return new ProjectWindow(start, end, startWorkers, endContributors, openWorkers)
+        return new ProjectWindow(start, end, startWorkers, endContributors)
         {
             StartIsFallback = startIsFallback,
             EndIsFallback = endIsFallback,
             IsInverted = inverted,
-            FallbackStart = fallbackStart,
-            FallbackEnd = fallbackEnd,
             StartOffset = startOffset,
             EndOffset = endOffset,
             StartNote = sn.ToString().TrimEnd(),
@@ -600,15 +580,9 @@ internal static class AttendanceRollupService
 
     /// <summary>
     /// The worker's overall span on one project (first effective in -> last effective out across multiple spans),
-    /// e.g. for the board's "Check in and out Time" cell. Null when the worker never checked into the project.
+    /// resolved against an already-computed <paramref name="window"/> (board slot), e.g. for the board's
+    /// "Check in and out Time" cell. Null when the worker never checked into the project.
     /// </summary>
-    internal static ResolvedWorkerSpan? ResolveWorkerProjectSpan(
-        long staffId, string projectId,
-        Dictionary<(long StaffId, string ProjectId), List<WorkerProjectSpan>> spans,
-        ProjectWindowIndex windows) =>
-        ResolveWorkerProjectSpan(staffId, projectId, spans, windows.For(staffId, NormalizeProjectId(projectId)));
-
-    /// <summary>Same as the <see cref="ProjectWindowIndex"/> overload, against an already-computed <paramref name="window"/> (board slot).</summary>
     internal static ResolvedWorkerSpan? ResolveWorkerProjectSpan(
         long staffId, string projectId,
         Dictionary<(long StaffId, string ProjectId), List<WorkerProjectSpan>> spans,
@@ -1007,7 +981,7 @@ internal static class AttendanceRollupService
             if (w.StartIsFallback)
                 warnings.Add($"{FallbackIcon} [{Band(shift)}] {projectId}: Start {Hm(w.Start)} auto-filled from the latest check-in ({string.Join(", ", w.StartWorkers)}) — no manual Start time.");
             if (w.EndIsFallback)
-                warnings.Add($"{FallbackIcon} [{Band(shift)}] {projectId}: End {Hm(w.End)} auto-filled from the earliest exit ({string.Join(", ", w.EndContributors.Select(c => c.WorkerName))}) — no manual End time.");
+                warnings.Add($"{FallbackIcon} [{Band(shift)}] {projectId}: End {Hm(w.End)} auto-filled from the earliest exit ({string.Join(", ", w.EndContributors)}) — no manual End time.");
             if (w.IsInverted)
                 warnings.Add($"{FallbackIcon} [{Band(shift)}] {projectId}: End {Hm(w.End)} is before Start {Hm(w.Start)} — please correct the project times.");
         }

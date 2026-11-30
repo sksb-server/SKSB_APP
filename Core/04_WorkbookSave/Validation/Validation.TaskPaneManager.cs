@@ -1,9 +1,5 @@
 namespace SKSB_App.Core.WorkbookSave.Validation;
 
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Windows.Forms;
 using ExcelDna.Integration;
 using ExcelDna.Integration.CustomUI;
 using SKSB_App.Core.Diagnostics;
@@ -465,19 +461,12 @@ public static class ValidationTaskPaneManager
         }
     }
 
-    private sealed class ExcelWindowOwner(IntPtr handle) : IWin32Window
-    {
-        public IntPtr Handle { get; } = handle;
-    }
-
     /// <summary>Concise Excel-owned notice explaining why Save/Close did not complete. Never throws.</summary>
     private static void ShowBlockingNotice(string moduleName, int errorCount, int warningCount, bool isClosing, bool isConflict = false, bool canSaveDraft = false)
     {
         try
         {
-            SKSB_App.Core.RuntimeUI.DropDown.Arrow.HideAll();
-            try { dynamic xlApp = ExcelDnaUtil.Application; xlApp.EnableEvents = true; } catch { }
-            try { dynamic xlApp = ExcelDnaUtil.Application; xlApp.ScreenUpdating = true; } catch { }
+            SheetOperations.UnfreezeForModal();
 
             string displayModule = Loc.ModuleDisplayName(moduleName);
             string caption;
@@ -509,13 +498,12 @@ public static class ValidationTaskPaneManager
                 text = Loc.T("valPane.warnings.body", warningCount, actionLabel);
             }
 
-            IntPtr hwnd = IntPtr.Zero;
-            try { hwnd = ExcelDnaUtil.WindowHandle; } catch { }
+            IWin32Window? owner = ExcelOwnerWindow.TryCreate();
 
             using (LoadingOverlay.Suspend())
             {
-                if (hwnd != IntPtr.Zero)
-                    MessageBox.Show(new ExcelWindowOwner(hwnd), text, caption, MessageBoxButtons.OK, icon);
+                if (owner != null)
+                    MessageBox.Show(owner, text, caption, MessageBoxButtons.OK, icon);
                 else
                     MessageBox.Show(text, caption, MessageBoxButtons.OK, icon);
             }

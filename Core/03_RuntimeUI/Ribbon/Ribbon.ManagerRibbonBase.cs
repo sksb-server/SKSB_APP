@@ -1,12 +1,7 @@
 namespace SKSB_App.Core.RuntimeUI.Ribbon;
 
-using System;
 using System.Collections.Concurrent;
-using System.Collections.Generic;
-using System.Drawing;
 using System.Runtime.InteropServices;
-using System.Security;
-using System.Windows.Forms;
 using ExcelDna.Integration;
 using ExcelDna.Integration.CustomUI;
 using SKSB_App.Core.Diagnostics;
@@ -303,9 +298,6 @@ public abstract class ManagerRibbonBase : ExcelRibbon
         return string.Empty;
 #endif
     }
-
-    /// <summary>Escapes text for use inside a single-quoted Ribbon XML attribute.</summary>
-    protected static string Esc(string? text) => SecurityElement.Escape(text ?? string.Empty) ?? string.Empty;
 
     // =========================================================================
     // 3. PERSISTENCE CALLBACKS
@@ -763,33 +755,18 @@ public abstract class ManagerRibbonBase : ExcelRibbon
                 dynamic? ws = xlApp.ActiveWorkbook?.ActiveSheet;
                 if (ws == null) return;
 
-                bool origEvents = true;
-                bool origUpdating = true;
-                int origCalculation = -4105; // xlCalculationAutomatic
-                try { origEvents = (bool)xlApp.EnableEvents; xlApp.EnableEvents = false; } catch { }
-                try { origUpdating = (bool)xlApp.ScreenUpdating; xlApp.ScreenUpdating = false; } catch { }
-                try { origCalculation = (int)xlApp.Calculation; xlApp.Calculation = -4135; /* xlCalculationManual */ } catch { }
-
                 int totalDuplicatesRemoved = 0;
                 var warnings = new List<string>();
 
-                try
+                // Excel state is restored (scope disposed) before any modal dialog is shown below.
+                using (SheetOperations.Freeze((object)xlApp))
+                using (LoadingOverlay.BeginScope(Loc.T("ribbon.rows.dedupeOverlay", ModuleDisplayName), Loc.T("ribbon.rows.dedupeStep"),
+                           operationKey: $"{Contract.ModuleName} — Removing Duplicates"))
                 {
-                    using (LoadingOverlay.BeginScope(Loc.T("ribbon.rows.dedupeOverlay", ModuleDisplayName), Loc.T("ribbon.rows.dedupeStep"),
-                               operationKey: $"{Contract.ModuleName} — Removing Duplicates"))
+                    foreach (dynamic table in ws.ListObjects)
                     {
-                        foreach (dynamic table in ws.ListObjects)
-                        {
-                            totalDuplicatesRemoved += TableRowManager.CleanTableDuplicateRows(table, warnings);
-                        }
+                        totalDuplicatesRemoved += TableRowManager.CleanTableDuplicateRows(table, warnings);
                     }
-                }
-                finally
-                {
-                    // Restored before any modal dialog is shown below.
-                    try { xlApp.Calculation = origCalculation; } catch { }
-                    try { xlApp.EnableEvents = origEvents; } catch { }
-                    try { xlApp.ScreenUpdating = origUpdating; } catch { }
                 }
 
                 if (totalDuplicatesRemoved > 0)
@@ -912,9 +889,7 @@ public abstract class ManagerRibbonBase : ExcelRibbon
                 byte[]? screenshot = BugReportRepository.CaptureScreenPng();
 
                 // Modal dialog exception (CLAUDE.md Rule 5.2): Excel must repaint & respond while the dialog is open.
-                try { xlApp.ScreenUpdating = true; } catch { }
-                try { xlApp.EnableEvents = true; } catch { }
-                try { Arrow.HideAll(); } catch { }
+                SheetOperations.UnfreezeForModal((object)xlApp);
 
                 var context = new BugReportContext
                 {
@@ -926,7 +901,7 @@ public abstract class ManagerRibbonBase : ExcelRibbon
                 };
 
                 using var dialog = new BugReportSubmitDialog(context);
-                dialog.ShowDialog(new BugReportOwnerWindow(ExcelDnaUtil.WindowHandle));
+                dialog.ShowDialog(new ExcelOwnerWindow(ExcelDnaUtil.WindowHandle));
             }
             catch (Exception ex)
             {
@@ -945,11 +920,9 @@ public abstract class ManagerRibbonBase : ExcelRibbon
                 dynamic xlApp = ExcelDnaUtil.Application;
 
                 // Modal dialog exception (CLAUDE.md Rule 5.2): Excel must repaint & respond while the dialog is open.
-                try { xlApp.ScreenUpdating = true; } catch { }
-                try { xlApp.EnableEvents = true; } catch { }
-                try { Arrow.HideAll(); } catch { }
+                SheetOperations.UnfreezeForModal((object)xlApp);
 
-                DictionaryLauncher.Show(new BugReportOwnerWindow(ExcelDnaUtil.WindowHandle), ResolveExcelCellAtPoint);
+                DictionaryLauncher.Show(new ExcelOwnerWindow(ExcelDnaUtil.WindowHandle), ResolveExcelCellAtPoint);
             }
             catch (Exception ex)
             {

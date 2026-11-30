@@ -1,9 +1,6 @@
 namespace SKSB_App.ScheduleManager;
 
-using System;
-using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using SKSB_App.Core.Diagnostics;
@@ -1745,7 +1742,7 @@ internal static class ScheduleBoardMapper
             .Select((s, i) => new DropdownOption { Display = $"{BoardContext.IconFor(s)} {s}".Trim(), Raw = s, Section = i })
             .ToList();
 
-        return new CustomDropdownResult(options, (c, opt) => ApplySkillPick(c, date, loc, opt.Raw));
+        return new CustomDropdownResult(options, (c, opt) => ApplySkillPick(c, opt.Raw));
     }
 
     /// <summary>
@@ -1753,7 +1750,7 @@ internal static class ScheduleBoardMapper
     /// is kept; otherwise Staff Name is cleared and the skill stays as a pending filter for the Staff Name dropdown
     /// (<see cref="BuildWorkerDropdown"/>). The caller's change notification queues the refresh that derives icons.
     /// </summary>
-    private static void ApplySkillPick(dynamic cell, DateOnly date, CellLocation loc, string skill)
+    private static void ApplySkillPick(dynamic cell, string skill)
     {
         _suppressNextHelperClear = true;   // this commit must never be read as the user clearing the row
         object ws = cell.Worksheet;
@@ -1786,7 +1783,7 @@ internal static class ScheduleBoardMapper
             .Select((t, i) => new DropdownOption { Display = TypeText(t), Raw = t.ToString(), Section = i })
             .ToList();
 
-        return new CustomDropdownResult(options, (c, opt) => ApplyTypePick(c, date, loc, opt.Raw));
+        return new CustomDropdownResult(options, (c, opt) => ApplyTypePick(c, opt.Raw));
     }
 
     /// <summary>
@@ -1794,7 +1791,7 @@ internal static class ScheduleBoardMapper
     /// already holds a vehicle of that type it is kept; otherwise Vehicle Plate is cleared and the type stays as a
     /// pending filter for the Vehicle Plate dropdown (<see cref="BuildVehicleDropdown"/>).
     /// </summary>
-    private static void ApplyTypePick(dynamic cell, DateOnly date, CellLocation loc, string typeName)
+    private static void ApplyTypePick(dynamic cell, string typeName)
     {
         _suppressNextHelperClear = true;   // this commit must never be read as the user clearing the row
         if (!Enum.TryParse<VehicleType>(typeName, true, out var type) || type == VehicleType.None) return;

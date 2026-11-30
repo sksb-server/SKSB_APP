@@ -1,11 +1,8 @@
 namespace SKSB_App.Core.Localization;
 
-using System;
-using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Text.Json;
-using System.Threading;
+using Timer = System.Threading.Timer;
 using SKSB_App.Core.Bootstrap.Storage;
 
 /// <summary>

@@ -1,15 +1,9 @@
 namespace SKSB_App.Core.WorkbookSave.Validation;
 
-using System;
-using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
 using System.Text.Json.Serialization;
-using System.Windows.Forms;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
-using SKSB_App.Core.RuntimeUI.DropDown;
-using SKSB_App.Core.RuntimeUI.Progress;
 using SKSB_App.Core.RuntimeUI.RuleEngine;
 using SKSB_App.Core.Types.Attributes;
 using SKSB_App.Core.WorkbookOpen.Sheet;
@@ -257,7 +251,7 @@ public static class StackedEntryGuard
             dynamic? body = table.DataBodyRange;
             if (body == null) { _lastSelected = null; return; }
             dynamic xlApp = ExcelDnaUtil.Application;
-            if (xlApp.Intersect(singleCell, body) == null) { _lastSelected = null; return; }
+            if (!SheetOperations.Hits((object)xlApp, singleCell, body)) { _lastSelected = null; return; }
 
             int excelRow = (int)singleCell.Row;
             int dataRowIndex = excelRow - (int)body.Row + 1;
@@ -316,7 +310,7 @@ public static class StackedEntryGuard
 
             dynamic xlApp = ExcelDnaUtil.Application;
             dynamic rowRange = table.ListRows[dataRowIndex].Range;
-            if (xlApp.Intersect(target, rowRange) == null) return;
+            if (!SheetOperations.Hits((object)xlApp, target, rowRange)) return;
 
             int colCount = pending.EditableCols.Length;
             object[,] grid = TableMapper.GetRange2DValues(body, rowCount, colCount);
@@ -344,11 +338,12 @@ public static class StackedEntryGuard
                 try
                 {
                     string label = pending.DisplayLabel;
-                    bool confirmed = Prompt(
+                    bool confirmed = SheetOperations.ConfirmWarningYesNo(
                         $"You are editing an existing {label} entry.\n\n" +
                         "To preserve history, please add a new row for renewals or new events instead of overwriting a previous entry. " +
                         "Only edit existing entries to fix mistakes.\n\n" +
-                        "Are you sure you want to edit this existing entry?");
+                        "Are you sure you want to edit this existing entry?",
+                        Caption);
 
                     if (confirmed)
                     {
@@ -384,11 +379,7 @@ public static class StackedEntryGuard
         try { table = worksheet.ListObjects[pending.TableName]; } catch { }
         if (table == null) return;
 
-        bool origEvents = true;
-        bool origUpdating = true;
-        try { origEvents = (bool)xlApp.EnableEvents; xlApp.EnableEvents = false; } catch { }
-        try { origUpdating = (bool)xlApp.ScreenUpdating; xlApp.ScreenUpdating = false; } catch { }
-        try
+        using (SheetOperations.Freeze((object)xlApp, freezeCalculation: false))
         {
             int startCol = (int)table.HeaderRowRange.Column;
             for (int c = 0; c < pending.EditableCols.Length; c++)
@@ -403,11 +394,6 @@ public static class StackedEntryGuard
                 }
                 catch { }
             }
-        }
-        finally
-        {
-            try { xlApp.ScreenUpdating = origUpdating; } catch { }
-            try { xlApp.EnableEvents = origEvents; } catch { }
         }
 
         try { RuleEvaluator.EvaluateAndHealRow(worksheet, table, pending.ExcelRow); } catch { }
@@ -595,19 +581,9 @@ public static class StackedEntryGuard
         if (groups.Count == 0) return 0;
 
         dynamic xlApp = ExcelDnaUtil.Application;
-        bool origUpdating = true, origEvents = true;
-        object? origCalc = null;
-        try { origUpdating = (bool)xlApp.ScreenUpdating; } catch { }
-        try { origEvents = (bool)xlApp.EnableEvents; } catch { }
-        try { origCalc = (object)xlApp.Calculation; } catch { }
-
         int reverted = 0;
-        try
+        using (SheetOperations.Freeze((object)xlApp))
         {
-            try { xlApp.ScreenUpdating = false; } catch { }
-            try { xlApp.EnableEvents = false; } catch { }
-            try { xlApp.Calculation = -4135; } catch { }
-
             foreach (var group in groups)
             {
                 try
@@ -650,12 +626,6 @@ public static class StackedEntryGuard
                 }
             }
         }
-        finally
-        {
-            try { if (origCalc != null) xlApp.Calculation = origCalc; } catch { }
-            try { xlApp.EnableEvents = origEvents; } catch { }
-            try { xlApp.ScreenUpdating = origUpdating; } catch { }
-        }
 
         AppLogger.Info($"[StackedEntryGuard] Reverted {reverted} modified history cell(s).");
         SheetOperations.ShowStatusConfirmation(reverted > 0
@@ -679,19 +649,9 @@ public static class StackedEntryGuard
         if (groups.Count == 0) return 0;
 
         dynamic xlApp = ExcelDnaUtil.Application;
-        bool origUpdating = true, origEvents = true;
-        object? origCalc = null;
-        try { origUpdating = (bool)xlApp.ScreenUpdating; } catch { }
-        try { origEvents = (bool)xlApp.EnableEvents; } catch { }
-        try { origCalc = (object)xlApp.Calculation; } catch { }
-
         int cloned = 0;
-        try
+        using (SheetOperations.Freeze((object)xlApp))
         {
-            try { xlApp.ScreenUpdating = false; } catch { }
-            try { xlApp.EnableEvents = false; } catch { }
-            try { xlApp.Calculation = -4135; } catch { }
-
             foreach (var group in groups)
             {
                 try
@@ -703,12 +663,6 @@ public static class StackedEntryGuard
                     AppLogger.Warn($"[StackedEntryGuard] Clone skipped for '{group.Key.TableName}': {exTable.Message}");
                 }
             }
-        }
-        finally
-        {
-            try { if (origCalc != null) xlApp.Calculation = origCalc; } catch { }
-            try { xlApp.EnableEvents = origEvents; } catch { }
-            try { xlApp.ScreenUpdating = origUpdating; } catch { }
         }
 
         AppLogger.Info($"[StackedEntryGuard] Cloned {cloned} modified history row(s) as new rows.");
@@ -1010,43 +964,5 @@ public static class StackedEntryGuard
             if (s == "none") return string.Empty;
         }
         return s;
-    }
-
-    private sealed class ExcelWindow : IWin32Window
-    {
-        public IntPtr Handle { get; }
-        public ExcelWindow(IntPtr handle) => Handle = handle;
-    }
-
-    /// <summary>Yes / No warning dialog; No is the default button. Excel state is restored whatever happens.</summary>
-    private static bool Prompt(string message)
-    {
-        dynamic? xlApp = null;
-        bool origUpdating = true;
-        bool origEvents = true;
-        IntPtr owner = IntPtr.Zero;
-        try
-        {
-            xlApp = ExcelDnaUtil.Application;
-            try { Arrow.HideAll(); } catch { }
-            try { origUpdating = (bool)xlApp.ScreenUpdating; xlApp.ScreenUpdating = true; } catch { }
-            try { origEvents = (bool)xlApp.EnableEvents; xlApp.EnableEvents = true; } catch { }
-            try { owner = Arrow.GetExcelHwnd(xlApp); } catch { }
-
-            using var _ = LoadingOverlay.Suspend();
-
-            var result = owner != IntPtr.Zero
-                ? MessageBox.Show(new ExcelWindow(owner), message, Caption, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2)
-                : MessageBox.Show(message, Caption, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
-            return result == DialogResult.Yes;
-        }
-        finally
-        {
-            if (xlApp != null)
-            {
-                try { xlApp.EnableEvents = origEvents; } catch { }
-                try { xlApp.ScreenUpdating = origUpdating; } catch { }
-            }
-        }
     }
 }

@@ -1,7 +1,5 @@
 ﻿namespace SKSB_App.Core.Types.Attributes;
 
-using System;
-
 /// <summary>
 /// Binds a C# record/class to one or more Excel ListObject table names.
 /// </summary>
@@ -31,8 +29,6 @@ public enum StateConditionKind
     None,
     DateExpired,        // True if ANY ReferenceHeaders date < Today
     ColumnNotEmpty,     // True if ANY ReferenceHeaders cell is not blank (e.g. Sold Date != "")
-    ColumnEquals,       // True if ReferenceHeaders cell equals ExpectedValue
-    DateGreaterThan,
     DateReached,        // True if ANY ReferenceHeaders date <= Today
     DateExpiredOrNumberReached // 3 ReferenceHeaders: [0]=date column, [1]=current numeric column, [2]=target numeric column; true if date < Today OR (target > 0 && current >= target)
 }
@@ -42,8 +38,7 @@ public enum TransformKind
     None,
     Trim,
     UpperCase,
-    ShortNameFirstLast, // First word + Last word
-    ShortNameThreeWords // 3-word name formatting rule
+    ShortNameFirstLast  // First word + Last word
 }
 
 /// <summary>
@@ -159,7 +154,6 @@ public sealed class ColumnStateGuardAttribute : Attribute
     public string ForcedValueWhenTrue { get; }
     public bool DisallowForcedValueWhenFalse { get; set; } = true;
     public string FallbackValueWhenFalse { get; set; } = "Active";
-    public string? ExpectedValue { get; set; }
     public string? SkipIfCurrentEquals { get; set; }
 
     public ColumnStateGuardAttribute(
@@ -195,7 +189,7 @@ public sealed class ColumnDateGreaterThanAttribute : Attribute
     }
 }
 // =========================================================================
-// CALCULATED COLUMNS, ROLLUPS & SHEET PARAMETERS
+// CALCULATED COLUMNS & ROLLUPS
 // =========================================================================
 
 public enum CalculationMode
@@ -226,10 +220,8 @@ public enum RollupKind
 {
     Sum,
     Count,
-    DistinctCount,
     Min,
     Max,
-    Average,
     DistinctJoin,   // Joins distinct non-empty string values with ", " (replaces TEXTJOIN(UNIQUE(FILTER(...))))
     PriorMax        // Maximum value from prior rows matching the same key (replaces Odometer Before LET/FILTER)
 }
@@ -271,24 +263,6 @@ public sealed class ColumnRollupAttribute : Attribute
         CollectionOrTable = collectionOrTable;
         Kind = kind;
         SourceProperties = sourceProperties ?? Array.Empty<string>();
-    }
-}
-
-/// <summary>Declares a named sheet parameter cell (e.g. @WorkerHourlyRate) usable inside [ColumnCalculate] expressions.</summary>
-[AttributeUsage(AttributeTargets.Class, AllowMultiple = true, Inherited = true)]
-public sealed class SheetParameterAttribute : Attribute
-{
-    public string Name { get; }
-    public string CellAddress { get; }
-    public double DefaultValue { get; }
-    public string? FallbackSheet { get; set; }
-    public string? FallbackAddress { get; set; }
-
-    public SheetParameterAttribute(string name, string cellAddress, double defaultValue = 0.0)
-    {
-        Name = name;
-        CellAddress = cellAddress;
-        DefaultValue = defaultValue;
     }
 }
 

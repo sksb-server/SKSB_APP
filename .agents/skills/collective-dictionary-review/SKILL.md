@@ -1,6 +1,6 @@
 ---
 name: collective-dictionary-review
-description: On-demand AI consistency & multi-language autofill reviewer for the SKSB_App Collective Dictionary. Reviews staff-approved wording and new community tips (`guide.spotlight.custom.*`) in PostgreSQL (`app.localization_overrides` / `app.localization_history`), finds inconsistent phrases across `Core/Localization/ui.*.json` and `tooltips.*.json`, autofills missing translations for new tips/overrides across all 5 languages (`en`, `ms`, `zh`, `id`, `ms-en`) using the team's collective vocabulary, and submits proposals into `app.localization_suggestions` as a regular user (`AI Consistency Helper`, 1/3 votes) for staff voting or Debug-mode admin approval.
+description: Reviews Collective Dictionary overrides/tips in PostgreSQL, checks phrasing consistency across ui/tooltips JSONs, and submits 5-language autofill suggestions.
 ---
 
 # Collective Dictionary — AI Consistency & Multi-Language Autofill Review

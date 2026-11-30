@@ -1,10 +1,6 @@
 namespace SKSB_App.Core.WorkbookSave.Storage;
 
-using System;
-using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
-using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using ExcelDna.Integration;
@@ -13,6 +9,7 @@ using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.RuntimeUI.RuleEngine;
 using SKSB_App.Core.RuntimeUI.Undo;
 using SKSB_App.Core.Types.Attributes;
+using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
 using SKSB_App.Core.WorkbookSave.Validation;
 
@@ -293,19 +290,8 @@ public static class WorkbookDraft
         if (wbObj == null || draft == null) return;
 
         dynamic xlApp = ExcelDnaUtil.Application;
-        bool origUpdating = true;
-        bool origEvents = true;
-        object? origCalc = null;
-        try { origUpdating = (bool)xlApp.ScreenUpdating; } catch { }
-        try { origEvents = (bool)xlApp.EnableEvents; } catch { }
-        try { origCalc = (object)xlApp.Calculation; } catch { }
-
-        try
+        using (SheetOperations.Freeze((object)xlApp))
         {
-            try { xlApp.ScreenUpdating = false; } catch { }
-            try { xlApp.EnableEvents = false; } catch { }
-            try { xlApp.Calculation = -4135; } catch { } // xlCalculationManual
-
             dynamic wb = wbObj;
 
             if (draft.ScheduleBoard != null)
@@ -335,12 +321,6 @@ public static class WorkbookDraft
 
             UndoManager.ClearWorkbook(wbObj);
             AppLogger.Info($"[WorkbookDraft] Restored {restored}/{draft.Tables.Count} table(s) from local draft saved {draft.SavedUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}.");
-        }
-        finally
-        {
-            try { if (origCalc != null) xlApp.Calculation = origCalc; else xlApp.Calculation = -4105; } catch { } // xlCalculationAutomatic
-            try { xlApp.EnableEvents = origEvents; } catch { }
-            try { xlApp.ScreenUpdating = origUpdating; } catch { }
         }
     }
 

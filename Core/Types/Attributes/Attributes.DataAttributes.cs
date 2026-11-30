@@ -1,7 +1,5 @@
 ﻿namespace SKSB_App.Core.Types.Attributes;
 
-using System;
-
 /// <summary>
 /// Marks a model property to be exposed as an Excel Defined Name list (e.g. [PropertyName]List) on the 'Data' tab.
 /// </summary>

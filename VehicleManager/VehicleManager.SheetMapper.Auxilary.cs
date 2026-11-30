@@ -1,9 +1,5 @@
 ﻿namespace SKSB_App.VehicleManager;
 
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
 

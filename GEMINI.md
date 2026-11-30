@@ -1,13 +1,9 @@
-# SKSB_App — Project Overrides (Antigravity ↔ Claude Code)
+# SKSB_App — Project Overrides
 
-Follow the global **Antigravity (Brain) ↔ Claude Code (Hands)** rule and `multi-task-delegation` skill with these project-specific overrides:
+Project deltas on top of global **Antigravity ↔ Claude Code** and `multi-task-delegation`:
 
-- **Scope:** Never directly edit `*.cs`, `*.csproj`, `*.slnx`, `*.sql`, `*.ps1`, or `*.xltx`, or run `dotnet build`, `dotnet clean`, or `publish.ps1`.
-- **Trivial Edit Exception:** Direct edit + `dotnet build <Module>/<Module>.csproj -c Debug` only for single non-`Core` file (<20 lines) changes with **no** COM, Dapper/SQL, `*.csproj`/`*.slnx`, or `*.xltx` changes (e.g. Ribbon XML/icons, UI labels/text, formatting/constants).
-- **Locate Context:** Check `CODEBASE_MAP.md`, `CLAUDE.md`, and `sksb-db` MCP tools as needed.
-- **Claude Code Execution:**
-  - `--model`: `sonnet` default; `opus` for complex multi-file `Core`/COM/Dapper work.
-  - `--allowedTools`: `"Read,Edit,Write,Bash(dotnet build*)"`; verify with `dotnet build <Module>/<Module>.csproj -c Debug` (or `SKSB_App.slnx` when `Core`/multiple projects change).
-  - Environment block: stop and report if Excel locks `.xll` files.
-  - Report **Manual Template (`*.xltx`) / DB Steps** with the verified diff.
-- **Multi-Task Overrides:** Use `Workspace: "share"` for concurrent builds so parallel `dotnet build` calls do not lock `Core/obj` or `.xll`. High-risk review triggers: `Core/`, COM, SQL/Dapper, shared contracts.
+- **Protected Files & Commands:** Never directly edit `*.cs`, `*.csproj`, `*.slnx`, `*.sql`, `*.ps1`, or `*.xltx`, or run `dotnet build`, `dotnet clean`, or `publish.ps1`.
+- **Trivial Edit Scope:** Single non-`Core` file (<20 lines) with no COM, Dapper/SQL, `*.csproj`/`*.slnx`, or `*.xltx` impact; verify via `dotnet build <Module>/<Module>.csproj -c Debug`.
+- **Context Lookup:** Check `CODEBASE_MAP.md`, `CLAUDE.md`, and `sksb-db` / `sksb-erp` MCP tools first. Inspect `ui.en.json` / `tooltips.en.json` only during exploration; read the other 4 locales only when editing translations.
+- **Claude Hands:** `--allowedTools "Read,Edit,Write,Bash(dotnet build*)"`; verify `<Module>/<Module>.csproj -c Debug` (or `SKSB_App.slnx` when `Core`/multi-project changes). Stop if `.xll` is locked; report **Manual `.xltx` / DB Steps**.
+- **Parallel Builds:** Use `Workspace: "share"` to avoid `Core/obj` and `.xll` locks. High-risk review: `Core/`, COM, Dapper/SQL.

@@ -1,7 +1,5 @@
 namespace SKSB_App.Core.RuntimeUI.Guide;
 
-using System;
-using System.Collections.Generic;
 using SKSB_App.Core.Localization;
 using SKSB_App.Core.RuntimeUI.TableRowManager;
 using SKSB_App.Core.Types.Attributes;

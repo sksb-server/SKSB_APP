@@ -1,15 +1,9 @@
 namespace SKSB_App.Core.RuntimeUI.Dictionary;
 
-using System;
-using System.Collections.Generic;
 using System.Diagnostics;
-using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Threading;
-using System.Threading.Tasks;
-using System.Windows.Forms;
 using SKSB_App.Core.Localization;
 
 /// <summary>Outcome of one "Pick Text on Screen" session.</summary>

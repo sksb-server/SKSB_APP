@@ -1,8 +1,5 @@
 ﻿namespace SKSB_App.Core.RuntimeUI.DropDown;
 
-using System;
-using System.Drawing;
-using System.Windows.Forms;
 using ExcelDna.Integration;
 
 public class ConfiguratorForm : Form
@@ -208,8 +205,6 @@ public class ConfiguratorForm : Form
         {
             try
             {
-                dynamic xlApp = ExcelDnaUtil.Application;
-                Commands.EnsureNamedStyleExists(xlApp, Commands.DropDownStyleName);
                 _singleCell.Style = Commands.DropDownStyleName;
                 Metadata.WriteConfig(_singleCell, newConfig);
                 try { _singleCell.Validation.Delete(); } catch { }

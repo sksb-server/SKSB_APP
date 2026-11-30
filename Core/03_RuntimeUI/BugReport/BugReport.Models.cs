@@ -1,7 +1,5 @@
 namespace SKSB_App.Core.RuntimeUI.BugReport;
 
-using System;
-
 /// <summary>Canonical status values stored in <c>public.bug_reports.status</c>.</summary>
 public static class BugReportStatus
 {

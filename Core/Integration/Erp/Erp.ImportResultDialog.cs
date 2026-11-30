@@ -1,11 +1,7 @@
 ﻿namespace SKSB_App.Core.Integration.Erp;
 
-using System;
-using System.Collections.Generic;
-using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Text;
-using System.Windows.Forms;
 using SKSB_App.Core.Localization;
 
 public record ImportSkippedRecord
@@ -21,8 +17,6 @@ public record ImportSkippedRecord
 
 public class ImportSummaryReport
 {
-    public const string DefaultSkippedSectionTitle = "Skipped Entries (Errors)";
-
     public string SourceSystemName { get; init; } = "ERP";
     public string EntityLabel { get; init; } = "Record";
     public int SuccessfullyImportedCount { get; init; } = 0;

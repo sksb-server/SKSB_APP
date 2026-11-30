@@ -1,10 +1,7 @@
 ﻿namespace SKSB_App.Core.WorkbookSave.Validation;
 
-using System.Collections.Generic;
-using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Text;
-using System.Windows.Forms;
 using SKSB_App.Core.Localization;
 
 public enum ValidationDialogAction

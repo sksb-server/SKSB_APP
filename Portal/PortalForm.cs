@@ -1,15 +1,9 @@
 namespace SKSB_App.Portal;
 
-using System;
-using System.Collections.Generic;
-using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
-using System.IO;
 using System.Reflection;
 using System.Text.Json;
-using System.Threading.Tasks;
-using System.Windows.Forms;
 using SKSB_App.Core.Bootstrap.Storage;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Localization;

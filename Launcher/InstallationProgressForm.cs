@@ -1,9 +1,5 @@
 namespace SKSB_App.Launcher;
 
-using System;
-using System.Drawing;
-using System.Windows.Forms;
-
 public class InstallationProgressForm : Form
 {
     private readonly TableLayoutPanel _layout;

@@ -1,18 +1,12 @@
 namespace SKSB_App.Core.RuntimeUI.Dictionary;
 
-using System;
-using System.Collections.Generic;
-using System.Drawing;
 using System.Drawing.Drawing2D;
-using System.Linq;
-using System.Threading.Tasks;
-using System.Windows.Forms;
 using SKSB_App.Core.Localization;
 
 /// <summary>
 /// Friendly multi-view Collective Dictionary: a Home view with three large action cards, a card-based
 /// Upvote view (3 votes auto-approves), an Update view with "Pick Text on Screen" plus search fallback,
-/// a Disambiguation view for ambiguous picks, a focused Edit Card view, and (Debug) Live Overrides.
+/// a focused Edit Card view, and (Debug) Live Overrides.
 ///
 /// "Pick Text on Screen" is orchestrated by <see cref="DictionaryLauncher"/>: this dialog sets
 /// <see cref="RequestedScreenPick"/> and closes; the launcher re-opens it with the resolved matches.
@@ -53,7 +47,7 @@ public sealed class CollectiveDictionaryDialog : Form
         public string Category { get; init; } = CatAll;
     }
 
-    private enum DictView { Home, Upvote, Update, Disambiguation, Edit, Overrides }
+    private enum DictView { Home, Upvote, Update, Edit, Overrides }
 
     // Top bar
     private ComboBox _cmbLanguage = null!;
@@ -111,8 +105,6 @@ public sealed class CollectiveDictionaryDialog : Form
 
     /// <summary>Language code currently selected in the dialog's language selector.</summary>
     public string SelectedLangCode => _selectedLangCode;
-
-    public CollectiveDictionaryDialog() : this(null, null, false, false) { }
 
     internal CollectiveDictionaryDialog(
         string? initialLangCode,
@@ -338,7 +330,6 @@ public sealed class CollectiveDictionaryDialog : Form
         {
             DictView.Upvote => BuildUpvoteView(),
             DictView.Update => BuildUpdateView(),
-            DictView.Disambiguation => BuildDisambiguationView(),
             DictView.Edit => BuildEditView(),
 #if DEBUG
             DictView.Overrides => BuildOverridesView(),
@@ -969,55 +960,6 @@ public sealed class CollectiveDictionaryDialog : Form
     }
 
     // =========================================================================
-    // 7. DISAMBIGUATION VIEW
-    // =========================================================================
-    private Control BuildDisambiguationView()
-    {
-        var layout = CreateViewLayout(out var header, extraHeaderRow: true);
-        header.Controls.Add(CreateBackButton(() => ShowView(DictView.Update)));
-        header.Controls.Add(CreateViewTitle(Loc.T("dict.picker.disambigTitle")));
-        var btnPick = CreateSecondaryButton(Loc.T("dict.btn.pickAnother"));
-        btnPick.Margin = new Padding(S(12), S(2), 0, 0);
-        btnPick.Click += (s, e) => RequestScreenPick();
-        header.Controls.Add(btnPick);
-
-        var lblSub = new Label
-        {
-            Text = Loc.T("dict.picker.disambigSubtitle"),
-            AutoSize = true,
-            ForeColor = TextMuted,
-            Font = new Font("Segoe UI", 9.5f, FontStyle.Regular),
-            Margin = new Padding(0, 0, 0, S(10))
-        };
-        layout.Controls.Add(lblSub, 0, 1);
-
-        var list = CreateCardList();
-        for (int i = 0; i < _pickedMatches.Count; i++)
-        {
-            var m = _pickedMatches[i];
-            int matchIndex = i;
-            var entry = FindBrowseEntry(m.DictType, m.EntryKey);
-            string current = entry?.CurrentActive ?? m.CurrentText;
-            string english = entry?.EnglishDisplay ?? m.EnglishText;
-
-            var card = CreateStackCard(clickable: true);
-            card.Controls.Add(CreateBadge(m.FriendlyLocation, AccentSoft, AccentPrimary));
-            card.Controls.Add(CreateWrapLabel(current, TextPrimary, 10.5f, FontStyle.Bold, S(4), topMargin: S(8)));
-            if (!IsEnglishSelected && !string.IsNullOrWhiteSpace(english) && !string.Equals(english, current, StringComparison.Ordinal))
-                card.Controls.Add(CreateWrapLabel($"{Loc.T("dict.editor.english")} {english}", TextMuted, 8.5f, FontStyle.Regular, 0));
-            ((HoverStackCard)card).WireClick(() =>
-            {
-                _selectedPickedMatchIndex = matchIndex;
-                OpenEditForMatch(m, DictView.Disambiguation);
-            });
-            list.Controls.Add(card);
-        }
-
-        layout.Controls.Add(list, 0, 2);
-        return layout;
-    }
-
-    // =========================================================================
     // 8. EDIT CARD VIEW
     // =========================================================================
     private void OpenEditForMatch(DictionaryPickerMatch match, DictView returnView)
@@ -1060,9 +1002,7 @@ public sealed class CollectiveDictionaryDialog : Form
     {
         var entry = _editEntry;
         var layout = CreateViewLayout(out var header);
-        header.Controls.Add(CreateBackButton(() => ShowView(_editReturnView == DictView.Disambiguation && _pickedMatches.Count >= 2
-            ? DictView.Disambiguation
-            : DictView.Update)));
+        header.Controls.Add(CreateBackButton(() => ShowView(_editReturnView)));
         header.Controls.Add(CreateViewTitle(Loc.T("dict.edit.title")));
         var btnPick = CreateSecondaryButton(Loc.T("dict.btn.pickAnother"));
         btnPick.Margin = new Padding(S(12), S(2), 0, 0);

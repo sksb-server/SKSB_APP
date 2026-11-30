@@ -1,41 +1,12 @@
 ﻿namespace SKSB_App.Core.Integration.Erp;
 
-using System;
+using System.Data;
 using System.Globalization;
-using System.Linq;
-using System.Text.RegularExpressions;
+using FirebirdSql.Data.FirebirdClient;
+using SKSB_App.Core.Diagnostics;
 
 public static class ErpHelper
 {
-    private static readonly string[] DateFormats =
-    {
-        "dd/MM/yyyy",
-        "d/M/yyyy",
-        "dd-MM-yyyy",
-        "d-M-yyyy",
-        "yyyy-MM-dd",
-        "yyyy/MM/dd"
-    };
-
-    /// <summary>
-    /// Normalizes header strings by stripping whitespace, underscores, dots, and hyphens to allow tolerant lookups.
-    /// Internal to prevent Excel-DNA UDF registration collisions.
-    /// </summary>
-    internal static string NormalizeHeader(string header)
-    {
-        if (string.IsNullOrWhiteSpace(header)) return string.Empty;
-        return Regex.Replace(header.Trim(), @"[\s_\-\.]+", string.Empty).ToUpperInvariant();
-    }
-
-    public static string[] SplitDelimitedLine(string line, char delimiter = ',')
-    {
-        if (string.IsNullOrEmpty(line)) return Array.Empty<string>();
-        var pattern = $"{delimiter}(?=(?:[^\"]*\"[^\"]*\")*[^\"]*$)";
-        return Regex.Split(line, pattern)
-                    .Select(col => col.Trim().Trim('"').Replace("\"\"", "\""))
-                    .ToArray();
-    }
-
     public static string EscapeDelimitedCell(object? value, char delimiter = ',')
     {
         if (value is null) return string.Empty;
@@ -57,44 +28,108 @@ public static class ErpHelper
         return stringVal;
     }
 
-    public static DateOnly? ParseDateOnly(string value)
-    {
-        if (string.IsNullOrWhiteSpace(value)) return null;
+    // =========================================================================
+    // FIREBIRD READ-ONLY CONNECTION HELPERS (SQL Accounting / SQL Payroll)
+    // =========================================================================
 
-        string cleaned = value.Replace("#", string.Empty).Trim();
-        if (string.IsNullOrWhiteSpace(cleaned)) return null;
-
-        if (double.TryParse(cleaned, NumberStyles.Any, CultureInfo.InvariantCulture, out double oaDate) && oaDate > 30000 && oaDate < 80000)
+    /// <summary>Builds a non-pooled, dialect-3, UTF8 Firebird connection string.</summary>
+    internal static string BuildFirebirdConnectionString(
+        string host, int port, string databasePath, string userId, string password, int connectionTimeoutSeconds) =>
+        new FbConnectionStringBuilder
         {
-            return DateOnly.FromDateTime(DateTime.FromOADate(oaDate));
+            DataSource = host,
+            Port = port,
+            Database = databasePath,
+            UserID = userId,
+            Password = password,
+            Charset = "UTF8",
+            ConnectionTimeout = connectionTimeoutSeconds,
+            Pooling = false,
+            Dialect = 3
+        }.ToString();
+
+    /// <summary>
+    /// Runs <paramref name="body"/> in a read-only, read-committed transaction on <paramref name="primaryHost"/>,
+    /// then <paramref name="fallbackHost"/>. Throws <see cref="InvalidOperationException"/> when both hosts fail.
+    /// </summary>
+    internal static T RunFirebirdReadOnly<T>(
+        string serviceTag,
+        string primaryHost,
+        string fallbackHost,
+        Func<string, string> buildConnStr,
+        string? label,
+        Func<FbConnection, FbTransaction, string, T> body)
+    {
+        bool hasLabel = !string.IsNullOrEmpty(label);
+        var failures = new List<string>();
+        foreach (string host in new[] { primaryHost, fallbackHost })
+        {
+            try
+            {
+                using var conn = new FbConnection(buildConnStr(host));
+                conn.Open();
+                using var trans = conn.BeginTransaction(new FbTransactionOptions
+                {
+                    TransactionBehavior = FbTransactionBehavior.Read | FbTransactionBehavior.ReadCommitted | FbTransactionBehavior.RecVersion
+                });
+
+                T result = body(conn, trans, host);
+                // Read-only transaction: nothing to commit, roll back to release the snapshot cleanly.
+                try { trans.Rollback(); } catch { }
+                if (hasLabel) AppLogger.Info($"[{serviceTag}] Read {label} from {host}.");
+                return result;
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn(hasLabel
+                    ? $"[{serviceTag}] Host '{host}' failed reading {label}: {ex.Message}"
+                    : $"[{serviceTag}] Host '{host}' failed: {ex.Message}");
+                failures.Add($"{host}: {ex.Message}");
+            }
         }
-
-        if (DateOnly.TryParseExact(cleaned, DateFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var date))
-            return date;
-
-        if (DateOnly.TryParse(cleaned, CultureInfo.InvariantCulture, DateTimeStyles.None, out date))
-            return date;
-
-        if (DateTime.TryParse(cleaned, out var dt))
-            return DateOnly.FromDateTime(dt);
-
-        return null;
+        throw new InvalidOperationException($"{serviceTag} database is unreachable (" + string.Join(" | ", failures) + ").");
     }
 
-    public static decimal ParseDecimal(string value, decimal defaultValue = 0.00m)
+    // =========================================================================
+    // FIREBIRD READER HELPERS
+    // =========================================================================
+    internal static string Str(IDataRecord r, int i) =>
+        r.IsDBNull(i) ? string.Empty : (Convert.ToString(r.GetValue(i), CultureInfo.InvariantCulture) ?? string.Empty).Trim();
+
+    /// <summary>SQL Accounting / Payroll booleans are stored as 'T'/'F' chars (or 1/0 smallints, depending on version).</summary>
+    internal static bool Bool(IDataRecord r, int i)
     {
-        if (string.IsNullOrWhiteSpace(value)) return defaultValue;
-        return decimal.TryParse(value.Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out decimal res)
-            ? res
-            : defaultValue;
+        if (r.IsDBNull(i)) return false;
+        object v = r.GetValue(i);
+        if (v is bool b) return b;
+        string s = (Convert.ToString(v, CultureInfo.InvariantCulture) ?? string.Empty).Trim();
+        return s.Equals("T", StringComparison.OrdinalIgnoreCase) || s.Equals("Y", StringComparison.OrdinalIgnoreCase) ||
+               s.Equals("TRUE", StringComparison.OrdinalIgnoreCase) || s == "1";
     }
 
-    public static long ParseLong(string value, long defaultValue = 0)
+    internal static long Long(IDataRecord r, int i)
     {
-        if (string.IsNullOrWhiteSpace(value)) return defaultValue;
-        string clean = Regex.Replace(value.Trim(), @"[^\d\-]", string.Empty);
-        return long.TryParse(clean, NumberStyles.Any, CultureInfo.InvariantCulture, out long res)
-            ? res
-            : defaultValue;
+        if (r.IsDBNull(i)) return 0;
+        try { return Convert.ToInt64(r.GetValue(i), CultureInfo.InvariantCulture); }
+        catch { return 0; }
+    }
+
+    internal static decimal Dec(IDataRecord r, int i)
+    {
+        if (r.IsDBNull(i)) return 0m;
+        try { return Convert.ToDecimal(r.GetValue(i), CultureInfo.InvariantCulture); }
+        catch { return 0m; }
+    }
+
+    internal static DateOnly? Date(IDataRecord r, int i)
+    {
+        if (r.IsDBNull(i)) return null;
+        object v = r.GetValue(i);
+        return v switch
+        {
+            DateTime dt when dt.Year > 1900 => DateOnly.FromDateTime(dt),
+            DateOnly d when d.Year > 1900 => d,
+            _ => null
+        };
     }
 }

@@ -1,11 +1,7 @@
 namespace SKSB_App.Core.Integration.Database;
 
-using System;
-using System.Collections.Generic;
 using System.Data;
 using System.Globalization;
-using System.IO;
-using System.Linq;
 using System.Reflection;
 using Dapper;
 using SKSB_App.Core.Diagnostics;
@@ -526,7 +522,7 @@ public static partial class ServerDispatcher
         Upsert = SqlTeamUpsert, InsertIfAbsent = SqlTeamInsertIfAbsent, ConditionalUpdate = SqlTeamConditionalUpdate,
         ServerUpdatedAtSql = "SELECT updated_at FROM teams_master WHERE LOWER(team_name) = LOWER(@Key) LIMIT 1;",
         KeyParam = t => new { Key = (t.TeamName ?? string.Empty).Trim() },
-        Diff = ScheduleConflictDiff.ForTeam
+        Diff = ConflictDiff.ForTeam
     };
 
     private static readonly ScheduleRefSpec<WorkerPreference> PreferenceRefSpec = new()
@@ -536,7 +532,7 @@ public static partial class ServerDispatcher
         Upsert = SqlPrefUpsert, InsertIfAbsent = SqlPrefInsertIfAbsent, ConditionalUpdate = SqlPrefConditionalUpdate,
         ServerUpdatedAtSql = "SELECT updated_at FROM worker_preferences WHERE staff_id = @Key;",
         KeyParam = p => new { Key = p.StaffID },
-        Diff = ScheduleConflictDiff.ForPreference
+        Diff = ConflictDiff.ForPreference
     };
 
     private static readonly ScheduleRefSpec<ScheduleSkillRecord> SkillRefSpec = new()
@@ -546,7 +542,7 @@ public static partial class ServerDispatcher
         Upsert = SqlSkillUpsert, InsertIfAbsent = SqlSkillInsertIfAbsent, ConditionalUpdate = SqlSkillConditionalUpdate,
         ServerUpdatedAtSql = "SELECT updated_at FROM lookup_schedule_skills WHERE LOWER(skill_name) = LOWER(@Key) LIMIT 1;",
         KeyParam = s => new { Key = (s.SkillName ?? string.Empty).Trim() },
-        Diff = ScheduleConflictDiff.ForSkill
+        Diff = ConflictDiff.ForSkill
     };
 
     private static readonly ScheduleRefSpec<ProjectSkillRequirement> ProjSkillReqRefSpec = new()
@@ -556,7 +552,7 @@ public static partial class ServerDispatcher
         Upsert = SqlProjSkillReqUpsert, InsertIfAbsent = SqlProjSkillReqInsertIfAbsent, ConditionalUpdate = SqlProjSkillReqConditionalUpdate,
         ServerUpdatedAtSql = "SELECT updated_at FROM project_skill_requirements WHERE project_type = @Key;",
         KeyParam = r => new { Key = r.ProjectType.ToString() },
-        Diff = ScheduleConflictDiff.ForProjectSkillRequirement
+        Diff = ConflictDiff.ForProjectSkillRequirement
     };
 
     /// <summary>
@@ -692,10 +688,8 @@ public static partial class ServerDispatcher
     // =========================================================================
     // 5. SCHEDULE CONFLICT FIELD DIFFS ("Keep Server Values" cell write-back)
     // =========================================================================
-    private static class ScheduleConflictDiff
+    private static partial class ConflictDiff
     {
-        private const string Empty = "(empty)";
-
         public static List<FieldConflict> ForPreference(IDbConnection conn, IDbTransaction trans, WorkerPreference local)
         {
             var diffs = new List<FieldConflict>();
@@ -706,16 +700,16 @@ public static partial class ServerDispatcher
             AddText(diffs, "Primary Skill", Text(row, "primary_skill"), local.PrimarySkill);
             AddList(diffs, "Other Skills", Arr(row, "other_skills"), local.OtherSkills);
             AddList(diffs, "Blacklisted Skills", Arr(row, "blacklisted_skills"), local.BlacklistedSkills);
-            AddEnum(diffs, "Preferred Vehicle Type", Text(row, "preferred_vehicle_type"), local.PreferredVehicleType);
+            AddParsedEnum(diffs, "Preferred Vehicle Type", Text(row, "preferred_vehicle_type"), local.PreferredVehicleType);
             AddText(diffs, "Dedicated Vehicle Plate", Text(row, "dedicated_vehicle_plate").ToUpperInvariant(),
                 (local.DedicatedVehiclePlate ?? string.Empty).Trim().ToUpperInvariant());
-            AddEnum(diffs, "Preferred Shift", Text(row, "preferred_shift"), local.PreferredShift);
+            AddParsedEnum(diffs, "Preferred Shift", Text(row, "preferred_shift"), local.PreferredShift);
 
             int serverMax = int.TryParse(Text(row, "max_days_per_week"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int m) ? m : 0;
             Add(diffs, "Max days a week", serverMax.ToString(CultureInfo.InvariantCulture),
                 Math.Max(0, local.MaxDaysPerWeek).ToString(CultureInfo.InvariantCulture), serverMax);
 
-            AddEnum(diffs, "Rest Day Preference", Text(row, "rest_day_preference"), local.RestDayPreference);
+            AddParsedEnum(diffs, "Rest Day Preference", Text(row, "rest_day_preference"), local.RestDayPreference);
             return diffs;
         }
 
@@ -773,19 +767,7 @@ public static partial class ServerDispatcher
             return diffs;
         }
 
-        // --- Diff collection ---
-        private static void Add(List<FieldConflict> diffs, string header, string serverDisplay, string localDisplay, object? serverExcelValue)
-        {
-            if (!string.Equals(serverDisplay, localDisplay, StringComparison.Ordinal))
-                diffs.Add(new FieldConflict(header, serverDisplay, localDisplay, serverExcelValue));
-        }
-
-        private static void AddText(List<FieldConflict> diffs, string header, string? server, string? local)
-        {
-            string s = (server ?? string.Empty).Trim();
-            Add(diffs, header, ShowText(s), ShowText(local), s.Length == 0 ? null : s);
-        }
-
+        // --- Schedule-specific diff collection (shared Add / AddText / AddParsedEnum / ShowText / QueryRow / Raw / Text live in Database.ServerDispatcher.cs) ---
         /// <summary>Multi-select cells: comma-separated, blanks dropped.</summary>
         private static void AddList(List<FieldConflict> diffs, string header, IEnumerable<string>? server, IEnumerable<string>? local)
         {
@@ -794,44 +776,7 @@ public static partial class ServerDispatcher
             Add(diffs, header, ShowText(s), ShowText(l), s.Length == 0 ? null : s);
         }
 
-        /// <summary>Unparseable / NULL server text falls back to <c>None</c> (shown as empty).</summary>
-        private static void AddEnum<TEnum>(List<FieldConflict> diffs, string header, string serverRaw, TEnum local) where TEnum : struct, Enum
-        {
-            TEnum server = Enum.TryParse<TEnum>(serverRaw, ignoreCase: true, out var parsed) ? parsed
-                : Enum.TryParse<TEnum>("None", ignoreCase: true, out var none) ? none : default;
-            string s = server.ToString();
-            bool isNone = string.Equals(s, "None", StringComparison.OrdinalIgnoreCase);
-            Add(diffs, header, isNone ? Empty : s, ShowEnum(local), isNone ? null : s);
-        }
-
-        private static string ShowText(string? s) => string.IsNullOrWhiteSpace(s) ? Empty : s.Trim();
-
-        private static string ShowEnum<TEnum>(TEnum v) where TEnum : struct, Enum
-        {
-            string s = v.ToString();
-            return string.Equals(s, "None", StringComparison.OrdinalIgnoreCase) ? Empty : s;
-        }
-
         // --- Server row access ---
-        private static IDictionary<string, object>? QueryRow(IDbConnection conn, IDbTransaction trans, string sql, object param)
-        {
-            try
-            {
-                return (object?)conn.QueryFirstOrDefault(sql, param, trans) as IDictionary<string, object>;
-            }
-            catch (Exception ex)
-            {
-                AppLogger.Warn($"[ServerDispatcher] Schedule conflict diff query failed: {ex.Message}");
-                return null;
-            }
-        }
-
-        private static object? Raw(IDictionary<string, object> row, string col) =>
-            row.TryGetValue(col, out var v) && v is not null && v is not DBNull ? v : null;
-
-        private static string Text(IDictionary<string, object> row, string col) =>
-            (Convert.ToString(Raw(row, col), CultureInfo.InvariantCulture) ?? string.Empty).Trim();
-
         private static List<string> Arr(IDictionary<string, object> row, string col) => Raw(row, col) switch
         {
             string[] a => a.ToList(),

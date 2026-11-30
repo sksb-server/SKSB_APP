@@ -1,8 +1,6 @@
 namespace SKSB_App.Core.Integration.Database;
 
-using System;
-using System.Collections.Generic;
-using System.Linq;
+using System.Globalization;
 using SKSB_App.Core.Types;
 
 // =========================================================================
@@ -76,7 +74,6 @@ public sealed class TableDelta<TRecord>
     public List<TRecord> FallbackUpsert { get; init; } = new();
     public int UnchangedCount { get; init; }
 
-    public bool HasChanges => Added.Count > 0 || Modified.Count > 0 || FallbackUpsert.Count > 0;
 }
 
 /// <summary>
@@ -163,7 +160,138 @@ public sealed class TableBaseline<TKey> where TKey : notnull
 }
 
 // =========================================================================
-// 3. MODULE PAYLOADS
+// 3. SHARED ROW-DELTA HELPERS (fingerprints, updated_at tokens, conflict baseline refresh)
+// =========================================================================
+
+/// <summary>
+/// Shared helpers for the Manager <c>ServerSyncCommands</c>: invariant fingerprint normalization, UTC
+/// <c>updated_at</c> tokens, and "Keep Server Values" baseline refresh for conflicting rows.
+/// </summary>
+public static class RowDelta
+{
+    /// <summary>ASCII Unit Separator used between fingerprint fields.</summary>
+    public const string FieldSeparator = "\u001F";
+
+    public static string JoinFields(params string[] parts) => string.Join(FieldSeparator, parts);
+
+    // -------------------------------------------------------------------------
+    // updated_at tokens
+    // -------------------------------------------------------------------------
+    public static DateTime? ToUtcDateTime(object? raw) => raw switch
+    {
+        DateTime dt => dt.Kind == DateTimeKind.Local ? DateTime.SpecifyKind(dt.ToUniversalTime(), DateTimeKind.Utc) : dt,
+        DateTimeOffset dto => DateTime.SpecifyKind(dto.UtcDateTime, DateTimeKind.Utc),
+        _ => null
+    };
+
+    public static DateTime? ReadUpdatedAt(object? row, string column = "updated_at") =>
+        row == null ? null : ToUtcDateTime(ServerSyncHelper.Col(row, column));
+
+    // -------------------------------------------------------------------------
+    // Fingerprint normalization (culture-invariant)
+    // -------------------------------------------------------------------------
+    public static string Norm(string? s) => (s ?? string.Empty).Trim();
+    public static string NormUpperKey(string? key) => (key ?? string.Empty).Trim().ToUpperInvariant();
+    public static string Norm(DateOnly d) => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+    public static string Norm(DateOnly? d) => d.HasValue ? Norm(d.Value) : string.Empty;
+    public static string Norm(TimeOnly t) => t.ToString("HH:mm", CultureInfo.InvariantCulture);
+    public static string Norm(TimeOnly? t) => t.HasValue ? Norm(t.Value) : string.Empty;
+    public static string Norm(decimal m, int decimals = 2) =>
+        decimal.Round(m, decimals).ToString("F" + decimals.ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture);
+    public static string Norm(decimal? m, int decimals = 2) => m.HasValue ? Norm(m.Value, decimals) : string.Empty;
+    public static string Norm(long v) => v.ToString(CultureInfo.InvariantCulture);
+    public static string Norm(long? v) => v.HasValue ? Norm(v.Value) : string.Empty;
+    public static string Norm(int v) => v.ToString(CultureInfo.InvariantCulture);
+    public static string Norm(bool v) => v ? "1" : "0";
+
+    // -------------------------------------------------------------------------
+    // Conflict keys
+    // -------------------------------------------------------------------------
+    /// <summary>Distinct, trimmed, non-empty <see cref="ConcurrencyConflict.RawKeyValue"/>s of <paramref name="tableName"/>.</summary>
+    public static string[] ConflictKeysFor(IReadOnlyList<ConcurrencyConflict>? conflicts, string tableName, bool upperCase = false)
+    {
+        if (conflicts == null || conflicts.Count == 0) return Array.Empty<string>();
+        return conflicts
+            .Where(c => string.Equals(c.TableName, tableName, StringComparison.OrdinalIgnoreCase))
+            .Select(c => (c.RawKeyValue ?? string.Empty).Trim())
+            .Where(k => k.Length > 0)
+            .Select(k => upperCase ? k.ToUpperInvariant() : k)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+    }
+
+    /// <summary>Distinct positive numeric ids parsed from the conflict keys of <paramref name="tableName"/>.</summary>
+    public static long[] ConflictIdsFor(IReadOnlyList<ConcurrencyConflict>? conflicts, string tableName) =>
+        ConflictKeysFor(conflicts, tableName)
+            .Select(k => long.TryParse(k, NumberStyles.Integer, CultureInfo.InvariantCulture, out long id) ? id : 0)
+            .Where(id => id > 0)
+            .Distinct()
+            .ToArray();
+
+    // -------------------------------------------------------------------------
+    // Baseline refresh ("Keep Server Values")
+    // -------------------------------------------------------------------------
+    /// <summary>
+    /// Re-reads the conflicting rows of <paramref name="tableName"/> by numeric id and moves their baselines to the
+    /// server's latest fingerprint + <c>updated_at</c>. Returns the number of refreshed rows.
+    /// </summary>
+    public static int RefreshByIds<TRecord>(
+        PostgreSqlService db,
+        IReadOnlyList<ConcurrencyConflict>? conflicts,
+        string tableName,
+        string idColumn,
+        TableBaseline<long> baseline,
+        Func<dynamic, TRecord> mapRow,
+        Func<TRecord, long> keySelector,
+        Func<TRecord, string> fingerprintSelector,
+        Func<TRecord, DateTime?> updatedAtSelector)
+    {
+        long[] ids = ConflictIdsFor(conflicts, tableName);
+        if (ids.Length == 0) return 0;
+
+        int refreshed = 0;
+        foreach (var row in db.Query<dynamic>($"SELECT * FROM {tableName} WHERE {idColumn} = ANY(@Ids);", new { Ids = ids }))
+        {
+            TRecord rec = mapRow((object)row);
+            baseline.UpsertEntry(keySelector(rec), fingerprintSelector(rec), updatedAtSelector(rec));
+            refreshed++;
+        }
+        return refreshed;
+    }
+
+    /// <summary>
+    /// Re-reads the conflicting rows of <paramref name="tableName"/> by string key via
+    /// <paramref name="selectWhereKeysSql"/> (must reference <c>@Keys</c>, e.g. <c>... WHERE code = ANY(@Keys)</c>)
+    /// and moves their baselines to the server's latest fingerprint + <c>updated_at</c>.
+    /// </summary>
+    public static int RefreshByStringKeys<TRecord>(
+        PostgreSqlService db,
+        IReadOnlyList<ConcurrencyConflict>? conflicts,
+        string tableName,
+        string selectWhereKeysSql,
+        bool upperCaseKeys,
+        TableBaseline<string> baseline,
+        Func<dynamic, TRecord> mapRow,
+        Func<TRecord, string> keySelector,
+        Func<TRecord, string> fingerprintSelector,
+        Func<TRecord, DateTime?> updatedAtSelector)
+    {
+        string[] keys = ConflictKeysFor(conflicts, tableName, upperCaseKeys);
+        if (keys.Length == 0) return 0;
+
+        int refreshed = 0;
+        foreach (var row in db.Query<dynamic>(selectWhereKeysSql, new { Keys = keys }))
+        {
+            TRecord rec = mapRow((object)row);
+            baseline.UpsertEntry(keySelector(rec), fingerprintSelector(rec), updatedAtSelector(rec));
+            refreshed++;
+        }
+        return refreshed;
+    }
+}
+
+// =========================================================================
+// 4. MODULE PAYLOADS
 // =========================================================================
 
 public sealed class StaffDeltaPayload

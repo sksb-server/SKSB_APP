@@ -1,14 +1,8 @@
 ﻿namespace SKSB_App.Portal;
 
-using System;
 using System.Diagnostics;
-using System.IO;
-using System.Runtime.InteropServices;
-using System.Threading;
-using System.Windows.Forms;
 using SKSB_App.Core.RuntimeUI.BugReport;
 #if DEBUG
-using System.Collections.Generic;
 using System.Text;
 using System.Text.Json;
 using SKSB_App.Core.Localization;
@@ -17,14 +11,6 @@ using SKSB_App.Core.Localization;
 static class Program
 {
     private const string PortalMutexName = "Global\\SKSB_App_Portal_SingleInstance_Mutex";
-
-    [DllImport("user32.dll")]
-    private static extern bool SetForegroundWindow(IntPtr hWnd);
-
-    [DllImport("user32.dll")]
-    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-
-    private const int SW_RESTORE = 9;
 
     [STAThread]
     static int Main(string[] args)
@@ -144,24 +130,14 @@ static class Program
         {
             if (Debugger.IsAttached) return false;
 
-            string shadowRoot = Path.Combine(Path.GetTempPath(), "SKSB_Debug_Shadow");
             string baseDir = AppContext.BaseDirectory;
-            if (baseDir.StartsWith(shadowRoot, StringComparison.OrdinalIgnoreCase)) return false;
+            if (baseDir.StartsWith(PortalRouter.DebugShadowRoot, StringComparison.OrdinalIgnoreCase)) return false;
 
-            string solutionRoot = SKSB_App.Core.Bootstrap.Storage.FolderRegistry.SKSB_App.GetPath();
-
-            PortalRouter.CleanupUnusedShadowDirectories(shadowRoot, "Portal_*");
-
-            string targetDir = Path.Combine(shadowRoot, $"Portal_{DateTime.UtcNow:yyyyMMdd_HHmmss_fff}_{Environment.ProcessId}");
-            Directory.CreateDirectory(targetDir);
-
-            foreach (string file in Directory.GetFiles(baseDir))
-            {
-                File.Copy(file, Path.Combine(targetDir, Path.GetFileName(file)), true);
-            }
-
-            File.WriteAllText(Path.Combine(targetDir, ".sksb_solution_root"), solutionRoot);
-            Environment.SetEnvironmentVariable("SKSB_SOLUTION_ROOT", solutionRoot);
+            string targetDir = PortalRouter.StageDebugShadowDirectory(
+                $"Portal_{DateTime.UtcNow:yyyyMMdd_HHmmss_fff}_{Environment.ProcessId}",
+                "Portal_*",
+                registerExcelTrustedLocations: false,
+                baseDir);
 
             var psi = new ProcessStartInfo
             {
@@ -185,8 +161,7 @@ static class Program
         {
             if (process.Id != current.Id && process.MainWindowHandle != IntPtr.Zero)
             {
-                ShowWindow(process.MainWindowHandle, SW_RESTORE);
-                SetForegroundWindow(process.MainWindowHandle);
+                PortalRouter.FocusWindow(process.MainWindowHandle);
                 break;
             }
         }

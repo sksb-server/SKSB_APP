@@ -1,8 +1,5 @@
 namespace SKSB_App.Core.Localization;
 
-using System;
-using System.Collections.Generic;
-
 /// <summary>UI languages supported by SKSB_App (Portal, Ribbon and Core dialogs).</summary>
 public enum AppLanguage
 {

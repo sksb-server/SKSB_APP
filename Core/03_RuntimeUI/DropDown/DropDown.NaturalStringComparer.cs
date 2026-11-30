@@ -1,8 +1,5 @@
 namespace SKSB_App.Core.RuntimeUI.DropDown;
 
-using System;
-using System.Collections.Generic;
-
 /// <summary>
 /// Natural (numeric-aware), case-insensitive string comparer. Digit runs compare by numeric value,
 /// other characters compare case-insensitively; ordinal comparison is the final tie-breaker.

@@ -1,19 +1,15 @@
 namespace SKSB_App.Core.WorkbookOpen.Entry;
 
-using System;
-using System.Linq;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Localization;
 using SKSB_App.Core.RuntimeUI.BugReport;
-using SKSB_App.Core.RuntimeUI.DropDown;
 using SKSB_App.Core.RuntimeUI.Guide;
 using SKSB_App.Core.RuntimeUI.Progress;
 using SKSB_App.Core.RuntimeUI.Ribbon;
 using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookOpen.Sync;
 using SKSB_App.Core.WorkbookSave.Entry;
-using SKSB_App.Core.WorkbookSave.Validation;
 
 // COM event signatures. Declared at namespace level (not nested in the generic base) so the
 // delegate types themselves stay non-generic for late-bound COM event subscription.

@@ -24,24 +24,12 @@ public static class Program
                     Console.Out.Write(JsonSerializer.Serialize(us));
                     return 0;
                 }
-                if (args[3] == "remapuser" && (args.Length == 6 || args.Length == 7) && int.TryParse(args[4], out int ruid))
-                {
-                    var (en, nm2) = new Client(args[0], p2, k2).RemapUser(ruid, args[5], args.Length == 7 ? args[6] : null);
-                    Console.Out.Write(JsonSerializer.Serialize(new { Ok = true, Uid = ruid, EnrollNumber = en, Name = nm2 }));
-                    return 0;
-                }
                 if (args[3] == "applyusers" && args.Length == 4)
                 {
                     var updates = JsonSerializer.Deserialize<List<UserUpdate>>(Console.In.ReadToEnd(), new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
                                   ?? throw new IOException("No updates supplied on stdin.");
                     int count = new Client(args[0], p2, k2).ApplyUsers(updates);
                     Console.Out.Write(JsonSerializer.Serialize(new { Ok = true, Updated = count }));
-                    return 0;
-                }
-                if (args[3] == "setuser" && args.Length == 6)
-                {
-                    var (nm, created) = new Client(args[0], p2, k2).SetUser(args[4], args[5]);
-                    Console.Out.Write(JsonSerializer.Serialize(new { Ok = true, EnrollNumber = args[4], Name = nm, Created = created }));
                     return 0;
                 }
             }
@@ -54,7 +42,7 @@ public static class Program
         if (args.Length < 4 || args[3] != "attlog" || args.Length > 5
             || !int.TryParse(args[1], out int port) || !int.TryParse(args[2], out int commKey))
         {
-            Console.Error.WriteLine("Usage: ZkBridge.exe <ip> <port> <commKey> attlog [yyyy-MM-dd] | users | setuser <enrollNumber> <name> | remapuser <uid> <newEnrollNumber> [newName] | applyusers (JSON array on stdin)");
+            Console.Error.WriteLine("Usage: ZkBridge.exe <ip> <port> <commKey> attlog [yyyy-MM-dd] | users | applyusers (JSON array on stdin)");
             return 1;
         }
         DateOnly? since = null;
@@ -135,45 +123,13 @@ public static class Program
 
         byte[] ReadUserBlock() => ReadDataBlock(CMD_USERTEMP_RRQ, new byte[] { 0x05 });
 
-        public (string Name, bool Created) SetUser(string enroll, string name)
-        {
-            ConnectAndAuth();
-            try
-            {
-                var raw = ReadUserBlock();
-                var users = DecodeUsers(raw, out int recSize);
-                if (recSize == 0) recSize = 72;
-                var existing = users.FirstOrDefault(u => u.EnrollNumber == enroll);
-                byte[] rec;
-                bool created = existing == null;
-                if (existing != null) rec = (byte[])existing.Raw.Clone();
-                else
-                {
-                    rec = new byte[recSize];
-                    int maxUid = users.Count == 0 ? 0 : users.Max(u => u.Uid);
-                    BitConverter.GetBytes((ushort)(maxUid + 1)).CopyTo(rec, 0);
-                    rec[2] = 0;
-                    WriteEnroll(rec, recSize, enroll);
-                }
-                string written = WriteName(rec, recSize, name);
-
-                var (c1, _) = Send(CMD_USER_WRQ, rec);
-                if (c1 != CMD_ACK_OK) throw new IOException($"Set user rejected (code {c1}).");
-                var (c2, _) = Send(CMD_REFRESH_DATA, Array.Empty<byte>());
-                if (c2 != CMD_ACK_OK) throw new IOException($"Refresh rejected (code {c2}).");
-                return (written, created);
-            }
-            finally { Disconnect(); }
-        }
-
-        static string WriteName(byte[] rec, int recSize, string name)
+        static void WriteName(byte[] rec, int recSize, string name)
         {
             int nameOff = recSize == 72 ? 11 : 8, nameLen = recSize == 72 ? 24 : 8;
             var nb = new byte[nameLen];
             var enc = Encoding.ASCII.GetBytes(new string(name.Select(c => c < 32 || c > 126 ? '?' : c).ToArray()));
             Array.Copy(enc, nb, Math.Min(enc.Length, nameLen - 1));
             Array.Copy(nb, 0, rec, nameOff, nameLen);
-            return Encoding.ASCII.GetString(nb).TrimEnd('\0');
         }
 
         static void WriteEnroll(byte[] rec, int recSize, string enroll)
@@ -202,25 +158,6 @@ public static class Program
         {
             var (c, _) = Send(CMD_REFRESH_DATA, Array.Empty<byte>());
             if (c != CMD_ACK_OK) throw new IOException($"Refresh rejected (code {c}).");
-        }
-
-        public (string EnrollNumber, string Name) RemapUser(int uid, string newEnroll, string? newName)
-        {
-            ConnectAndAuth();
-            try
-            {
-                var users = DecodeUsers(ReadUserBlock(), out int recSize);
-                var existing = users.FirstOrDefault(u => u.Uid == uid) ?? throw new IOException($"User with Uid {uid} not found on device.");
-                var clash = users.FirstOrDefault(u => u.Uid != uid && u.EnrollNumber == newEnroll);
-                if (clash != null) throw new IOException($"EnrollNumber '{newEnroll}' is already used by Uid {clash.Uid}.");
-                var rec = (byte[])existing.Raw.Clone();
-                WriteEnroll(rec, recSize, newEnroll);
-                string name = newName == null ? existing.Name : WriteName(rec, recSize, newName);
-                WriteUser(rec);
-                Refresh();
-                return (newEnroll, name);
-            }
-            finally { Disconnect(); }
         }
 
         public int ApplyUsers(List<UserUpdate> updates)

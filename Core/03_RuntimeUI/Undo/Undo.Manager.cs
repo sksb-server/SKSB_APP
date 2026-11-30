@@ -1,12 +1,9 @@
 namespace SKSB_App.Core.RuntimeUI.Undo;
 
-using System;
-using System.Collections.Generic;
 using System.Globalization;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.RuntimeUI.DropDown;
-using SKSB_App.Core.RuntimeUI.RuleEngine;
 using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
 
@@ -57,7 +54,6 @@ public static class UndoManager
         public required int ColCount { get; init; }
         public required object?[,] Values { get; set; }
         public required bool[,] SkipMask { get; set; }
-        public string? TableName { get; init; }
     }
 
     // =========================================================================
@@ -100,7 +96,6 @@ public static class UndoManager
                 return;
             }
 
-            string? tableName = null;
             if (rowCount <= MaxTableExpansionRows)
             {
                 try
@@ -121,7 +116,6 @@ public static class UndoManager
                             {
                                 leftCol = (int)table.HeaderRowRange.Column;
                                 colCount = (int)table.ListColumns.Count;
-                                tableName = table.Name?.ToString();
                             }
                         }
                     }
@@ -148,8 +142,7 @@ public static class UndoManager
                 RowCount = rowCount,
                 ColCount = colCount,
                 Values = values,
-                SkipMask = skipMask,
-                TableName = tableName
+                SkipMask = skipMask
             };
         }
         catch (Exception ex)
@@ -428,17 +421,12 @@ public static class UndoManager
         try { ws = wb.Worksheets[entry.SheetName]; } catch { }
         if (ws == null) return;
 
-        bool origUpdating = true;
-        bool origEvents = true;
-        int origCalc = -4105;
         dynamic? targetRange = null;
 
         IsApplyingUndoRedo = true;
         try
         {
-            try { origUpdating = (bool)xlApp.ScreenUpdating; xlApp.ScreenUpdating = false; } catch { }
-            try { origEvents = (bool)xlApp.EnableEvents; xlApp.EnableEvents = false; } catch { }
-            try { origCalc = (int)xlApp.Calculation; xlApp.Calculation = -4135; } catch { }
+            using var freeze = SheetOperations.Freeze((object)xlApp);
 
             int top = entry.TopRow;
             int left = entry.LeftCol;
@@ -547,9 +535,6 @@ public static class UndoManager
         }
         finally
         {
-            try { xlApp.Calculation = origCalc; } catch { }
-            try { xlApp.EnableEvents = origEvents; } catch { }
-            try { xlApp.ScreenUpdating = origUpdating; } catch { }
             IsApplyingUndoRedo = false;
         }
 

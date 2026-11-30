@@ -1,12 +1,7 @@
 namespace SKSB_App.Core.RuntimeUI.Guide;
 
-using System;
-using System.Collections.Generic;
-using System.Drawing;
-using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Windows.Forms;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Localization;
 using SKSB_App.Core.RuntimeUI.TableRowManager;

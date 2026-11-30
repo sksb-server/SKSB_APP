@@ -1,13 +1,7 @@
 namespace SKSB_App.Core.RuntimeUI.Progress;
 
 #if DEBUG
-using System;
-using System.Collections.Generic;
-using System.Drawing;
-using System.Linq;
 using System.Reflection;
-using System.Threading.Tasks;
-using System.Windows.Forms;
 using Npgsql;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Database;
@@ -142,7 +136,7 @@ public sealed class OfficeManagerDialog : Form
 
     public OfficeManagerDialog()
     {
-        _currentAppVersion = ResolveCurrentVersion();
+        _currentAppVersion = LoadingTimeEstimator.CurrentAppVersion;
 
         SuspendLayout();
         Text = "Office Manager — PC Speeds & Bottlenecks (Debug)";
@@ -168,19 +162,6 @@ public sealed class OfficeManagerDialog : Form
         AutoScaleMode = AutoScaleMode.Dpi;
         ResumeLayout(false);
         PerformLayout();
-    }
-
-    private static string ResolveCurrentVersion()
-    {
-        try
-        {
-            string? v = BugReportRepository.ResolveAppVersion();
-            return string.IsNullOrWhiteSpace(v) ? "unknown" : v.Trim();
-        }
-        catch
-        {
-            return "unknown";
-        }
     }
 
     // =========================================================================
@@ -662,22 +643,9 @@ public sealed class OfficeManagerDialog : Form
         }
     }
 
-    private static NpgsqlConnection OpenTelemetryConnection()
-    {
-        string cs = new NpgsqlConnectionStringBuilder(PostgreSqlService.ReleaseConnectionString)
-        {
-            Timeout = 3,
-            CommandTimeout = 5
-        }.ConnectionString;
-        var conn = new NpgsqlConnection(cs);
-        try { conn.Open(); }
-        catch { conn.Dispose(); throw; }
-        return conn;
-    }
-
     private static TelemetrySnapshot FetchTelemetryFromServer(int? windowDays, string? versionFilter)
     {
-        using var conn = OpenTelemetryConnection();
+        using var conn = LoadingTimeEstimator.OpenTelemetryConnection();
 
         // 1. Distinct app versions from samples
         var availableVersions = new List<string>();
@@ -1467,7 +1435,7 @@ GROUP BY operation_key, step_key, machine_name;";
 
     private static void DeleteMachineTimings(string machineName)
     {
-        using var conn = OpenTelemetryConnection();
+        using var conn = LoadingTimeEstimator.OpenTelemetryConnection();
 
         ExecDeleteSafe(conn, "DELETE FROM app.operation_timings WHERE machine_name = @Machine;", machineName, ignoreMissingTable: false);
         ExecDeleteSafe(conn, "DELETE FROM app.operation_timing_samples WHERE machine_name = @Machine;", machineName, ignoreMissingTable: true);

@@ -4,9 +4,6 @@ using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.RuntimeUI.DropDown;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.WorkbookSave.Storage;
-using System;
-using System.Collections.Generic;
-using System.Linq;
 using SKSB_App.Core.RuntimeUI.DateFilter;
 using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Entry;
@@ -96,50 +93,13 @@ public class Events : ManagerEventsBase<List<StaffRecord>>
     {
         // External Vehicle Plates -> 'Data' sheet. Online Mode: PostgreSQL only; Offline Mode: local snapshot only.
         // VehiclePlateList and VehiclePlateTypeList stay index-aligned ("PLATE — Type" dropdown labels).
-        var vehicles = LoadVehiclePlates()
-            .Where(v => !string.IsNullOrWhiteSpace(v.VehiclePlate))
-            .OrderBy(v => v.VehiclePlate.Trim(), StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        if (vehicles.Count > 0)
-        {
-            DataList.SyncAlignedLists(new Dictionary<string, IEnumerable<string>>
-            {
-                ["VehiclePlateList"] = vehicles.Select(v => v.VehiclePlate.Trim()).ToList(),
-                ["VehiclePlateTypeList"] = vehicles.Select(v => v.VehicleDetail.Type == VehicleType.None ? string.Empty : v.VehicleDetail.Type.ToString()).ToList(),
-            });
-        }
+        DataList.SyncVehiclePlateLists(ServerSyncHelper.LoadVehiclePlateDirectory("StaffManager"));
 
         // Emoji palette behind SkillLicenseTypesTable[Display Icon]
         DataList.SyncValues("DisplayIconList", SkillCatalog.DisplayIcons);
 
         // SkillLicenseTypesTable & SkillLicenseTypeList
         SheetMapper.PopulateSkillLicenseTypesTable(showDialogIfFailed: isInteractive);
-    }
-
-    private static List<VehicleRecord> LoadVehiclePlates()
-    {
-        if (ServerEnvironment.IsOnline)
-        {
-            try
-            {
-                return new PostgreSqlService()
-                    .Query<dynamic>("SELECT vehicle_plate, COALESCE(vehicle_type, '') AS vehicle_type FROM vehicle_master ORDER BY vehicle_plate;")
-                    .Select(r =>
-                    {
-                        var rec = new VehicleRecord { VehiclePlate = (string?)r.vehicle_plate ?? string.Empty };
-                        if (Enum.TryParse<VehicleType>((string?)r.vehicle_type, true, out var t)) rec.VehicleDetail.Type = t;
-                        else rec.VehicleDetail.Type = VehicleType.None;
-                        return rec;
-                    })
-                    .ToList();
-            }
-            catch (Exception ex)
-            {
-                AppLogger.Warn($"[StaffManager] vehicle_master query failed: {ex.Message}");
-                if (!ServerEnvironment.IsOffline) return new List<VehicleRecord>();
-            }
-        }
-        return OfflineSnapshot.Load<List<VehicleRecord>>() ?? new List<VehicleRecord>();
     }
 
     // =========================================================================

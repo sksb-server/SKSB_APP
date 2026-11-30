@@ -1,9 +1,5 @@
 namespace SKSB_App.Core.RuntimeUI.Dictionary;
 
-using System;
-using System.Collections.Generic;
-using System.Drawing;
-using System.Windows.Forms;
 using SKSB_App.Core.Localization;
 using SKSB_App.Core.RuntimeUI.Guide;
 

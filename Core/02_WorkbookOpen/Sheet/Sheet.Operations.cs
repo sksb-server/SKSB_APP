@@ -1,16 +1,191 @@
 namespace SKSB_App.Core.WorkbookOpen.Sheet;
 
-using System;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.RuntimeUI.DropDown;
+using SKSB_App.Core.RuntimeUI.Progress;
 using SKSB_App.Core.WorkbookOpen.Sync;
 using SKSB_App.Core.WorkbookSave.Entry;
+
+/// <summary>
+/// Captures Excel <c>ScreenUpdating</c> / <c>EnableEvents</c> / <c>Calculation</c>, freezes them, and restores
+/// the originals on <see cref="Dispose"/>. Every COM get/set is individually guarded.
+/// </summary>
+public sealed class ExcelStateScope : IDisposable
+{
+    private readonly dynamic? _xlApp;
+    private readonly bool _freezeCalculation;
+    private readonly bool _freezeScreenUpdating;
+    private readonly bool _freezeEvents;
+    private readonly bool _origUpdating = true;
+    private readonly bool _origEvents = true;
+    private readonly int _origCalc = -4105;
+    private bool _disposed;
+
+    public ExcelStateScope(object? xlApp, bool freezeCalculation, bool freezeScreenUpdating, bool freezeEvents)
+    {
+        _freezeCalculation = freezeCalculation;
+        _freezeScreenUpdating = freezeScreenUpdating;
+        _freezeEvents = freezeEvents;
+
+        dynamic? app = null;
+        try { app = xlApp ?? ExcelDnaUtil.Application; } catch { }
+        _xlApp = app;
+        if (app == null) return;
+
+        if (freezeScreenUpdating)
+        {
+            try { _origUpdating = (bool)app.ScreenUpdating; } catch { }
+            try { app.ScreenUpdating = false; } catch { }
+        }
+        if (freezeEvents)
+        {
+            try { _origEvents = (bool)app.EnableEvents; } catch { }
+            try { app.EnableEvents = false; } catch { }
+        }
+        if (freezeCalculation)
+        {
+            try { _origCalc = (int)app.Calculation; } catch { }
+            try { app.Calculation = -4135; } catch { }
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+
+        dynamic? app = _xlApp;
+        if (app == null) return;
+
+        if (_freezeCalculation)
+        {
+            try { app.Calculation = _origCalc; } catch { }
+        }
+        if (_freezeEvents)
+        {
+            try { app.EnableEvents = _origEvents; } catch { }
+        }
+        if (_freezeScreenUpdating)
+        {
+            try { app.ScreenUpdating = _origUpdating; } catch { }
+        }
+    }
+}
+
+/// <summary>Wraps a raw HWND (e.g. <c>ExcelDnaUtil.WindowHandle</c>) so it can parent a WinForms dialog.</summary>
+public sealed class ExcelOwnerWindow : IWin32Window
+{
+    public ExcelOwnerWindow(IntPtr handle) => Handle = handle;
+    public IntPtr Handle { get; }
+
+    public static IWin32Window? TryCreate(object? xlApp = null)
+    {
+        IntPtr hwnd = IntPtr.Zero;
+        try { hwnd = Arrow.GetExcelHwnd(xlApp ?? ExcelDnaUtil.Application); } catch { }
+        if (hwnd == IntPtr.Zero)
+        {
+            try { hwnd = ExcelDnaUtil.WindowHandle; } catch { }
+        }
+        return hwnd != IntPtr.Zero ? new ExcelOwnerWindow(hwnd) : null;
+    }
+}
 
 public static class SheetOperations
 {
     public static bool IsTemplateEditMode { get; set; } = false;
     public const string LookupsSheetName = "Lookups";
     public const string DataSheetName = "Data";
+
+    // =========================================================================
+    // SHARED EXCEL STATE FREEZE / RANGE-HIT / MODAL HELPERS
+    // =========================================================================
+
+    public static ExcelStateScope Freeze() => Freeze(null, true, true, true);
+
+    public static ExcelStateScope Freeze(bool freezeCalculation, bool freezeScreenUpdating = true, bool freezeEvents = true) =>
+        Freeze(null, freezeCalculation, freezeScreenUpdating, freezeEvents);
+
+    public static ExcelStateScope Freeze(object? xlApp) => Freeze(xlApp, true, true, true);
+
+    public static ExcelStateScope Freeze(object? xlApp, bool freezeCalculation, bool freezeScreenUpdating = true, bool freezeEvents = true) =>
+        new ExcelStateScope(xlApp, freezeCalculation, freezeScreenUpdating, freezeEvents);
+
+    public static ExcelStateScope FreezeEventsOnly(object? xlApp = null) => Freeze(xlApp, false, false, true);
+
+    public static void RunFrozen(Action body)
+    {
+        using (Freeze()) body();
+    }
+
+    public static void RunFrozen(Action body, bool freezeCalculation)
+    {
+        using (Freeze(freezeCalculation)) body();
+    }
+
+    public static void RunFrozen(object? xlApp, Action body, bool freezeCalculation = true)
+    {
+        using (Freeze(xlApp, freezeCalculation)) body();
+    }
+
+    /// <summary>True when <paramref name="target"/> intersects <paramref name="range"/>; false on null/COM failure.</summary>
+    public static bool Hits(dynamic? xlApp, dynamic? target, dynamic? range)
+    {
+        if (target == null || range == null) return false;
+        try
+        {
+            dynamic app = xlApp ?? ExcelDnaUtil.Application;
+            return app.Intersect(target, range) != null;
+        }
+        catch { return false; }
+    }
+
+    public static bool RangesIntersect(dynamic? xlApp, dynamic? a, dynamic? b) => Hits(xlApp, a, b);
+
+    /// <summary>Hides drop-down arrows and re-enables events/screen updating so a modal dialog can render.</summary>
+    public static void UnfreezeForModal(object? xlApp = null)
+    {
+        try { Arrow.HideAll(); } catch { }
+        dynamic? app = null;
+        try { app = xlApp ?? ExcelDnaUtil.Application; } catch { }
+        if (app == null) return;
+        try { app.EnableEvents = true; } catch { }
+        try { app.ScreenUpdating = true; } catch { }
+    }
+
+    /// <summary>Shows an Excel-owned Yes/No warning prompt, restoring the frozen Excel state afterwards.</summary>
+    public static bool ConfirmWarningYesNo(string message, string caption, MessageBoxDefaultButton defaultButton = MessageBoxDefaultButton.Button2)
+    {
+        dynamic? xlApp = null;
+        try { xlApp = ExcelDnaUtil.Application; } catch { }
+
+        bool origUpdating = true;
+        bool origEvents = true;
+        if (xlApp != null)
+        {
+            try { origUpdating = (bool)xlApp.ScreenUpdating; } catch { }
+            try { origEvents = (bool)xlApp.EnableEvents; } catch { }
+        }
+
+        try
+        {
+            UnfreezeForModal((object?)xlApp);
+            using var _ = LoadingOverlay.Suspend();
+            IWin32Window? owner = ExcelOwnerWindow.TryCreate((object?)xlApp);
+            DialogResult result = owner != null
+                ? MessageBox.Show(owner, message, caption, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, defaultButton)
+                : MessageBox.Show(message, caption, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, defaultButton);
+            return result == DialogResult.Yes;
+        }
+        finally
+        {
+            if (xlApp != null)
+            {
+                try { xlApp.EnableEvents = origEvents; } catch { }
+                try { xlApp.ScreenUpdating = origUpdating; } catch { }
+            }
+        }
+    }
 
     public static string ResolveSheetName(string[] candidates, string defaultFallback)
     {
@@ -123,15 +298,10 @@ public static class SheetOperations
             dynamic? wb = xlApp.ActiveWorkbook;
             if (wb == null) return;
 
-            bool origUpdating = true;
-            bool origEvents = true;
-            try { origUpdating = (bool)xlApp.ScreenUpdating; xlApp.ScreenUpdating = false; } catch { }
-            try { origEvents = (bool)xlApp.EnableEvents; xlApp.EnableEvents = false; } catch { }
-
-            string activeSheetBefore = xlApp.ActiveSheet?.Name?.ToString() ?? string.Empty;
-
-            try
+            using (Freeze((object)xlApp, freezeCalculation: false))
             {
+                string activeSheetBefore = xlApp.ActiveSheet?.Name?.ToString() ?? string.Empty;
+
                 SetSingleSheetVisibility(LookupsSheetName, visible);
                 SetSingleSheetVisibility(DataSheetName, visible);
                 MoveAuxiliarySheetsToEnd();
@@ -141,11 +311,6 @@ public static class SheetOperations
                 {
                     try { wb.Sheets[activeSheetBefore].Activate(); } catch { }
                 }
-            }
-            finally
-            {
-                try { xlApp.EnableEvents = origEvents; } catch { }
-                try { xlApp.ScreenUpdating = origUpdating; } catch { }
             }
         }
 
@@ -253,10 +418,7 @@ public static class SheetOperations
         dynamic? wb = xlApp.ActiveWorkbook;
         if (wb == null) return;
 
-        bool origEvents = true;
-        bool origUpdating = true;
-        try { origEvents = (bool)xlApp.EnableEvents; xlApp.EnableEvents = false; } catch { }
-        try { origUpdating = (bool)xlApp.ScreenUpdating; xlApp.ScreenUpdating = false; } catch { }
+        using var freeze = Freeze((object)xlApp, freezeCalculation: false);
 
         try
         {
@@ -306,11 +468,6 @@ public static class SheetOperations
         catch (Exception ex)
         {
             AppLogger.Error("PurgeAllSheetsData failed", ex);
-        }
-        finally
-        {
-            try { xlApp.EnableEvents = origEvents; } catch { }
-            try { xlApp.ScreenUpdating = origUpdating; } catch { }
         }
     }
 

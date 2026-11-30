@@ -1,14 +1,9 @@
 namespace SKSB_App.Core.RuntimeUI.BugReport;
 
-using System;
 #if !DEBUG
 using System.Collections.Concurrent;
 using System.Diagnostics;
-using System.Linq;
 using System.Text;
-using System.Threading;
-using System.Threading.Tasks;
-using System.Windows.Forms;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Database;

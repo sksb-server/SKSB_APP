@@ -1,14 +1,9 @@
 namespace SKSB_App.Core.WorkbookSave.Validation;
 
-using System;
-using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
-using System.Windows.Forms;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
-using SKSB_App.Core.RuntimeUI.DropDown;
-using SKSB_App.Core.RuntimeUI.Progress;
+using SKSB_App.Core.WorkbookOpen.Sheet;
 
 /// <summary>
 /// Failsafe that makes users confirm before they modify or save a record dated before today.
@@ -34,13 +29,6 @@ public static class PastRecordGuard
     // 1. SAVE CONFIRMATION
     // =========================================================================
 
-    /// <summary>
-    /// Returns true when <paramref name="recordDate"/> is today or later (no prompt), or when the user confirms saving
-    /// a past record. <paramref name="todayOverride"/> exists for tests and replays.
-    /// </summary>
-    public static bool ConfirmPastRecordSave(DateOnly recordDate, string moduleName, string? details = null, DateOnly? todayOverride = null) =>
-        ConfirmPastRecordsSave(new[] { recordDate }, moduleName, details, todayOverride);
-
     /// <summary>Multi-row variant: prompts once, listing the past dates found (oldest first).</summary>
     public static bool ConfirmPastRecordsSave(IEnumerable<DateOnly> dates, string moduleName, string? details = null, DateOnly? todayOverride = null)
     {
@@ -56,7 +44,7 @@ public static class PastRecordGuard
             "Historical records should normally remain locked. Are you sure you want to proceed?" +
             (string.IsNullOrWhiteSpace(details) ? string.Empty : $"\n\n{details}");
 
-        bool confirmed = Prompt(message);
+        bool confirmed = SheetOperations.ConfirmWarningYesNo(message, Caption);
         AppLogger.Info($"[PastRecordGuard] Save of {past.Count} past {moduleName} date(s) (oldest {Format(past[0])}) {(confirmed ? "confirmed" : "declined")}.");
         return confirmed;
     }
@@ -80,9 +68,10 @@ public static class PastRecordGuard
             if (_approvedEdits.Contains(key)) return true;
         }
 
-        bool confirmed = Prompt(
+        bool confirmed = SheetOperations.ConfirmWarningYesNo(
             $"You are about to edit a past {moduleName} record ({Format(recordDate)}).\n\n" +
-            "Historical records should normally remain locked. Are you sure you want to proceed?");
+            "Historical records should normally remain locked. Are you sure you want to proceed?",
+            Caption);
 
         if (confirmed)
         {
@@ -129,43 +118,5 @@ public static class PastRecordGuard
         }
         catch { }
         return $"{sessionKey}|{workbook}|{Format(date)}";
-    }
-
-    private sealed class ExcelWindow : IWin32Window
-    {
-        public IntPtr Handle { get; }
-        public ExcelWindow(IntPtr handle) => Handle = handle;
-    }
-
-    /// <summary>Yes / No warning dialog; No is the default button. Excel state is restored whatever happens.</summary>
-    private static bool Prompt(string message)
-    {
-        dynamic? xlApp = null;
-        bool origUpdating = true;
-        bool origEvents = true;
-        IntPtr owner = IntPtr.Zero;
-        try
-        {
-            xlApp = ExcelDnaUtil.Application;
-            try { Arrow.HideAll(); } catch { }
-            try { origUpdating = (bool)xlApp.ScreenUpdating; xlApp.ScreenUpdating = true; } catch { }
-            try { origEvents = (bool)xlApp.EnableEvents; xlApp.EnableEvents = true; } catch { }
-            try { owner = Arrow.GetExcelHwnd(xlApp); } catch { }
-
-            using var _ = LoadingOverlay.Suspend();
-
-            var result = owner != IntPtr.Zero
-                ? MessageBox.Show(new ExcelWindow(owner), message, Caption, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2)
-                : MessageBox.Show(message, Caption, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
-            return result == DialogResult.Yes;
-        }
-        finally
-        {
-            if (xlApp != null)
-            {
-                try { xlApp.EnableEvents = origEvents; } catch { }
-                try { xlApp.ScreenUpdating = origUpdating; } catch { }
-            }
-        }
     }
 }

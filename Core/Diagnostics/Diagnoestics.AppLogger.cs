@@ -1,11 +1,8 @@
 ﻿namespace SKSB_App.Core.Diagnostics;
 
-using System;
 using System.Diagnostics;
-using System.IO;
 using System.Runtime.CompilerServices;
 using System.Text;
-using System.Threading;
 using SKSB_App.Core.Bootstrap.Storage;
 
 public static class AppLogger

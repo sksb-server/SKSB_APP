@@ -1,14 +1,8 @@
 namespace SKSB_App.Core.RuntimeUI.Progress;
 
-using System;
-using System.Collections.Generic;
 using System.Diagnostics;
-using System.Drawing;
 using System.Drawing.Drawing2D;
-using System.Drawing.Text;
 using System.Runtime.InteropServices;
-using System.Threading;
-using System.Windows.Forms;
 using ExcelDna.Integration;
 using SKSB_App.Core.Localization;
 using SKSB_App.Core.RuntimeUI.DropDown;
@@ -27,7 +21,6 @@ public static class LoadingOverlay
     private static readonly object _gate = new();
     private static readonly Stack<(string Title, string Step, string? Detail)> _parents = new();
     private static LoadingOverlayForm? _form;
-    private static Thread? _uiThread;
     private static int _scopeDepth;
     private static int _suspendDepth;
     private static IntPtr _excelHwnd = IntPtr.Zero;
@@ -297,7 +290,6 @@ public static class LoadingOverlay
             for (int i = 0; i < 100 && !created.IsHandleCreated; i++) Thread.Sleep(10);
             if (!created.IsHandleCreated) return null;
 
-            _uiThread = thread;
             _form = created;
             return _form;
         }

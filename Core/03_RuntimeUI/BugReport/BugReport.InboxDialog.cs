@@ -1,14 +1,7 @@
 namespace SKSB_App.Core.RuntimeUI.BugReport;
 
 #if DEBUG
-using System;
-using System.Collections.Generic;
 using System.Diagnostics;
-using System.Drawing;
-using System.IO;
-using System.Linq;
-using System.Threading.Tasks;
-using System.Windows.Forms;
 using SKSB_App.Core.Diagnostics;
 
 /// <summary>

@@ -8,12 +8,8 @@ using SKSB_App.Core.RuntimeUI.Undo;
 using SKSB_App.Core.Types.Attributes;
 using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
-using System;
 using System.Collections.Concurrent;
-using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
-using System.Windows.Forms;
 
 public enum TableInsertMode
 {
@@ -322,22 +318,13 @@ public static partial class TableRowManager
 
             _isManagingRows = true;
 
-            int oldCalc = -4105;
-            bool oldEvents = true;
-            bool oldScreen = true;
-            try { oldCalc = (int)xlApp.Calculation; } catch { }
-            try { oldEvents = (bool)xlApp.EnableEvents; } catch { }
-            try { oldScreen = (bool)xlApp.ScreenUpdating; } catch { }
-
             bool atTop = IsInsertAtTopEnabledForTable(table);
             string tableName = "Table";
             dynamic? newRowFirstCell = null;
 
             try
             {
-                try { xlApp.Calculation = -4135; } catch { }
-                try { xlApp.EnableEvents = false; } catch { }
-                try { xlApp.ScreenUpdating = false; } catch { }
+                using var freeze = SheetOperations.Freeze((object)xlApp);
 
                 tableName = table.Name?.ToString() ?? "Table";
                 dynamic worksheet = table.Parent;
@@ -356,9 +343,6 @@ public static partial class TableRowManager
             }
             finally
             {
-                try { xlApp.Calculation = oldCalc; } catch { }
-                try { xlApp.EnableEvents = oldEvents; } catch { }
-                try { xlApp.ScreenUpdating = oldScreen; } catch { }
                 _isManagingRows = false;
             }
 
@@ -521,12 +505,11 @@ public static partial class TableRowManager
         try
         {
             dynamic xlAppForBounds = ExcelDnaUtil.Application;
-            if ((bool)table.ShowTotals && table.TotalsRowRange != null &&
-                xlAppForBounds.Intersect(target, table.TotalsRowRange) != null)
+            if ((bool)table.ShowTotals && SheetOperations.Hits((object)xlAppForBounds, target, table.TotalsRowRange))
             {
                 return;
             }
-            if (dataBody != null && xlAppForBounds.Intersect(target, dataBody) == null)
+            if (dataBody != null && !SheetOperations.Hits((object)xlAppForBounds, target, dataBody))
             {
                 return;
             }
@@ -568,17 +551,11 @@ public static partial class TableRowManager
             _isManagingRows = true;
 
             dynamic xlApp = ExcelDnaUtil.Application;
-            bool origEnableEvents = true;
-            try { origEnableEvents = (bool)xlApp.EnableEvents; } catch { }
-            bool origScreenUpdating = true;
-            try { origScreenUpdating = (bool)xlApp.ScreenUpdating; } catch { }
-
             var auditTrail = new List<string>();
 
             try
             {
-                xlApp.EnableEvents = false;
-                try { xlApp.ScreenUpdating = false; } catch { }
+                using var freeze = SheetOperations.Freeze((object)xlApp, freezeCalculation: false);
                 dynamic worksheet = table.Parent;
 
                 dynamic currentBody = table.DataBodyRange;
@@ -623,8 +600,6 @@ public static partial class TableRowManager
             }
             finally
             {
-                try { xlApp.ScreenUpdating = origScreenUpdating; } catch { }
-                try { xlApp.EnableEvents = origEnableEvents; } catch { }
                 _isManagingRows = false;
                 UndoManager.ReArmOnUndoIfAvailable();
             }
@@ -636,11 +611,8 @@ public static partial class TableRowManager
         if (worksheet == null) return 0;
 
         dynamic xlApp = ExcelDnaUtil.Application;
-        bool origEnableEvents = true;
-        try { origEnableEvents = (bool)xlApp.EnableEvents; xlApp.EnableEvents = false; } catch { }
-
         int tablesCleaned = 0;
-        try
+        using (SheetOperations.FreezeEventsOnly((object)xlApp))
         {
             foreach (dynamic table in worksheet.ListObjects)
             {
@@ -648,10 +620,6 @@ public static partial class TableRowManager
                 CleanTableEmptyRows(table, mode, null);
                 tablesCleaned++;
             }
-        }
-        finally
-        {
-            try { xlApp.EnableEvents = origEnableEvents; } catch { }
         }
 
         return tablesCleaned;
@@ -663,22 +631,15 @@ public static partial class TableRowManager
         if (table == null) return;
 
         dynamic xlApp = ExcelDnaUtil.Application;
-        bool origEnableEvents = true;
-        try { origEnableEvents = (bool)xlApp.EnableEvents; } catch { }
-
         try
         {
-            try { xlApp.EnableEvents = false; } catch { }
+            using var freeze = SheetOperations.FreezeEventsOnly((object)xlApp);
             TableInsertMode mode = GetTableInsertMode(table);
             CleanTableEmptyRows(table, mode, null);
         }
         catch (Exception ex)
         {
             AppLogger.Error("CleanSingleTableEmptyRows failed", ex);
-        }
-        finally
-        {
-            try { xlApp.EnableEvents = origEnableEvents; } catch { }
         }
     }
 
@@ -1046,14 +1007,8 @@ public static partial class TableRowManager
         dynamic xlApp = ws.Application;
 
         // 1. FREEZE COM ENVIRONMENT (Eliminates repaint & formula cascade lag)
-        bool origUpdating = true;
-        bool origEvents = true;
-        int origCalc = -4105; // xlCalculationAutomatic
-        try { origUpdating = (bool)xlApp.ScreenUpdating; xlApp.ScreenUpdating = false; } catch { }
-        try { origEvents = (bool)xlApp.EnableEvents; xlApp.EnableEvents = false; } catch { }
-        try { origCalc = (int)xlApp.Calculation; xlApp.Calculation = -4135; /* xlCalculationManual */ } catch { }
-
-        try
+        //    (Calculation -> EnableEvents -> ScreenUpdating restored when the scope disposes)
+        using (SheetOperations.Freeze((object)xlApp))
         {
             // 2. Identify formula columns in 1 COM call across archetype row
             int archetypeRow = headerRow + 1;
@@ -1192,13 +1147,6 @@ public static partial class TableRowManager
             }
 
             return duplicateIndices.Count;
-        }
-        finally
-        {
-            // 6. Restore Excel environment in correct sequence
-            try { xlApp.Calculation = origCalc; } catch { }
-            try { xlApp.EnableEvents = origEvents; } catch { }
-            try { xlApp.ScreenUpdating = origUpdating; } catch { }
         }
     }
 

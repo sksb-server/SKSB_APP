@@ -7,10 +7,7 @@ using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
 using SKSB_App.Core.WorkbookSave.Validation;
-using System;
-using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
 
 internal static partial class SheetMapper
 {
@@ -289,19 +286,10 @@ internal static partial class SheetMapper
     {
         if (_isAutoFilling) return;
 
-        dynamic xlApp = ExcelDnaUtil.Application;
-        bool prevEvents = true, prevScreen = true;
-        object? prevCalc = null;
-        try { prevEvents = (bool)xlApp.EnableEvents; } catch { }
-        try { prevScreen = (bool)xlApp.ScreenUpdating; } catch { }
-        try { prevCalc = xlApp.Calculation; } catch { }
-
         _isAutoFilling = true;
         try
         {
-            try { xlApp.EnableEvents = false; } catch { }
-            try { xlApp.ScreenUpdating = false; } catch { }
-            try { xlApp.Calculation = -4135; } catch { } // xlCalculationManual
+            using var _ = SheetOperations.Freeze();
 
             dynamic ws = wsObj;
             dynamic table = ws.ListObjects[tableName];
@@ -343,9 +331,6 @@ internal static partial class SheetMapper
         }
         finally
         {
-            try { if (prevCalc != null) xlApp.Calculation = prevCalc; } catch { }
-            try { xlApp.ScreenUpdating = prevScreen; } catch { }
-            try { xlApp.EnableEvents = prevEvents; } catch { }
             _isAutoFilling = false;
         }
     }

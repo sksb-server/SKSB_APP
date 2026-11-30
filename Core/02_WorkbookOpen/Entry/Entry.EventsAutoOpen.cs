@@ -1,6 +1,5 @@
 ﻿namespace SKSB_App.Core.WorkbookOpen.Entry;
 
-using System;
 using System.Diagnostics;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
@@ -146,13 +145,7 @@ public class EventsAutoOpen : IExcelAddIn
                 operationKey: isTemplate ? "Template Mode — Initializing" : "Initializing Workbook");
             using var syncScope = SyncHelper.BeginSynchronousScope();
 
-            bool origUpdating = true;
-            bool origEvents = true;
-            int origCalculation = -4105;
-            try { origUpdating = (bool)xlApp.ScreenUpdating; xlApp.ScreenUpdating = false; } catch { }
-            try { origEvents = (bool)xlApp.EnableEvents; xlApp.EnableEvents = false; } catch { }
-            try { origCalculation = (int)xlApp.Calculation; xlApp.Calculation = -4135; } catch { }
-
+            using var freeze = SheetOperations.Freeze((object)xlApp);
             try
             {
                 SheetMapperHelper.ClampAllTablesToActualData(wb);
@@ -179,10 +172,6 @@ public class EventsAutoOpen : IExcelAddIn
                         try { activeSheetBefore!.Activate(); } catch { }
                     }
                 }
-
-                try { xlApp.Calculation = origCalculation; } catch { }
-                try { xlApp.EnableEvents = origEvents; } catch { }
-                try { xlApp.ScreenUpdating = origUpdating; } catch { }
             }
         }
         catch (Exception ex)
@@ -408,7 +397,7 @@ public class EventsAutoOpen : IExcelAddIn
             {
                 foreach (dynamic tbl in sh.ListObjects)
                 {
-                    if (xlApp.Intersect(target, tbl.HeaderRowRange) != null)
+                    if (SheetOperations.Hits((object)xlApp, target, tbl.HeaderRowRange))
                     {
                         hitProtectedStructure = true;
                         break;
@@ -419,10 +408,10 @@ public class EventsAutoOpen : IExcelAddIn
 
             if (hitProtectedStructure)
             {
-                bool origEvents = true;
-                try { origEvents = (bool)xlApp.EnableEvents; xlApp.EnableEvents = false; } catch { }
-                try { xlApp.Undo(); } catch { }
-                try { xlApp.EnableEvents = origEvents; } catch { }
+                using (SheetOperations.FreezeEventsOnly((object)xlApp))
+                {
+                    try { xlApp.Undo(); } catch { }
+                }
                 SheetOperations.ShowStatusConfirmation(Loc.T("sheet.status.headersProtected"));
                 return;
             }
@@ -432,10 +421,10 @@ public class EventsAutoOpen : IExcelAddIn
             PropertyRuleDescriptor? lockedRule = FindLockedRule(xlApp, sh, target);
             if (lockedRule != null)
             {
-                bool origEvents = true;
-                try { origEvents = (bool)xlApp.EnableEvents; xlApp.EnableEvents = false; } catch { }
-                try { xlApp.Undo(); } catch { }
-                try { xlApp.EnableEvents = origEvents; } catch { }
+                using (SheetOperations.FreezeEventsOnly((object)xlApp))
+                {
+                    try { xlApp.Undo(); } catch { }
+                }
                 SheetOperations.ShowStatusConfirmation(lockedRule.IsStrictlyCalculated
                     ? Loc.T("sheet.status.colLockedFormula", lockedRule.HeaderName, lockedRule.DisplayFormula ?? string.Empty)
                     : Loc.T("sheet.status.colReadOnly", lockedRule.HeaderName));

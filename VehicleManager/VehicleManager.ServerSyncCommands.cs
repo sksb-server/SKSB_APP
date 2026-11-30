@@ -6,10 +6,7 @@ using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
 using SKSB_App.Core.WorkbookSave.Storage;
-using System;
-using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
 
 internal static class ServerSyncCommands
 {
@@ -79,87 +76,77 @@ internal static class ServerSyncCommands
     private static readonly TableBaseline<string> InsuranceCompanyBaseline = new();
     private static readonly TableBaseline<string> FuelCardBaseline = new();
 
-    private const string Sep = "\u001F";
-
-    private static string PlateKey(string? plate) => (plate ?? string.Empty).Trim().ToUpperInvariant();
-    private static string TextKey(string? key) => (key ?? string.Empty).Trim();
-
-    private static string Norm(string? s) => (s ?? string.Empty).Trim();
-    private static string Norm(DateOnly d) => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-    private static string Norm(DateOnly? d) => d.HasValue ? Norm(d.Value) : string.Empty;
-    private static string Norm(decimal m) => decimal.Round(m, 2).ToString("F2", CultureInfo.InvariantCulture);
-    private static string Norm(decimal? m) => m.HasValue ? Norm(m.Value) : string.Empty;
-    private static string Norm(long v) => v.ToString(CultureInfo.InvariantCulture);
-    private static string NormOdo(decimal m) => decimal.Round(m, 1).ToString("F1", CultureInfo.InvariantCulture);
-    private static string NormOdo(decimal? m) => m.HasValue ? NormOdo(m.Value) : string.Empty;
-    private static string Norm4(decimal m) => decimal.Round(m, 4).ToString("F4", CultureInfo.InvariantCulture);
+    // Precision: money 2 dp (RowDelta.Norm default), odometers 1 dp, fuel price / litres 4 dp.
+    private const int OdoDecimals = 1;
+    private const int FuelDecimals = 4;
 
     private static string VehicleFingerprint(VehicleRecord v)
     {
         var d = v.VehicleDetail ?? new VehicleDetail();
-        return string.Join(Sep,
-            PlateKey(v.VehiclePlate), d.Type.ToString(), Norm(d.Brand), Norm(d.Model), Norm(d.VIN),
-            Norm(d.BoughtDate), Norm(d.BoughtPrice), Norm(d.SoldDate), Norm(d.SoldPrice),
-            NormOdo(d.CurrentOdometer), Norm(d.DrivenBy), Norm(d.UsedAt), v.VehicleStatus.ToString());
+        return RowDelta.JoinFields(
+            RowDelta.NormUpperKey(v.VehiclePlate), d.Type.ToString(), RowDelta.Norm(d.Brand), RowDelta.Norm(d.Model), RowDelta.Norm(d.VIN),
+            RowDelta.Norm(d.BoughtDate), RowDelta.Norm(d.BoughtPrice), RowDelta.Norm(d.SoldDate), RowDelta.Norm(d.SoldPrice),
+            RowDelta.Norm(d.CurrentOdometer, OdoDecimals), RowDelta.Norm(d.DrivenBy), RowDelta.Norm(d.UsedAt), v.VehicleStatus.ToString());
     }
 
     /// <summary>Repair Total Cost is a formula over the breakdown costs, so it is covered by them.</summary>
-    private static string MaintenanceFingerprint(Maintenance m) => string.Join(Sep,
-        Norm(m.MaintenanceID), PlateKey(m.VehiclePlate), m.ServiceType.ToString(),
-        Norm(m.DateIn), Norm(m.EstimatedReturn), Norm(m.DateCompleted), NormOdo(m.OdometerIn), NormOdo(m.OdometerOut),
-        Norm(m.WorkshopName), Norm(m.WorkshopAddress), m.MaintenanceStatus.ToString(),
-        Norm(m.TyreCost), Norm(m.BrakeCost), Norm(m.ClutchCost), Norm(m.FuelPumpCost),
-        Norm(m.AircondCost), Norm(m.WiringCost), Norm(m.BatteryCost), Norm(m.TowingCost), Norm(m.CushionCost),
-        Norm(m.PartsCost), Norm(m.Remarks));
+    private static string MaintenanceFingerprint(Maintenance m) => RowDelta.JoinFields(
+        RowDelta.Norm(m.MaintenanceID), RowDelta.NormUpperKey(m.VehiclePlate), m.ServiceType.ToString(),
+        RowDelta.Norm(m.DateIn), RowDelta.Norm(m.EstimatedReturn), RowDelta.Norm(m.DateCompleted),
+        RowDelta.Norm(m.OdometerIn, OdoDecimals), RowDelta.Norm(m.OdometerOut, OdoDecimals),
+        RowDelta.Norm(m.WorkshopName), RowDelta.Norm(m.WorkshopAddress), m.MaintenanceStatus.ToString(),
+        RowDelta.Norm(m.TyreCost), RowDelta.Norm(m.BrakeCost), RowDelta.Norm(m.ClutchCost), RowDelta.Norm(m.FuelPumpCost),
+        RowDelta.Norm(m.AircondCost), RowDelta.Norm(m.WiringCost), RowDelta.Norm(m.BatteryCost), RowDelta.Norm(m.TowingCost), RowDelta.Norm(m.CushionCost),
+        RowDelta.Norm(m.PartsCost), RowDelta.Norm(m.Remarks));
 
-    private static string ServiceFingerprint(VehicleService s) => string.Join(Sep,
-        Norm(s.ServiceID), PlateKey(s.VehiclePlate), s.ServiceCategory.ToString(), Norm(s.ServiceDate),
-        NormOdo(s.OdometerAtService), NormOdo(s.NextServiceOdometer), Norm(s.NextServiceDate),
-        Norm(s.WorkshopName), Norm(s.WorkshopAddress), s.Status.ToString(), Norm(s.Cost), Norm(s.Remarks));
+    private static string ServiceFingerprint(VehicleService s) => RowDelta.JoinFields(
+        RowDelta.Norm(s.ServiceID), RowDelta.NormUpperKey(s.VehiclePlate), s.ServiceCategory.ToString(), RowDelta.Norm(s.ServiceDate),
+        RowDelta.Norm(s.OdometerAtService, OdoDecimals), RowDelta.Norm(s.NextServiceOdometer, OdoDecimals), RowDelta.Norm(s.NextServiceDate),
+        RowDelta.Norm(s.WorkshopName), RowDelta.Norm(s.WorkshopAddress), s.Status.ToString(), RowDelta.Norm(s.Cost), RowDelta.Norm(s.Remarks));
 
-    private static string RenewalFingerprint(VehicleRenewalRecord r) => string.Join(Sep,
-        PlateKey(r.VehiclePlate), Norm(r.RenewDate), Norm(r.ExpiryDate), Norm(r.Amount), Norm(r.Remarks));
+    private static string RenewalFingerprint(VehicleRenewalRecord r) => RowDelta.JoinFields(
+        RowDelta.NormUpperKey(r.VehiclePlate), RowDelta.Norm(r.RenewDate), RowDelta.Norm(r.ExpiryDate), RowDelta.Norm(r.Amount), RowDelta.Norm(r.Remarks));
 
-    private static string RoadTaxFingerprint(RoadTax r) => string.Join(Sep,
-        Norm(r.RoadTaxID), RenewalFingerprint(r), r.Status.ToString());
+    private static string RoadTaxFingerprint(RoadTax r) => RowDelta.JoinFields(
+        RowDelta.Norm(r.RoadTaxID), RenewalFingerprint(r), r.Status.ToString());
 
-    private static string PermitFingerprint(VehiclePermit p) => string.Join(Sep,
-        Norm(p.PermitID), RenewalFingerprint(p), p.PermitType.ToString(), p.Status.ToString());
+    private static string PermitFingerprint(VehiclePermit p) => RowDelta.JoinFields(
+        RowDelta.Norm(p.PermitID), RenewalFingerprint(p), p.PermitType.ToString(), p.Status.ToString());
 
-    private static string InsuranceFingerprint(VehicleInsurance i) => string.Join(Sep,
-        Norm(i.InsuranceID), RenewalFingerprint(i), Norm(i.InsuranceNumber), Norm(i.InsuranceCompany),
+    private static string InsuranceFingerprint(VehicleInsurance i) => RowDelta.JoinFields(
+        RowDelta.Norm(i.InsuranceID), RenewalFingerprint(i), RowDelta.Norm(i.InsuranceNumber), RowDelta.Norm(i.InsuranceCompany),
         i.InsuranceType.ToString(), i.Status.ToString());
 
-    private static string InspectionFingerprint(Inspection i) => string.Join(Sep,
-        Norm(i.InspectionID), PlateKey(i.VehiclePlate), Norm(i.ScheduleDateIn), Norm(i.DateOut), Norm(i.ExpiryDate),
-        Norm(i.Amount), i.Status.ToString(), Norm(i.Address), Norm(i.Remarks));
+    private static string InspectionFingerprint(Inspection i) => RowDelta.JoinFields(
+        RowDelta.Norm(i.InspectionID), RowDelta.NormUpperKey(i.VehiclePlate), RowDelta.Norm(i.ScheduleDateIn), RowDelta.Norm(i.DateOut), RowDelta.Norm(i.ExpiryDate),
+        RowDelta.Norm(i.Amount), i.Status.ToString(), RowDelta.Norm(i.Address), RowDelta.Norm(i.Remarks));
 
-    private static string InsuranceClaimFingerprint(InsuranceClaim c) => string.Join(Sep,
-        Norm(c.ClaimID), PlateKey(c.VehiclePlate), Norm(c.ClaimDate), Norm(c.SettlementDate), Norm(c.StaffID),
-        Norm(c.MaintenanceID), Norm(c.WorkshopName), c.Status.ToString(), Norm(c.ClaimAmount), Norm(c.Remarks));
+    private static string InsuranceClaimFingerprint(InsuranceClaim c) => RowDelta.JoinFields(
+        RowDelta.Norm(c.ClaimID), RowDelta.NormUpperKey(c.VehiclePlate), RowDelta.Norm(c.ClaimDate), RowDelta.Norm(c.SettlementDate), RowDelta.Norm(c.StaffID),
+        RowDelta.Norm(c.MaintenanceID), RowDelta.Norm(c.WorkshopName), c.Status.ToString(), RowDelta.Norm(c.ClaimAmount), RowDelta.Norm(c.Remarks));
 
     /// <summary>Odometer Before is a rollup of earlier rows (recomputed on every load), so it is not fingerprinted.</summary>
-    private static string OdometerFingerprint(OdometerLog o) => string.Join(Sep,
-        Norm(o.OdometerID), PlateKey(o.VehiclePlate), Norm(o.Date), Norm(o.StaffID), Norm(o.Project),
-        NormOdo(o.CurrentOdometer), Norm(o.FuelCardNumber), Norm(o.FuelCompany), Norm(o.StationName),
-        Norm(o.ReceiptNumber), Norm(o.FuelType), Norm4(o.PriceAtFueling), Norm4(o.FuelAmount), Norm(o.Amount),
-        Norm(o.Time), Norm(o.Remarks));
+    private static string OdometerFingerprint(OdometerLog o) => RowDelta.JoinFields(
+        RowDelta.Norm(o.OdometerID), RowDelta.NormUpperKey(o.VehiclePlate), RowDelta.Norm(o.Date), RowDelta.Norm(o.StaffID), RowDelta.Norm(o.Project),
+        RowDelta.Norm(o.CurrentOdometer, OdoDecimals), RowDelta.Norm(o.FuelCardNumber), RowDelta.Norm(o.FuelCompany), RowDelta.Norm(o.StationName),
+        RowDelta.Norm(o.ReceiptNumber), RowDelta.Norm(o.FuelType), RowDelta.Norm(o.PriceAtFueling, FuelDecimals), RowDelta.Norm(o.FuelAmount, FuelDecimals),
+        RowDelta.Norm(o.Amount), RowDelta.Norm(o.Time), RowDelta.Norm(o.Remarks));
 
-    private static string WorkshopFingerprint(Workshop w) => string.Join(Sep,
-        Norm(w.WorkshopID), Norm(w.WorkshopName), Norm(w.WorkshopAddress), Norm(w.WorkshopOwner),
-        Norm(w.PrimaryContact), Norm(w.SecondaryContact));
+    private static string WorkshopFingerprint(Workshop w) => RowDelta.JoinFields(
+        RowDelta.Norm(w.WorkshopID), RowDelta.Norm(w.WorkshopName), RowDelta.Norm(w.WorkshopAddress), RowDelta.Norm(w.WorkshopOwner),
+        RowDelta.Norm(w.PrimaryContact), RowDelta.Norm(w.SecondaryContact));
 
-    private static string InsuranceCompanyFingerprint(InsuranceCompanyRecord c) => string.Join(Sep,
-        TextKey(c.InsuranceCompany), Norm(c.CompanyContactNumber), Norm(c.CompanyAddress),
-        Norm(c.InsuranceAgent), Norm(c.AgentContactNumber));
+    private static string InsuranceCompanyFingerprint(InsuranceCompanyRecord c) => RowDelta.JoinFields(
+        RowDelta.Norm(c.InsuranceCompany), RowDelta.Norm(c.CompanyContactNumber), RowDelta.Norm(c.CompanyAddress),
+        RowDelta.Norm(c.InsuranceAgent), RowDelta.Norm(c.AgentContactNumber));
 
     /// <summary>Card Owner Name is derived from Card Owner ID (two-way sync), so it is not fingerprinted.</summary>
-    private static string FuelCardFingerprint(FuelCardRecord c) => string.Join(Sep,
-        TextKey(c.FuelCardNumber), Norm(c.FuelCompanyName), Norm(c.CardOwnerID));
+    private static string FuelCardFingerprint(FuelCardRecord c) => RowDelta.JoinFields(
+        RowDelta.Norm(c.FuelCardNumber), RowDelta.Norm(c.FuelCompanyName), RowDelta.Norm(c.CardOwnerID));
 
     private static void CaptureVehicleBaselines(List<VehicleRecord> serverList, ISet<string> failedChildTables)
     {
-        VehicleBaseline.Capture(serverList, v => PlateKey(v.VehiclePlate), VehicleFingerprint, v => v.ServerUpdatedAt);
+        VehicleBaseline.Capture(serverList, v => RowDelta.NormUpperKey(v.VehiclePlate), VehicleFingerprint, v => v.ServerUpdatedAt);
 
         // A child query that failed must not become an (incomplete) baseline: its rows would look "Added" and be
         // re-inserted with new IDs. Without a baseline the next save upserts them by their existing IDs instead.
@@ -179,19 +166,6 @@ internal static class ServerSyncCommands
         CaptureChild(InsuranceClaimBaseline, "vehicle_insurance_claims", v => v.InsuranceClaims, c => c.ClaimID, InsuranceClaimFingerprint);
         CaptureChild(OdometerBaseline, "vehicle_odometers", v => v.OdometerLogs, o => o.OdometerID, OdometerFingerprint);
     }
-
-    /// <summary>
-    /// Server <c>updated_at</c> as a concurrency token. Kept exactly as Npgsql returned it (UTC for <c>timestamptz</c>,
-    /// Unspecified for <c>timestamp</c>) so it round-trips against the column's own type.
-    /// </summary>
-    private static DateTime? ToUtcDateTime(object? raw) => raw switch
-    {
-        DateTime dt => dt.Kind == DateTimeKind.Local ? DateTime.SpecifyKind(dt.ToUniversalTime(), DateTimeKind.Utc) : dt,
-        DateTimeOffset dto => DateTime.SpecifyKind(dto.UtcDateTime, DateTimeKind.Utc),
-        _ => null
-    };
-
-    private static DateTime? UpdatedAt(object row) => ToUtcDateTime(ServerSyncHelper.Col(row, "updated_at"));
 
     // =========================================================================
     // 2. SAVE COMMANDS
@@ -250,7 +224,7 @@ internal static class ServerSyncCommands
             // 3. Diff every table against its server baseline.
             var payload = new VehicleDeltaPayload
             {
-                Vehicles = VehicleBaseline.Diff(vehicles, v => PlateKey(v.VehiclePlate), VehicleFingerprint),
+                Vehicles = VehicleBaseline.Diff(vehicles, v => RowDelta.NormUpperKey(v.VehiclePlate), VehicleFingerprint),
                 Maintenances = MaintenanceBaseline.Diff(Children(v => v.Maintenances), m => m.MaintenanceID, MaintenanceFingerprint),
                 Services = ServiceBaseline.Diff(Children(v => v.Services), s => s.ServiceID, ServiceFingerprint),
                 RoadTaxes = RoadTaxBaseline.Diff(Children(v => v.RoadTaxes), r => r.RoadTaxID, RoadTaxFingerprint),
@@ -261,9 +235,9 @@ internal static class ServerSyncCommands
                 OdometerLogs = OdometerBaseline.Diff(Children(v => v.OdometerLogs), o => o.OdometerID, OdometerFingerprint),
                 Workshops = WorkshopBaseline.Diff(workshops.Where(w => !string.IsNullOrWhiteSpace(w.WorkshopName)), w => w.WorkshopID, WorkshopFingerprint),
                 InsuranceCompanies = InsuranceCompanyBaseline.Diff(
-                    insuranceCompanies.Where(c => !string.IsNullOrWhiteSpace(c.InsuranceCompany)), c => TextKey(c.InsuranceCompany), InsuranceCompanyFingerprint),
+                    insuranceCompanies.Where(c => !string.IsNullOrWhiteSpace(c.InsuranceCompany)), c => RowDelta.Norm(c.InsuranceCompany), InsuranceCompanyFingerprint),
                 FuelCards = FuelCardBaseline.Diff(
-                    fuelCards.Where(c => !string.IsNullOrWhiteSpace(c.FuelCardNumber)), c => TextKey(c.FuelCardNumber), FuelCardFingerprint),
+                    fuelCards.Where(c => !string.IsNullOrWhiteSpace(c.FuelCardNumber)), c => RowDelta.Norm(c.FuelCardNumber), FuelCardFingerprint),
                 FuelCompanies = fuelCompanies
             };
 
@@ -312,47 +286,19 @@ internal static class ServerSyncCommands
             return;
         }
 
-        IEnumerable<string> KeysFor(string table) => conflicts
-            .Where(c => string.Equals(c.TableName, table, StringComparison.OrdinalIgnoreCase))
-            .Select(c => (c.RawKeyValue ?? string.Empty).Trim())
-            .Where(k => k.Length > 0)
-            .Distinct(StringComparer.Ordinal);
-
-        long[] IdsFor(string table) => KeysFor(table)
-            .Select(k => long.TryParse(k, NumberStyles.Integer, CultureInfo.InvariantCulture, out long id) ? id : 0)
-            .Where(id => id > 0)
-            .Distinct()
-            .ToArray();
-
         int refreshed = 0;
         try
         {
             var db = new PostgreSqlService();
 
             void RefreshChild<T>(string table, string idColumn, TableBaseline<long> baseline,
-                Func<object, string, T> map, Func<T, long> key, Func<T, string> fingerprint) where T : VehicleChildRecord
-            {
-                long[] ids = IdsFor(table);
-                if (ids.Length == 0) return;
-                foreach (var row in db.Query<dynamic>($"SELECT * FROM {table} WHERE {idColumn} = ANY(@Ids);", new { Ids = ids }))
-                {
-                    object r = row;
-                    T rec = map(r, ServerSyncHelper.ColumnText(r, "vehicle_plate"));
-                    baseline.UpsertEntry(key(rec), fingerprint(rec), rec.ServerUpdatedAt);
-                    refreshed++;
-                }
-            }
+                Func<object, string, T> map, Func<T, long> key, Func<T, string> fingerprint) where T : VehicleChildRecord =>
+                refreshed += RowDelta.RefreshByIds(db, conflicts, table, idColumn, baseline,
+                    r => map((object)r, ServerSyncHelper.ColumnText((object)r, "vehicle_plate")), key, fingerprint, rec => rec.ServerUpdatedAt);
 
-            string[] plates = KeysFor("vehicle_master").Select(PlateKey).Distinct().ToArray();
-            if (plates.Length > 0)
-            {
-                foreach (var row in db.Query<dynamic>("SELECT * FROM vehicle_master WHERE vehicle_plate = ANY(@Plates);", new { Plates = plates }))
-                {
-                    VehicleRecord v = MapVehicleRow((object)row);
-                    VehicleBaseline.UpsertEntry(PlateKey(v.VehiclePlate), VehicleFingerprint(v), v.ServerUpdatedAt);
-                    refreshed++;
-                }
-            }
+            refreshed += RowDelta.RefreshByStringKeys(db, conflicts, "vehicle_master",
+                "SELECT * FROM vehicle_master WHERE vehicle_plate = ANY(@Keys);", upperCaseKeys: true, VehicleBaseline,
+                r => MapVehicleRow((object)r), v => RowDelta.NormUpperKey(v.VehiclePlate), VehicleFingerprint, v => v.ServerUpdatedAt);
 
             RefreshChild("vehicle_maintenance", "maintenance_id", MaintenanceBaseline, MapMaintenanceRow, m => m.MaintenanceID, MaintenanceFingerprint);
             RefreshChild("vehicle_services", "service_id", ServiceBaseline, MapServiceRow, s => s.ServiceID, ServiceFingerprint);
@@ -363,7 +309,7 @@ internal static class ServerSyncCommands
             RefreshChild("vehicle_insurance_claims", "claim_id", InsuranceClaimBaseline, MapInsuranceClaimRow, c => c.ClaimID, InsuranceClaimFingerprint);
             RefreshChild("vehicle_odometers", "odometer_id", OdometerBaseline, MapOdometerRow, o => o.OdometerID, OdometerFingerprint);
 
-            long[] workshopIds = IdsFor("vehicle_workshops");
+            long[] workshopIds = RowDelta.ConflictIdsFor(conflicts, "vehicle_workshops");
             if (workshopIds.Length > 0)
             {
                 foreach (var w in db.Query<Workshop>(SqlSelectWorkshops + " WHERE workshop_id = ANY(@Ids);", new { Ids = workshopIds }))
@@ -373,22 +319,22 @@ internal static class ServerSyncCommands
                 }
             }
 
-            string[] insurers = KeysFor("vehicle_insurance_companies").ToArray();
+            string[] insurers = RowDelta.ConflictKeysFor(conflicts, "vehicle_insurance_companies");
             if (insurers.Length > 0)
             {
                 foreach (var c in db.Query<InsuranceCompanyRecord>(SqlSelectInsuranceCompanies + " WHERE insurance_company = ANY(@Keys);", new { Keys = insurers }))
                 {
-                    InsuranceCompanyBaseline.UpsertEntry(TextKey(c.InsuranceCompany), InsuranceCompanyFingerprint(c), c.ServerUpdatedAt);
+                    InsuranceCompanyBaseline.UpsertEntry(RowDelta.Norm(c.InsuranceCompany), InsuranceCompanyFingerprint(c), c.ServerUpdatedAt);
                     refreshed++;
                 }
             }
 
-            string[] cards = KeysFor("vehicle_fuel_cards").ToArray();
+            string[] cards = RowDelta.ConflictKeysFor(conflicts, "vehicle_fuel_cards");
             if (cards.Length > 0)
             {
                 foreach (var c in db.Query<FuelCardRecord>(SqlSelectFuelCards + " WHERE fuel_card_number = ANY(@Keys);", new { Keys = cards }))
                 {
-                    FuelCardBaseline.UpsertEntry(TextKey(c.FuelCardNumber), FuelCardFingerprint(c), c.ServerUpdatedAt);
+                    FuelCardBaseline.UpsertEntry(RowDelta.Norm(c.FuelCardNumber), FuelCardFingerprint(c), c.ServerUpdatedAt);
                     refreshed++;
                 }
             }
@@ -519,7 +465,7 @@ internal static class ServerSyncCommands
         Insurances = new List<VehicleInsurance>(),
         InsuranceClaims = new List<InsuranceClaim>(),
         OdometerLogs = new List<OdometerLog>(),
-        ServerUpdatedAt = UpdatedAt(v)
+        ServerUpdatedAt = RowDelta.ReadUpdatedAt(v)
     };
 
     private static Maintenance MapMaintenanceRow(object m, string plate) => new()
@@ -547,7 +493,7 @@ internal static class ServerSyncCommands
         TowingCost = DecN(m, "towing_cost"),
         CushionCost = DecN(m, "cushion_cost"),
         PartsCost = DecN(m, "parts_cost"),
-        ServerUpdatedAt = UpdatedAt(m)
+        ServerUpdatedAt = RowDelta.ReadUpdatedAt(m)
     };
 
     private static VehicleService MapServiceRow(object s, string plate) => new()
@@ -564,7 +510,7 @@ internal static class ServerSyncCommands
         Status = ParseEnum(s, "status", VehicleServiceStatus.Completed),
         Cost = DecN(s, "cost"),
         Remarks = Txt(s, "remarks"),
-        ServerUpdatedAt = UpdatedAt(s)
+        ServerUpdatedAt = RowDelta.ReadUpdatedAt(s)
     };
 
     private static RoadTax MapRoadTaxRow(object r, string plate) => new()
@@ -576,7 +522,7 @@ internal static class ServerSyncCommands
         Amount = DecN(r, "amount"),
         Status = ParseEnum(r, "status", default(RoadTaxStatus)),
         Remarks = Txt(r, "remarks"),
-        ServerUpdatedAt = UpdatedAt(r)
+        ServerUpdatedAt = RowDelta.ReadUpdatedAt(r)
     };
 
     private static Inspection MapInspectionRow(object i, string plate) => new()
@@ -590,7 +536,7 @@ internal static class ServerSyncCommands
         Status = ParseEnum(i, "status", default(InspectionStatus)),
         Address = Txt(i, "address"),
         Remarks = Txt(i, "remarks"),
-        ServerUpdatedAt = UpdatedAt(i)
+        ServerUpdatedAt = RowDelta.ReadUpdatedAt(i)
     };
 
     private static VehiclePermit MapPermitRow(object p, string plate) => new()
@@ -603,7 +549,7 @@ internal static class ServerSyncCommands
         Amount = DecN(p, "amount"),
         Status = ParseEnum(p, "status", default(VehiclePermitStatus)),
         Remarks = Txt(p, "remarks"),
-        ServerUpdatedAt = UpdatedAt(p)
+        ServerUpdatedAt = RowDelta.ReadUpdatedAt(p)
     };
 
     private static VehicleInsurance MapInsuranceRow(object ins, string plate) => new()
@@ -618,7 +564,7 @@ internal static class ServerSyncCommands
         Status = ParseEnum(ins, "status", default(InsuranceStatus)),
         Remarks = Txt(ins, "remarks"),
         InsuranceNumber = Txt(ins, "insurance_number"),
-        ServerUpdatedAt = UpdatedAt(ins)
+        ServerUpdatedAt = RowDelta.ReadUpdatedAt(ins)
     };
 
     private static OdometerLog MapOdometerRow(object o, string plate)
@@ -644,7 +590,7 @@ internal static class ServerSyncCommands
             FuelAmount = Dec(o, "fuel_amount"),
             Amount = Dec(o, "amount"),
             Remarks = Txt(o, "remarks"),
-            ServerUpdatedAt = UpdatedAt(o)
+            ServerUpdatedAt = RowDelta.ReadUpdatedAt(o)
         };
     }
 
@@ -661,7 +607,7 @@ internal static class ServerSyncCommands
         Status = ParseEnum(c, "status", default(InsuranceClaimStatus)),
         ClaimAmount = DecN(c, "claim_amount"),
         Remarks = Txt(c, "remarks"),
-        ServerUpdatedAt = UpdatedAt(c)
+        ServerUpdatedAt = RowDelta.ReadUpdatedAt(c)
     };
 
     // =========================================================================
@@ -911,7 +857,7 @@ internal static class ServerSyncCommands
         ServerSyncHelper.FetchAuthoritativeList(Module, "InsuranceCompaniesTable", db =>
         {
             var list = db.Query<InsuranceCompanyRecord>(SqlSelectInsuranceCompanies + " ORDER BY insurance_company;").ToList();
-            InsuranceCompanyBaseline.Capture(list, c => TextKey(c.InsuranceCompany), InsuranceCompanyFingerprint, c => c.ServerUpdatedAt);
+            InsuranceCompanyBaseline.Capture(list, c => RowDelta.Norm(c.InsuranceCompany), InsuranceCompanyFingerprint, c => c.ServerUpdatedAt);
             return list;
         });
 
@@ -919,7 +865,7 @@ internal static class ServerSyncCommands
         ServerSyncHelper.FetchAuthoritativeList(Module, "FuelCardsTable", db =>
         {
             var list = db.Query<FuelCardRecord>(SqlSelectFuelCards + " ORDER BY fuel_card_number;").ToList();
-            FuelCardBaseline.Capture(list, c => TextKey(c.FuelCardNumber), FuelCardFingerprint, c => c.ServerUpdatedAt);
+            FuelCardBaseline.Capture(list, c => RowDelta.Norm(c.FuelCardNumber), FuelCardFingerprint, c => c.ServerUpdatedAt);
             return list;
         });
 

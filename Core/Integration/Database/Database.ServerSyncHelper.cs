@@ -1,10 +1,8 @@
 namespace SKSB_App.Core.Integration.Database;
 
-using System;
 using System.Collections;
-using System.Collections.Generic;
-using System.Linq;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookSave.Storage;
 
 /// <summary>
@@ -25,7 +23,6 @@ public static class ServerSyncHelper
     public static T? FetchWithOfflineFallback<T>(
         string scopeName,
         Func<PostgreSqlService, T?> dbFetcher,
-        bool saveSnapshot = true,
         Func<T, string>? debugFormatter = null)
     {
         using var _ = AppLogger.Scope(scopeName);
@@ -101,10 +98,6 @@ public static class ServerSyncHelper
         return fallback;
     }
 
-    /// <summary>Server-authoritative fetch of a lookup / auxiliary table with a plain Dapper-mapped query.</summary>
-    public static List<T> FetchAuxiliaryTable<T>(string module, string tableLabel, string sql) =>
-        FetchAuthoritativeList<T>(module, tableLabel, db => db.Query<T>(sql).ToList());
-
     // =========================================================================
     // 1c. DYNAMIC DAPPER ROW HELPERS
     // =========================================================================
@@ -135,6 +128,129 @@ public static class ServerSyncHelper
     public static decimal Dec(object? raw) => raw != null ? Convert.ToDecimal(raw) : 0m;
 
     public static decimal? DecN(object? raw) => raw != null ? Convert.ToDecimal(raw) : null;
+
+    // =========================================================================
+    // 1d. CROSS-MANAGER LOOKUP & SCHEDULE FALLBACK HELPERS
+    // =========================================================================
+
+    /// <summary>
+    /// Lightweight cross-manager lookup: Online Mode runs <paramref name="query"/>; a failure is logged and, unless it
+    /// flipped the app offline, yields an empty list (never mixing snapshot data on an online SQL error).
+    /// Offline Mode (or after a connection failure) returns <paramref name="snapshot"/>.
+    /// </summary>
+    public static List<T> LookupFromServerOrSnapshot<T>(
+        string module,
+        string label,
+        Func<PostgreSqlService, List<T>> query,
+        Func<List<T>> snapshot)
+    {
+        if (ServerEnvironment.IsOnline)
+        {
+            try
+            {
+                return query(new PostgreSqlService());
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn($"[{module}] {label} query failed: {ex.Message}");
+                if (!ServerEnvironment.IsOffline) return new List<T>();
+            }
+        }
+        return snapshot();
+    }
+
+    /// <summary>
+    /// Vehicle plate directory (plate + vehicle type text, <c>None</c> => empty) from <c>vehicle_master</c> or the
+    /// offline vehicle snapshot. Plates are trimmed, upper-cased, de-duplicated and ordered.
+    /// </summary>
+    public static List<(string Plate, string Type)> LoadVehiclePlateDirectory(string module)
+    {
+        var raw = LookupFromServerOrSnapshot<(string Plate, string Type)>(module, "vehicle_master",
+            db => db.Query<dynamic>("SELECT vehicle_plate, COALESCE(vehicle_type, '') AS vehicle_type FROM vehicle_master ORDER BY vehicle_plate;")
+                .Select(r =>
+                {
+                    string plate = (string?)r.vehicle_plate ?? string.Empty;
+                    string typeText = (string?)r.vehicle_type ?? string.Empty;
+                    string type = Enum.TryParse<VehicleType>(typeText, true, out var vt)
+                        ? (vt == VehicleType.None ? string.Empty : vt.ToString())
+                        : typeText.Trim();
+                    return (Plate: plate, Type: type);
+                })
+                .ToList(),
+            () => (OfflineSnapshot.Load<List<VehicleRecord>>() ?? new List<VehicleRecord>())
+                .Select(v => (Plate: v.VehiclePlate ?? string.Empty,
+                              Type: v.VehicleDetail.Type == VehicleType.None ? string.Empty : v.VehicleDetail.Type.ToString()))
+                .ToList());
+
+        return raw
+            .Where(v => !string.IsNullOrWhiteSpace(v.Plate))
+            .Select(v => (Plate: v.Plate.Trim().ToUpperInvariant(), v.Type))
+            .GroupBy(v => v.Plate, StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.First())
+            .OrderBy(v => v.Plate, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    /// <summary>
+    /// Reads <c>lookup_skill_license_types</c>, tolerating databases not yet migrated to the newer column names.
+    /// Exceptions propagate so <see cref="FetchAuthoritativeList{T}"/> can detect connection failures.
+    /// </summary>
+    public static List<SkillLicenseType> QuerySkillLicenseTypes(PostgreSqlService db)
+    {
+        const string colSql = @"
+            SELECT column_name
+            FROM information_schema.columns
+            WHERE table_name = 'lookup_skill_license_types';";
+        var existingCols = db.Query<string>(colSql).ToList();
+
+        string nameCol = existingCols.Any(c => c.Equals("skill_license_type", StringComparison.OrdinalIgnoreCase))
+            ? "skill_license_type"
+            : "license_type";
+
+        string idCol = existingCols.Any(c => c.Equals("skill_license_type_id", StringComparison.OrdinalIgnoreCase))
+            ? "skill_license_type_id"
+            : "type_id";
+
+        string iconExpr = existingCols.Any(c => c.Equals("display_icon", StringComparison.OrdinalIgnoreCase))
+            ? "COALESCE(display_icon, '')"
+            : "''";
+
+        string querySql = $@"
+            SELECT
+                {idCol}   AS SkillLicenseTypeID,
+                {nameCol} AS SkillLicenseName,
+                COALESCE(description, '') AS Description,
+                {iconExpr} AS DisplayIcon
+            FROM lookup_skill_license_types
+            ORDER BY {nameCol};";
+
+        return db.Query<SkillLicenseType>(querySql)?.ToList() ?? new List<SkillLicenseType>();
+    }
+
+    /// <summary>
+    /// Project fallback for present workers with no check-ins: planned projects that are still on the board
+    /// (greyed-out removed-slot projects never leak), else the worker's on-board projects for that date.
+    /// </summary>
+    public static List<string> ResolveOnBoardProjects(AttendanceStatus status, string? plannedProjectsCsv, IEnumerable<string>? onBoardProjects)
+    {
+        if (status is not (AttendanceStatus.Presence or AttendanceStatus.Late or AttendanceStatus.NightShift)) return new List<string>();
+        if (onBoardProjects == null) return new List<string>();
+
+        var onBoard = onBoardProjects
+            .Select(p => (p ?? string.Empty).Trim())
+            .Where(p => p.Length > 0)
+            .ToList();
+        if (onBoard.Count == 0) return new List<string>();
+
+        var boardSet = new HashSet<string>(onBoard, StringComparer.OrdinalIgnoreCase);
+        var planned = (plannedProjectsCsv ?? string.Empty)
+            .Split(',')
+            .Select(t => t.Trim())
+            .Where(t => t.Length > 0 && boardSet.Contains(t))
+            .ToList();
+
+        return (planned.Count > 0 ? planned : onBoard).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
 
     // =========================================================================
     // 2. SILENT SAVE (LOCAL SNAPSHOT + SERVER DISPATCH)

@@ -1,15 +1,12 @@
 ﻿namespace SKSB_App.Core.WorkbookSave.Storage;
 
-using System.Drawing;
 using System.Drawing.Drawing2D;
-using System.Windows.Forms;
 using SKSB_App.Core.Localization;
 using SKSB_App.Core.RuntimeUI.Progress;
 
 public enum SaveNotificationType
 {
     Success,
-    Error,
     Offline
 }
 
@@ -52,7 +49,6 @@ public class SaveNotificationDialog : Form
             {
                 SaveNotificationType.Success => Color.FromArgb(16, 149, 193),
                 SaveNotificationType.Offline => Color.FromArgb(79, 70, 229),
-                SaveNotificationType.Error => Color.FromArgb(220, 38, 38),
                 _ => Color.Gray
             };
 
@@ -60,15 +56,7 @@ public class SaveNotificationDialog : Form
             e.Graphics.FillEllipse(brush, 2, 2, 32, 32);
 
             using var pen = new Pen(Color.White, 2.5f);
-            if (type is SaveNotificationType.Success or SaveNotificationType.Offline)
-            {
-                e.Graphics.DrawLines(pen, new Point[] { new(10, 18), new(16, 24), new(26, 12) });
-            }
-            else
-            {
-                e.Graphics.DrawLine(pen, 18, 10, 18, 20);
-                e.Graphics.FillEllipse(Brushes.White, 16.5f, 23.5f, 3, 3);
-            }
+            e.Graphics.DrawLines(pen, new Point[] { new(10, 18), new(16, 24), new(26, 12) });
         };
 
         var pnlContent = new TableLayoutPanel
@@ -85,7 +73,6 @@ public class SaveNotificationDialog : Form
             {
                 SaveNotificationType.Success => Loc.T("saveNotify.success"),
                 SaveNotificationType.Offline => Loc.T("saveNotify.offline"),
-                SaveNotificationType.Error => Loc.T("saveNotify.error"),
                 _ => Loc.T("saveNotify.status")
             },
             Font = new Font("Segoe UI", 11.5f, FontStyle.Bold),
@@ -152,13 +139,6 @@ public class SaveNotificationDialog : Form
     {
         using var _ = LoadingOverlay.Suspend();
         using var dlg = new SaveNotificationDialog(moduleName, message, SaveNotificationType.Offline);
-        dlg.ShowDialog();
-    }
-
-    public static void ShowError(string moduleName, string message)
-    {
-        using var _ = LoadingOverlay.Suspend();
-        using var dlg = new SaveNotificationDialog(moduleName, message, SaveNotificationType.Error);
         dlg.ShowDialog();
     }
 }

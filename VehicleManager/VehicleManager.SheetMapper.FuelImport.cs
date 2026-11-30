@@ -7,11 +7,7 @@ using SKSB_App.Core.RuntimeUI.TableRowManager;
 using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
-using System;
-using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
-using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using UglyToad.PdfPig;
@@ -96,14 +92,11 @@ internal static partial class SheetMapper
             .ToDictionary(g => g.Key, g => g.First().VehicleDetail.Type.ToString(), StringComparer.OrdinalIgnoreCase);
 
         long maxTxId = 0;
-        var existingSignatures = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var ex in existingLogs)
         {
             long id = ex.OdometerID;
             if (id > maxTxId) maxTxId = id;
-            if (ex.Date != default && ex.Amount > 0)
-                existingSignatures.Add(BuildFuelSignature(ex));
         }
 
         // 1. Build candidate log objects from statement
@@ -120,16 +113,10 @@ internal static partial class SheetMapper
                 plate = VehiclePlateHelper.FormatPlate(matchedCard.CardOwnerID);
             }
 
-            string vType = raw.VehicleType;
-            if (string.IsNullOrWhiteSpace(vType) && vehicleTypeMap.TryGetValue(VehiclePlateHelper.NormalizePlate(plate), out var vt))
-            {
-                vType = vt;
-            }
+            vehicleTypeMap.TryGetValue(VehiclePlateHelper.NormalizePlate(plate), out string? vType);
 
-            long staffId = raw.StaffID;
             string staffName = raw.StaffName;
-            if (staffId <= 0 && !string.IsNullOrWhiteSpace(staffName))
-                staffId = StaffLookupHelper.ResolveStaffId(staffName, staffExactMap, staffList);
+            long staffId = !string.IsNullOrWhiteSpace(staffName) ? StaffLookupHelper.ResolveStaffId(staffName, staffExactMap, staffList) : 0;
 
             if (staffId <= 0 && matchedCard != null)
             {
@@ -182,7 +169,7 @@ internal static partial class SheetMapper
                 return $"{d:dd/MM/yyyy} - {pl} (RM {amt:N2})";
             },
             entityLabel: "Fuel Transaction",
-            duplicateWarnings: out var duplicateWarnings,
+            duplicateWarnings: out _,
             existingRecords: existingLogs
         );
 
@@ -1057,10 +1044,8 @@ internal sealed class RawFuelItem
     public DateOnly Date { get; set; }
     public string Time { get; set; } = "00:00";
     public string VehiclePlate { get; set; } = string.Empty;
-    public string VehicleType { get; set; } = string.Empty;
     public long Odometer { get; set; }
     public string CardNumber { get; set; } = string.Empty;
-    public long StaffID { get; set; }
     public string StaffName { get; set; } = string.Empty;
     public string StationName { get; set; } = string.Empty;
     public decimal Amount { get; set; }

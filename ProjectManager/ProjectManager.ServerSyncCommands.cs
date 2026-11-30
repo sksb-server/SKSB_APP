@@ -6,11 +6,9 @@ using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Integration.Erp;
 using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Sync;
+using SKSB_App.Core.WorkbookSave.SheetMapper;
 using SKSB_App.Core.WorkbookSave.Storage;
-using System;
-using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
 
 internal static class ServerSyncCommands
 {
@@ -70,7 +68,7 @@ internal static class ServerSyncCommands
             if (companies.Count == 0 && OfflineSnapshot.HasPendingSnapshot<List<ProjectRecord>>())
                 companies = OfflineSnapshot.Load<List<CompanyRecord>>() ?? companies;
 
-            foreach (var p in projects) p.ProjectCode = NormalizeCode(p.ProjectCode);
+            foreach (var p in projects) p.ProjectCode = RowDelta.NormUpperKey(p.ProjectCode);
 
             var payload = new ProjectDeltaPayload
             {
@@ -119,21 +117,21 @@ internal static class ServerSyncCommands
     private static void CaptureProjectBaseline(List<ProjectRecord> projects)
     {
         ProjectBaseline.Capture(projects, p => p.ProjectCode, ProjectFingerprint, p => p.ServerUpdatedAt);
-        var codes = new HashSet<string>(projects.Select(p => NormalizeCode(p.ProjectCode)).Where(c => c.Length > 0), StringComparer.OrdinalIgnoreCase);
+        var codes = new HashSet<string>(projects.Select(p => RowDelta.NormUpperKey(p.ProjectCode)).Where(c => c.Length > 0), StringComparer.OrdinalIgnoreCase);
         lock (_savedCodesSync) _savedProjectCodes = codes;
     }
 
     private static void UpsertProjectBaseline(ProjectRecord p)
     {
         ProjectBaseline.UpsertEntry(p.ProjectCode, ProjectFingerprint(p), p.ServerUpdatedAt);
-        string code = NormalizeCode(p.ProjectCode);
+        string code = RowDelta.NormUpperKey(p.ProjectCode);
         if (code.Length > 0) lock (_savedCodesSync) _savedProjectCodes.Add(code);
     }
 
     /// <summary>True when <paramref name="code"/> exists in the last server-loaded project baseline.</summary>
     internal static bool IsSavedProjectCode(string? code)
     {
-        string normalized = NormalizeCode(code);
+        string normalized = RowDelta.NormUpperKey(code);
         if (normalized.Length == 0) return false;
         lock (_savedCodesSync) return _savedProjectCodes.Contains(normalized);
     }
@@ -144,56 +142,41 @@ internal static class ServerSyncCommands
         lock (_savedCodesSync) return _savedProjectCodes.ToArray();
     }
 
-    private static string NormalizeCode(string? code) => (code ?? string.Empty).Trim().ToUpperInvariant();
-    private static string Norm(string? s) => (s ?? string.Empty).Trim();
-    private static string Norm(DateOnly d) => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-    private static string Norm(DateOnly? d) => d.HasValue ? Norm(d.Value) : string.Empty;
-    private static string Norm(decimal m) => decimal.Round(m, 2).ToString("F2", CultureInfo.InvariantCulture);
-
+    // Field order and formatting are a fingerprint invariant: AutoSchedule stays "True"/"False" and a null
+    // StaffID stays "0", so baselines captured before the shared RowDelta helpers keep matching.
     private static string ProjectFingerprint(ProjectRecord p)
     {
         var d = p.ProjectDetails ?? new ProjectDetails();
-        return string.Join("\u001F",
-            NormalizeCode(p.ProjectCode),
+        return RowDelta.JoinFields(
+            RowDelta.NormUpperKey(p.ProjectCode),
             p.Category.ToString(),
-            Norm(d.ProjectName),
+            RowDelta.Norm(d.ProjectName),
             d.AutoSchedule.ToString(),
-            Norm(d.ReferenceNo),
+            RowDelta.Norm(d.ReferenceNo),
             string.Join(",", (d.ProjectType ?? new List<ProjectType>()).Where(t => t != ProjectType.None).Distinct().Select(t => t.ToString())),
             d.Priority.ToString(),
             d.Status.ToString(),
-            d.CompanyID.ToString(CultureInfo.InvariantCulture),
-            Norm(d.CompanyName),
-            Norm(d.SqlAccountProjectCode),
-            (d.StaffID ?? 0).ToString(CultureInfo.InvariantCulture),
-            Norm(d.PIC),
+            RowDelta.Norm(d.CompanyID),
+            RowDelta.Norm(d.CompanyName),
+            RowDelta.Norm(d.SqlAccountProjectCode),
+            RowDelta.Norm(d.StaffID ?? 0),
+            RowDelta.Norm(d.PIC),
             d.District.ToString(),
-            Norm(d.Address),
-            Norm(d.StartDate),
-            Norm(d.TargetEndDate),
-            Norm(d.ActualEndDate),
-            Norm(d.EstimatedCost),
-            Norm(d.PromisedReturn),
-            Norm(d.ActualReturn),
-            Norm(d.Remarks));
+            RowDelta.Norm(d.Address),
+            RowDelta.Norm(d.StartDate),
+            RowDelta.Norm(d.TargetEndDate),
+            RowDelta.Norm(d.ActualEndDate),
+            RowDelta.Norm(d.EstimatedCost),
+            RowDelta.Norm(d.PromisedReturn),
+            RowDelta.Norm(d.ActualReturn),
+            RowDelta.Norm(d.Remarks));
     }
 
-    private static string CompanyFingerprint(CompanyRecord c) => string.Join("\u001F",
-        c.CompanyID.ToString(CultureInfo.InvariantCulture),
-        Norm(c.LegalCompanyName),
-        Norm(c.ShortCompanyName),
-        Norm(c.DefaultSqlAccountProject));
-
-    /// <summary>
-    /// Server <c>updated_at</c> as a concurrency token. Kept exactly as Npgsql returned it (UTC for <c>timestamptz</c>,
-    /// Unspecified for <c>timestamp</c>) so it round-trips against the column's own type.
-    /// </summary>
-    private static DateTime? ToUtcDateTime(object? raw) => raw switch
-    {
-        DateTime dt => dt.Kind == DateTimeKind.Local ? DateTime.SpecifyKind(dt.ToUniversalTime(), DateTimeKind.Utc) : dt,
-        DateTimeOffset dto => DateTime.SpecifyKind(dto.UtcDateTime, DateTimeKind.Utc),
-        _ => null
-    };
+    private static string CompanyFingerprint(CompanyRecord c) => RowDelta.JoinFields(
+        RowDelta.Norm(c.CompanyID),
+        RowDelta.Norm(c.LegalCompanyName),
+        RowDelta.Norm(c.ShortCompanyName),
+        RowDelta.Norm(c.DefaultSqlAccountProject));
 
     // =========================================================================
     // 1c. CONCURRENCY CONFLICT RESOLUTION ("Keep Server Values")
@@ -212,45 +195,27 @@ internal static class ServerSyncCommands
             return;
         }
 
-        IEnumerable<string> KeysFor(string table) => conflicts
-            .Where(c => string.Equals(c.TableName, table, StringComparison.OrdinalIgnoreCase))
-            .Select(c => (c.RawKeyValue ?? string.Empty).Trim())
-            .Where(k => k.Length > 0);
-
-        string[] projectIds = KeysFor("project_master").Select(NormalizeCode).Distinct().ToArray();
-        long[] companyIds = KeysFor("company_master")
-            .Select(k => long.TryParse(k, NumberStyles.Integer, CultureInfo.InvariantCulture, out long id) ? id : 0)
-            .Where(id => id > 0)
-            .Distinct()
-            .ToArray();
-        int refreshed = 0;
-
         try
         {
             var db = new PostgreSqlService();
 
-            if (companyIds.Length > 0)
-            {
-                foreach (var r in db.Query<dynamic>("SELECT * FROM company_master WHERE company_id = ANY(@Ids);", new { Ids = companyIds }))
-                {
-                    CompanyRecord c = MapCompanyRow((object)r);
-                    CompanyBaseline.UpsertEntry(c.CompanyID, CompanyFingerprint(c), c.ServerUpdatedAt);
-                    refreshed++;
-                }
-            }
+            int companyRefreshed = RowDelta.RefreshByIds(db, conflicts, "company_master", "company_id", CompanyBaseline,
+                r => MapCompanyRow((object)r), c => c.CompanyID, CompanyFingerprint, c => c.ServerUpdatedAt);
 
+            // Projects refresh through UpsertProjectBaseline so _savedProjectCodes stays in step with the baseline.
+            string[] projectIds = RowDelta.ConflictKeysFor(conflicts, "project_master", upperCase: true);
+            int projectRefreshed = 0;
             if (projectIds.Length > 0)
             {
                 foreach (var r in db.Query<dynamic>("SELECT * FROM project_master WHERE project_id = ANY(@Ids);", new { Ids = projectIds }))
                 {
-                    ProjectRecord p = BuildProject(r);
-                    UpsertProjectBaseline(p);
-                    refreshed++;
+                    UpsertProjectBaseline(BuildProject(r));
+                    projectRefreshed++;
                 }
             }
 
-            AppLogger.Info($"[{Module}] Keep Server Values: refreshed {refreshed} conflict baseline(s) " +
-                $"(companies {companyIds.Length}, projects {projectIds.Length}).");
+            AppLogger.Info($"[{Module}] Keep Server Values: refreshed {companyRefreshed + projectRefreshed} conflict baseline(s) " +
+                $"(companies {companyRefreshed}, projects {projectRefreshed}).");
         }
         catch (Exception ex)
         {
@@ -285,14 +250,14 @@ internal static class ServerSyncCommands
     private static List<string> SplitProjectCodes(string? raw) =>
         (raw ?? string.Empty)
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(NormalizeCode)
+            .Select(RowDelta.NormUpperKey)
             .Where(c => c.Length > 0)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
     private static List<string> NormalizeDistinct(IEnumerable<string>? codes) =>
         (codes ?? Enumerable.Empty<string>())
-            .Select(NormalizeCode)
+            .Select(RowDelta.NormUpperKey)
             .Where(c => c.Length > 0)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
@@ -308,15 +273,10 @@ internal static class ServerSyncCommands
         if (codes.Count > 0) return codes;
 
         Enum.TryParse<AttendanceStatus>((a.attendance_status as object)?.ToString() ?? string.Empty, true, out var status);
-        if (status is AttendanceStatus.Presence or AttendanceStatus.Late or AttendanceStatus.NightShift
-            && onBoardByDateStaff.TryGetValue((date, staffId), out var onBoard) && onBoard.Count > 0)
-        {
-            var onBoardSet = new HashSet<string>(onBoard, StringComparer.OrdinalIgnoreCase);
-            var planned = SplitProjectCodes((a.planned_projects as object)?.ToString())
-                .Where(onBoardSet.Contains).ToList();
-            return planned.Count > 0 ? planned : onBoard.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        }
-        return new List<string>();
+        if (!onBoardByDateStaff.TryGetValue((date, staffId), out var onBoard)) return new List<string>();
+        return ServerSyncHelper.ResolveOnBoardProjects(status, (a.planned_projects as object)?.ToString(), onBoard)
+            .Select(RowDelta.NormUpperKey)
+            .ToList();
     }
 
     private static void ApplyDerivedLabourCosts(PostgreSqlService db, List<ProjectRecord> projects)
@@ -378,7 +338,7 @@ internal static class ServerSyncCommands
                   ORDER BY schedule_date ASC, shift, slot_index;"))
             {
                 DateOnly date = ServerSyncHelper.DateOrDefault((object?)r.schedule_date, DateOnly.MinValue);
-                string projectId = NormalizeCode((r.project_id as object)?.ToString());
+                string projectId = RowDelta.NormUpperKey((r.project_id as object)?.ToString());
                 if (date == DateOnly.MinValue || projectId.Length == 0) continue;
                 if ((object?)r.workers is not IEnumerable<string> workers) continue;
                 foreach (string w in workers)
@@ -424,7 +384,7 @@ internal static class ServerSyncCommands
 
             foreach (var p in projects)
             {
-                string code = NormalizeCode(p.ProjectCode);
+                string code = RowDelta.NormUpperKey(p.ProjectCode);
                 p.ProjectDetails.LabourCost = labourByProject.TryGetValue(code, out decimal total)
                     ? decimal.Round(total, 2, MidpointRounding.AwayFromZero)
                     : null;
@@ -503,7 +463,7 @@ internal static class ServerSyncCommands
                 ActualProjectCost = DecN(p.actual_project_cost),
                 ProfitMargin = DecN(p.profit_margin)
             },
-            ServerUpdatedAt = ToUtcDateTime(Col((object)p, "updated_at"))
+            ServerUpdatedAt = RowDelta.ReadUpdatedAt((object)p)
         };
     }
 
@@ -526,39 +486,9 @@ internal static class ServerSyncCommands
         SyncSqlAccountProjectList();
     }
 
-    /// <summary>
-    /// Online Mode: PostgreSQL only (a SQL error yields an empty list, never snapshot data).
-    /// Offline Mode, or a connection failure that flips the app offline: the local snapshot.
-    /// </summary>
-    private static List<T> LookupFromServerOrSnapshot<T>(string label, Func<PostgreSqlService, List<T>> query, Func<List<T>> snapshot)
-    {
-        if (ServerEnvironment.IsOnline)
-        {
-            try
-            {
-                return query(new PostgreSqlService());
-            }
-            catch (Exception ex)
-            {
-                AppLogger.Warn($"[{Module}] {label} query failed: {ex.Message}");
-                if (!ServerEnvironment.IsOffline) return new List<T>();
-            }
-        }
-        return snapshot();
-    }
-
     private static void SyncStaffLists()
     {
-        var staff = LookupFromServerOrSnapshot(
-            "staff_master",
-            db => db.Query<dynamic>("SELECT staff_id, staff_name, short_name FROM staff_master ORDER BY staff_id;")
-                .Select(r => new StaffRecord
-                {
-                    StaffID = Convert.ToInt64(r.staff_id),
-                    StaffDetails = new ProjectStaffStub((string?)r.staff_name, (string?)r.short_name).ToDetails()
-                })
-                .ToList(),
-            () => OfflineSnapshot.Load<List<StaffRecord>>() ?? new List<StaffRecord>());
+        var staff = StaffLookupHelper.LoadCachedStaff();
 
         // StaffIDList and StaffShortNameList are index-aligned (Staff ID <-> PIC sync), so both skip the same rows.
         var valid = staff
@@ -575,32 +505,9 @@ internal static class ServerSyncCommands
         DataList.SyncValues("StaffShortNameList", valid.Select(s => s.Short).ToList());
     }
 
-    private static void SyncVehicleList()
-    {
-        var plates = LookupFromServerOrSnapshot(
-            "vehicle_master",
-            db => db.Query<dynamic>("SELECT vehicle_plate, COALESCE(vehicle_type, '') AS vehicle_type FROM vehicle_master ORDER BY vehicle_plate;")
-                .Select(r => (Plate: (string?)r.vehicle_plate ?? string.Empty, Type: (string?)r.vehicle_type ?? string.Empty))
-                .ToList(),
-            () => (OfflineSnapshot.Load<List<VehicleRecord>>() ?? new List<VehicleRecord>())
-                .Select(v => (Plate: v.VehiclePlate ?? string.Empty,
-                              Type: v.VehicleDetail.Type == VehicleType.None ? string.Empty : v.VehicleDetail.Type.ToString()))
-                .ToList());
-
-        // VehiclePlateList and VehiclePlateTypeList stay index-aligned ("PLATE — Type" dropdown labels).
-        var clean = plates
-            .Where(p => !string.IsNullOrWhiteSpace(p.Plate))
-            .Select(p => (Plate: p.Plate.Trim().ToUpperInvariant(), Type: p.Type.Trim()))
-            .GroupBy(p => p.Plate, StringComparer.OrdinalIgnoreCase).Select(g => g.First())
-            .OrderBy(p => p.Plate, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        if (clean.Count == 0) return;
-        DataList.SyncAlignedLists(new Dictionary<string, IEnumerable<string>>
-        {
-            ["VehiclePlateList"] = clean.Select(p => p.Plate).ToList(),
-            ["VehiclePlateTypeList"] = clean.Select(p => p.Type).ToList(),
-        });
-    }
+    // VehiclePlateList and VehiclePlateTypeList stay index-aligned ("PLATE — Type" dropdown labels).
+    private static void SyncVehicleList() =>
+        DataList.SyncVehiclePlateLists(ServerSyncHelper.LoadVehiclePlateDirectory(Module));
 
     private static void SyncCompanyLists()
     {
@@ -614,8 +521,7 @@ internal static class ServerSyncCommands
 
     private static void SyncProjectList()
     {
-        var codes = LookupFromServerOrSnapshot(
-            "project_master",
+        var codes = ServerSyncHelper.LookupFromServerOrSnapshot(Module, "project_master",
             db => db.Query<string>("SELECT project_id FROM project_master ORDER BY project_id;").ToList(),
             () => (OfflineSnapshot.Load<List<ProjectRecord>>() ?? new List<ProjectRecord>()).Select(p => p.ProjectCode).ToList());
 
@@ -691,11 +597,6 @@ internal static class ServerSyncCommands
         return fbRows.Where(r => r.IsActive).Select(r => r.Code).ToList();
     }
 
-    private readonly record struct ProjectStaffStub(string? Name, string? Short)
-    {
-        public StaffDetails ToDetails() => new() { StaffName = Name ?? string.Empty, StaffShortName = Short ?? string.Empty };
-    }
-
     // =========================================================================
     // 3. COMPANIES
     // =========================================================================
@@ -721,7 +622,7 @@ internal static class ServerSyncCommands
             LegalCompanyName = ServerSyncHelper.ColumnText(row, "legal_company_name"),
             ShortCompanyName = ServerSyncHelper.ColumnText(row, "short_company_name"),
             DefaultSqlAccountProject = ServerSyncHelper.ColumnText(row, "default_sql_account_project"),
-            ServerUpdatedAt = ToUtcDateTime(ServerSyncHelper.Col(row, "updated_at"))
+            ServerUpdatedAt = RowDelta.ReadUpdatedAt(row)
         };
     }
 }

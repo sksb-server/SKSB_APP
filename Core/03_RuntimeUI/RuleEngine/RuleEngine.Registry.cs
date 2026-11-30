@@ -1,12 +1,8 @@
 ﻿namespace SKSB_App.Core.RuntimeUI.RuleEngine;
 
-using System;
 using System.Collections;
-using System.Collections.Generic;
-using System.Linq;
 using System.Reflection;
 using System.Text.RegularExpressions;
-using SKSB_App.Core.RuntimeUI.DropDown;
 using SKSB_App.Core.RuntimeUI.Progress;
 using SKSB_App.Core.Types.Attributes;
 using SKSB_App.Core.WorkbookOpen.Sheet;
@@ -42,7 +38,6 @@ public sealed class PropertyRuleDescriptor
 
     public ColumnCalculateAttribute? CalculateRule { get; init; }
     public IReadOnlyList<ColumnRollupAttribute> RollupRules { get; init; } = Array.Empty<ColumnRollupAttribute>();
-    public IReadOnlyList<SheetParameterAttribute> SheetParameters { get; init; } = Array.Empty<SheetParameterAttribute>();
 
     /// <summary>True when C# always owns the cell value (strict calculation or parent rollup).</summary>
     public bool IsStrictlyCalculated =>
@@ -105,7 +100,6 @@ public static partial class RuleRegistry
 
             foreach (var rootType in types)
             {
-                var sheetParams = CollectSheetParameters(rootType);
                 var tableAttrs = rootType.GetCustomAttributes<ExcelTableAttribute>(true);
                 foreach (var tableAttr in tableAttrs)
                 {
@@ -116,7 +110,7 @@ public static partial class RuleRegistry
                         _tableMap[normTable] = colDict;
                     }
 
-                    ScanTypeProperties(rootType, tableAttr.TableName, colDict, sheetParams);
+                    ScanTypeProperties(rootType, tableAttr.TableName, colDict);
                 }
             }
 
@@ -129,24 +123,10 @@ public static partial class RuleRegistry
         type == typeof(List<string>) ||
         (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(List<>) && type.GetGenericArguments()[0].IsEnum);
 
-    /// <summary>Collects [SheetParameter] from the root type and every [DataDetail] child type.</summary>
-    private static List<SheetParameterAttribute> CollectSheetParameters(Type rootType)
-    {
-        var list = new List<SheetParameterAttribute>(rootType.GetCustomAttributes<SheetParameterAttribute>(true));
-        foreach (var prop in rootType.GetProperties(BindingFlags.Public | BindingFlags.Instance))
-        {
-            if (prop.GetCustomAttribute<DataDetailAttribute>() == null) continue;
-            foreach (var a in prop.PropertyType.GetCustomAttributes<SheetParameterAttribute>(true))
-                if (!list.Any(x => x.Name.Equals(a.Name, StringComparison.OrdinalIgnoreCase))) list.Add(a);
-        }
-        return list;
-    }
-
     private static void ScanTypeProperties(
     Type targetType,
     string tableName,
-    Dictionary<string, PropertyRuleDescriptor> colDict,
-    IReadOnlyList<SheetParameterAttribute> sheetParams)
+    Dictionary<string, PropertyRuleDescriptor> colDict)
     {
         foreach (var prop in targetType.GetProperties(BindingFlags.Public | BindingFlags.Instance))
         {
@@ -155,7 +135,7 @@ public static partial class RuleRegistry
             // Recurse into [DataDetail] child objects (e.g., VehicleDetail, StaffDetails, ProjectDetails)
             if (prop.GetCustomAttribute<DataDetailAttribute>() != null)
             {
-                ScanTypeProperties(prop.PropertyType, tableName, colDict, sheetParams);
+                ScanTypeProperties(prop.PropertyType, tableName, colDict);
                 continue;
             }
 
@@ -241,8 +221,7 @@ public static partial class RuleRegistry
                 EffectiveZeroBehavior = fmt.Zero,
                 ExcelNumberFormat = fmt.ExcelNumberFormat,
                 CalculateRule = calcAttr,
-                RollupRules = rollupAttrs,
-                SheetParameters = sheetParams
+                RollupRules = rollupAttrs
             };
 
             colDict[normHeader] = descriptor;
@@ -433,7 +412,6 @@ public static partial class RuleRegistry
                             continue;
                         }
 
-                        // Inside RuleRegistry.ApplyDropdownStylesToWorkbook:
                         if (rule.HasDropdown)
                         {
                             try

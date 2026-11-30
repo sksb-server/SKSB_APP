@@ -1,13 +1,8 @@
 ﻿namespace SKSB_App.Portal;
 
-using System;
-using System.Collections.Generic;
 using System.Diagnostics;
-using System.IO;
-using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Windows.Forms;
 using Microsoft.Win32;
 using SKSB_App.Core.Bootstrap.Environment;
 using SKSB_App.Core.Bootstrap.Storage;
@@ -160,34 +155,54 @@ public static class PortalRouter
     }
 
 #if DEBUG
+    // =========================================================================
+    // DEBUG SHADOW COPY (shared by module add-ins and the Portal relaunch)
+    // =========================================================================
+    internal static string DebugShadowRoot => Path.Combine(Path.GetTempPath(), "SKSB_Debug_Shadow");
+
+    /// <summary>
+    /// Copies every file of <paramref name="sourceDirectories"/> into a fresh <c>SKSB_Debug_Shadow\{sessionFolderName}</c>
+    /// folder (so builds never hit locked binaries) and returns that folder. Throws on failure; callers fall back.
+    /// </summary>
+    internal static string StageDebugShadowDirectory(
+        string sessionFolderName, string cleanupPattern, bool registerExcelTrustedLocations, params string[] sourceDirectories)
+    {
+        string shadowRoot = DebugShadowRoot;
+        string solutionRoot = FolderRegistry.SKSB_App.GetPath();
+        Environment.SetEnvironmentVariable("SKSB_SOLUTION_ROOT", solutionRoot);
+        Directory.CreateDirectory(shadowRoot);
+
+        if (registerExcelTrustedLocations) EnsureDebugTrustedLocations(shadowRoot, solutionRoot);
+
+        // Best-effort sweep: folders in use by running Excel/Portal are locked and skipped.
+        CleanupUnusedShadowDirectories(shadowRoot, cleanupPattern);
+
+        string sessionDir = Path.Combine(shadowRoot, sessionFolderName);
+        Directory.CreateDirectory(sessionDir);
+
+        foreach (string srcDir in sourceDirectories.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            foreach (string file in Directory.GetFiles(srcDir))
+            {
+                File.Copy(file, Path.Combine(sessionDir, Path.GetFileName(file)), overwrite: true);
+            }
+        }
+
+        File.WriteAllText(Path.Combine(sessionDir, ".sksb_solution_root"), solutionRoot);
+        return sessionDir;
+    }
+
     private static (string CoreAddInPath, string ModuleAddInPath) StageDebugShadowAddIns(
         string coreAddInPath, string moduleAddInPath, string moduleBaseName)
     {
         try
         {
-            string shadowRoot = Path.Combine(Path.GetTempPath(), "SKSB_Debug_Shadow");
-            string solutionRoot = FolderRegistry.SKSB_App.GetPath();
-            Environment.SetEnvironmentVariable("SKSB_SOLUTION_ROOT", solutionRoot);
-            Directory.CreateDirectory(shadowRoot);
-
-            EnsureDebugTrustedLocations(shadowRoot, solutionRoot);
-
-            // Best-effort sweep: folders in use by running Excel/Portal are locked and skipped.
-            CleanupUnusedShadowDirectories(shadowRoot);
-
-            string sessionDir = Path.Combine(shadowRoot,
-                $"{moduleBaseName}_{DateTime.UtcNow:yyyyMMdd_HHmmss_fff}_{Guid.NewGuid().ToString("N")[..6]}");
-            Directory.CreateDirectory(sessionDir);
-
-            foreach (string srcDir in new[] { Path.GetDirectoryName(coreAddInPath)!, Path.GetDirectoryName(moduleAddInPath)! })
-            {
-                foreach (string file in Directory.GetFiles(srcDir))
-                {
-                    File.Copy(file, Path.Combine(sessionDir, Path.GetFileName(file)), overwrite: true);
-                }
-            }
-
-            File.WriteAllText(Path.Combine(sessionDir, ".sksb_solution_root"), solutionRoot);
+            string sessionDir = StageDebugShadowDirectory(
+                $"{moduleBaseName}_{DateTime.UtcNow:yyyyMMdd_HHmmss_fff}_{Guid.NewGuid().ToString("N")[..6]}",
+                cleanupPattern: "*",
+                registerExcelTrustedLocations: true,
+                Path.GetDirectoryName(coreAddInPath)!,
+                Path.GetDirectoryName(moduleAddInPath)!);
 
             return (Path.Combine(sessionDir, Path.GetFileName(coreAddInPath)),
                     Path.Combine(sessionDir, Path.GetFileName(moduleAddInPath)));
@@ -402,7 +417,7 @@ public static class PortalRouter
         return false;
     }
 
-    private static void FocusWindow(IntPtr hWnd)
+    internal static void FocusWindow(IntPtr hWnd)
     {
         if (hWnd == IntPtr.Zero) return;
         if (IsIconic(hWnd)) ShowWindow(hWnd, SW_RESTORE);

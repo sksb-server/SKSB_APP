@@ -1,7 +1,5 @@
 namespace SKSB_App.Core.RuntimeUI.RuleEngine;
 
-using System;
-using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
 using SKSB_App.Core.Types.Attributes;
@@ -23,12 +21,6 @@ public static partial class RuleRegistry
     /// <summary>Machinery: engine hours with one decimal.</summary>
     public const string OdometerHoursFormat = "#,##0.0 \"hrs\";-#,##0.0 \"hrs\";0.0 \"hrs\";@";
 
-    /// <summary>Full-tank cap for road-vehicle Odometer Difference (km); values at/above cap show "1,000+ km".</summary>
-    public const decimal OdometerDiffKmCap = 1000m;
-
-    /// <summary>Full-tank cap for machinery Odometer Difference (hrs); values at/above cap show "50+ hrs".</summary>
-    public const decimal OdometerDiffHoursCap = 50m;
-
     /// <summary>Road-vehicle Odometer Difference: values >= 1,000 display as "1,000+ km".</summary>
     public const string OdometerDiffKmFormat = "[>=1000]\"1,000+ km\";[<=0]0 \"km\";#,##0 \"km\";@";
 
@@ -40,9 +32,6 @@ public static partial class RuleRegistry
 
     /// <summary>Daily wage: "RM 120.00/day".</summary>
     public const string WageDailyFormat = "\"RM \"#,##0.00\"/day\";-\"RM \"#,##0.00\"/day\";\"RM \"0.00\"/day\";@";
-
-    /// <summary>Hourly wage: "RM 15.00/hr".</summary>
-    public const string WageHourlyFormat = "\"RM \"#,##0.00\"/hr\";-\"RM \"#,##0.00\"/hr\";\"RM \"0.00\"/hr\";@";
 
     // =========================================================================
     // 1. FORMAT RESOLUTION
@@ -57,8 +46,6 @@ public static partial class RuleRegistry
     {
         ColumnFormatKind kind;
         ZeroBehavior zero;
-        int decimals = -1;
-        string? unit = null;
 
         if (explicitAttr != null)
         {
@@ -73,7 +60,7 @@ public static partial class RuleRegistry
                 : ZeroBehavior.Dash;
         }
 
-        return new EffectiveColumnFormat(kind, zero, BuildExcelNumberFormatString(kind, decimals, zero, unit));
+        return new EffectiveColumnFormat(kind, zero, BuildExcelNumberFormatString(kind, zero));
     }
 
     private static ColumnFormatKind InferKind(PropertyInfo prop, string header, ColumnDefaultAttribute? defaultAttr)
@@ -118,59 +105,45 @@ public static partial class RuleRegistry
     /// column's decimals and unit; a null is written as the text em-dash and shows through the 4th section (@),
     /// which Excel colour scales / icon sets ignore. ZeroBehavior.Blank leaves the zero section empty.
     /// </summary>
-    internal static string? BuildExcelNumberFormatString(ColumnFormatKind kind, int decimalPlaces, ZeroBehavior zero, string? customUnit)
+    internal static string? BuildExcelNumberFormatString(ColumnFormatKind kind, ZeroBehavior zero)
     {
         bool blankZero = zero == ZeroBehavior.Blank;
 
-        static string Digits(int dp, int fallback)
-        {
-            int n = dp >= 0 ? dp : fallback;
-            return n <= 0 ? "#,##0" : "#,##0." + new string('0', n);
-        }
-        static string ZeroDigits(int dp, int fallback)
-        {
-            int n = dp >= 0 ? dp : fallback;
-            return n <= 0 ? "0" : "0." + new string('0', n);
-        }
+        static string Digits(int n) => n <= 0 ? "#,##0" : "#,##0." + new string('0', n);
+        static string ZeroDigits(int n) => n <= 0 ? "0" : "0." + new string('0', n);
+        static string Unit(string unit) => " \"" + unit + "\"";
 
         string Four(string pos, string zeroPos, string? neg = null) =>
             $"{pos};{neg ?? "-" + pos};{(blankZero ? string.Empty : zeroPos)};@";
-        string Unit(string fallbackUnit) => " \"" + (string.IsNullOrWhiteSpace(customUnit) ? fallbackUnit : customUnit) + "\"";
 
         switch (kind)
         {
             case ColumnFormatKind.Currency:
-                return Four("\"RM \"" + Digits(decimalPlaces, 2), "\"RM \"" + ZeroDigits(decimalPlaces, 2));
+                return Four("\"RM \"" + Digits(2), "\"RM \"" + ZeroDigits(2));
             case ColumnFormatKind.PricePerLiter:
-                return Four("\"RM \"" + Digits(decimalPlaces, 2) + "\"/L\"", "\"RM \"" + ZeroDigits(decimalPlaces, 2) + "\"/L\"");
+                return Four("\"RM \"" + Digits(2) + "\"/L\"", "\"RM \"" + ZeroDigits(2) + "\"/L\"");
             case ColumnFormatKind.CurrencyPerHour:
-                return Four("\"RM \"" + Digits(decimalPlaces, 2) + "\"/hr\"", "\"RM \"" + ZeroDigits(decimalPlaces, 2) + "\"/hr\"");
+                return Four("\"RM \"" + Digits(2) + "\"/hr\"", "\"RM \"" + ZeroDigits(2) + "\"/hr\"");
             case ColumnFormatKind.WageDynamic:
                 return WageMonthlyFormat;
             case ColumnFormatKind.Liters:
-                return Four(Digits(decimalPlaces, 2) + Unit("L"), ZeroDigits(decimalPlaces, 2) + Unit("L"));
+                return Four(Digits(2) + Unit("L"), ZeroDigits(2) + Unit("L"));
             case ColumnFormatKind.Kilometers:
-                return Four(Digits(decimalPlaces, 1) + Unit("km"), ZeroDigits(decimalPlaces, 1) + Unit("km"));
+                return Four(Digits(1) + Unit("km"), ZeroDigits(1) + Unit("km"));
             case ColumnFormatKind.Hours:
-                return Four(Digits(decimalPlaces, 1) + Unit("hrs"), ZeroDigits(decimalPlaces, 1) + Unit("hrs"));
+                return Four(Digits(1) + Unit("hrs"), ZeroDigits(1) + Unit("hrs"));
             case ColumnFormatKind.Shifts:
-                return Four((decimalPlaces >= 0 ? Digits(decimalPlaces, 1) : "#,##0.#") + Unit("shifts"), "0" + Unit("shifts"));
+                return Four("#,##0.#" + Unit("shifts"), "0" + Unit("shifts"));
             case ColumnFormatKind.Years:
-                return Four(Digits(decimalPlaces, 0) + Unit("yrs"), ZeroDigits(decimalPlaces, 0) + Unit("yrs"));
+                return Four(Digits(0) + Unit("yrs"), ZeroDigits(0) + Unit("yrs"));
             case ColumnFormatKind.Days:
-                return Four(Digits(decimalPlaces, 0) + Unit("days"), ZeroDigits(decimalPlaces, 0) + Unit("days"));
+                return Four(Digits(0) + Unit("days"), ZeroDigits(0) + Unit("days"));
             case ColumnFormatKind.OdometerDynamic:
                 return blankZero ? "#,##0 \"km\";-#,##0 \"km\";;@" : OdometerKmFormat;
             case ColumnFormatKind.Integer:
-                {
-                    string u = string.IsNullOrWhiteSpace(customUnit) ? string.Empty : Unit(customUnit!);
-                    return Four(Digits(decimalPlaces, 0) + u, ZeroDigits(decimalPlaces, 0) + u);
-                }
+                return Four(Digits(0), ZeroDigits(0));
             case ColumnFormatKind.Decimal:
-                {
-                    string u = string.IsNullOrWhiteSpace(customUnit) ? string.Empty : Unit(customUnit!);
-                    return Four(Digits(decimalPlaces, 2) + u, ZeroDigits(decimalPlaces, 2) + u);
-                }
+                return Four(Digits(2), ZeroDigits(2));
             case ColumnFormatKind.Id: return blankZero ? "0;-0;;@" : "0;-0;0;@";
             case ColumnFormatKind.Date: return Four("dd/mm/yyyy", "dd/mm/yyyy", "dd/mm/yyyy");
             case ColumnFormatKind.Time: return "hh:mm;hh:mm;hh:mm;@";

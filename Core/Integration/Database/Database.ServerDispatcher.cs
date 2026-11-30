@@ -1,9 +1,6 @@
 ﻿namespace SKSB_App.Core.Integration.Database;
 
-using System;
-using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
 using System.Text;
 using Dapper;
 using SKSB_App.Core.Diagnostics;
@@ -730,84 +727,6 @@ WHERE vehicle_plate = @VehiclePlate
             ON CONFLICT (fuel_company_name) DO NOTHING;", names.Select(n => new { Name = n }).ToList(), trans);
     }
 
-    /// <summary>Child rows inherit the owning vehicle's plate when the sheet left it blank.</summary>
-    private static List<TChild> CollectVehicleChildren<TChild>(IEnumerable<VehicleRecord> vehicles, Func<VehicleRecord, IEnumerable<TChild>?> selector)
-        where TChild : VehicleChildRecord
-    {
-        var list = new List<TChild>();
-        foreach (var v in vehicles)
-        {
-            foreach (var c in selector(v) ?? Enumerable.Empty<TChild>())
-            {
-                if (string.IsNullOrWhiteSpace(c.VehiclePlate)) c.VehiclePlate = v.VehiclePlate;
-                list.Add(c);
-            }
-        }
-        return list;
-    }
-
-    private static TableDelta<T> UpsertOnly<T>(IEnumerable<T> rows) => new() { HasBaseline = false, FallbackUpsert = rows.ToList() };
-
-    // -------------------------------------------------------------------------
-    // 2e. UPSERT-ONLY PERSISTENCE (offline pending upload / no-baseline fallback; never hard-deletes)
-    // -------------------------------------------------------------------------
-    /// <summary>
-    /// Upsert-only vehicle save (no deletes, no concurrency checks): vehicles / child rows missing from the workbook
-    /// are kept on the server. <paramref name="isFullBatch"/> is kept for call-site compatibility only.
-    /// </summary>
-    public static void PersistVehicles(IList<VehicleRecord> vehicles, bool isFullBatch)
-    {
-        _ = isFullBatch;
-        var valid = vehicles.Where(IsValidVehicle).ToList();
-        if (valid.Count == 0) return;
-
-        var conflicts = new List<ConcurrencyConflict>();
-        bool ensured = false;
-        Db.ExecuteInTransaction((conn, trans) =>
-        {
-            ensured = EnsureVehicleSchemaAndSequences(conn, trans);
-
-            ApplyVehicleTableDelta(conn, trans, VehicleMasterSpec, UpsertOnly(valid), true, conflicts);
-            ApplyVehicleTableDelta(conn, trans, MaintenanceSpec, UpsertOnly(CollectVehicleChildren(valid, v => v.Maintenances)), true, conflicts);
-            ApplyVehicleTableDelta(conn, trans, ServiceSpec, UpsertOnly(CollectVehicleChildren(valid, v => v.Services)), true, conflicts);
-            ApplyVehicleTableDelta(conn, trans, RoadTaxSpec, UpsertOnly(CollectVehicleChildren(valid, v => v.RoadTaxes)), true, conflicts);
-            ApplyVehicleTableDelta(conn, trans, InspectionSpec, UpsertOnly(CollectVehicleChildren(valid, v => v.Inspections)), true, conflicts);
-            ApplyVehicleTableDelta(conn, trans, PermitSpec, UpsertOnly(CollectVehicleChildren(valid, v => v.Permits)), true, conflicts);
-            ApplyVehicleTableDelta(conn, trans, InsuranceSpec, UpsertOnly(CollectVehicleChildren(valid, v => v.Insurances)), true, conflicts);
-            ApplyVehicleTableDelta(conn, trans, InsuranceClaimSpec, UpsertOnly(CollectVehicleChildren(valid, v => v.InsuranceClaims)), true, conflicts);
-            ApplyVehicleTableDelta(conn, trans, OdometerSpec, UpsertOnly(CollectVehicleChildren(valid, v => v.OdometerLogs)), true, conflicts);
-        });
-        if (ensured) _vehicleSchemaEnsured = true;
-
-        AppLogger.Info($"[ServerDispatcher] Vehicles upserted (no deletes): {valid.Count} vehicle(s).");
-    }
-
-    /// <summary>Upsert-only auxiliary save: workshops, insurance companies and fuel cards are never deleted; fuel companies are append-only.</summary>
-    public static void SaveAuxiliaryTables(
-        IEnumerable<Workshop> workshops,
-        IEnumerable<InsuranceCompanyRecord> insuranceCompanies,
-        IEnumerable<FuelCardRecord> fuelCards,
-        IEnumerable<string> fuelCompanies)
-    {
-        var companyNames = NormalizeFuelCompanies(fuelCompanies);
-        var workshopList = workshops?.ToList() ?? new List<Workshop>();
-        var insuranceList = insuranceCompanies?.ToList() ?? new List<InsuranceCompanyRecord>();
-        var cardList = fuelCards?.ToList() ?? new List<FuelCardRecord>();
-
-        var conflicts = new List<ConcurrencyConflict>();
-        bool ensured = false;
-        Db.ExecuteInTransaction((conn, trans) =>
-        {
-            ensured = EnsureVehicleSchemaAndSequences(conn, trans);
-
-            InsertFuelCompanies(conn, trans, companyNames);
-            ApplyVehicleTableDelta(conn, trans, WorkshopSpec, UpsertOnly(workshopList), true, conflicts);
-            ApplyVehicleTableDelta(conn, trans, InsuranceCompanySpec, UpsertOnly(insuranceList), true, conflicts);
-            ApplyVehicleTableDelta(conn, trans, FuelCardSpec, UpsertOnly(cardList), true, conflicts);
-        });
-        if (ensured) _vehicleSchemaEnsured = true;
-    }
-
     // -------------------------------------------------------------------------
     // 2f. DELTA SAVE WITH OPTIMISTIC CONCURRENCY
     // -------------------------------------------------------------------------
@@ -1485,7 +1404,7 @@ WHERE vehicle_plate = @VehiclePlate
     /// server value differs from the local one. The server row is mapped through the same record types as the sheet
     /// so computed columns (Contract Status, license Status, derived Short Name) compare like-for-like.
     /// </summary>
-    private static class ConflictDiff
+    private static partial class ConflictDiff
     {
         private const string Empty = "(empty)";
 
@@ -2269,35 +2188,6 @@ WHERE project_id = @ProjectId
             updated_at        = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond')
         WHERE company_id = @CompanyId
           AND ABS(EXTRACT(EPOCH FROM (updated_at - @ExpectedUpdatedAt))) < 0.001;";
-
-    // -------------------------------------------------------------------------
-    // 4c. UPSERT-ONLY PERSISTENCE (offline pending upload / no-baseline fallback; never hard-deletes)
-    // -------------------------------------------------------------------------
-    /// <summary>Upsert-only: rows missing from the workbook are kept on the server (history preserved).</summary>
-    public static void PersistProjects(IList<ProjectRecord> projects, bool isFullBatch)
-    {
-        var rows = projects.Where(IsValidProject).Select(p => ToProjectRow(p)).ToList();
-        if (rows.Count == 0 && !isFullBatch) return;
-
-        Db.ExecuteInTransaction((conn, trans) =>
-        {
-            EnsureProjectSchema(conn, trans);
-            if (rows.Count > 0) conn.Execute(SqlProjectUpsert, rows, trans);
-        });
-    }
-
-    /// <summary>Upsert-only: rows missing from the workbook are kept on the server (projects may still reference them).</summary>
-    public static void PersistCompanies(IList<CompanyRecord> companies, bool isFullBatch)
-    {
-        var rows = companies.Where(IsValidCompany).Select(c => ToCompanyRow(c)).ToList();
-        if (rows.Count == 0 && !isFullBatch) return;
-
-        Db.ExecuteInTransaction((conn, trans) =>
-        {
-            EnsureCompanySchema(conn, trans);
-            if (rows.Count > 0) conn.Execute(SqlCompanyUpsert, rows, trans);
-        });
-    }
 
     // -------------------------------------------------------------------------
     // 4d. DELTA SAVE WITH OPTIMISTIC CONCURRENCY

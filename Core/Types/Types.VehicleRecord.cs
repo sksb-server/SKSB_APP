@@ -1,8 +1,6 @@
 ﻿namespace SKSB_App.Core.Types;
 
 using SKSB_App.Core.Types.Attributes;
-using System;
-using System.Collections.Generic;
 using System.Text.Json.Serialization;
 
 // =========================================================================

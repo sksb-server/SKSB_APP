@@ -1,7 +1,6 @@
 namespace SKSB_App.Core.Bootstrap.Storage;
 
 using System;
-using System.IO;
 using System.Text.RegularExpressions;
 
 public static class FolderRegistry

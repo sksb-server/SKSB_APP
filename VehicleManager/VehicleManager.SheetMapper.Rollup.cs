@@ -8,9 +8,6 @@ using SKSB_App.Core.RuntimeUI.RuleEngine;
 using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
-using System;
-using System.Collections.Generic;
-using System.Linq;
 
 /// <summary>
 /// Declarative rollups for the vehicle workbook. 'AllVehiclesTable' expiry / cost columns are evaluated in C#
@@ -111,12 +108,6 @@ internal static partial class SheetMapper
         _rollupHooksRegistered = false;
     }
 
-    private static bool Hits(dynamic xlApp, dynamic target, dynamic range)
-    {
-        try { return range != null && xlApp.Intersect(target, range) != null; }
-        catch { return false; }
-    }
-
     /// <summary>Only decides what changed (Excel event thread); COM mutation is deferred to a queued macro.</summary>
     private static void OnFilterCellChanged(dynamic sh, dynamic target)
     {
@@ -126,7 +117,7 @@ internal static partial class SheetMapper
 
             dynamic xlApp = ExcelDnaUtil.Application;
             string sheetName = sh.Name?.ToString() ?? string.Empty;
-            bool isFilterCell = Hits(xlApp, target, sh.Range[FilterAnchorCell]) || Hits(xlApp, target, sh.Range[FilterScopeCell]);
+            bool isFilterCell = SheetOperations.Hits(xlApp, target, sh.Range[FilterAnchorCell]) || SheetOperations.Hits(xlApp, target, sh.Range[FilterScopeCell]);
             if (!isFilterCell) return;
 
             if (WorkshopAliases.Any(a => a.Equals(sheetName, StringComparison.OrdinalIgnoreCase)))
@@ -161,9 +152,7 @@ internal static partial class SheetMapper
         dynamic? table = ws == null ? null : TableMapper.ResolveTable((object)ws, "WorkshopsTable");
         if (table == null) return;
 
-        bool origEvents = true;
-        try { origEvents = (bool)xlApp.EnableEvents; xlApp.EnableEvents = false; } catch { }
-        try { RuleEvaluator.EvaluateAndHealTable((object)ws!, (object)table!); }
-        finally { try { xlApp.EnableEvents = origEvents; } catch { } }
+        // Events only (ScreenUpdating / Calculation are intentionally left untouched here).
+        using (SheetOperations.FreezeEventsOnly((object?)xlApp)) RuleEvaluator.EvaluateAndHealTable((object)ws!, (object)table!);
     }
 }
