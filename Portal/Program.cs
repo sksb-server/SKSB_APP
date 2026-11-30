@@ -45,8 +45,31 @@ static class Program
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         AutoBugReporter.InstallForPortal();
+#if !DEBUG
+        string? runningLauncherPath = null;
+        try
+        {
+            foreach (Process p in Process.GetProcessesByName("SKSB_App"))
+            {
+                try { runningLauncherPath ??= p.MainModule?.FileName; } catch { }
+                p.Dispose();
+            }
+        }
+        catch { }
+        LauncherSelfUpdater.RunInBackground(ParseLauncherPath(args), runningLauncherPath);
+#endif
         Application.Run(new PortalForm());
         return 0;
+    }
+
+    private static string? ParseLauncherPath(string[] args)
+    {
+        for (int i = 0; i < args.Length - 1; i++)
+        {
+            if (string.Equals(args[i], "--launcher-path", StringComparison.OrdinalIgnoreCase))
+                return string.IsNullOrWhiteSpace(args[i + 1]) ? null : args[i + 1];
+        }
+        return null;
     }
 
 #if DEBUG

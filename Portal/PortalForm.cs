@@ -67,8 +67,8 @@ public class PortalForm : Form
         SuspendLayout();
         Loc.ReloadFromPreferences();
         _currentVersion = ResolveAppVersion();
-        _isNewVersion = CheckAndMarkNewVersion(_currentVersion);
-        if (_isNewVersion) _releaseNotesText = ResolveReleaseNotes(_currentVersion);
+        _isNewVersion = CheckAndMarkNewVersion(_currentVersion, out string? previousVersion);
+        if (_isNewVersion) _releaseNotesText = ResolveReleaseNotes(_currentVersion, previousVersion);
         Loc.WatchPreferences();
 #if DEBUG
         _debugBranchLabel = ResolveDebugBranchLabel();
@@ -153,6 +153,9 @@ public class PortalForm : Form
         FitClientSizeToLayout();
         CenterToScreen();
         CollectiveDictionaryRepository.SyncFromServerInBackground();
+#if !DEBUG
+        LoadingTimeEstimator.ReportClientDeviceSafe("Portal");
+#endif
 #if DEBUG
         _ = RefreshBugInboxCountAsync();
 #endif
@@ -269,7 +272,7 @@ public class PortalForm : Form
             };
             _newBadgeToolTip = new ToolTip
             {
-                AutoPopDelay = 15000,
+                AutoPopDelay = 30000,
                 InitialDelay = 200,
                 ReshowDelay = 100,
                 ShowAlways = true,
@@ -783,7 +786,41 @@ public class PortalForm : Form
         return btn;
     }
 
-    private static string? ResolveReleaseNotes(string currentVersion)
+    private sealed record ReleaseEntry(string Version, string Date, List<string> Notes);
+
+    private static ReleaseEntry? ParseReleaseEntry(JsonElement el)
+    {
+        if (el.ValueKind != JsonValueKind.Object) return null;
+
+        string version = el.TryGetProperty("version", out var v) && v.ValueKind == JsonValueKind.String
+            ? (v.GetString() ?? "").Trim().TrimStart('v', 'V')
+            : "";
+        string date = el.TryGetProperty("date", out var d) && d.ValueKind == JsonValueKind.String
+            ? (d.GetString() ?? "").Trim()
+            : "";
+
+        var notes = new List<string>();
+        if (el.TryGetProperty("notes", out var n))
+        {
+            if (n.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in n.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.String) continue;
+                    string? s = item.GetString();
+                    if (!string.IsNullOrWhiteSpace(s)) notes.Add(s.Trim());
+                }
+            }
+            else if (n.ValueKind == JsonValueKind.String)
+            {
+                string s = (n.GetString() ?? "").Trim();
+                if (s.Length > 0) notes.Add(s);
+            }
+        }
+        return new ReleaseEntry(version, date, notes);
+    }
+
+    private static string? ResolveReleaseNotes(string currentVersion, string? previousVersion)
     {
         try
         {
@@ -800,33 +837,60 @@ public class PortalForm : Form
                 var root = doc.RootElement;
                 if (root.ValueKind != JsonValueKind.Object) return null;
 
-                if (root.TryGetProperty("version", out var ver) && ver.ValueKind == JsonValueKind.String)
+                var entries = new List<ReleaseEntry>();
+                if (root.TryGetProperty("releases", out var releasesProp))
                 {
-                    string fileVer = (ver.GetString() ?? "").Trim().TrimStart('v', 'V');
-                    string curVer = currentVersion.Trim().TrimStart('v', 'V');
-                    if (fileVer.Length > 0 && !string.Equals(fileVer, curVer, StringComparison.OrdinalIgnoreCase))
-                        return null;
-                }
-
-                if (!root.TryGetProperty("notes", out var notes)) return null;
-
-                if (notes.ValueKind == JsonValueKind.Array)
-                {
-                    var lines = new List<string>();
-                    foreach (var item in notes.EnumerateArray())
+                    if (releasesProp.ValueKind == JsonValueKind.Array)
                     {
-                        if (item.ValueKind != JsonValueKind.String) continue;
-                        string? s = item.GetString();
-                        if (!string.IsNullOrWhiteSpace(s)) lines.Add("• " + s.Trim());
+                        foreach (var el in releasesProp.EnumerateArray())
+                        {
+                            var e = ParseReleaseEntry(el);
+                            if (e != null) entries.Add(e);
+                        }
                     }
-                    return lines.Count > 0 ? string.Join(Environment.NewLine, lines) : null;
+                    else if (releasesProp.ValueKind == JsonValueKind.Object)
+                    {
+                        var e = ParseReleaseEntry(releasesProp);
+                        if (e != null) entries.Add(e);
+                    }
                 }
-                if (notes.ValueKind == JsonValueKind.String)
+                else
                 {
-                    string s = (notes.GetString() ?? "").Trim();
-                    return s.Length > 0 ? s : null;
+                    var e = ParseReleaseEntry(root);
+                    if (e != null) entries.Add(e);
                 }
-                return null;
+
+                string curStr = currentVersion.Trim().TrimStart('v', 'V');
+                string prevStr = (previousVersion ?? "").Trim().TrimStart('v', 'V');
+
+                var selected = new List<ReleaseEntry>();
+                if (!string.IsNullOrEmpty(prevStr)
+                    && Version.TryParse(prevStr, out var prevVer)
+                    && Version.TryParse(curStr, out var curVer)
+                    && curVer > prevVer)
+                {
+                    selected = entries
+                        .Where(e => e.Notes.Count > 0 && Version.TryParse(e.Version, out var ev) && ev > prevVer && ev <= curVer)
+                        .OrderByDescending(e => Version.Parse(e.Version))
+                        .ToList();
+                }
+                if (selected.Count == 0)
+                {
+                    var match = entries.FirstOrDefault(e =>
+                        e.Notes.Count > 0 && string.Equals(e.Version, curStr, StringComparison.OrdinalIgnoreCase));
+                    if (match != null) selected.Add(match);
+                }
+
+                if (selected.Count == 0) return null;
+                if (selected.Count == 1)
+                    return string.Join(Environment.NewLine, selected[0].Notes.Select(s => "• " + s));
+
+                var blocks = selected.Select(e =>
+                {
+                    string header = e.Date.Length > 0 ? $"v{e.Version} ({e.Date})" : $"v{e.Version}";
+                    return header + Environment.NewLine + string.Join(Environment.NewLine, e.Notes.Select(s => "• " + s));
+                });
+                return string.Join(Environment.NewLine + Environment.NewLine, blocks);
             }
         }
         catch
@@ -880,13 +944,15 @@ public class PortalForm : Form
         return "1.0.0";
     }
 
-    private static bool CheckAndMarkNewVersion(string currentVersion)
+    private static bool CheckAndMarkNewVersion(string currentVersion, out string? previousVersion)
     {
         string normalized = currentVersion.Trim().TrimStart('v');
-        if (string.IsNullOrEmpty(normalized)) return false;
 
         var prefs = UserPreferences.Load();
         string? lastSeen = prefs.LastSeenVersion?.Trim().TrimStart('v');
+        previousVersion = string.IsNullOrEmpty(lastSeen) ? null : lastSeen;
+
+        if (string.IsNullOrEmpty(normalized)) return false;
         if (string.Equals(lastSeen, normalized, StringComparison.OrdinalIgnoreCase)) return false;
 
         prefs.LastSeenVersion = normalized;

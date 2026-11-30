@@ -24,6 +24,8 @@ public class FirebirdAccountingService
     // =========================================================================
     public const string PrimaryHost = "NOR-HUAWEI";
     public const string FallbackHost = "192.168.0.222";
+    public const string VlanHost = "192.168.35.10";
+    public static readonly string[] Hosts = [PrimaryHost, VlanHost, FallbackHost];
     public const int Port = 3050;
     public const string DatabasePath = @"C:\eStream\SQLAccounting\DB\ACC-0014.FDB";
     public const string UserId = "SKSB_RO";
@@ -60,6 +62,6 @@ public class FirebirdAccountingService
 
     /// <summary>Runs <paramref name="body"/> in a read-only transaction on the primary host, then the fallback IP.</summary>
     private static T RunReadOnly<T>(string label, Func<FbConnection, FbTransaction, T> body) =>
-        RunFirebirdReadOnly(ServiceTag, PrimaryHost, FallbackHost, BuildConnectionString, label,
+        RunFirebirdReadOnly(ServiceTag, Hosts, BuildConnectionString, label,
             (conn, trans, _) => body(conn, trans));
 }

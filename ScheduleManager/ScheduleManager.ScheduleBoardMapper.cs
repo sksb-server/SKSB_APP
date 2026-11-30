@@ -58,6 +58,8 @@ internal static class ScheduleBoardMapper
     private static readonly string FallbackTimeFormat = $"\"{AttendanceRollupService.FallbackIcon} \"hh:mm";
     private const string ClearTimeToken = "__CLEAR_TIME__";
     private const string ClearTimeDisplay = "✕ Clear (Use Auto Fallback)";
+    private const string NoStartTimeText = "No Start Time";
+    private const string NoEndTimeText = "No End Time";
 
     /// <summary>
     /// Manual project Start / End per (band, project) for the shown date. The board cells also show auto-fallback times,
@@ -742,8 +744,8 @@ internal static class ScheduleBoardMapper
                 typeComments[slot] = BuildProjectTypeComment(data);
                 if (window != null)
                 {
-                    header[0, c0 + 2] = window.Start.HasValue ? window.Start.Value.ToTimeSpan().TotalDays : null;
-                    header[0, c0 + 3] = window.End.HasValue ? window.End.Value.ToTimeSpan().TotalDays : null;
+                    header[0, c0 + 2] = window.Start.HasValue ? window.Start.Value.ToTimeSpan().TotalDays : NoStartTimeText;
+                    header[0, c0 + 3] = window.End.HasValue ? window.End.Value.ToTimeSpan().TotalDays : NoEndTimeText;
                     startComments[slot] = window.StartNote;
                     endComments[slot] = window.EndNote;
                     startFallback[slot] = window.StartIsFallback;
@@ -1267,7 +1269,10 @@ internal static class ScheduleBoardMapper
             bool isStart = loc.Kind == CellKind.ProjectStart;
             dynamic ws = wsObj;
             object? raw = ws.Cells[row, col].Value2;
-            if (raw == null || string.IsNullOrWhiteSpace(raw.ToString()))
+            string? rawText = raw?.ToString()?.Trim();
+            if (raw == null || string.IsNullOrWhiteSpace(rawText)
+                || string.Equals(rawText, NoStartTimeText, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(rawText, NoEndTimeText, StringComparison.OrdinalIgnoreCase))
             {
                 SetManualTime(loc.Shift, projectId, isStart, null);
                 return true;

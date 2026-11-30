@@ -16,7 +16,7 @@ internal readonly record struct LoadingEstimate(double? LocalMs, double? ServerA
 /// Learns how long each loading operation takes (per PC + server-wide) and serves in-memory estimates
 /// to <see cref="LoadingOverlay"/>. Never blocks on the database and never flips the app Offline.
 /// </summary>
-internal static class LoadingTimeEstimator
+public static class LoadingTimeEstimator
 {
     // =========================================================================
     // 1. CONSTANTS & STATE
@@ -139,7 +139,26 @@ CREATE TABLE IF NOT EXISTS app.operation_step_samples (
 CREATE INDEX IF NOT EXISTS ix_operation_step_samples_op_rec
     ON app.operation_step_samples (operation_key, recorded_at DESC);
 CREATE INDEX IF NOT EXISTS ix_operation_step_samples_step_rec
-    ON app.operation_step_samples (step_key, recorded_at DESC);";
+    ON app.operation_step_samples (step_key, recorded_at DESC);
+
+CREATE TABLE IF NOT EXISTS app.client_devices (
+    machine_name TEXT PRIMARY KEY,
+    windows_user TEXT NOT NULL DEFAULT '',
+    app_version TEXT NOT NULL DEFAULT 'unknown',
+    last_source TEXT NOT NULL DEFAULT '',
+    first_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);";
+
+    private const string UpsertClientDeviceSql = @"
+INSERT INTO app.client_devices (machine_name, windows_user, app_version, last_source, first_seen_at, last_seen_at)
+VALUES (@Machine, @User, @Version, @Source, NOW(), NOW())
+ON CONFLICT (machine_name) DO UPDATE SET
+    windows_user = EXCLUDED.windows_user,
+    app_version = EXCLUDED.app_version,
+    last_source = EXCLUDED.last_source,
+    last_seen_at = NOW();
+";
 
     private const string InsertSampleSql = @"
 INSERT INTO app.operation_timing_samples (operation_key, machine_name, app_version, duration_ms)
@@ -194,7 +213,7 @@ RETURNING avg_ms;";
     // =========================================================================
     public static void WarmUp() => EnsureLoaded();
 
-    public static LoadingEstimate GetEstimate(string operationKey)
+    internal static LoadingEstimate GetEstimate(string operationKey)
     {
         if (string.IsNullOrWhiteSpace(operationKey)) return default;
         EnsureLoaded();
@@ -204,6 +223,14 @@ RETURNING avg_ms;";
             double? global = _globalAvgMs.TryGetValue(operationKey, out double g) ? g : null;
             return new LoadingEstimate(local, global);
         }
+    }
+
+    /// <summary>Fire-and-forget upsert of this PC's Windows user + app version. Never throws; never affects online status.</summary>
+    public static void ReportClientDeviceSafe(string source)
+    {
+#if !DEBUG
+        _ = Task.Run(() => ReportClientDeviceCore(source));
+#endif
     }
 
     public static void RecordDuration(
@@ -333,6 +360,8 @@ RETURNING avg_ms;";
             using var conn = OpenTelemetryConnection();
 #if !DEBUG
             EnsureSchemaBootstrapped(conn);
+            try { UpsertClientDevice(conn, null, "AddIn"); }
+            catch (Exception ex) { AppLogger.Warn($"[LoadingTimeEstimator] Upsert client device failed: {ex.Message}"); }
 #endif
 
             string currentVersion = CurrentAppVersion;
@@ -592,6 +621,7 @@ GROUP BY operation_key, (machine_name = @Machine), app_version, (recorded_at >= 
 
                 localAvg = Upsert(conn, tx, operationKey, _machine, elapsedMs);
                 globalAvg = Upsert(conn, tx, operationKey, GlobalMachineKey, elapsedMs);
+                UpsertClientDevice(conn, tx, "AddIn");
                 tx.Commit();
             }
 
@@ -607,6 +637,31 @@ GROUP BY operation_key, (machine_name = @Machine), app_version, (recorded_at >= 
         {
             AppLogger.Warn($"[LoadingTimeEstimator] Sync sample failed: {ex.Message}");
         }
+    }
+
+    private static void ReportClientDeviceCore(string source)
+    {
+        if (ServerEnvironment.IsOffline) return;
+        try
+        {
+            using var conn = OpenTelemetryConnection();
+            EnsureSchemaBootstrapped(conn);
+            UpsertClientDevice(conn, null, source);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[LoadingTimeEstimator] Report client device failed: {ex.Message}");
+        }
+    }
+
+    private static void UpsertClientDevice(NpgsqlConnection conn, NpgsqlTransaction? tx, string source)
+    {
+        using var cmd = new NpgsqlCommand(UpsertClientDeviceSql, conn, tx);
+        cmd.Parameters.AddWithValue("Machine", _machine);
+        cmd.Parameters.AddWithValue("User", Environment.UserName ?? string.Empty);
+        cmd.Parameters.AddWithValue("Version", CurrentAppVersion);
+        cmd.Parameters.AddWithValue("Source", string.IsNullOrWhiteSpace(source) ? string.Empty : source.Trim());
+        cmd.ExecuteNonQuery();
     }
 
     private static double Upsert(NpgsqlConnection conn, NpgsqlTransaction tx, string key, string machine, double ms)

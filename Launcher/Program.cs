@@ -21,7 +21,35 @@ public class LauncherPackageManifest
 
 static class Program
 {
-    private const string ServerHost = "http://192.168.0.20:5000";
+    private static readonly string[] CandidateServerHosts = ["http://192.168.30.20:5000", "http://192.168.0.20:5000"];
+    private const int HostProbeTimeoutMs = 2000;
+    private static string? _resolvedServerHost;
+
+    /// <summary>First reachable update-server base URL (fast TCP probe, cached for the session); falls back to the first candidate when none respond.</summary>
+    private static string ResolveServerHost()
+    {
+        if (_resolvedServerHost != null) return _resolvedServerHost;
+
+        foreach (string candidate in CandidateServerHosts)
+        {
+            try
+            {
+                var uri = new Uri(candidate);
+                using var cts = new CancellationTokenSource(HostProbeTimeoutMs);
+                using var client = new System.Net.Sockets.TcpClient();
+                client.ConnectAsync(uri.Host, uri.Port, cts.Token).AsTask().GetAwaiter().GetResult();
+                if (!client.Connected) continue;
+                _resolvedServerHost = candidate;
+                LogLauncher($"[Server] Resolved update server: {candidate}");
+                return candidate;
+            }
+            catch (Exception ex)
+            {
+                LogLauncher($"[Server] {candidate} not reachable: {ex.Message}");
+            }
+        }
+        return CandidateServerHosts[0];
+    }
     // Long overall timeout for package downloads; the cheap version check uses its own short CTS.
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromMinutes(5) };
     private static readonly TimeSpan VersionCheckTimeout = TimeSpan.FromSeconds(10);
@@ -42,7 +70,7 @@ static class Program
 
     private static string DescribeServerError(Exception ex) =>
         IsServerUnreachable(ex)
-            ? $"{ServerOfflinePrefix}: the SKSB update server ({ServerHost}) is not reachable.\nCheck that the server is running and that you are on the office network.\n\nDetails: {ex.Message}"
+            ? $"{ServerOfflinePrefix}: the SKSB update server is not reachable.\nCheck that the server is running and that you are on the office network.\n\nDetails: {ex.Message}"
             : ex.Message;
 
     private static void LogLauncher(string message)
@@ -277,7 +305,7 @@ static class Program
 
     private static async Task RunFullInstallationAsync(InstallationProgressForm progress)
     {
-        progress.UpdateStatus("Connecting to SKSB server (192.168.0.20)...");
+        progress.UpdateStatus("Connecting to SKSB server...");
 
         KillExistingProcesses();
 
@@ -314,7 +342,7 @@ static class Program
 
         try
         {
-            string endpoint = $"{ServerHost}/api/update/version";
+            string endpoint = $"{ResolveServerHost()}/api/update/version";
             using var cts = new CancellationTokenSource(VersionCheckTimeout);
             string manifestJson = Http.GetStringAsync(endpoint, cts.Token).GetAwaiter().GetResult();
             remoteVersion = JsonSerializer.Deserialize<LauncherPackageManifest>(manifestJson, new JsonSerializerOptions
@@ -329,7 +357,7 @@ static class Program
             if (IsServerUnreachable(ex))
             {
                 MessageBox.Show(
-                    $"{ServerOfflinePrefix}: cannot reach the SKSB update server ({ServerHost}).\n\n" +
+                    $"{ServerOfflinePrefix}: cannot reach the SKSB update server.\n\n" +
                     $"Starting the installed version (v{localVersion?.Version ?? "unknown"}) without checking for updates.",
                     "Server Offline", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
@@ -417,7 +445,7 @@ static class Program
         try
         {
             progress?.UpdateStatus("Downloading update package...");
-            string packageUrl = $"{ServerHost}/api/update/download";
+            string packageUrl = $"{await Task.Run(ResolveServerHost)}/api/update/download";
 
             using var response = await Http.GetAsync(packageUrl, HttpCompletionOption.ResponseHeadersRead);
             if (!response.IsSuccessStatusCode)
@@ -559,12 +587,16 @@ static class Program
             return;
         }
 
-        Process.Start(new ProcessStartInfo
+        var portalStart = new ProcessStartInfo
         {
             FileName = portalExe,
             WorkingDirectory = Path.GetDirectoryName(portalExe) ?? RootPath,
             UseShellExecute = true
-        });
+        };
+        string? launcherPath = System.Environment.ProcessPath;
+        if (!string.IsNullOrWhiteSpace(launcherPath))
+            portalStart.Arguments = $"--launcher-path \"{launcherPath}\"";
+        Process.Start(portalStart);
     }
 
     private static LauncherPackageManifest? ReadVersionManifest()

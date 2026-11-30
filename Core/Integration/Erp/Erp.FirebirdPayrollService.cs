@@ -53,6 +53,8 @@ public class FirebirdPayrollService
     // =========================================================================
     public const string PrimaryHost = "LAPTOP-MPMUNNTG";
     public const string FallbackHost = "192.168.0.219";
+    public const string VlanHost = "192.168.35.10";
+    public static readonly string[] Hosts = [PrimaryHost, VlanHost, FallbackHost];
     public const int Port = 3050;
     public const string DatabasePath = @"C:\eStream\SQL Payroll\DB\PAY-0003.FDB";
     public const string UserId = "SKSB_RO";
@@ -92,7 +94,7 @@ public class FirebirdPayrollService
     /// <summary>Reads HR_EMP + wage revision history, trying the primary host first and then the fallback IP.</summary>
     public PayrollSnapshot FetchPayrollSnapshot()
     {
-        var snapshot = RunFirebirdReadOnly(ServiceTag, PrimaryHost, FallbackHost, BuildConnectionString, label: null, ReadSnapshot);
+        var snapshot = RunFirebirdReadOnly(ServiceTag, Hosts, BuildConnectionString, label: null, ReadSnapshot);
         AppLogger.Info($"[SQL Payroll] Read {snapshot.Employees.Count} employee(s), {snapshot.WageHistory.Count} wage revision(s), {snapshot.Leaves.Count} leave row(s) from {snapshot.ConnectedHost}.");
         return snapshot;
     }
@@ -206,6 +208,6 @@ public class FirebirdPayrollService
 
     /// <summary>Runs <paramref name="body"/> in a read-only transaction on the primary host, then the fallback IP.</summary>
     private static T RunReadOnly<T>(string label, Func<FbConnection, FbTransaction, T> body) =>
-        RunFirebirdReadOnly(ServiceTag, PrimaryHost, FallbackHost, BuildConnectionString, label,
+        RunFirebirdReadOnly(ServiceTag, Hosts, BuildConnectionString, label,
             (conn, trans, _) => body(conn, trans));
 }

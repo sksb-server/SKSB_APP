@@ -8,33 +8,96 @@ using System.Text;
 
 public class PostgreSqlService
 {
-    public const string ReleaseConnectionString = "Host=192.168.0.20;Port=5432;Database=sksb_db;Username=sksb_server;Password=sksb7811;Timeout=5;";
-    public const string DebugConnectionString = "Host=192.168.0.20;Port=5432;Database=sksb_db;Username=sksb_server;Password=sksb7811;Timeout=5;SearchPath=debug;";
+    private static readonly string[] CandidateHosts = ["192.168.30.20", "192.168.0.20"];
+    private const int DefaultPort = 5432;
+    private const int ProbeTimeoutMs = 1500;
+
+    private static readonly object _hostLock = new();
+    private static volatile string? _activeHost;
+
+    /// <summary>Session-cached reachable server host (re-probed lazily when none is cached).</summary>
+    public static string ActiveHost => ResolveHost(forceReprobe: false);
+
+    /// <summary>True when the last probe found a reachable host.</summary>
+    public static bool HasResolvedHost => _activeHost != null;
+
+    public static string ReprobeHost() => ResolveHost(forceReprobe: true);
+
+    public static void InvalidateResolvedHost()
+    {
+        lock (_hostLock) _activeHost = null;
+    }
+
+    private static string ResolveHost(bool forceReprobe)
+    {
+        var cached = _activeHost;
+        if (!forceReprobe && cached != null) return cached;
+
+        lock (_hostLock)
+        {
+            if (!forceReprobe && _activeHost != null) return _activeHost;
+
+            string? previous = _activeHost;
+            foreach (var host in CandidateHosts)
+            {
+                if (!ProbeHost(host)) continue;
+                _activeHost = host;
+                if (!string.Equals(previous, host, StringComparison.OrdinalIgnoreCase))
+                    AppLogger.Info($"PostgreSQL server host resolved: {host}:{DefaultPort}");
+                return host;
+            }
+
+            _activeHost = null;
+            return CandidateHosts[0];
+        }
+    }
+
+    private static bool ProbeHost(string host)
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(ProbeTimeoutMs);
+            using var client = new System.Net.Sockets.TcpClient();
+            client.ConnectAsync(host, DefaultPort, cts.Token).AsTask().GetAwaiter().GetResult();
+            return client.Connected;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string BuildConnectionString(string suffix) =>
+        $"Host={ActiveHost};Port={DefaultPort};Database=sksb_db;Username=sksb_server;Password=sksb7811;Timeout=5;{suffix}";
+
+    public static string ReleaseConnectionString => BuildConnectionString("");
+    public static string DebugConnectionString => BuildConnectionString("SearchPath=debug;");
 #if DEBUG
-    public const string DefaultConnectionString = DebugConnectionString;
+    public static string DefaultConnectionString => DebugConnectionString;
 #else
-    public const string DefaultConnectionString = ReleaseConnectionString;
+    public static string DefaultConnectionString => ReleaseConnectionString;
 #endif
 
-    private readonly string _connectionString;
+    private readonly string? _explicitConnectionString;
 
     public PostgreSqlService(string? connectionString = null)
     {
-        _connectionString = connectionString ?? DefaultConnectionString;
+        _explicitConnectionString = connectionString;
     }
 
     private NpgsqlConnection CreateConnection()
     {
         ServerEnvironment.GuardConnection();
+        string connStr = _explicitConnectionString ?? DefaultConnectionString;
 #if DEBUG
-        if (string.Equals(_connectionString, DefaultConnectionString, StringComparison.Ordinal))
+        if (_explicitConnectionString == null)
             ServerEnvironment.EnsureDebugSchemaBootstrapped();
 #endif
-        return new NpgsqlConnection(_connectionString);
+        return new NpgsqlConnection(connStr);
     }
 
-    /// <summary>Runs a server call; a network-level failure flips the app into Offline Mode before rethrowing.</summary>
-    private static T Guarded<T>(Func<T> action)
+    /// <summary>Runs a server call; a network-level failure re-probes for an alternate host (VLAN cutover) once, else flips the app into Offline Mode before rethrowing.</summary>
+    private T Guarded<T>(Func<T> action)
     {
         try
         {
@@ -42,7 +105,27 @@ public class PostgreSqlService
         }
         catch (Exception ex)
         {
-            if (ServerEnvironment.IsConnectionException(ex)) ServerEnvironment.EnterOfflineMode(ex.Message);
+            if (!ServerEnvironment.IsConnectionException(ex)) throw;
+
+            if (_explicitConnectionString == null)
+            {
+                string? failedHost = _activeHost;
+                string reprobedHost = ReprobeHost();
+                if (HasResolvedHost && !string.Equals(reprobedHost, failedHost, StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        return action();
+                    }
+                    catch (Exception retryEx) when (ServerEnvironment.IsConnectionException(retryEx))
+                    {
+                        ex = retryEx;
+                    }
+                }
+                InvalidateResolvedHost();
+            }
+
+            ServerEnvironment.EnterOfflineMode(ex.Message);
             throw;
         }
     }

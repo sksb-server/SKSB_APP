@@ -49,7 +49,8 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
     [
         "ctrl_s", "insert_top", "trim_empty", "dedupe", "total_row", "dropdown", "language", "dock_pane",
         "dictionary", "template_portal", "validate", "report_bug", "header_sort", "reload_data",
-        "total_row_filter", "insert_row", "delete_row", "offline_safe", "cell_guide_toggle", "date_filter", "auto_defaults", "multi_select"
+        "total_row_filter", "insert_row", "delete_row", "offline_safe", "cell_guide_toggle", "date_filter", "auto_defaults", "multi_select",
+        "sheet_tab_colours", "header_source_colours"
     ];
 
     // Manager-scoped rotating tips (guide.spotlight.mgr.<manager>.<id>): only rotate inside their own manager.

@@ -170,12 +170,6 @@ public record VehicleDetail
     [ExcelColumn("Current Odometer")]
     public decimal? CurrentOdometer { get; set; }
 
-    [ExcelColumn("Driven By")]
-    public string DrivenBy { get; set; } = string.Empty;
-
-    [ExcelColumn("Used At")]
-    public string UsedAt { get; set; } = string.Empty;
-
     // ---- UI-only next-service rollups from 'ServicesTable' (computed in ApplyNextServiceRollup; never persisted) ----
 
     [JsonIgnore]

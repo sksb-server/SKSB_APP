@@ -6,6 +6,7 @@ using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Integration.Erp;
+using SKSB_App.Core.Localization;
 using SKSB_App.Core.RuntimeUI.DropDown;
 using SKSB_App.Core.RuntimeUI.Progress;
 using SKSB_App.Core.RuntimeUI.RuleEngine;
@@ -135,6 +136,8 @@ public static class ServerSyncCommands
             {
                 if (skillTypes.Count > 0)
                 {
+                    // ExtractSkillLicenseTypes left the overlay on "Reading table: ..."; show the commit step instead.
+                    LoadingOverlay.Report(Loc.T("save.overlay.committing"), Loc.T("save.overlay.committingDetail"));
                     ServerDispatcher.Dispatch(skillTypes);
                     OfflineSnapshot.Save(skillTypes, writeToDatabase: false);
                 }
@@ -170,6 +173,7 @@ public static class ServerSyncCommands
             };
 
             // Single FK-safe transaction: lookup types + staff_master + child licenses (rolled back on any conflict).
+            LoadingOverlay.Report(Loc.T("save.overlay.committing"), Loc.T("save.overlay.committingDetail"));
             ServerDispatcher.PersistStaffDelta(payload, forceOverwrite);
 
             if (skillTypes.Count > 0) OfflineSnapshot.Save(skillTypes, writeToDatabase: false);
@@ -259,6 +263,9 @@ public static class ServerSyncCommands
                     new()
                     {
                         Category = "SQL Payroll",
+                        GroupKey = "payroll.unreachable",
+                        SummaryTitle = "SQL Payroll PC could not be reached",
+                        FixGuidance = "Check that the SQL Payroll PC is powered on and reachable on the network, then click 'Load from System' to resync.",
                         Identifier = FirebirdPayrollService.PrimaryHost,
                         NameOrTitle = "SQL Payroll Database",
                         Reason = $"SQL Payroll could not be reached, so staff profiles and salaries were NOT resynced and may be out of date. ({ex.Message})"

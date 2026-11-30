@@ -138,18 +138,24 @@ public static class Importer
             // 3a. Identity
             if (!long.TryParse(code, NumberStyles.Integer, CultureInfo.InvariantCulture, out long staffId) || staffId <= 0)
             {
-                Advise(result, CatProfile, code.Length == 0 ? "[Empty]" : code, name,
-                    $"Employee Code '{code}' is not a positive number, so it cannot be used as a Staff ID. Skipped. Change the Code in SQL Payroll to a numeric Staff ID.");
+                Advise(result, CatProfile, "profile.invalidCode", "Non-numeric Employee Code",
+                    "These employees were skipped because their Employee Code is not a positive number. Change the Code in SQL Payroll to a numeric Staff ID.",
+                    code.Length == 0 ? "[Empty]" : code, name,
+                    $"Code '{code}' is not a positive number. Skipped.");
                 continue;
             }
             if (!seen.Add(staffId))
             {
-                Advise(result, CatProfile, code, name, $"Duplicate Staff ID {staffId} in SQL Payroll (codes with leading zeros?). Only the first row was used.");
+                Advise(result, CatProfile, "profile.duplicateId", "Duplicate Staff ID",
+                    "The same Staff ID appears more than once in SQL Payroll (codes with leading zeros?). Only the first row was used; make each Employee Code unique.",
+                    code, name, $"Duplicate Staff ID {staffId}.");
                 continue;
             }
             if (name.Length == 0)
             {
-                Advise(result, CatProfile, code, "[Empty]", $"Staff ID {staffId} has no Name in SQL Payroll. Skipped.");
+                Advise(result, CatProfile, "profile.missingName", "Employee missing Name",
+                    "These employees were skipped because they have no Name in SQL Payroll. Enter the Name in SQL Payroll.",
+                    code, "[Empty]", $"Staff ID {staffId} has no Name. Skipped.");
                 continue;
             }
 
@@ -163,15 +169,16 @@ public static class Importer
 
             if (emp.IsActive && emp.ResignDate.HasValue)
             {
-                Advise(result, CatStatus, code, name,
-                    $"Marked Active in SQL Payroll but has a Resign Date ({emp.ResignDate.Value:dd/MM/yyyy}). SKSB_App follows the Resign Date " +
-                    $"(treated as {(status == ContractStatus.Resigned ? "Resigned" : "Active until that date")}). HR: untick 'Active' in SQL Payroll.");
+                Advise(result, CatStatus, "status.activeWithResignDate", "Active staff with a Resign Date",
+                    "Untick 'Active' in SQL Payroll for these resigned staff. SKSB_App follows the Resign Date.",
+                    code, name,
+                    $"Resign Date {emp.ResignDate.Value:dd/MM/yyyy} (treated as {(status == ContractStatus.Resigned ? "Resigned" : "Active until that date")}).");
             }
             else if (!emp.IsActive && !emp.ResignDate.HasValue)
             {
-                Advise(result, CatStatus, code, name,
-                    "Marked Inactive in SQL Payroll with no Resign Date — auto-evaluated as Suspended. " +
-                    "HR: if resigned, set Resign Date in SQL Payroll; if still active, tick 'Active' in SQL Payroll.");
+                Advise(result, CatStatus, "status.inactiveNoResignDate", "Inactive staff with no Resign Date",
+                    "Auto-evaluated as Suspended. In SQL Payroll, enter a Resign Date if they have left, or tick 'Active' if still working.",
+                    code, name, "Inactive, no Resign Date (Suspended).");
             }
 
             DateOnly joinDate;
@@ -185,14 +192,16 @@ public static class Importer
                 if (emp.ResignDate.HasValue && emp.ResignDate.Value < joinDate) joinDate = emp.ResignDate.Value;
                 if (status == ContractStatus.Active)
                 {
-                    Advise(result, CatJoinDate, code, name,
-                        $"Active staff has no Join Date in SQL Payroll (using {joinDate:dd/MM/yyyy}). HR: set the Join Date in SQL Payroll so salary history and attendance resolve correctly.");
+                    Advise(result, CatJoinDate, "joindate.missing", "Active staff missing Join Date",
+                        "Set the Join Date in SQL Payroll so salary history and attendance resolve correctly.",
+                        code, name, $"No Join Date (using {joinDate:dd/MM/yyyy}).");
                 }
             }
             if (emp.ResignDate.HasValue && emp.ResignDate.Value < joinDate)
             {
-                Advise(result, CatJoinDate, code, name,
-                    $"Resign Date ({emp.ResignDate.Value:dd/MM/yyyy}) is earlier than Join Date ({joinDate:dd/MM/yyyy}) in SQL Payroll. Join Date was set to the Resign Date. HR: correct the dates in SQL Payroll.");
+                Advise(result, CatJoinDate, "joindate.afterResign", "Resign Date earlier than Join Date",
+                    "Correct the Join Date / Resign Date in SQL Payroll. Join Date was set to the Resign Date for now.",
+                    code, name, $"Resign {emp.ResignDate.Value:dd/MM/yyyy} < Join {joinDate:dd/MM/yyyy}.");
                 joinDate = emp.ResignDate.Value;
             }
 
@@ -204,8 +213,9 @@ public static class Importer
 
             if (mappedDept == null)
             {
-                Advise(result, CatDepartment, code, name,
-                    $"Department '{rawDept}' is not recognised (shown as '{StaffImportConfig.DefaultDepartment}'). HR: change the Department in SQL Payroll to Worker, Admin, or Office.");
+                Advise(result, CatDepartment, "dept.unrecognised", "Unrecognised Department in SQL Payroll",
+                    "SKSB_App expects Department to be Worker, Admin, or Office (unrecognised values default to Worker). Update the Department in SQL Payroll.",
+                    code, name, $"Department '{rawDept}'.");
             }
 
             bool deptIsWorkerLike = string.Equals(mappedDept, "Worker", StringComparison.OrdinalIgnoreCase) ||
@@ -214,13 +224,15 @@ public static class Importer
                                     string.Equals(mappedDept, "Admin", StringComparison.OrdinalIgnoreCase);
             if (deptIsWorkerLike && hrGroup.Equals(StaffImportConfig.HrGroupOfficeStaff, StringComparison.OrdinalIgnoreCase))
             {
-                Advise(result, CatDepartment, code, name,
-                    $"Department '{rawDept}' conflicts with HR Group '{hrGroup}'. HR: set Department to Office/Admin, or correct the HR Group in SQL Payroll.");
+                Advise(result, CatDepartment, "dept.conflictOfficeGroup", "Department conflicts with HR Group 'OFFICE STAFF'",
+                    "Set Department to Office/Admin, or correct the HR Group in SQL Payroll.",
+                    code, name, $"Department '{rawDept}' vs HR Group '{hrGroup}'.");
             }
             else if (deptIsOfficeLike && hrGroup.Equals(StaffImportConfig.HrGroupSiteWorker, StringComparison.OrdinalIgnoreCase))
             {
-                Advise(result, CatDepartment, code, name,
-                    $"Department '{rawDept}' conflicts with HR Group '{hrGroup}'. HR: set Department to Worker, or correct the HR Group in SQL Payroll.");
+                Advise(result, CatDepartment, "dept.conflictWorkerGroup", "Department conflicts with HR Group 'SITE WORKER'",
+                    "Set Department to Worker, or correct the HR Group in SQL Payroll.",
+                    code, name, $"Department '{rawDept}' vs HR Group '{hrGroup}'.");
             }
 
             // 3d. Contact & identity
@@ -264,8 +276,10 @@ public static class Importer
             staff.Leaves = BuildLeaves(empLeaves, staff, pg);
             foreach (var lv in staff.Leaves.Where(l => l.LeaveDay <= 0))
             {
-                Advise(result, CatLeaves, staffId.ToString(CultureInfo.InvariantCulture), staff.StaffDetails.StaffName,
-                    $"Legacy SQL Payroll leave entry on {lv.LeaveDate:yyyy-MM-dd} (DOCKEY {lv.LeaveID}) has negative/zero Days ({lv.LeaveDay}). Imported as-is.");
+                Advise(result, CatLeaves, "leaves.negativeDays", "Legacy leave entries with negative/zero days",
+                    "Historical SQL Payroll leave adjustments with negative or zero days. Imported as-is; safe to leave unless HR wants to clean up old years.",
+                    staffId.ToString(CultureInfo.InvariantCulture), staff.StaffDetails.StaffName,
+                    $"Leave {lv.LeaveDate:yyyy-MM-dd} (DOCKEY {lv.LeaveID}) has {lv.LeaveDay} day(s).");
             }
 
             result.ImportedStaffs.Add(staff);
@@ -278,8 +292,10 @@ public static class Importer
             result.ImportedStaffs.Add(pg);
             if (pg.StaffDetails.ContractStatus != ContractStatus.Resigned)
             {
-                Advise(result, CatProfile, pg.StaffID.ToString(CultureInfo.InvariantCulture), pg.StaffDetails.StaffName,
-                    "Exists in SKSB_App but not in SQL Payroll (kept as-is). HR: add this employee in SQL Payroll, or set a Resign Date.");
+                Advise(result, CatProfile, "profile.missingInPayroll", "Staff exists in SKSB_App but not in SQL Payroll",
+                    "These staff were kept as-is. Add each employee in SQL Payroll, or set a Resign Date.",
+                    pg.StaffID.ToString(CultureInfo.InvariantCulture), pg.StaffDetails.StaffName,
+                    "Not found in SQL Payroll.");
             }
         }
 
@@ -307,17 +323,21 @@ public static class Importer
         SalaryBasis currentBasis = StaffImportConfig.ResolveBasis(emp.WagesType, emp.Wages, out bool recognised, out bool anomaly);
         if (!recognised)
         {
-            Advise(result, CatSalaries, code, name,
-                $"Wages Type '{(string.IsNullOrWhiteSpace(emp.WagesType) ? "(blank)" : emp.WagesType)}' is not recognised (treated as Monthly). HR: set a valid Wages Type (DAILY, DW-X, MONTHLY, B.WAGES, DR) in SQL Payroll.");
+            Advise(result, CatSalaries, "salary.unrecognisedType", "Unrecognised Wages Type",
+                "Set a valid Wages Type (DAILY, DW-X, MONTHLY, B.WAGES, DR) in SQL Payroll. Unrecognised types are treated as Monthly.",
+                code, name, $"Wages Type '{(string.IsNullOrWhiteSpace(emp.WagesType) ? "(blank)" : emp.WagesType)}'.");
         }
         if (anomaly)
         {
-            Advise(result, CatSalaries, code, name,
-                $"Wages Type '{emp.WagesType}' is daily but the salary is RM {emp.Wages:#,##0.00} (looks like a monthly salary; treated as Monthly). HR: fix the Wages Type in SQL Payroll.");
+            Advise(result, CatSalaries, "salary.dailyAnomaly", "Daily Wages Type with monthly-sized salary",
+                "Wages Type is set to a daily code, but the salary looks like a monthly amount (treated as Monthly). Change Wages Type to MONTHLY in SQL Payroll.",
+                code, name, $"Wages Type '{emp.WagesType}', salary RM {emp.Wages:#,##0.00}.");
         }
         if (staff.StaffDetails.ContractStatus == ContractStatus.Active && emp.Wages <= 0m)
         {
-            Advise(result, CatSalaries, code, name, "Active staff has no salary (RM 0.00) in SQL Payroll. HR: set the Wages in SQL Payroll so salary can be calculated.");
+            Advise(result, CatSalaries, "salary.zeroWages", "Active staff with RM 0.00 salary",
+                "Set the Wages in SQL Payroll so salary can be calculated.",
+                code, name, "Salary is RM 0.00.");
         }
 
         // Walk history chronologically, tracking the salary type in force at each revision.
@@ -455,8 +475,10 @@ public static class Importer
         catch (Exception ex)
         {
             AppLogger.Warn($"[StaffManager] Thumbprint controller check skipped: {ex.Message}");
-            Advise(result, CatThumbprint, DeviceSyncManager.DefaultIp, "Thumbprint Controller",
-                $"The thumbprint controller ({DeviceSyncManager.DefaultIp}) could not be reached, so staff IDs/names on it were not checked. ({ex.Message})");
+            Advise(result, CatThumbprint, "thumbprint.unreachable", "Thumbprint controller unreachable",
+                "The controller could not be reached, so staff IDs/names on it were not checked. Check its power and network, then resync.",
+                DeviceSyncManager.DefaultIp, "Thumbprint Controller",
+                $"Could not reach {DeviceSyncManager.DefaultIp}. ({ex.Message})");
             return;
         }
 
@@ -476,8 +498,9 @@ public static class Importer
 
             if (!staffById.TryGetValue(enroll, out var staff))
             {
-                Advise(result, CatThumbprint, enroll, terminalName,
-                    $"Thumbprint user ID {enroll} ('{terminalName}') does not match any Staff ID in SQL Payroll. Fix the ID on the controller or add the employee in SQL Payroll.");
+                Advise(result, CatThumbprint, "thumbprint.unknownId", "Thumbprint ID not found in SQL Payroll",
+                    "These IDs exist on the thumbprint controller but do not match any Staff ID in SQL Payroll. Verify ID alignment before editing or deleting.",
+                    enroll, terminalName, $"Controller ID {enroll} ('{terminalName}') has no matching Staff ID.");
                 continue;
             }
 
@@ -485,8 +508,9 @@ public static class Importer
             if (contractStatus != ContractStatus.Active)
             {
                 string label = contractStatus == ContractStatus.Suspended ? "Suspended" : "Resigned";
-                Advise(result, CatThumbprint, enroll, staff.StaffDetails.StaffName,
-                    $"{label} staff is still enrolled on the thumbprint controller. Remove the user from the controller.");
+                Advise(result, CatThumbprint, "thumbprint.stillEnrolled", "Resigned or Suspended staff still on thumbprint controller",
+                    "Remove these users from the thumbprint controller once you confirm their controller IDs match SQL Payroll.",
+                    enroll, staff.StaffDetails.StaffName, $"{label}, still enrolled.");
                 continue;
             }
 
@@ -494,8 +518,9 @@ public static class Importer
             if (expected.Length > 0 && !string.Equals(terminalName, expected, StringComparison.Ordinal))
             {
                 nameMismatches++;
-                Advise(result, CatThumbprint, enroll, staff.StaffDetails.StaffName,
-                    $"Controller name '{terminalName}' differs from Short Name '{expected}'. Use 'Push ID & Name to Controller' to update it.");
+                Advise(result, CatThumbprint, "thumbprint.nameMismatch", "Thumbprint controller name differs from Short Name",
+                    "Controller name does not match Staff Short Name. Verify that the controller ID belongs to the right person before using 'Push ID & Name to Controller'.",
+                    enroll, staff.StaffDetails.StaffName, $"Controller '{terminalName}' vs Short Name '{expected}'.");
             }
         }
 
@@ -506,8 +531,9 @@ public static class Importer
             string id = s.StaffID.ToString(CultureInfo.InvariantCulture);
             if (!terminalIds.Contains(id))
             {
-                Advise(result, CatThumbprint, id, s.StaffDetails.StaffName,
-                    "Active worker is not enrolled on the thumbprint controller, so attendance cannot be recorded. Enrol the worker on the controller.");
+                Advise(result, CatThumbprint, "thumbprint.notEnrolled", "Active worker not enrolled on thumbprint controller",
+                    "Attendance cannot be recorded for these workers. Enrol each worker on the controller.",
+                    id, s.StaffDetails.StaffName, "Not enrolled on the controller.");
             }
         }
 
@@ -533,11 +559,15 @@ public static class Importer
     // =========================================================================
     // 6. ADVISORY HELPER
     // =========================================================================
-    private static void Advise(StaffImportResult result, string category, string identifier, string name, string reason) =>
+    private static void Advise(StaffImportResult result, string category, string groupKey, string summaryTitle, string fixGuidance,
+        string identifier, string name, string reason) =>
         result.AdvisoryItems.Add(new ImportSkippedRecord
         {
             ExcelRowNumber = 0,
             Category = category,
+            GroupKey = groupKey,
+            SummaryTitle = summaryTitle,
+            FixGuidance = fixGuidance,
             Identifier = identifier,
             NameOrTitle = name,
             Reason = reason

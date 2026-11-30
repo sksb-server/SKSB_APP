@@ -13,6 +13,15 @@ public record ImportSkippedRecord
 
     /// <summary>Optional grouping label (e.g. "Department", "Wages", "Thumbprint") shown when there is no Excel row.</summary>
     public string Category { get; init; } = string.Empty;
+
+    /// <summary>Optional key used to group repetitive items into one issue type.</summary>
+    public string GroupKey { get; init; } = string.Empty;
+
+    /// <summary>Calm one-line title of the issue type (shown once per group).</summary>
+    public string SummaryTitle { get; init; } = string.Empty;
+
+    /// <summary>What to fix (shown once per group).</summary>
+    public string FixGuidance { get; init; } = string.Empty;
 }
 
 public class ImportSummaryReport
@@ -139,10 +148,25 @@ public class ImportResultDialog : Form
         }
 
         sbMessage.AppendLine(Loc.T("import.importedCount", _report.SuccessfullyImportedCount, _report.EntityLabel));
-        sbMessage.AppendLine(Loc.T(
-            _report.IsAdvisoryMode ? "import.advisoryCount" : "import.skippedCount",
-            _report.EffectiveSkippedSectionTitle,
-            _report.SkippedErrors.Count));
+        var groups = BuildIssueGroups();
+        if (hasErrors && groups.Count > 0 && (_report.IsAdvisoryMode || groups.Count < _report.SkippedErrors.Count))
+        {
+            sbMessage.AppendLine(Loc.T("import.advisoryGroupCount", _report.EffectiveSkippedSectionTitle, groups.Count, _report.SkippedErrors.Count));
+            foreach (var g in groups.Take(6))
+            {
+                string cat = string.IsNullOrWhiteSpace(g.Category) ? string.Empty : $"[{g.Category}] ";
+                sbMessage.AppendLine($"  • {cat}{g.Title} ({g.Items.Count})");
+            }
+            if (groups.Count > 6)
+                sbMessage.AppendLine(Loc.T("import.moreIssueTypes", groups.Count - 6));
+        }
+        else
+        {
+            sbMessage.AppendLine(Loc.T(
+                _report.IsAdvisoryMode ? "import.advisoryCount" : "import.skippedCount",
+                _report.EffectiveSkippedSectionTitle,
+                _report.SkippedErrors.Count));
+        }
         sbMessage.AppendLine();
         sbMessage.AppendLine(!string.IsNullOrWhiteSpace(_report.FooterHint)
             ? _report.FooterHint
@@ -203,16 +227,18 @@ public class ImportResultDialog : Form
             var btnViewErrors = new Button
             {
                 Text = _report.IsAdvisoryMode
-                    ? Loc.T("import.viewAdvisories", _report.SkippedErrors.Count)
+                    ? Loc.T("import.reviewIssues", groups.Count)
                     : Loc.T("import.viewSkipped", _report.SkippedErrors.Count),
                 Font = new Font("Segoe UI", 9f, FontStyle.Bold),
                 AutoSize = true,
                 Padding = new Padding(14, 6, 14, 6),
-                ForeColor = Color.FromArgb(185, 28, 28),
-                BackColor = Color.FromArgb(254, 242, 242),
+                ForeColor = _report.IsAdvisoryMode ? Color.FromArgb(146, 64, 14) : Color.FromArgb(185, 28, 28),
+                BackColor = _report.IsAdvisoryMode ? Color.FromArgb(254, 243, 199) : Color.FromArgb(254, 242, 242),
                 FlatStyle = FlatStyle.Flat
             };
-            btnViewErrors.FlatAppearance.BorderColor = Color.FromArgb(252, 165, 165);
+            btnViewErrors.FlatAppearance.BorderColor = _report.IsAdvisoryMode
+                ? Color.FromArgb(252, 211, 77)
+                : Color.FromArgb(252, 165, 165);
             btnViewErrors.Click += (_, _) => ShowDetailedErrors();
             flowButtons.Controls.Add(btnViewErrors);
         }
@@ -234,63 +260,313 @@ public class ImportResultDialog : Form
 
     private void ShowDetailedErrors()
     {
+        ShowGroupedDetails();
+    }
+
+    // =========================================================================
+    // GROUPING
+    // =========================================================================
+    internal sealed class IssueGroup
+    {
+        public string Category { get; set; } = string.Empty;
+        public string Title { get; set; } = string.Empty;
+        public string FixGuidance { get; set; } = string.Empty;
+        public List<ImportSkippedRecord> Items { get; } = new();
+    }
+
+    internal List<IssueGroup> BuildIssueGroups()
+    {
+        var order = new List<IssueGroup>();
+        var map = new Dictionary<string, IssueGroup>(StringComparer.OrdinalIgnoreCase);
+        foreach (var r in _report.SkippedErrors)
+        {
+            string key = !string.IsNullOrWhiteSpace(r.GroupKey) ? r.GroupKey
+                : (!string.IsNullOrWhiteSpace(r.Category) ? r.Category : "general");
+            if (!map.TryGetValue(key, out var g))
+            {
+                g = new IssueGroup();
+                map[key] = g;
+                order.Add(g);
+            }
+            if (g.Category.Length == 0 && !string.IsNullOrWhiteSpace(r.Category)) g.Category = r.Category;
+            if (g.Title.Length == 0 && !string.IsNullOrWhiteSpace(r.SummaryTitle)) g.Title = r.SummaryTitle;
+            if (g.FixGuidance.Length == 0 && !string.IsNullOrWhiteSpace(r.FixGuidance)) g.FixGuidance = r.FixGuidance;
+            g.Items.Add(r);
+        }
+        foreach (var g in order)
+        {
+            if (g.Title.Length == 0) g.Title = g.Category.Length > 0 ? g.Category : "Issue";
+        }
+        return order;
+    }
+
+    private static string FormatItemLine(ImportSkippedRecord r)
+    {
+        var parts = new List<string>();
+        if (r.ExcelRowNumber > 0) parts.Add($"Row {r.ExcelRowNumber}");
+        if (!string.IsNullOrWhiteSpace(r.Identifier)) parts.Add(r.Identifier.Trim());
+        if (!string.IsNullOrWhiteSpace(r.NameOrTitle)) parts.Add(r.NameOrTitle.Trim());
+        string head = string.Join(" | ", parts);
+        string reason = (r.Reason ?? string.Empty).Trim();
+        if (head.Length == 0) return reason;
+        return reason.Length == 0 ? head : $"{head} — {reason}";
+    }
+
+    private string BuildGuideText(List<IssueGroup> groups)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine(Loc.T("import.details.overviewHeader", _report.EffectiveSkippedSectionTitle, groups.Count, _report.SkippedErrors.Count));
+        sb.AppendLine();
+        if (_report.IsAdvisoryMode)
+        {
+            sb.AppendLine(_report.AdvisoryBanner);
+            sb.AppendLine();
+        }
+        foreach (var g in groups)
+        {
+            string cat = g.Category.Length > 0 ? $"[{g.Category}] " : string.Empty;
+            sb.AppendLine($"{cat}{g.Title} ({g.Items.Count})");
+            if (g.FixGuidance.Length > 0) sb.AppendLine($"  {g.FixGuidance}");
+            foreach (var it in g.Items) sb.AppendLine($"    - {FormatItemLine(it)}");
+            sb.AppendLine();
+        }
+        return sb.ToString();
+    }
+
+    // =========================================================================
+    // GROUPED DETAIL WINDOW
+    // =========================================================================
+    private void ShowGroupedDetails()
+    {
+        var groups = BuildIssueGroups();
+        var border = Color.FromArgb(226, 232, 240);
+
         using var errForm = new Form
         {
             Text = Loc.T(
                 _report.IsAdvisoryMode ? "import.details.advisoriesWindowTitle" : "import.details.skippedWindowTitle",
                 _report.SourceSystemName),
-            Size = new Size(680, 440),
+            Size = new Size(760, 560),
+            MinimumSize = new Size(560, 400),
             StartPosition = FormStartPosition.CenterParent,
             FormBorderStyle = FormBorderStyle.Sizable,
             MinimizeBox = false,
-            MaximizeBox = true
+            MaximizeBox = true,
+            BackColor = Color.FromArgb(248, 250, 252)
         };
         errForm.SuspendLayout();
 
-        var txtLog = new TextBox
+        // ---- Header ----
+        var header = new Panel { Dock = DockStyle.Top, BackColor = Color.White, AutoSize = true, Padding = new Padding(16, 12, 16, 12) };
+        header.Paint += (_, e) => { using var p = new Pen(border); e.Graphics.DrawLine(p, 0, header.Height - 1, header.Width, header.Height - 1); };
+        var headerFlow = new FlowLayoutPanel
         {
-            Multiline = true,
-            ReadOnly = true,
-            ScrollBars = ScrollBars.Both,
-            Dock = DockStyle.Fill,
-            Font = new Font("Consolas", 9.5f),
-            BackColor = Color.White
+            Dock = DockStyle.Top, FlowDirection = FlowDirection.TopDown, WrapContents = false,
+            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = Padding.Empty
         };
-
-        var sb = new StringBuilder();
-        sb.AppendLine("==========================================================================");
-        sb.AppendLine(Loc.T("import.details.header", _report.EffectiveSkippedSectionTitle.ToUpperInvariant(), _report.SkippedErrors.Count));
-        sb.AppendLine("==========================================================================");
-        sb.AppendLine();
-
+        headerFlow.Controls.Add(new Label
+        {
+            Text = Loc.T("import.details.overviewHeader", _report.EffectiveSkippedSectionTitle, groups.Count, _report.SkippedErrors.Count),
+            Font = new Font("Segoe UI", 11f, FontStyle.Bold),
+            ForeColor = Color.FromArgb(30, 41, 59),
+            AutoSize = true,
+            Margin = new Padding(0, 0, 0, 4)
+        });
+        Label? lblBannerNote = null;
         if (_report.IsAdvisoryMode)
         {
-            sb.AppendLine(_report.AdvisoryBanner);
-            sb.AppendLine();
-            sb.AppendLine("--------------------------------------------------------------------------");
+            lblBannerNote = new Label
+            {
+                Text = _report.AdvisoryBanner,
+                Font = new Font("Segoe UI", 9f),
+                ForeColor = Color.FromArgb(100, 116, 139),
+                AutoSize = true,
+                Margin = Padding.Empty
+            };
+            headerFlow.Controls.Add(lblBannerNote);
         }
+        header.Controls.Add(headerFlow);
 
-        foreach (var err in _report.SkippedErrors)
+        // ---- Footer ----
+        var footer = new Panel { Dock = DockStyle.Bottom, Height = 52, BackColor = Color.White, Padding = new Padding(16, 10, 16, 10) };
+        footer.Paint += (_, e) => { using var p = new Pen(border); e.Graphics.DrawLine(p, 0, 0, footer.Width, 0); };
+
+        Button MakeButton(string text)
         {
-            if (err.ExcelRowNumber > 0)
-                sb.AppendLine(Loc.T("import.details.excelRow", err.ExcelRowNumber));
-            else if (!string.IsNullOrWhiteSpace(err.Category))
-                sb.AppendLine($"[{err.Category}]");
-            else if (!string.IsNullOrWhiteSpace(err.Identifier))
-                sb.AppendLine($"[{err.Identifier}]");
-            sb.AppendLine(Loc.T("import.details.identifier", err.Identifier));
-            if (!string.IsNullOrWhiteSpace(err.NameOrTitle))
-                sb.AppendLine(Loc.T("import.details.nameOrTitle", err.NameOrTitle));
-            sb.AppendLine(Loc.T("import.details.reason", err.Reason));
-            sb.AppendLine("--------------------------------------------------------------------------");
+            var b = new Button
+            {
+                Text = text,
+                Font = new Font("Segoe UI", 9f),
+                AutoSize = true,
+                Padding = new Padding(12, 3, 12, 3),
+                BackColor = Color.FromArgb(241, 245, 249),
+                FlatStyle = FlatStyle.Flat
+            };
+            b.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
+            return b;
         }
 
-        txtLog.Text = sb.ToString();
-        errForm.Controls.Add(txtLog);
+        var btnClose = MakeButton(Loc.T("import.details.close"));
+        btnClose.DialogResult = DialogResult.OK;
+        btnClose.Dock = DockStyle.Right;
+
+        var leftFlow = new FlowLayoutPanel { Dock = DockStyle.Left, AutoSize = true, FlowDirection = FlowDirection.LeftToRight, WrapContents = false, Margin = Padding.Empty };
+        var btnToggleAll = MakeButton(Loc.T("import.details.expandAll"));
+        var btnCopy = MakeButton(Loc.T("import.details.copyGuide"));
+        leftFlow.Controls.Add(btnToggleAll);
+        leftFlow.Controls.Add(btnCopy);
+        footer.Controls.Add(leftFlow);
+        footer.Controls.Add(btnClose);
+        errForm.AcceptButton = btnClose;
+
+        // ---- Scroll area with cards ----
+        var scrollPanel = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(16, 12, 16, 12), BackColor = errForm.BackColor };
+        var cards = new List<(Panel Card, Label Body, TextBox Detail, Action<bool> SetExpanded)>();
+
+        foreach (var group in groups)
+        {
+            var g = group;
+            var card = new Panel { BackColor = Color.White, Padding = new Padding(14, 12, 14, 12), AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = new Padding(0, 0, 0, 10) };
+            card.Paint += (_, e) => { using var p = new Pen(border); e.Graphics.DrawRectangle(p, 0, 0, card.Width - 1, card.Height - 1); };
+
+            var flow = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false,
+                AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = Padding.Empty
+            };
+
+            var top = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, WrapContents = false, AutoSize = true, Margin = new Padding(0, 0, 0, 6) };
+            if (g.Category.Length > 0)
+            {
+                top.Controls.Add(new Label
+                {
+                    Text = $"[{g.Category}]", AutoSize = true, Font = new Font("Segoe UI", 8.5f),
+                    ForeColor = Color.FromArgb(100, 116, 139), BackColor = Color.FromArgb(241, 245, 249),
+                    Padding = new Padding(4, 2, 4, 2), Margin = new Padding(0, 0, 8, 0)
+                });
+            }
+            top.Controls.Add(new Label
+            {
+                Text = g.Title, AutoSize = true, Font = new Font("Segoe UI", 10f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(30, 41, 59), Margin = new Padding(0, 0, 10, 0)
+            });
+            top.Controls.Add(new Label
+            {
+                Text = Loc.T("import.details.affectedCount", g.Items.Count), AutoSize = true, Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(146, 64, 14), BackColor = Color.FromArgb(254, 243, 199),
+                Padding = new Padding(6, 2, 6, 2), Margin = new Padding(0, 1, 0, 0)
+            });
+            flow.Controls.Add(top);
+
+            string bodyText = g.FixGuidance.Length > 0 ? g.FixGuidance
+                : (g.Items.Count == 1 ? (g.Items[0].Reason ?? string.Empty) : string.Empty);
+            var body = new Label
+            {
+                Text = bodyText, AutoSize = true, Font = new Font("Segoe UI", 9.5f),
+                ForeColor = Color.FromArgb(71, 85, 105), Margin = new Padding(0, 0, 0, 8),
+                MaximumSize = new Size(300, 0), Visible = bodyText.Length > 0
+            };
+            flow.Controls.Add(body);
+
+            var btn = new Button
+            {
+                Text = Loc.T("import.details.showExactList", g.Items.Count), AutoSize = true, FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 9f), ForeColor = Color.FromArgb(3, 105, 161), BackColor = Color.White,
+                Margin = new Padding(0, 0, 0, 4), Padding = new Padding(8, 2, 8, 2)
+            };
+            btn.FlatAppearance.BorderColor = border;
+
+            var txt = new TextBox
+            {
+                Visible = false, Multiline = true, ReadOnly = true, WordWrap = false, ScrollBars = ScrollBars.Both,
+                Font = new Font("Consolas", 9f), BackColor = Color.FromArgb(248, 250, 252), BorderStyle = BorderStyle.FixedSingle,
+                Height = Math.Min(220, Math.Max(68, g.Items.Count * 18 + 20)), Width = 300, Margin = new Padding(0, 4, 0, 0)
+            };
+            bool populated = false;
+
+            void SetExpanded(bool expand)
+            {
+                if (txt.Visible == expand) return;
+                scrollPanel.SuspendLayout();
+                if (expand && !populated)
+                {
+                    txt.Text = string.Join(Environment.NewLine, g.Items.Select(FormatItemLine));
+                    populated = true;
+                }
+                txt.Visible = expand;
+                btn.Text = expand ? Loc.T("import.details.hideExactList") : Loc.T("import.details.showExactList", g.Items.Count);
+                scrollPanel.ResumeLayout(true);
+            }
+            btn.Click += (_, _) => SetExpanded(!txt.Visible);
+
+            flow.Controls.Add(btn);
+            flow.Controls.Add(txt);
+            card.Controls.Add(flow);
+            cards.Add((card, body, txt, SetExpanded));
+        }
+
+        var stack = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Top, FlowDirection = FlowDirection.TopDown, WrapContents = false,
+            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = Padding.Empty
+        };
+        foreach (var c in cards) stack.Controls.Add(c.Card);
+        scrollPanel.Controls.Add(stack);
+
+        void ResizeCards()
+        {
+            int w = Math.Max(300, scrollPanel.ClientSize.Width - 36);
+            if (lblBannerNote != null) lblBannerNote.MaximumSize = new Size(Math.Max(300, header.ClientSize.Width - 36), 0);
+            foreach (var c in cards)
+            {
+                c.Card.MinimumSize = new Size(w, 0);
+                c.Card.MaximumSize = new Size(w, 0);
+                c.Card.Width = w;
+                c.Body.MaximumSize = new Size(Math.Max(200, w - 32), 0);
+                c.Detail.Width = Math.Max(200, w - 32);
+            }
+        }
+        scrollPanel.SizeChanged += (_, _) => ResizeCards();
+        header.SizeChanged += (_, _) =>
+        {
+            if (lblBannerNote != null) lblBannerNote.MaximumSize = new Size(Math.Max(300, header.ClientSize.Width - 36), 0);
+        };
+
+        // ---- Footer actions ----
+        bool allExpanded = false;
+        btnToggleAll.Click += (_, _) =>
+        {
+            allExpanded = !allExpanded;
+            scrollPanel.SuspendLayout();
+            foreach (var c in cards) c.SetExpanded(allExpanded);
+            scrollPanel.ResumeLayout(true);
+            btnToggleAll.Text = allExpanded ? Loc.T("import.details.collapseAll") : Loc.T("import.details.expandAll");
+        };
+
+        var copyTimer = new System.Windows.Forms.Timer { Interval = 1500 };
+        errForm.Disposed += (_, _) => copyTimer.Dispose();
+        copyTimer.Tick += (_, _) =>
+        {
+            copyTimer.Stop();
+            btnCopy.Text = Loc.T("import.details.copyGuide");
+        };
+        btnCopy.Click += (_, _) =>
+        {
+            try { Clipboard.SetText(BuildGuideText(groups)); }
+            catch (Exception) { return; }
+            btnCopy.Text = Loc.T("import.details.copied");
+            copyTimer.Stop();
+            copyTimer.Start();
+        };
+
+        errForm.Controls.Add(scrollPanel);
+        errForm.Controls.Add(footer);
+        errForm.Controls.Add(header);
         errForm.AutoScaleDimensions = new SizeF(96f, 96f);
         errForm.AutoScaleMode = AutoScaleMode.Dpi;
         errForm.ResumeLayout(false);
         errForm.PerformLayout();
+        ResizeCards();
         errForm.ShowDialog(this);
     }
 }

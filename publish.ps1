@@ -4,7 +4,7 @@ param(
     [string]$ReleaseVersion = "",
 
     [Parameter(Mandatory = $false)]
-    [string]$ServerHost = "http://192.168.0.20:5000",
+    [string]$ServerHost = "",
 
     [Parameter(Mandatory = $false, HelpMessage = "Build and zip only; skip upload and version.json update.")]
     [switch]$SkipUpload,
@@ -26,17 +26,28 @@ Write-Host "==========================================================" -Foregro
 
 # 0. Fail fast if the server is offline (skip with -SkipUpload)
 if (-not $SkipUpload) {
-    $uri = [Uri]$ServerHost
-    $reachable = $false
-    try {
-        $tcp = New-Object System.Net.Sockets.TcpClient
-        $iar = $tcp.BeginConnect($uri.Host, $uri.Port, $null, $null)
-        $reachable = $iar.AsyncWaitHandle.WaitOne(3000) -and $tcp.Connected
-        $tcp.Close()
-    } catch { $reachable = $false }
-    if (-not $reachable) {
-        throw "SERVER OFFLINE: cannot connect to $($uri.Host):$($uri.Port). Start the update service (or pass -ServerHost / -SkipUpload) and try again."
+    function Test-HostReachable([string]$Url) {
+        try {
+            $u = [Uri]$Url
+            $tcp = New-Object System.Net.Sockets.TcpClient
+            $iar = $tcp.BeginConnect($u.Host, $u.Port, $null, $null)
+            $ok = $iar.AsyncWaitHandle.WaitOne(2000) -and $tcp.Connected
+            $tcp.Close()
+            return $ok
+        } catch { return $false }
     }
+
+    $explicitHost = -not [string]::IsNullOrWhiteSpace($ServerHost)
+    $candidates = if ($explicitHost) { @($ServerHost) } else { @("http://192.168.30.20:5000", "http://192.168.0.20:5000") }
+    $resolved = $null
+    foreach ($candidate in $candidates) {
+        if (Test-HostReachable $candidate) { $resolved = $candidate; break }
+    }
+    if (-not $resolved) {
+        throw "SERVER OFFLINE: cannot connect to any of: $($candidates -join ', '). Start the update service (or pass -ServerHost / -SkipUpload) and try again."
+    }
+    $ServerHost = $resolved
+    Write-Host "Update server resolved: $ServerHost" -ForegroundColor Green
 }
 # 1. Clean previous staging artifacts
 if (Test-Path $StagingDir) { Remove-Item $StagingDir -Recurse -Force }
@@ -119,6 +130,9 @@ Get-ChildItem -Path $PortalBin -File | Where-Object { $_.Extension -match '\.(ex
 }
 if (-not (Test-Path (Join-Path $StagingDir "Portal.exe"))) { throw "Portal.exe was not staged." }
 
+# Bundle the launcher as SKSB_App_Update.exe so Portal can self-update SKSB_App.exe without colliding with a running copy.
+Copy-Item $LauncherExe -Destination (Join-Path $StagingDir "SKSB_App_Update.exe") -Force
+
 # 5. Collect Templates (.xltx / .xltm)
 $TemplatesSource = Join-Path $ScriptDir "Templates"
 if (Test-Path $TemplatesSource) {
@@ -174,12 +188,31 @@ $ManifestJson | Out-File (Join-Path $StagingDir "version.json") -Encoding utf8
 $CleanNotes = @($ReleaseNotes | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim() })
 $ReleaseNotesJson = $null
 if ($CleanNotes.Count -gt 0) {
-    $NotesObj = [ordered]@{
+    $History = @()
+    if (Test-Path $ReleaseNotesFile) {
+        try {
+            $existing = Get-Content $ReleaseNotesFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($existing.PSObject.Properties['releases']) {
+                $History = @($existing.releases)
+            } elseif ($existing.PSObject.Properties['version'] -and $existing.PSObject.Properties['notes']) {
+                $History = @($existing)
+            }
+        } catch { Write-Host "Could not parse existing release notes; starting fresh history." -ForegroundColor Yellow }
+    }
+    $NormFinal = "$FinalVersion".Trim().TrimStart('v','V')
+    $History = @($History | Where-Object { $_ -and ("$($_.version)".Trim().TrimStart('v','V') -ine $NormFinal) })
+    $NewEntry = [ordered]@{
         version = $FinalVersion
         date = (Get-Date).ToString("yyyy-MM-dd")
-        notes = $CleanNotes
+        notes = [object[]]@($CleanNotes)
     }
-    $ReleaseNotesJson = $NotesObj | ConvertTo-Json -Depth 3
+    $Entries = @($NewEntry)
+    foreach ($h in $History) {
+        $Entries += [ordered]@{ version = "$($h.version)"; date = "$($h.date)"; notes = [object[]]@($h.notes | ForEach-Object { "$_" }) }
+    }
+    $Entries = [object[]]@($Entries | Select-Object -First 50)
+    # Build JSON via the array's own serialization so single-element lists stay arrays
+    $ReleaseNotesJson = "{`n  `"releases`": " + (ConvertTo-Json -InputObject $Entries -Depth 4) + "`n}"
     $ReleaseNotesJson | Out-File (Join-Path $StagingDir "release_notes.json") -Encoding utf8
 } elseif (Test-Path $ReleaseNotesFile) {
     Copy-Item $ReleaseNotesFile -Destination (Join-Path $StagingDir "release_notes.json") -Force

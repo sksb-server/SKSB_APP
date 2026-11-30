@@ -81,6 +81,7 @@ public static class ServerEnvironment
 
         try
         {
+            PostgreSqlService.ReprobeHost();
             var csb = new NpgsqlConnectionStringBuilder(PostgreSqlService.DefaultConnectionString)
             {
                 Timeout = 3,

@@ -50,6 +50,18 @@ public sealed class OfficeManagerDialog : Form
         public double AvgMs { get; init; }
         public DateTime? LastSeenAt { get; init; }
         public bool IsGlobal { get; init; }
+        public string WindowsUser { get; init; } = string.Empty;
+        public string AppVersion { get; init; } = string.Empty;
+        public bool HasTimingSamples { get; init; } = true;
+    }
+
+    private sealed class ClientDeviceRow
+    {
+        public string MachineName { get; init; } = string.Empty;
+        public string WindowsUser { get; init; } = string.Empty;
+        public string AppVersion { get; init; } = string.Empty;
+        public string LastSource { get; init; } = string.Empty;
+        public DateTime? LastSeenAt { get; init; }
     }
 
     private sealed class OperationTimingRow
@@ -97,9 +109,11 @@ public sealed class OfficeManagerDialog : Form
         public List<string> AvailableVersions { get; init; } = new();
         public bool IsLegacyFallback { get; init; }
         public bool StepTableMissing { get; init; }
+        public string LatestKnownVersion { get; init; } = string.Empty;
     }
 
     private readonly string _currentAppVersion;
+    private string _latestKnownVersion = string.Empty;
     private List<PcRankingRow> _pcRows = new();
     private List<OperationTimingRow> _allTimings = new();
     private Dictionary<string, OperationTimingRow> _globalTimings = new(StringComparer.OrdinalIgnoreCase);
@@ -148,7 +162,7 @@ public sealed class OfficeManagerDialog : Form
         BackColor = Slate50;
         Font = new Font("Segoe UI", 9f, FontStyle.Regular);
         Padding = new Padding(12);
-        ClientSize = new Size(1120, 660);
+        ClientSize = new Size(1200, 660);
         MinimumSize = new Size(860, 500);
 
         _titleFont = new Font("Segoe UI", 13f, FontStyle.Bold);
@@ -424,6 +438,8 @@ public sealed class OfficeManagerDialog : Form
 
         grid.Columns.Add(CreateCol("colRank", "Rank", 10, DataGridViewAutoSizeColumnMode.AllCells, DataGridViewContentAlignment.MiddleCenter));
         grid.Columns.Add(CreateCol("colPcName", "PC Name", 40, DataGridViewAutoSizeColumnMode.Fill));
+        grid.Columns.Add(CreateCol("colUser", "User", 20, DataGridViewAutoSizeColumnMode.AllCells));
+        grid.Columns.Add(CreateCol("colVersion", "Version", 12, DataGridViewAutoSizeColumnMode.AllCells, DataGridViewContentAlignment.MiddleCenter));
         grid.Columns.Add(CreateCol("colSpeed", "Speed", 32, DataGridViewAutoSizeColumnMode.AllCells));
         grid.Columns.Add(CreateCol("colAvgLoad", "Avg Load", 14, DataGridViewAutoSizeColumnMode.AllCells, DataGridViewContentAlignment.MiddleRight));
         grid.Columns.Add(CreateCol("colOps", "Ops", 10, DataGridViewAutoSizeColumnMode.AllCells, DataGridViewContentAlignment.MiddleRight));
@@ -533,7 +549,7 @@ public sealed class OfficeManagerDialog : Form
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
-        try { _split.SplitterDistance = (int)(_split.ClientSize.Width * 0.44); } catch { }
+        try { _split.SplitterDistance = (int)(_split.ClientSize.Width * 0.50); } catch { }
         if (_bottleneckSplit.ClientSize.Height > 100)
         {
             try
@@ -581,6 +597,7 @@ public sealed class OfficeManagerDialog : Form
                 .Where(t => string.Equals(t.MachineName, LoadingTimeEstimator.GlobalMachineKey, StringComparison.OrdinalIgnoreCase))
                 .ToDictionary(t => t.OperationKey, t => t, StringComparer.OrdinalIgnoreCase);
 
+            _latestKnownVersion = snapshot.LatestKnownVersion;
             _pcRows = BuildPcDisplayRows(snapshot.Rankings, _globalTimings);
             PopulatePcGrid(reselectMachine);
 
@@ -671,6 +688,43 @@ ORDER BY MAX(recorded_at) DESC, app_version DESC;";
         catch (PostgresException pgEx) when (pgEx.SqlState == "42P01")
         {
             samplesTableMissing = true;
+        }
+
+        // 1b. Known client devices (Windows user + app version)
+        var clientDevices = new Dictionary<string, ClientDeviceRow>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            using var cmd = new NpgsqlCommand(
+                "SELECT machine_name, windows_user, app_version, last_source, last_seen_at FROM app.client_devices;", conn);
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                string machine = r.GetString(0);
+                clientDevices[machine] = new ClientDeviceRow
+                {
+                    MachineName = machine,
+                    WindowsUser = r.IsDBNull(1) ? string.Empty : r.GetString(1),
+                    AppVersion = r.IsDBNull(2) ? string.Empty : r.GetString(2),
+                    LastSource = r.IsDBNull(3) ? string.Empty : r.GetString(3),
+                    LastSeenAt = r.IsDBNull(4) ? null : r.GetDateTime(4)
+                };
+            }
+        }
+        catch (PostgresException pgEx) when (pgEx.SqlState == "42P01")
+        {
+            // app.client_devices not created yet.
+        }
+
+        var latestSampleVersionByMachine = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (!samplesTableMissing)
+        {
+            using var cmd = new NpgsqlCommand(
+                "SELECT DISTINCT ON (machine_name) machine_name, app_version FROM app.operation_timing_samples ORDER BY machine_name, recorded_at DESC;", conn);
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                if (!r.IsDBNull(1)) latestSampleVersionByMachine[r.GetString(0)] = r.GetString(1);
+            }
         }
 
         // 2. Operation timings & PC rankings from app.operation_timing_samples
@@ -790,51 +844,130 @@ ORDER BY operation_key ASC;";
         if (timings.Count == 0 && versionFilter == null)
         {
             isLegacyFallback = true;
-            const string rankingSql = @"
+            try
+            {
+                const string rankingSql = @"
 SELECT machine_name, operations_measured, total_samples, relative_duration_ratio, avg_ms, last_seen_at
 FROM app.pc_speed_ranking
 ORDER BY relative_duration_ratio ASC NULLS LAST, machine_name ASC;";
 
-            using (var cmd = new NpgsqlCommand(rankingSql, conn))
-            using (var r = cmd.ExecuteReader())
-            {
-                while (r.Read())
+                using (var cmd = new NpgsqlCommand(rankingSql, conn))
+                using (var r = cmd.ExecuteReader())
                 {
-                    rankings.Add(new PcRankingRow
+                    while (r.Read())
                     {
-                        MachineName = r.GetString(0),
-                        OperationsMeasured = Convert.ToInt32(r.GetValue(1)),
-                        TotalSamples = Convert.ToInt32(r.GetValue(2)),
-                        RelativeDurationRatio = r.IsDBNull(3) ? 1.0 : Convert.ToDouble(r.GetValue(3)),
-                        AvgMs = r.IsDBNull(4) ? 0.0 : Convert.ToDouble(r.GetValue(4)),
-                        LastSeenAt = r.IsDBNull(5) ? null : r.GetDateTime(5),
-                        IsGlobal = false
-                    });
+                        rankings.Add(new PcRankingRow
+                        {
+                            MachineName = r.GetString(0),
+                            OperationsMeasured = Convert.ToInt32(r.GetValue(1)),
+                            TotalSamples = Convert.ToInt32(r.GetValue(2)),
+                            RelativeDurationRatio = r.IsDBNull(3) ? 1.0 : Convert.ToDouble(r.GetValue(3)),
+                            AvgMs = r.IsDBNull(4) ? 0.0 : Convert.ToDouble(r.GetValue(4)),
+                            LastSeenAt = r.IsDBNull(5) ? null : r.GetDateTime(5),
+                            IsGlobal = false
+                        });
+                    }
                 }
-            }
 
-            const string timingsSql = @"
+                const string timingsSql = @"
 SELECT operation_key, machine_name, avg_ms, min_ms, max_ms, last_ms, sample_count, updated_at
 FROM app.operation_timings
 ORDER BY operation_key ASC, machine_name ASC;";
 
-            using (var cmd = new NpgsqlCommand(timingsSql, conn))
-            using (var r = cmd.ExecuteReader())
-            {
-                while (r.Read())
+                using (var cmd = new NpgsqlCommand(timingsSql, conn))
+                using (var r = cmd.ExecuteReader())
                 {
-                    timings.Add(new OperationTimingRow
+                    while (r.Read())
                     {
-                        OperationKey = r.GetString(0),
-                        MachineName = r.GetString(1),
-                        AvgMs = r.GetDouble(2),
-                        MinMs = r.GetDouble(3),
-                        MaxMs = r.GetDouble(4),
-                        LastMs = r.GetDouble(5),
-                        SampleCount = r.GetInt32(6),
-                        UpdatedAt = r.GetDateTime(7)
-                    });
+                        timings.Add(new OperationTimingRow
+                        {
+                            OperationKey = r.GetString(0),
+                            MachineName = r.GetString(1),
+                            AvgMs = r.GetDouble(2),
+                            MinMs = r.GetDouble(3),
+                            MaxMs = r.GetDouble(4),
+                            LastMs = r.GetDouble(5),
+                            SampleCount = r.GetInt32(6),
+                            UpdatedAt = r.GetDateTime(7)
+                        });
+                    }
                 }
+            }
+            catch (PostgresException pgEx) when (pgEx.SqlState == "42P01" && clientDevices.Count > 0)
+            {
+                // Legacy tables missing; still render known devices below.
+            }
+        }
+
+        // 3b. Enrich rankings with device info and append sample-less known devices
+        var ranked = new List<PcRankingRow>(rankings.Count);
+        foreach (var p in rankings)
+        {
+            clientDevices.TryGetValue(p.MachineName, out ClientDeviceRow? dev);
+            string version = !string.IsNullOrWhiteSpace(dev?.AppVersion)
+                ? dev!.AppVersion
+                : latestSampleVersionByMachine.TryGetValue(p.MachineName, out string? sv) ? sv : string.Empty;
+            DateTime? lastSeen = p.LastSeenAt;
+            if (dev?.LastSeenAt is DateTime devSeen && (!lastSeen.HasValue || devSeen > lastSeen.Value))
+                lastSeen = devSeen;
+
+            ranked.Add(new PcRankingRow
+            {
+                MachineName = p.MachineName,
+                OperationsMeasured = p.OperationsMeasured,
+                TotalSamples = p.TotalSamples,
+                RelativeDurationRatio = p.RelativeDurationRatio,
+                AvgMs = p.AvgMs,
+                LastSeenAt = lastSeen,
+                IsGlobal = p.IsGlobal,
+                WindowsUser = dev?.WindowsUser ?? string.Empty,
+                AppVersion = version,
+                HasTimingSamples = true
+            });
+        }
+        ranked.Sort((a, b) =>
+        {
+            int cmp = a.RelativeDurationRatio.CompareTo(b.RelativeDurationRatio);
+            return cmp != 0 ? cmp : string.Compare(a.MachineName, b.MachineName, StringComparison.OrdinalIgnoreCase);
+        });
+
+        var rankedNames = new HashSet<string>(ranked.Select(p => p.MachineName), StringComparer.OrdinalIgnoreCase);
+        var sampleLess = clientDevices.Values
+            .Where(d => !string.Equals(d.MachineName, LoadingTimeEstimator.GlobalMachineKey, StringComparison.OrdinalIgnoreCase)
+                        && !rankedNames.Contains(d.MachineName))
+            .Select(d => new PcRankingRow
+            {
+                MachineName = d.MachineName,
+                OperationsMeasured = 0,
+                TotalSamples = 0,
+                RelativeDurationRatio = 0.0,
+                AvgMs = 0.0,
+                LastSeenAt = d.LastSeenAt,
+                IsGlobal = false,
+                WindowsUser = d.WindowsUser,
+                AppVersion = d.AppVersion,
+                HasTimingSamples = false
+            })
+            .OrderByDescending(d => d.LastSeenAt ?? DateTime.MinValue)
+            .ThenBy(d => d.MachineName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        rankings = ranked;
+        rankings.AddRange(sampleLess);
+
+        // Latest known version (numeric/semantic max)
+        string latestKnownVersion = string.Empty;
+        Version? latestParsed = null;
+        var versionCandidates = new List<string> { LoadingTimeEstimator.CurrentAppVersion };
+        versionCandidates.AddRange(availableVersions);
+        versionCandidates.AddRange(latestSampleVersionByMachine.Values);
+        versionCandidates.AddRange(clientDevices.Values.Select(d => d.AppVersion));
+        foreach (string candidate in versionCandidates)
+        {
+            if (TryParseVersion(candidate, out Version v) && (latestParsed == null || v > latestParsed))
+            {
+                latestParsed = v;
+                latestKnownVersion = candidate.Trim();
             }
         }
 
@@ -936,7 +1069,8 @@ GROUP BY operation_key, step_key, machine_name;";
             Bottlenecks = bottlenecks,
             AvailableVersions = availableVersions,
             IsLegacyFallback = isLegacyFallback,
-            StepTableMissing = stepTableMissing
+            StepTableMissing = stepTableMissing,
+            LatestKnownVersion = latestKnownVersion
         };
     }
 
@@ -1041,20 +1175,41 @@ GROUP BY operation_key, step_key, machine_name;";
                 string rankText;
                 string pcDisplay;
                 string speedText;
+                string userText;
+                string versionText;
+                string avgLoadText = FormatSeconds(row.AvgMs);
+                string opsText = row.OperationsMeasured.ToString();
+                string samplesText = row.TotalSamples.ToString();
 
                 if (row.IsGlobal)
                 {
                     rankText = "—";
                     pcDisplay = $"Server Average ({LoadingTimeEstimator.GlobalMachineKey})";
                     speedText = "1.00× (Avg)";
+                    userText = "—";
+                    versionText = "—";
                 }
                 else
                 {
-                    rank++;
-                    rankText = $"#{rank}";
                     bool isThisPc = string.Equals(row.MachineName, Environment.MachineName, StringComparison.OrdinalIgnoreCase);
                     pcDisplay = isThisPc ? $"{row.MachineName} (This PC)" : row.MachineName;
-                    speedText = FormatSpeedRatio(row.RelativeDurationRatio);
+                    userText = string.IsNullOrWhiteSpace(row.WindowsUser) ? "—" : row.WindowsUser;
+                    versionText = string.IsNullOrWhiteSpace(row.AppVersion) ? "—" : row.AppVersion;
+
+                    if (row.HasTimingSamples)
+                    {
+                        rank++;
+                        rankText = $"#{rank}";
+                        speedText = FormatSpeedRatio(row.RelativeDurationRatio);
+                    }
+                    else
+                    {
+                        rankText = "—";
+                        speedText = "—";
+                        avgLoadText = "—";
+                        opsText = "—";
+                        samplesText = "—";
+                    }
                 }
 
                 string lastSeen = row.LastSeenAt.HasValue
@@ -1064,10 +1219,12 @@ GROUP BY operation_key, step_key, machine_name;";
                 int idx = _pcGrid.Rows.Add(
                     rankText,
                     pcDisplay,
+                    userText,
+                    versionText,
                     speedText,
-                    FormatSeconds(row.AvgMs),
-                    row.OperationsMeasured,
-                    row.TotalSamples,
+                    avgLoadText,
+                    opsText,
+                    samplesText,
                     lastSeen);
 
                 _pcGrid.Rows[idx].Tag = row;
@@ -1295,7 +1452,45 @@ GROUP BY operation_key, step_key, machine_name;";
             return;
         }
 
-        if (colName == "colPcName" &&
+        if (colName == "colVersion")
+        {
+            if (string.IsNullOrWhiteSpace(row.AppVersion)
+                || string.Equals(row.AppVersion, "unknown", StringComparison.OrdinalIgnoreCase)
+                || !TryParseVersion(row.AppVersion, out Version devVer)
+                || !TryParseVersion(_latestKnownVersion, out Version latestVer))
+            {
+                e.CellStyle.ForeColor = Slate400;
+            }
+            else if (devVer >= latestVer)
+            {
+                e.CellStyle.ForeColor = Emerald600;
+                e.CellStyle.Font = _boldCellFont;
+            }
+            else if (devVer.Major < latestVer.Major || devVer.Minor < latestVer.Minor)
+            {
+                e.CellStyle.ForeColor = Red600;
+                e.CellStyle.Font = _boldCellFont;
+            }
+            else
+            {
+                e.CellStyle.ForeColor = Amber600;
+                e.CellStyle.Font = _boldCellFont;
+            }
+            return;
+        }
+
+        if (!row.HasTimingSamples &&
+            colName is "colRank" or "colSpeed" or "colAvgLoad" or "colOps" or "colSamples")
+        {
+            e.CellStyle.ForeColor = Slate400;
+            return;
+        }
+
+        if (colName == "colUser")
+        {
+            if (string.IsNullOrWhiteSpace(row.WindowsUser)) e.CellStyle.ForeColor = Slate400;
+        }
+        else if (colName == "colPcName" &&
             string.Equals(row.MachineName, Environment.MachineName, StringComparison.OrdinalIgnoreCase))
         {
             e.CellStyle.Font = _boldCellFont;
@@ -1307,6 +1502,25 @@ GROUP BY operation_key, step_key, machine_name;";
             if (row.RelativeDurationRatio < 0.95 || row.RelativeDurationRatio > 1.05)
                 e.CellStyle.Font = _boldCellFont;
         }
+    }
+
+    /// <summary>Parses "v1.2.3-beta+x" style versions; compares numerically so 1.10.0 &gt; 1.9.0.</summary>
+    private static bool TryParseVersion(string? raw, out Version version)
+    {
+        version = new Version(0, 0);
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+
+        string s = raw.Trim();
+        if (s.Length > 0 && (s[0] == 'v' || s[0] == 'V')) s = s.Substring(1);
+        int cut = s.IndexOfAny(new[] { '-', '+' });
+        if (cut >= 0) s = s.Substring(0, cut);
+        s = s.Trim();
+        if (s.Length == 0) return false;
+        if (!s.Contains('.')) s += ".0";
+
+        if (!Version.TryParse(s, out Version? parsed) || parsed == null) return false;
+        version = parsed;
+        return true;
     }
 
     private void OnOpGridCellFormatting(object? sender, DataGridViewCellFormattingEventArgs e)
@@ -1399,7 +1613,7 @@ GROUP BY operation_key, step_key, machine_name;";
 
         DialogResult confirm = MessageBox.Show(
             this,
-            $"Delete all recorded loading timings for PC '{selected.MachineName}'?\n\n" +
+            $"Delete the device record and all recorded loading timings for PC '{selected.MachineName}'?\n\n" +
             $"({selected.OperationsMeasured} operation(s), {selected.TotalSamples} sample(s))\n" +
             "Server averages (__global__) will not be affected.",
             "Delete Selected PC",
@@ -1437,7 +1651,8 @@ GROUP BY operation_key, step_key, machine_name;";
     {
         using var conn = LoadingTimeEstimator.OpenTelemetryConnection();
 
-        ExecDeleteSafe(conn, "DELETE FROM app.operation_timings WHERE machine_name = @Machine;", machineName, ignoreMissingTable: false);
+        ExecDeleteSafe(conn, "DELETE FROM app.operation_timings WHERE machine_name = @Machine;", machineName, ignoreMissingTable: true);
+        ExecDeleteSafe(conn, "DELETE FROM app.client_devices WHERE machine_name = @Machine;", machineName, ignoreMissingTable: true);
         ExecDeleteSafe(conn, "DELETE FROM app.operation_timing_samples WHERE machine_name = @Machine;", machineName, ignoreMissingTable: true);
         ExecDeleteSafe(conn, "DELETE FROM app.operation_step_samples WHERE machine_name = @Machine;", machineName, ignoreMissingTable: true);
     }

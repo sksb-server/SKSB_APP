@@ -58,11 +58,20 @@ public static class ErpHelper
         string fallbackHost,
         Func<string, string> buildConnStr,
         string? label,
+        Func<FbConnection, FbTransaction, string, T> body) =>
+        RunFirebirdReadOnly(serviceTag, new[] { primaryHost, fallbackHost }, buildConnStr, label, body);
+
+    /// <summary>Same as the 2-host overload but tries each of <paramref name="hosts"/> in order.</summary>
+    internal static T RunFirebirdReadOnly<T>(
+        string serviceTag,
+        IReadOnlyList<string> hosts,
+        Func<string, string> buildConnStr,
+        string? label,
         Func<FbConnection, FbTransaction, string, T> body)
     {
         bool hasLabel = !string.IsNullOrEmpty(label);
         var failures = new List<string>();
-        foreach (string host in new[] { primaryHost, fallbackHost })
+        foreach (string host in hosts)
         {
             try
             {

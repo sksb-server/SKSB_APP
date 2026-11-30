@@ -143,12 +143,10 @@ BEGIN
     END IF;
 END $$;", transaction: trans);
 
-        // No 10-year placeholder expiry defaults; Driven By / Used At / Workshop Address / fuel columns.
+        // No 10-year placeholder expiry defaults; Workshop Address / fuel columns.
         conn.Execute(@"
 ALTER TABLE vehicle_master ALTER COLUMN road_tax_expiry DROP DEFAULT;
 ALTER TABLE vehicle_master ALTER COLUMN inspection_expiry DROP DEFAULT;
-ALTER TABLE vehicle_master ADD COLUMN IF NOT EXISTS driven_by VARCHAR(128) DEFAULT '';
-ALTER TABLE vehicle_master ADD COLUMN IF NOT EXISTS used_at   VARCHAR(256) DEFAULT '';
 ALTER TABLE vehicle_maintenance ADD COLUMN IF NOT EXISTS workshop_address TEXT DEFAULT '';
 ALTER TABLE vehicle_odometers ADD COLUMN IF NOT EXISTS time VARCHAR(16) DEFAULT '';
 ALTER TABLE vehicle_odometers ADD COLUMN IF NOT EXISTS fuel_type VARCHAR(64) DEFAULT '';
@@ -193,8 +191,6 @@ ALTER TABLE vehicle_odometers ADD COLUMN IF NOT EXISTS fuel_amount NUMERIC(12,4)
             BoughtPrice = d.BoughtPrice,
             SoldDate = ToDbDateN(d.SoldDate),
             SoldPrice = d.SoldPrice,
-            DrivenBy = d.DrivenBy ?? string.Empty,
-            UsedAt = d.UsedAt ?? string.Empty,
             Status = v.VehicleStatus.ToString(),
             ExpectedUpdatedAt = ToConcurrencyToken(expectedUpdatedAt)
         };
@@ -410,12 +406,12 @@ INSERT INTO vehicle_master (
     vehicle_plate, vin, vehicle_type, brand, model,
     road_tax_expiry, inspection_expiry, current_odometer,
     bought_date, bought_price, sold_date, sold_price,
-    driven_by, used_at, status, updated_at
+    status, updated_at
 ) VALUES (
     @VehiclePlate, @Vin, @VehicleType, @Brand, @Model,
     @RoadTaxExpiry, @InspectionExpiry, @CurrentOdometer,
     @BoughtDate, @BoughtPrice, @SoldDate, @SoldPrice,
-    @DrivenBy, @UsedAt, @Status, clock_timestamp()
+    @Status, clock_timestamp()
 )";
 
     private static readonly VehicleTableSql VehicleMasterSql = new(
@@ -433,8 +429,6 @@ ON CONFLICT (vehicle_plate) DO UPDATE SET
     bought_price      = EXCLUDED.bought_price,
     sold_date         = EXCLUDED.sold_date,
     sold_price        = EXCLUDED.sold_price,
-    driven_by         = EXCLUDED.driven_by,
-    used_at           = EXCLUDED.used_at,
     status            = EXCLUDED.status,
     updated_at        = GREATEST(clock_timestamp(), vehicle_master.updated_at + INTERVAL '1 millisecond');",
         InsertIfAbsent: SqlVehicleMasterInsert + @"
@@ -452,8 +446,6 @@ UPDATE vehicle_master SET
     bought_price      = @BoughtPrice,
     sold_date         = @SoldDate,
     sold_price        = @SoldPrice,
-    driven_by         = @DrivenBy,
-    used_at           = @UsedAt,
     status            = @Status,
     updated_at        = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond')
 WHERE vehicle_plate = @VehiclePlate
@@ -1129,28 +1121,6 @@ WHERE vehicle_plate = @VehiclePlate
         WHERE skill_license_id = @SkillLicenseId
           AND ABS(EXTRACT(EPOCH FROM (updated_at - @ExpectedUpdatedAt))) < 0.001;";
 
-    private const string SqlStaffSalaryInsertNewId = @"
-        INSERT INTO staff_salaries (salary_id, staff_id, effective_date, salary_before, salary_before_basis, salary_basis, salary_rate, remarks, updated_at)
-        VALUES (nextval('staff_salaries_salary_id_seq'), @StaffId, @EffectiveDate, @SalaryBefore, @SalaryBeforeBasis, @SalaryBasis, @SalaryRate, @Remarks, clock_timestamp())
-        ON CONFLICT (staff_id, effective_date, salary_basis, salary_rate) DO UPDATE SET
-            salary_before       = EXCLUDED.salary_before,
-            salary_before_basis = EXCLUDED.salary_before_basis,
-            remarks             = EXCLUDED.remarks,
-            updated_at          = GREATEST(clock_timestamp(), staff_salaries.updated_at + INTERVAL '1 millisecond');";
-
-    private const string SqlStaffSalaryUpsertById = @"
-        INSERT INTO staff_salaries (salary_id, staff_id, effective_date, salary_before, salary_before_basis, salary_basis, salary_rate, remarks, updated_at)
-        VALUES (@SalaryId, @StaffId, @EffectiveDate, @SalaryBefore, @SalaryBeforeBasis, @SalaryBasis, @SalaryRate, @Remarks, clock_timestamp())
-        ON CONFLICT (salary_id) DO UPDATE SET
-            staff_id            = EXCLUDED.staff_id,
-            effective_date      = EXCLUDED.effective_date,
-            salary_before       = EXCLUDED.salary_before,
-            salary_before_basis = EXCLUDED.salary_before_basis,
-            salary_basis        = EXCLUDED.salary_basis,
-            salary_rate         = EXCLUDED.salary_rate,
-            remarks             = EXCLUDED.remarks,
-            updated_at          = GREATEST(clock_timestamp(), staff_salaries.updated_at + INTERVAL '1 millisecond');";
-
     // -------------------------------------------------------------------------
     // 3c. UPSERT-ONLY HELPERS (offline pending upload / no-baseline fallback)
     // -------------------------------------------------------------------------
@@ -1162,52 +1132,131 @@ WHERE vehicle_plate = @VehiclePlate
     {
         var items = salaries.Where(IsValidStaffSalary)
             .Select(s => ToStaffSalaryRow(s, ignoreLocalIds))
-            .GroupBy(r => (r.SalaryId > 0 ? r.SalaryId.ToString(CultureInfo.InvariantCulture) : string.Empty, r.StaffId, r.EffectiveDate, r.SalaryBasis, r.SalaryRate))
+            .ToList();
+
+        // Deduplicate on each statement's conflict key BEFORE chunking: ON CONFLICT DO UPDATE must never touch
+        // the same row twice within one statement (SQLSTATE 21000).
+        var withId = items.Where(i => i.SalaryId > 0)
+            .GroupBy(r => r.SalaryId)
             .Select(g => g.Last())
             .ToList();
-        var withId = items.Where(i => i.SalaryId > 0).ToList();
-        var withoutId = items.Where(i => i.SalaryId <= 0).ToList();
+        var withoutId = items.Where(i => i.SalaryId <= 0)
+            .GroupBy(r => (r.StaffId, r.EffectiveDate, r.SalaryBasis, r.SalaryRate))
+            .Select(g => g.Last())
+            .ToList();
 
         if (withId.Count > 0)
         {
-            conn.Execute(SqlStaffSalaryUpsertById, withId, trans);
+            foreach (var chunk in withId.Chunk(BulkUnnestBatchSize))
+                conn.Execute(SqlStaffSalaryBulkUpsertById, ToStaffSalaryArrays(chunk), trans);
             SyncStaffSalarySequence(conn, trans); // explicit IDs must never be handed out again by nextval
         }
-        if (withoutId.Count > 0) conn.Execute(SqlStaffSalaryInsertNewId, withoutId, trans);
+        foreach (var chunk in withoutId.Chunk(BulkUnnestBatchSize))
+            conn.Execute(SqlStaffSalaryBulkInsertNewId, ToStaffSalaryArrays(chunk), trans);
     }
 
-    private const string SqlStaffLeaveUpsertByDocKey = @"
+    /// <summary>Rows per <c>UNNEST</c> statement: keeps each round-trip well inside Npgsql's command timeout.</summary>
+    private const int BulkUnnestBatchSize = 5000;
+
+    private const string SqlStaffSalaryBulkUpsertById = @"
+        INSERT INTO staff_salaries (salary_id, staff_id, effective_date, salary_before, salary_before_basis, salary_basis, salary_rate, remarks, updated_at)
+        SELECT t.salary_id, t.staff_id, t.effective_date::date, t.salary_before, t.salary_before_basis, t.salary_basis, t.salary_rate, t.remarks, clock_timestamp()
+        FROM UNNEST(
+            @SalaryIds::bigint[], @StaffIds::bigint[], @EffectiveDates::text[], @SalaryBefores::numeric[],
+            @SalaryBeforeBases::text[], @SalaryBases::text[], @SalaryRates::numeric[], @Remarks::text[])
+            AS t(salary_id, staff_id, effective_date, salary_before, salary_before_basis, salary_basis, salary_rate, remarks)
+        ON CONFLICT (salary_id) DO UPDATE SET
+            staff_id            = EXCLUDED.staff_id,
+            effective_date      = EXCLUDED.effective_date,
+            salary_before       = EXCLUDED.salary_before,
+            salary_before_basis = EXCLUDED.salary_before_basis,
+            salary_basis        = EXCLUDED.salary_basis,
+            salary_rate         = EXCLUDED.salary_rate,
+            remarks             = EXCLUDED.remarks,
+            updated_at          = GREATEST(clock_timestamp(), staff_salaries.updated_at + INTERVAL '1 millisecond')
+        WHERE staff_salaries.staff_id            IS DISTINCT FROM EXCLUDED.staff_id
+           OR staff_salaries.effective_date      IS DISTINCT FROM EXCLUDED.effective_date
+           OR staff_salaries.salary_before       IS DISTINCT FROM EXCLUDED.salary_before
+           OR staff_salaries.salary_before_basis IS DISTINCT FROM EXCLUDED.salary_before_basis
+           OR staff_salaries.salary_basis        IS DISTINCT FROM EXCLUDED.salary_basis
+           OR staff_salaries.salary_rate         IS DISTINCT FROM EXCLUDED.salary_rate
+           OR staff_salaries.remarks             IS DISTINCT FROM EXCLUDED.remarks;";
+
+    // Shares ToStaffSalaryArrays with the by-ID upsert; SalaryIds is unused here (new rows take nextval).
+    private const string SqlStaffSalaryBulkInsertNewId = @"
+        INSERT INTO staff_salaries (salary_id, staff_id, effective_date, salary_before, salary_before_basis, salary_basis, salary_rate, remarks, updated_at)
+        SELECT nextval('staff_salaries_salary_id_seq'), t.staff_id, t.effective_date::date, t.salary_before, t.salary_before_basis, t.salary_basis, t.salary_rate, t.remarks, clock_timestamp()
+        FROM UNNEST(
+            @StaffIds::bigint[], @EffectiveDates::text[], @SalaryBefores::numeric[],
+            @SalaryBeforeBases::text[], @SalaryBases::text[], @SalaryRates::numeric[], @Remarks::text[])
+            AS t(staff_id, effective_date, salary_before, salary_before_basis, salary_basis, salary_rate, remarks)
+        ON CONFLICT (staff_id, effective_date, salary_basis, salary_rate) DO UPDATE SET
+            salary_before       = EXCLUDED.salary_before,
+            salary_before_basis = EXCLUDED.salary_before_basis,
+            remarks             = EXCLUDED.remarks,
+            updated_at          = GREATEST(clock_timestamp(), staff_salaries.updated_at + INTERVAL '1 millisecond')
+        WHERE staff_salaries.salary_before       IS DISTINCT FROM EXCLUDED.salary_before
+           OR staff_salaries.salary_before_basis IS DISTINCT FROM EXCLUDED.salary_before_basis
+           OR staff_salaries.remarks             IS DISTINCT FROM EXCLUDED.remarks;";
+
+    private static object ToStaffSalaryArrays(StaffSalaryRow[] chunk) => new
+    {
+        SalaryIds = chunk.Select(r => r.SalaryId).ToArray(),
+        StaffIds = chunk.Select(r => r.StaffId).ToArray(),
+        EffectiveDates = chunk.Select(r => r.EffectiveDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)).ToArray(),
+        SalaryBefores = chunk.Select(r => r.SalaryBefore).ToArray(),
+        SalaryBeforeBases = chunk.Select(r => r.SalaryBeforeBasis).ToArray(),
+        SalaryBases = chunk.Select(r => r.SalaryBasis).ToArray(),
+        SalaryRates = chunk.Select(r => r.SalaryRate).ToArray(),
+        Remarks = chunk.Select(r => r.Remarks).ToArray()
+    };
+
+    private const string SqlStaffLeaveBulkUpsertByDocKey = @"
         INSERT INTO staff_leaves (payroll_dockey, staff_id, leave_date, leave_type, leave_day, description, updated_at)
-        VALUES (@DocKey, @StaffId, @LeaveDate, @LeaveType, @LeaveDay, @Description, clock_timestamp())
+        SELECT t.payroll_dockey, t.staff_id, t.leave_date::date, t.leave_type, t.leave_day, t.description, clock_timestamp()
+        FROM UNNEST(
+            @DocKeys::bigint[], @StaffIds::bigint[], @LeaveDates::text[],
+            @LeaveTypes::text[], @LeaveDays::numeric[], @Descriptions::text[])
+            AS t(payroll_dockey, staff_id, leave_date, leave_type, leave_day, description)
         ON CONFLICT (payroll_dockey) DO UPDATE SET
             staff_id    = EXCLUDED.staff_id,
             leave_date  = EXCLUDED.leave_date,
             leave_type  = EXCLUDED.leave_type,
             leave_day   = EXCLUDED.leave_day,
             description = EXCLUDED.description,
-            updated_at  = GREATEST(clock_timestamp(), staff_leaves.updated_at + INTERVAL '1 millisecond');";
+            updated_at  = GREATEST(clock_timestamp(), staff_leaves.updated_at + INTERVAL '1 millisecond')
+        WHERE staff_leaves.staff_id    IS DISTINCT FROM EXCLUDED.staff_id
+           OR staff_leaves.leave_date  IS DISTINCT FROM EXCLUDED.leave_date
+           OR staff_leaves.leave_type  IS DISTINCT FROM EXCLUDED.leave_type
+           OR staff_leaves.leave_day   IS DISTINCT FROM EXCLUDED.leave_day
+           OR staff_leaves.description IS DISTINCT FROM EXCLUDED.description;";
 
     /// <summary>
-    /// Upserts leave rows mirrored from SQL Payroll <c>LV_APP</c> by <c>payroll_dockey</c> (= <see cref="StaffLeave.LeaveID"/>).
+    /// Upserts leave rows mirrored from SQL Payroll <c>LV_APP</c> by <c>payroll_dockey</c> (= <see cref="StaffLeave.LeaveID"/>)
+    /// in chunked <c>UNNEST</c> statements (tens of thousands of rows would otherwise exceed the command timeout).
     /// SQL Payroll is authoritative, so no concurrency checks and no deletes.
     /// </summary>
     private static void PersistStaffLeaves(System.Data.IDbConnection conn, System.Data.IDbTransaction trans, IEnumerable<StaffLeave> leaves)
     {
+        // Deduplicate on payroll_dockey BEFORE chunking so ON CONFLICT never hits the same row twice (SQLSTATE 21000).
         var rows = leaves
             .Where(l => l != null && l.LeaveID > 0 && l.StaffID > 0)
             .GroupBy(l => l.LeaveID)
             .Select(g => g.Last())
-            .Select(l => new
-            {
-                DocKey = l.LeaveID,
-                StaffId = l.StaffID,
-                LeaveDate = l.LeaveDate.ToDateTime(TimeOnly.MinValue),
-                LeaveType = (l.LeaveType ?? string.Empty).Trim(),
-                l.LeaveDay,
-                Description = (l.Description ?? string.Empty).Trim()
-            })
             .ToList();
-        if (rows.Count > 0) conn.Execute(SqlStaffLeaveUpsertByDocKey, rows, trans);
+
+        foreach (var chunk in rows.Chunk(BulkUnnestBatchSize))
+        {
+            conn.Execute(SqlStaffLeaveBulkUpsertByDocKey, new
+            {
+                DocKeys = chunk.Select(l => (long)l.LeaveID).ToArray(),
+                StaffIds = chunk.Select(l => (long)l.StaffID).ToArray(),
+                LeaveDates = chunk.Select(l => l.LeaveDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)).ToArray(),
+                LeaveTypes = chunk.Select(l => (l.LeaveType ?? string.Empty).Trim()).ToArray(),
+                LeaveDays = chunk.Select(l => l.LeaveDay).ToArray(),
+                Descriptions = chunk.Select(l => (l.Description ?? string.Empty).Trim()).ToArray()
+            }, trans);
+        }
     }
 
     private static void UpsertStaffRows(System.Data.IDbConnection conn, System.Data.IDbTransaction trans, IEnumerable<StaffRecord> staff)
@@ -1379,9 +1428,8 @@ WHERE vehicle_plate = @VehiclePlate
             PersistStaffSalaries(conn, trans, delta.Salaries.Modified.Select(m => m.Record));
 
             // e. staff_leaves: read-only LV_APP mirror (SQL Payroll authoritative; upsert by payroll_dockey).
-            PersistStaffLeaves(conn, trans, delta.Leaves.FallbackUpsert);
-            PersistStaffLeaves(conn, trans, delta.Leaves.Added);
-            PersistStaffLeaves(conn, trans, delta.Leaves.Modified.Select(m => m.Record));
+            //    One combined call so dedup spans all buckets and rows are chunked into few UNNEST round-trips.
+            PersistStaffLeaves(conn, trans, delta.Leaves.FallbackUpsert.Concat(delta.Leaves.Added).Concat(delta.Leaves.Modified.Select(m => m.Record)));
 
             // f. Any conflict rolls back the whole batch (ExecuteInTransaction catches, rolls back, rethrows).
             if (conflicts.Count > 0) throw new ConcurrencyConflictException(conflicts);
@@ -1581,8 +1629,6 @@ WHERE vehicle_plate = @VehiclePlate
             AddParsedEnum(diffs, "Vehicle Type", Text(row, "vehicle_type"), d.Type);
             AddText(diffs, "Brand", Text(row, "brand"), d.Brand);
             AddText(diffs, "Model", Text(row, "model"), d.Model);
-            AddText(diffs, "Driven By", Text(row, "driven_by"), d.DrivenBy);
-            AddText(diffs, "Used At", Text(row, "used_at"), d.UsedAt);
             AddNum(diffs, "Current Odometer", DecN(row, "current_odometer"), d.CurrentOdometer, 1, money: false);
             AddDate(diffs, "Bought Date", Date(row, "bought_date"), d.BoughtDate);
             AddNum(diffs, "Bought Price", DecN(row, "bought_price"), d.BoughtPrice, 2, money: true);

@@ -86,7 +86,7 @@ internal static class ServerSyncCommands
         return RowDelta.JoinFields(
             RowDelta.NormUpperKey(v.VehiclePlate), d.Type.ToString(), RowDelta.Norm(d.Brand), RowDelta.Norm(d.Model), RowDelta.Norm(d.VIN),
             RowDelta.Norm(d.BoughtDate), RowDelta.Norm(d.BoughtPrice), RowDelta.Norm(d.SoldDate), RowDelta.Norm(d.SoldPrice),
-            RowDelta.Norm(d.CurrentOdometer, OdoDecimals), RowDelta.Norm(d.DrivenBy), RowDelta.Norm(d.UsedAt), v.VehicleStatus.ToString());
+            RowDelta.Norm(d.CurrentOdometer, OdoDecimals), v.VehicleStatus.ToString());
     }
 
     /// <summary>Repair Total Cost is a formula over the breakdown costs, so it is covered by them.</summary>
@@ -444,8 +444,6 @@ internal static class ServerSyncCommands
         VehicleDetail = new VehicleDetail
         {
             VIN = Txt(v, "vin"),
-            DrivenBy = Txt(v, "driven_by"),
-            UsedAt = Txt(v, "used_at"),
             Type = ParseEnum(v, "vehicle_type", VehicleType.None),
             Brand = Txt(v, "brand"),
             Model = Txt(v, "model"),
@@ -623,15 +621,29 @@ internal static class ServerSyncCommands
     private static string JoinDistinct(IEnumerable<string> items) =>
         string.Join(", ", items.Where(i => !string.IsNullOrWhiteSpace(i)).Select(i => i.Trim()).Distinct(StringComparer.OrdinalIgnoreCase));
 
-    /// <summary>Project codes scheduled for the plate, keyed by schedule date.</summary>
-    private static Dictionary<DateOnly, List<string>> FetchScheduledProjectsByDate(string plateUpper)
+    private static List<string> ReadStringList(object? value)
     {
-        var result = new Dictionary<DateOnly, List<string>>();
-        void Add(DateOnly d, string project)
+        var list = new List<string>();
+        if (value is null || value is string || value is DBNull) return list;
+        if (value is System.Collections.IEnumerable en)
+            foreach (var o in en)
+                if (o is string s && !string.IsNullOrWhiteSpace(s)) list.Add(s.Trim());
+        return list;
+    }
+
+    /// <summary>Schedule Manager slots for the plate keyed by date, plus the plate's dedicated drivers (worker_preferences).</summary>
+    private static (Dictionary<DateOnly, List<(string ProjectId, List<string> Workers)>> Slots, HashSet<long> DedicatedStaffIds, HashSet<string> DedicatedNames)
+        FetchScheduleForPlate(string plateUpper)
+    {
+        var slots = new Dictionary<DateOnly, List<(string ProjectId, List<string> Workers)>>();
+        var ids = new HashSet<long>();
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void AddSlot(DateOnly d, string project, List<string> workers)
         {
-            if (d.Year <= 1900 || string.IsNullOrWhiteSpace(project)) return;
-            if (!result.TryGetValue(d, out var list)) result[d] = list = new List<string>();
-            list.Add(project.Trim());
+            if (d.Year <= 1900) return;
+            if (!slots.TryGetValue(d, out var list)) slots[d] = list = new List<(string ProjectId, List<string> Workers)>();
+            list.Add(((project ?? string.Empty).Trim(), workers));
         }
 
         if (ServerEnvironment.IsOnline)
@@ -640,32 +652,51 @@ internal static class ServerSyncCommands
             {
                 var db = new PostgreSqlService();
                 var rows = db.Query<dynamic>(
-                    "SELECT schedule_date, COALESCE(project_id, '') AS project_id FROM daily_project_schedules WHERE EXISTS (SELECT 1 FROM unnest(vehicles) v WHERE upper(trim(v)) = @PlateUpper) ORDER BY schedule_date ASC;",
+                    "SELECT schedule_date, COALESCE(project_id, '') AS project_id, workers FROM daily_project_schedules WHERE EXISTS (SELECT 1 FROM unnest(vehicles) v WHERE upper(trim(v)) = @PlateUpper) ORDER BY schedule_date ASC, shift ASC, slot_index ASC;",
                     new { PlateUpper = plateUpper });
-                foreach (var r in rows) Add(ToDateOnly((object?)r.schedule_date), (string)(r.project_id ?? string.Empty));
-                return result;
+                foreach (var r in rows) AddSlot(ToDateOnly((object?)r.schedule_date), (string)(r.project_id ?? string.Empty), ReadStringList((object?)r.workers));
+
+                var prefs = db.Query<dynamic>(
+                    "SELECT wp.staff_id, COALESCE(sm.short_name, '') AS short_name, COALESCE(sm.staff_name, '') AS staff_name FROM worker_preferences wp LEFT JOIN staff_master sm ON sm.staff_id = wp.staff_id WHERE upper(trim(COALESCE(wp.dedicated_vehicle_plate, ''))) = @PlateUpper;",
+                    new { PlateUpper = plateUpper });
+                foreach (var r in prefs)
+                {
+                    ids.Add(Convert.ToInt64((object?)r.staff_id ?? 0L));
+                    string sn = StaffLookupHelper.NormalizeName((string?)(r.short_name ?? string.Empty));
+                    string fn = StaffLookupHelper.NormalizeName((string?)(r.staff_name ?? string.Empty));
+                    if (sn.Length > 0) names.Add(sn);
+                    if (fn.Length > 0) names.Add(fn);
+                }
+                return (slots, ids, names);
             }
             catch (Exception ex)
             {
                 AppLogger.Warn($"[VehicleManager] Vehicle summary schedule query failed: {ex.Message}");
-                if (!ServerEnvironment.IsOffline) return result;
-                result.Clear();
+                if (!ServerEnvironment.IsOffline) return (slots, ids, names);
+                slots.Clear(); ids.Clear(); names.Clear();
             }
         }
 
         try
         {
             var snap = OfflineSnapshot.Load<ScheduleRecord>();
-            if (snap == null) return result;
+            if (snap == null) return (slots, ids, names);
             foreach (var p in snap.Projects)
                 if ((p.Vehicles ?? new List<string>()).Any(v => string.Equals(v?.Trim(), plateUpper, StringComparison.OrdinalIgnoreCase)))
-                    Add(snap.DailyScheduleDate, p.ProjectID);
+                    AddSlot(snap.DailyScheduleDate, p.ProjectID, (p.Workers ?? new List<string>()).Where(w => !string.IsNullOrWhiteSpace(w)).Select(w => w.Trim()).ToList());
+            foreach (var pref in snap.Preferences ?? new List<WorkerPreference>())
+            {
+                if (!string.Equals((pref.DedicatedVehiclePlate ?? string.Empty).Trim(), plateUpper, StringComparison.OrdinalIgnoreCase)) continue;
+                if (pref.StaffID > 0) ids.Add(pref.StaffID);
+                string n = StaffLookupHelper.NormalizeName(pref.StaffName);
+                if (n.Length > 0) names.Add(n);
+            }
         }
         catch (Exception ex)
         {
             AppLogger.Warn($"[VehicleManager] Vehicle summary offline schedule load failed: {ex.Message}");
         }
-        return result;
+        return (slots, ids, names);
     }
 
     internal static VehicleStatus GetVehicleStatusOn(VehicleRecord vehicle, DateOnly date)
@@ -729,15 +760,19 @@ internal static class ServerSyncCommands
         string plateUpper = (vehicle.VehiclePlate ?? string.Empty).Trim().ToUpperInvariant();
         if (plateUpper.Length == 0) return rows;
 
-        var scheduled = FetchScheduledProjectsByDate(plateUpper);
+        var (scheduled, dedicatedIds, dedicatedNames) = FetchScheduleForPlate(plateUpper);
 
-        var staffMap = new Dictionary<long, string>();
+        var staffExactMap = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            foreach (var s in StaffLookupHelper.LoadCachedStaff() ?? new List<StaffRecord>())
+            var staffList = StaffLookupHelper.LoadCachedStaff() ?? new List<StaffRecord>();
+            staffExactMap = StaffLookupHelper.BuildExactNameMap(staffList);
+            foreach (var s in staffList.Where(s => dedicatedIds.Contains(s.StaffID)))
             {
-                string name = !string.IsNullOrWhiteSpace(s.StaffDetails.StaffShortName) ? s.StaffDetails.StaffShortName : s.StaffDetails.StaffName;
-                if (!string.IsNullOrWhiteSpace(name)) staffMap[s.StaffID] = name.Trim();
+                string sn = StaffLookupHelper.NormalizeName(s.StaffDetails?.StaffShortName);
+                string fn = StaffLookupHelper.NormalizeName(s.StaffDetails?.StaffName);
+                if (sn.Length > 0) dedicatedNames.Add(sn);
+                if (fn.Length > 0) dedicatedNames.Add(fn);
             }
         }
         catch (Exception ex)
@@ -745,8 +780,12 @@ internal static class ServerSyncCommands
             AppLogger.Warn($"[VehicleManager] Vehicle summary staff lookup failed: {ex.Message}");
         }
 
-        string StaffLabel(string? name, long id) =>
-            !string.IsNullOrWhiteSpace(name) ? name.Trim() : staffMap.TryGetValue(id, out var n) ? n : string.Empty;
+        bool IsDedicated(string worker)
+        {
+            string n = StaffLookupHelper.NormalizeName(worker);
+            if (n.Length == 0) return false;
+            return dedicatedNames.Contains(n) || (staffExactMap.TryGetValue(n, out var id) && dedicatedIds.Contains(id));
+        }
 
         var dates = new HashSet<DateOnly>();
         dates.UnionWith(vehicle.OdometerLogs.Select(o => o.Date));
@@ -764,10 +803,17 @@ internal static class ServerSyncCommands
             var odos = vehicle.OdometerLogs.Where(o => o.Date == date).ToList();
             var claims = vehicle.InsuranceClaims.Where(c => c.ClaimDate == date).ToList();
 
-            var drivers = odos.Select(o => StaffLabel(o.StaffName, o.StaffID))
-                .Concat(claims.Select(c => StaffLabel(c.StaffName, c.StaffID)));
-            var projects = (scheduled.TryGetValue(date, out var sp) ? sp : new List<string>())
-                .Concat(odos.Select(o => o.Project));
+            var drivers = new List<string>();
+            var projects = new List<string>();
+            if (scheduled.TryGetValue(date, out var slotList))
+            {
+                foreach (var (projectId, workers) in slotList)
+                {
+                    projects.Add(projectId);
+                    var matched = workers.Where(IsDedicated).ToList();
+                    drivers.AddRange(matched.Count > 0 ? matched : workers);
+                }
+            }
 
             var deltas = new List<decimal>();
             foreach (var o in odos)

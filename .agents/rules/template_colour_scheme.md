@@ -13,9 +13,9 @@ Authoritative colour standard for `Templates/*.xltx` (and reserved `Templates/Un
 
 ## 1. Official `Paper` Colour Palette
 
-**`+60%`** (`+75%` on `dk2`) is the primary table header fill with `#000000` Bold text (WCAG AAA ≥ `13.9:1`); **`+40%`** (`+50%` on `dk2`) is the darker shade for secondary sheets / sub-topics; **Base (`0%`)** serves sheet tabs and badges. Never use `+80%` tints on headers (washes out next to `#F2F2F2` stripes).
+**`+60%`** (`+75%` on `dk2`) is the primary table header fill with `#000000` Bold text (WCAG AAA ≥ `13.9:1`); **`+40%`** (`+50%` on `dk2`) is the darker shade for secondary sheets / sub-topics; **`+80%`** (`+90%` on `dk2`, lightest shade) serves **input / editable sheet tabs**; **Base (`0%`)** (normal colour wheel shade) serves **output-only / read-only sheet tabs** and badges. Never use `+80%` tints on table headers (washes out next to `#F2F2F2` stripes).
 
-| Slot | Paper Name | Base (`0%`) | `+80%` *(Soft)* | **`+60%` *(Primary)*** | **`+40%` *(Sub-Topic)*** | `-25%` *(Deep)* | `-50%` |
+| Slot | Paper Name | Base (`0%`) *(Output Tab)* | `+80%` *(Input Tab)* | **`+60%` *(Primary)*** | **`+40%` *(Sub-Topic)*** | `-25%` *(Deep)* | `-50%` |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Dark 1 (`dk1`)** | Black *(Text)* | `#000000` | `#CCCCCC` | `#999999` | `#666666` | `#000000` | `#000000` |
 | **Light 1 (`lt1`)** | White *(Bg)* | `#FFFFFF` | `#FFFFFF` | `#FFFFFF` | `#FFFFFF` | `#BFBFBF` | `#808080` |
@@ -32,15 +32,15 @@ Authoritative colour standard for `Templates/*.xltx` (and reserved `Templates/Un
 
 ## 2. Manager Colour Assignments (`#000000` Bold Headers)
 
-| Manager *(Status)* | Template (`Templates/`) | Paper Slot | Primary (`SKSBStyleTableSimple`) | Sub-Topic Darker | Tab (`0%`) |
-| :--- | :--- | :--- | :---: | :---: | :---: |
-| **StaffManager** *(Active)* | `Staff_Manager_Template.xltx` | **Accent 6** Steel Blue | **`#CCD8E7`** | **`#B3C5DA`** | `#809EC2` |
-| **VehicleManager** *(Active)* | `Vehicle_Manager_Template.xltx` | **Accent 3** Mustard Gold | **`#F5E4A9`** | **`#F1D77F`** | `#E7BC29` |
-| **ProjectManager** *(Active)* | `Project_Manager_Template.xltx` | **Accent 1** Sage Green | **`#DBE1D3`** | **`#C9D3BE`** | `#A5B592` |
-| **ScheduleManager** *(Active)* | `Schedule_Manager_Template.xltx` | **Accent 2** Warm Amber | **`#FADBB5`** | **`#F8C891`** | `#F3A447` |
-| **CostManager** *(Reserved)* | `Unuse/Cost_Manager_Template.xltx` | **Accent 5** Muted Lavender | **`#D7CEE6`** | **`#C4B6D9`** | `#9C85C0` |
-| **SalaryManager** *(Reserved)* | `Unuse/Salary_Manager_Template.xltx` | **Accent 4** Dusty Rose | **`#ECD3DC`** | **`#E3BECA`** | `#D092A7` |
-| **InventoryManager** *(Reserved)* | `Unuse/Inventory_Manager_Template.xltx` | **Dark 2** Dark Olive | **`#D7DEBD`** | **`#AEBE7B`** | `#444D26` |
+| Manager *(Status)* | Template (`Templates/`) | Paper Slot | Primary (`SKSBStyleTableSimple`) | Sub-Topic Darker | Input Tab (`+80%`) | Output Tab (`0%`) |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: |
+| **StaffManager** *(Active)* | `Staff_Manager_Template.xltx` | **Accent 6** Steel Blue | **`#CCD8E7`** | **`#B3C5DA`** | `#E6ECF3` | `#809EC2` |
+| **VehicleManager** *(Active)* | `Vehicle_Manager_Template.xltx` | **Accent 3** Mustard Gold | **`#F5E4A9`** | **`#F1D77F`** | `#FAF2D4` | `#E7BC29` |
+| **ProjectManager** *(Active)* | `Project_Manager_Template.xltx` | **Accent 1** Sage Green | **`#DBE1D3`** | **`#C9D3BE`** | `#EDF0E9` | `#A5B592` |
+| **ScheduleManager** *(Active)* | `Schedule_Manager_Template.xltx` | **Accent 2** Warm Amber | **`#FADBB5`** | **`#F8C891`** | `#FDEDDA` | `#F3A447` |
+| **CostManager** *(Reserved)* | `Unuse/Cost_Manager_Template.xltx` | **Accent 5** Muted Lavender | **`#D7CEE6`** | **`#C4B6D9`** | `#EBE7F2` | `#9C85C0` |
+| **SalaryManager** *(Reserved)* | `Unuse/Salary_Manager_Template.xltx` | **Accent 4** Dusty Rose | **`#ECD3DC`** | **`#E3BECA`** | `#F6E9ED` | `#D092A7` |
+| **InventoryManager** *(Reserved)* | `Unuse/Inventory_Manager_Template.xltx` | **Dark 2** Dark Olive | **`#D7DEBD`** | **`#AEBE7B`** | `#EFF2E5` | `#444D26` |
 
 ---
 
@@ -52,7 +52,7 @@ Authoritative colour standard for `Templates/*.xltx` (and reserved `Templates/Un
    - **Secondary / Child / Directory Tables (`+40%` / `+50%`):** Apply Host Darker Fill to host-owned sub-topic columns; keep same-manager master keys (`Staff ID`/`Staff Name`, `Vehicle Plate`/`Vehicle Type`, `Item ID`/`Item Name`) **Primary (`No Fill`)**. Independent directories (`Workshops`, `Companies`, `Project Summary`, `Daily Attendances`, `Attendance Entries`, `Preference`, `SkillsTable`, `TeamTable`, `FuelCardsTable`, `InsuranceCompaniesTable`, etc.) take **Darker** on all host columns. Never use ad-hoc `#FFFF00`/`#FF9900`/`#FFCCCC` on headers.
 3. **Cross-Manager Derived Headers (Always Source Primary `+60%` / `+75%`):** Any FK, `[DataList]` lookup, two-way synced attribute, or cross-manager rollup takes the **source manager's canonical Primary swatch** — even on `+40%` secondary sheets (never darken cross-manager headers). Intra-manager lookups (`Company ID`, `Workshop Name`, `Team`) follow Rule 2.
 4. **Multi-Source & Composite Tie-Breaker:** Host + External (`FuelCardsTable[Card Owner ID/Name]`) and composite formulas (`Actual Project Cost`, `Profit / Margin`) keep **Host tier**; reserved-manager inputs (`Labour Cost`, `Claim Cost`, `Claims Made`, `Pending Claims`, `Is Holiday`, `Total Claim`) use Costing `#D7CEE6` or Salary `#ECD3DC`.
-5. **Chrome, Data Rows & OpenXML Safety:** Top-bar filter headers = `#D9D9D9` Bold; visible tabs = Host `0%` (primary) / `-25%` (secondary); hidden `Lookups`/`Data` unstyled; data rows = `#FFFFFF`/`#F2F2F2` only. C# never writes header fills (except `ScheduleBoardMapper.PrepareColumns` cloning prototype slots). Edit `.xltx` in Excel or via surgical OpenXML ZIP patching (**never** `openpyxl`). When migrating legacy `Office`-themed files to `Paper`, re-pin CF `Completed`/`ColorScale` greens to direct RGB `#D9F2D0` and inactive grays to `#F2F2F2`/`#E8E8E8` (never `Accent 6` or `Light 2`).
+5. **Chrome, Data Rows & OpenXML Safety:** Top-bar filter headers = `#D9D9D9` Bold; visible sheet tabs = Host **`+80%`** (`+90%` on `dk2`, lightest shade) for **input / editable sheets** and Host **Base `0%`** (normal colour wheel shade) for **output-only / read-only sheets** (e.g., summaries, `Daily Attendances`, Payroll-synced `All Staffs` / `Staff Salaries` / `Staff Leaves`); hidden `Lookups`/`Data` unstyled; data rows = `#FFFFFF`/`#F2F2F2` only. C# never writes header fills (except `ScheduleBoardMapper.PrepareColumns` cloning prototype slots). Edit `.xltx` in Excel or via surgical OpenXML ZIP patching (**never** `openpyxl`). When migrating legacy `Office`-themed files to `Paper`, re-pin CF `Completed`/`ColorScale` greens to direct RGB `#D9F2D0` and inactive grays to `#F2F2F2`/`#E8E8E8` (never `Accent 6` or `Light 2`).
 
 ---
 
@@ -65,7 +65,8 @@ Swatches: **Staff** `#CCD8E7` · **Vehicle** `#F5E4A9` · **Project** `#DBE1D3` 
 - `VehicleLicensesTable`, `SkillLicensesTable`, `SkillLicenseTypesTable`: `Staff ID`, `Staff Name` → Primary; all other columns → Sub-Topic `#B3C5DA`. (+ `StaffSalaryTable`, `StaffLeavesTable`, `StaffSummaryTable` follow Rule 2.)
 
 ### 4.2 `VehicleManager` (`#F5E4A9` / `#F1D77F`)
-- `AllVehiclesTable`: Own & intra-manager rollups → Primary; **Staff** `Driven By`; **Project** `Used At`.
+- `AllVehiclesTable`: Own & intra-manager rollups → Primary.
+- `VehicleSummaryTable`: `Date`, `Status`, `Odometer Used`, cost cols → `#F1D77F`; **Schedule** `Driven By`, `Used At` (`#FADBB5`).
 - `OdometersTable`: `Vehicle Plate`, `Vehicle Type` → Primary; own cols → `#F1D77F`; **Staff** `Staff ID`, `Staff Name`; **Project** `Project`. (`FuelCardsTable`, `FuelCompanyNamesTable` → `#F1D77F`.)
 - `MaintenancesTable`, `ServicesTable`, `PermitsTable`, `RoadTaxesTable`, `InspectionsTable`, `InsurancesTable`: `Vehicle Plate`, `Vehicle Type` → Primary; own cols (`+ InsuranceCompaniesTable`, `WorkshopsTable`) → `#F1D77F`.
 - `InsuranceClaimsTable`: `Vehicle Plate`, `Vehicle Type` → Primary; own cols → `#F1D77F`; **Staff** `Staff ID`, `Staff Name`.

@@ -10,6 +10,7 @@ using SKSB_App.Core.RuntimeUI.Guide;
 using SKSB_App.Core.RuntimeUI.Progress;
 using SKSB_App.Core.RuntimeUI.Ribbon;
 using SKSB_App.Core.RuntimeUI.RuleEngine;
+using SKSB_App.Core.RuntimeUI.SheetTooltip;
 using SKSB_App.Core.RuntimeUI.TableRowManager;
 using SKSB_App.Core.RuntimeUI.Undo;
 #if DEBUG
@@ -42,6 +43,7 @@ public class EventsAutoOpen : IExcelAddIn
     private static SheetChangeDelegate? _changeHandler;
     private static SheetActivateDelegate? _activateHandler;
     private static string? _lastSelectedTableName;
+    private static bool? _origListDataValidation;
 
     private static string HookedPidKey => $"SKSB_EVENTS_HOOKED_{Environment.ProcessId}";
     private static string LastCheckedWorkbookKey => $"SKSB_LAST_CHECKED_WB_{Environment.ProcessId}";
@@ -70,6 +72,7 @@ public class EventsAutoOpen : IExcelAddIn
             using var _ = AppLogger.Scope("AutoOpen Queued Macro");
             EventHooks();
             Arrow.EnsureExcelEventsHooked();
+            SheetTooltipWatcher.Start();
 
             try
             {
@@ -100,6 +103,7 @@ public class EventsAutoOpen : IExcelAddIn
         Environment.SetEnvironmentVariable(HookedPidKey, null);
         Environment.SetEnvironmentVariable(LastCheckedWorkbookKey, null);
         Arrow.Teardown();
+        SheetTooltipWatcher.Teardown();
         StackedEntryGuard.ClearAll();
         UndoManager.ClearAll();
         ValidationTaskPaneManager.CloseAll();
@@ -213,6 +217,21 @@ public class EventsAutoOpen : IExcelAddIn
             dynamic xlApp = ExcelDnaUtil.Application;
             _xlAppRoot = xlApp;
 
+            // Suppress green "invalid data" triangles caused by =FALSE validation locks on tables.
+            try
+            {
+                _origListDataValidation = (bool)xlApp.ErrorCheckingOptions.ListDataValidation;
+                if (_origListDataValidation == true)
+                {
+                    xlApp.ErrorCheckingOptions.ListDataValidation = false;
+                    AppLogger.Info("ErrorCheckingOptions.ListDataValidation disabled for SKSB session.");
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn($"Could not adjust ErrorCheckingOptions.ListDataValidation: {ex.Message}");
+            }
+
             // Sheet activation: refresh per-table Ribbon toggles (DEBUG also logs a stack trace).
             _activateHandler = new SheetActivateDelegate(sh =>
             {
@@ -277,6 +296,12 @@ public class EventsAutoOpen : IExcelAddIn
 #if DEBUG
                 if (_afterSaveHandler != null) { _xlAppRoot.WorkbookAfterSave -= _afterSaveHandler; _afterSaveHandler = null; }
 #endif
+                if (_origListDataValidation.HasValue)
+                {
+                    try { _xlAppRoot.ErrorCheckingOptions.ListDataValidation = _origListDataValidation.Value; }
+                    catch { }
+                    _origListDataValidation = null;
+                }
                 _xlAppRoot = null;
             }
         }
