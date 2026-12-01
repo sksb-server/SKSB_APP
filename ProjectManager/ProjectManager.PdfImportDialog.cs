@@ -483,6 +483,19 @@ internal sealed class ProjectPdfBulkImportDialog : Form
     }
 
     /// <summary>Records for all checked, succeeded rows in display order.</summary>
+    public List<ProjectPdfBatchItem> SelectedItems
+    {
+        get
+        {
+            var list = new List<ProjectPdfBatchItem>();
+            for (int i = 0; i < _items.Count && i < _grid.Rows.Count; i++)
+            {
+                if (_items[i].Succeeded && IsChecked(_grid.Rows[i])) list.Add(_items[i]);
+            }
+            return list;
+        }
+    }
+
     public List<ProjectRecord> SelectedRecords
     {
         get

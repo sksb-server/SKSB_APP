@@ -144,6 +144,8 @@ internal static partial class SheetMapper
     // =========================================================================
     private static void PopulateAllMasterTables(object wbObj, List<ProjectRecord> records)
     {
+        ProjectFilesCoordinator.RefreshCountsFromServer();
+
         foreach (var sheet in ProjectSheets)
         {
             dynamic? ws = SheetMapperHelper.ResolveSheetSafely(wbObj, sheet.Aliases, sheet.DefaultSheetName);
@@ -163,6 +165,7 @@ internal static partial class SheetMapper
             try
             {
                 // Actual Project Cost / Profit / Margin are written from the C# calculation above.
+                ProjectFilesCoordinator.ApplyFileLabels(forSheet);
                 TableMapper.PopulateTableSafe<ProjectRecord>((object)ws, sheet.TableName, forSheet);
             }
             catch (Exception ex)

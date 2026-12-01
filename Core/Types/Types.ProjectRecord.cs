@@ -253,6 +253,22 @@ public record ProjectDetails
     [ColumnCalculate("IF([Actual Return] > 0, [Actual Return], [Promised Return]) - [Actual Project Cost]")]
     [ExcelColumn("Profit / Margin")]
     public decimal? ProfitMargin { get; set; }
+
+    // ---- Project File Vault action columns (populated from SKSB_Server; never persisted in project_master) ----
+    [JsonIgnore]
+    [ExcelColumn("Project Letter")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string ProjectLetterFile { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    [ExcelColumn("Project Report")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string ProjectReportFile { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    [ExcelColumn("Other Files")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string OtherFilesFile { get; set; } = string.Empty;
 }
 
 // =========================================================================
@@ -378,4 +394,9 @@ public record ProjectSummaryRow
     [ExcelColumn("Pending Claims")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
     public decimal? PendingClaims { get; set; }
+
+    [JsonIgnore]
+    [ExcelColumn("Claim Receipts")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string ClaimReceiptsFile { get; set; } = string.Empty;
 }

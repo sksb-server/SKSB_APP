@@ -48,6 +48,8 @@ public class Events : ManagerEventsBase<List<ProjectRecord>>
         // re-fetched by PopulateWorksheet) and brings in rows added by other users.
         RefreshAfterSave = savedList =>
         {
+            // Upload queued PDF-import letters now that project_master is committed.
+            ProjectFilesCoordinator.FlushPendingUploads(savedList);
             var fresh = ServerSyncCommands.FetchProjectRecords();
             SheetMapper.PopulateWorksheet(fresh ?? savedList);
         },
@@ -72,10 +74,12 @@ public class Events : ManagerEventsBase<List<ProjectRecord>>
         ParameterCells.RegisterChangeObserver(SheetObserver);
         SheetMapper.RegisterSummaryHooks();
         DynamicCostToggle.Register();
+        ProjectFileActionOverlay.Register();
     }
 
     public override void AutoClose()
     {
+        ProjectFileActionOverlay.Unregister();
         SheetMapper.UnregisterSummaryHooks();
         DynamicCostToggle.Unregister();
         ParameterCells.UnregisterChangeObserver(SheetObserver);

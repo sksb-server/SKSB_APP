@@ -2,6 +2,7 @@ namespace SKSB_App.ProjectManager;
 
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Files;
 using SKSB_App.Core.RuntimeUI.DropDown;
 using SKSB_App.Core.RuntimeUI.RuleEngine;
 using SKSB_App.Core.Types;
@@ -184,6 +185,8 @@ internal static partial class SheetMapper
         WriteTopBar(ws, project);
 
         var rows = ServerSyncCommands.FetchProjectSummaryRows(project);
+        ProjectFilesCoordinator.RefreshDateCountsFromServer(project.ProjectCode, ProjectFileCategory.ClaimReceipt);
+        ProjectFilesCoordinator.ApplySummaryFileLabels(project.ProjectCode, rows);
         foreach (var row in rows)
         {
             if (row.TimeStart != TimeOnly.MinValue || row.TimeEnd != TimeOnly.MinValue)

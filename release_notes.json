@@ -1,6 +1,16 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.2.3",
+        "date":  "2026-12-01",
+        "notes":  [
+                      "Added Project File Vault columns in Project Manager (Project Letter, Project Report, Other Files) and daily Claim Receipts in Project Summary",
+                      "Click any file cell to upload, preview PDFs read-only, edit Excel reports in Report Generator, or open OneDrive folders directly",
+                      "Project Letter PDFs imported via AI now auto-upload to cloud storage on Save and notify you of the saved path",
+                      "Changing the Category of a saved project now prompts for confirmation and automatically migrates its stored files"
+                  ]
+    },
+    {
         "version":  "1.2.2",
         "date":  "2026-11-30",
         "notes":  [

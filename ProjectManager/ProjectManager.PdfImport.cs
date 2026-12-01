@@ -643,6 +643,7 @@ internal static class ProjectPdfImporter
                     rows.Add(record);
                 }
 
+                ProjectFilesCoordinator.ApplyFileLabels(rows);
                 TableMapper.PopulateTableSafe<ProjectRecord>((object)target, sheet.TableName, rows);
 
                 try

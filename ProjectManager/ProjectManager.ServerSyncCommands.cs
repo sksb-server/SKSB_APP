@@ -4,6 +4,8 @@ using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Integration.Erp;
+using SKSB_App.Core.Integration.Files;
+using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Sync;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
@@ -79,8 +81,38 @@ internal static class ServerSyncCommands
             AppLogger.Info(
                 $"[ProjectManager.SaveProjectsWithDelta] force={forceOverwrite}, Projects={projects.Count}, Companies={companies.Count}");
 
+            // 1b. Historical category edits require migrating stored files: confirm before saving.
+            var categoryChanges = DetectSavedCategoryChanges(projects);
+            if (!forceOverwrite && categoryChanges.Count > 0)
+            {
+                var lines = categoryChanges.Select(c =>
+                {
+                    int n = ProjectFilesCoordinator.GetTotalCount(c.ProjectCode);
+                    string files = n > 0 ? $"({n} stored file(s))" : "(no files yet)";
+                    return $"• {c.ProjectCode}: {c.OldCategory} → {c.NewCategory} {files}";
+                });
+                string msg =
+                    "This is a historical record — editing a project's category will require migrating its stored files to the new folder." +
+                    "\n\nAre you sure the category is wrong and needs editing?\n\n" +
+                    string.Join("\n", lines) +
+                    "\n\nClick Yes to save and migrate files, or No to cancel saving.";
+                if (!SheetOperations.ConfirmWarningYesNo(msg, "Confirm Historical Category Change"))
+                {
+                    errorMessage = "Save cancelled: historical project category change was not confirmed.";
+                    return false;
+                }
+            }
+
             // 2. PostgreSQL: single transaction, companies first so project rows can resolve them (rolled back on any conflict).
             ServerDispatcher.PersistProjectDelta(payload, forceOverwrite);
+
+            // 2b. Migrate stored files to the new category folder (best-effort; the DB save is already committed).
+            foreach (var change in categoryChanges)
+            {
+                var reloc = Task.Run(() => ProjectFileClient.RelocateProjectFilesAsync(change.ProjectCode)).GetAwaiter().GetResult();
+                if (reloc != null && reloc.MovedCount > 0)
+                    AppLogger.Info($"[ProjectFiles] Relocated {reloc.MovedCount} file(s) for '{reloc.ProjectId}' -> {reloc.NewCloudPath}");
+            }
 
             // 3. Local offline snapshots (only after the server commit succeeded)
             OfflineSnapshot.Save(projects, writeToDatabase: false);
@@ -114,18 +146,51 @@ internal static class ServerSyncCommands
     private static readonly object _savedCodesSync = new();
     private static HashSet<string> _savedProjectCodes = new(StringComparer.OrdinalIgnoreCase);
 
+    private static Dictionary<string, ProjectCategory> _savedProjectCategories = new(StringComparer.OrdinalIgnoreCase);
+
     private static void CaptureProjectBaseline(List<ProjectRecord> projects)
     {
         ProjectBaseline.Capture(projects, p => p.ProjectCode, ProjectFingerprint, p => p.ServerUpdatedAt);
         var codes = new HashSet<string>(projects.Select(p => RowDelta.NormUpperKey(p.ProjectCode)).Where(c => c.Length > 0), StringComparer.OrdinalIgnoreCase);
-        lock (_savedCodesSync) _savedProjectCodes = codes;
+        var categories = new Dictionary<string, ProjectCategory>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in projects)
+        {
+            string code = RowDelta.NormUpperKey(p.ProjectCode);
+            if (code.Length > 0) categories[code] = p.Category;
+        }
+        lock (_savedCodesSync)
+        {
+            _savedProjectCodes = codes;
+            _savedProjectCategories = categories;
+        }
     }
 
     private static void UpsertProjectBaseline(ProjectRecord p)
     {
         ProjectBaseline.UpsertEntry(p.ProjectCode, ProjectFingerprint(p), p.ServerUpdatedAt);
         string code = RowDelta.NormUpperKey(p.ProjectCode);
-        if (code.Length > 0) lock (_savedCodesSync) _savedProjectCodes.Add(code);
+        if (code.Length > 0)
+            lock (_savedCodesSync)
+            {
+                _savedProjectCodes.Add(code);
+                _savedProjectCategories[code] = p.Category;
+            }
+    }
+
+    private static List<(string ProjectCode, ProjectCategory OldCategory, ProjectCategory NewCategory)> DetectSavedCategoryChanges(IEnumerable<ProjectRecord> projects)
+    {
+        var result = new List<(string, ProjectCategory, ProjectCategory)>();
+        lock (_savedCodesSync)
+        {
+            foreach (var p in projects)
+            {
+                string code = RowDelta.NormUpperKey(p.ProjectCode);
+                if (code.Length == 0) continue;
+                if (_savedProjectCategories.TryGetValue(code, out var oldCat) && oldCat != p.Category)
+                    result.Add((code, oldCat, p.Category));
+            }
+        }
+        return result;
     }
 
     /// <summary>True when <paramref name="code"/> exists in the last server-loaded project baseline.</summary>

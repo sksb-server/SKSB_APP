@@ -113,11 +113,14 @@ public class RibbonController : ManagerRibbonBase
                 }
                 if (choice != DialogResult.OK) return;
 
+                // Queue before insert so the row is labelled 'Pending Upload'; uploads on 'Save to System'.
+                ProjectFilesCoordinator.QueuePdfImportUpload(result.Record.ProjectCode, selectedFilePath);
                 string sheetName = ProjectPdfImporter.InsertExtractedProject(result.Record);
 
                 MessageBox.Show(
                     $"Project '{result.Record.ProjectCode}' was added to '{sheetName}'.\n\n" +
-                    "Review or edit any cell if needed, then click 'Save to System' to commit it.",
+                    "Review or edit any cell if needed, then click 'Save to System' to commit it.\n" +
+                    "The PDF letter will be uploaded automatically when you click 'Save to System'.",
                     "Project Imported", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex)
@@ -154,7 +157,11 @@ public class RibbonController : ManagerRibbonBase
             using (var dialog = new ProjectPdfBulkImportDialog(items))
             {
                 if (dialog.ShowDialog() != DialogResult.OK) return;
-                selected = dialog.SelectedRecords;
+                var selectedItems = dialog.SelectedItems;
+                selected = selectedItems.Select(i => i.Result!.Record).ToList();
+                // Queue before insert so rows are labelled 'Pending Upload'; uploads on 'Save to System'.
+                foreach (var item in selectedItems)
+                    ProjectFilesCoordinator.QueuePdfImportUpload(item.Result!.Record.ProjectCode, item.FilePath);
             }
             if (selected.Count == 0) return;
 
@@ -167,7 +174,8 @@ public class RibbonController : ManagerRibbonBase
 
             MessageBox.Show(
                 $"{total} project{(total == 1 ? string.Empty : "s")} inserted: {string.Join(" and ", parts)}.\n\n" +
-                "Review or edit any cell if needed, then click 'Save to System' to commit them.",
+                "Review or edit any cell if needed, then click 'Save to System' to commit them.\n" +
+                "The PDF letters will be uploaded automatically when you click 'Save to System'.",
                 "Projects Imported", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         catch (Exception ex)

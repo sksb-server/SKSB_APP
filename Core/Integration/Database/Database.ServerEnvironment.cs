@@ -203,7 +203,7 @@ public static class ServerEnvironment
         Exec("DROP SCHEMA IF EXISTS debug CASCADE; CREATE SCHEMA debug;", out _);
 
         var tables = new System.Collections.Generic.List<string>();
-        using (var cmd = new NpgsqlCommand("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' AND table_name NOT IN ('bug_reports', 'bug_report_attachments') ORDER BY table_name;", conn, trans))
+        using (var cmd = new NpgsqlCommand("SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' AND table_name NOT IN ('bug_reports', 'bug_report_attachments', 'project_files') ORDER BY table_name;", conn, trans))
         using (var r = cmd.ExecuteReader())
             while (r.Read()) tables.Add(r.GetString(0));
 
@@ -215,7 +215,7 @@ JOIN pg_depend d ON d.objid = c.oid
 JOIN pg_class t ON d.refobjid = t.oid
 JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid
 WHERE c.relkind = 'S'
-  AND t.relname NOT IN ('bug_reports', 'bug_report_attachments');";
+  AND t.relname NOT IN ('bug_reports', 'bug_report_attachments', 'project_files');";
         using (var cmd = new NpgsqlCommand(seqSql, conn, trans))
         using (var r = cmd.ExecuteReader())
             while (r.Read()) seqs.Add((r.GetString(0), r.GetString(1), r.GetString(2)));
@@ -236,6 +236,20 @@ WHERE c.relkind = 'S'
             Exec($"ALTER SEQUENCE debug.\"{seqName}\" OWNED BY debug.\"{tblName}\".\"{colName}\";", out _);
             using var cmd = new NpgsqlCommand($"SELECT setval('debug.\"{seqName}\"', COALESCE((SELECT MAX(\"{colName}\") FROM debug.\"{tblName}\"), 0) + 1, false);", conn, trans);
             cmd.ExecuteScalar();
+        }
+
+        // Production file metadata is never mirrored; create an empty debug.project_files if the source table exists.
+        bool hasProjectFiles;
+        using (var cmd = new NpgsqlCommand("SELECT to_regclass('public.project_files') IS NOT NULL;", conn, trans))
+            hasProjectFiles = (bool)cmd.ExecuteScalar()!;
+        if (hasProjectFiles)
+        {
+            Exec("CREATE SEQUENCE IF NOT EXISTS debug.project_files_file_id_seq;", out _);
+            Exec("CREATE TABLE IF NOT EXISTS debug.project_files (LIKE public.project_files INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING INDEXES);", out _);
+            Exec("ALTER TABLE debug.project_files ALTER COLUMN file_id SET DEFAULT nextval('debug.project_files_file_id_seq'::regclass);", out _);
+            Exec("ALTER SEQUENCE debug.project_files_file_id_seq OWNED BY debug.project_files.file_id;", out _);
+            Exec("ALTER TABLE debug.project_files DROP CONSTRAINT IF EXISTS project_files_project_id_fkey;", out _);
+            Exec("ALTER TABLE debug.project_files ADD CONSTRAINT project_files_project_id_fkey FOREIGN KEY (project_id) REFERENCES debug.project_master(project_id) ON UPDATE CASCADE;", out _);
         }
 
         trans.Commit();
