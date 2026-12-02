@@ -19,6 +19,7 @@ Authoritative implementation rules for `SKSB_App` (`SKSB_App.slnx`).
 - **Namespaces & Usings:** File-scoped namespace at line 1; `using` directives **inside** the namespace (rely on `ImplicitUsings` for baseline `System.*` namespaces).
 - **File Naming & Sections:** `<DomainOrFolder>.<Component>.cs` (e.g. `StaffManager.Events.cs`, `SheetMapper.TableMapper.cs`); 3-line `// ===...` banners for major sections in large static classes.
 - **Domain Modules (`SaveContract<T>`):** Each XLL module uses `Events.cs`, `RibbonController.cs`, `SheetMapper.cs`, and `ServerSyncCommands.cs` (`ScheduleManager.ServerSyncCommand.cs` in `ScheduleManager`) wired into `SaveEntry.Save` / `SaveEntry.InterceptClose`.
+- **ReportGenerator (on-demand add-in):** No `SaveContract<T>` and no global `OPEN*` registration; launched via `ReportGeneratorLauncher` for editable Excel/report files. Ribbon labels come from `report.ribbon.*` keys (XML-escaped).
 - **UI-Only Helper Columns:** Mark lookup-only display properties (e.g. `StaffName` on `OdometerLog`) with `[JsonIgnore]` so they bind via `[ExcelColumn]`/`[ColumnSync]` without duplicating in JSON snapshots.
 - **Staged Code (DO NOT DELETE):** Preserve `ProjectTypeRequirement` (`Types.ScheduleRecord.cs`), `Erp.Exporter.cs` (`ErpExporter`), `Erp.Helper.cs` (`EscapeDelimitedCell`), and `ColumnRuleAttribute.CountTargetHeader`.
 

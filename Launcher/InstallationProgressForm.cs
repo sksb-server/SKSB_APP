@@ -7,10 +7,29 @@ public class InstallationProgressForm : Form
     private readonly Label _lblStatus;
     private readonly ProgressBar _progressBar;
 
+    private Icon? _windowIcon;
+
+    private static Icon? LoadThemeAwareIcon()
+    {
+        try
+        {
+            object? v = Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme", 1);
+            string name = v is int i && i == 0 ? "SKSB_Icon_DarkMode.ico" : "SKSB_Icon_LightMode.ico";
+            using var stream = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream(name);
+            return stream == null ? null : new Icon(stream);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     public InstallationProgressForm()
     {
         SuspendLayout();
         Text = "SKSB Operations Hub Setup";
+        _windowIcon = LoadThemeAwareIcon();
+        if (_windowIcon != null) Icon = _windowIcon;
         Font = new Font("Segoe UI", 9f, FontStyle.Regular);
         Padding = new Padding(24, 18, 24, 20);
         StartPosition = FormStartPosition.CenterScreen;
@@ -74,6 +93,13 @@ public class InstallationProgressForm : Form
         base.OnLoad(e);
         FitClientSizeToLayout();
         CenterToScreen();
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        _windowIcon?.Dispose();
+        _windowIcon = null;
+        base.OnFormClosed(e);
     }
 
     protected override void OnDpiChanged(DpiChangedEventArgs e)

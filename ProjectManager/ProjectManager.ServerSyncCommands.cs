@@ -303,6 +303,8 @@ internal static class ServerSyncCommands
 
             ApplyDerivedLabourCosts(db, projects);
 
+            ApplyDerivedClaimCosts(projects);
+
             // Only reached when the server answered: an empty result is an authoritative (empty) baseline.
             CaptureProjectBaseline(projects);
             return projects;
@@ -462,6 +464,30 @@ internal static class ServerSyncCommands
         }
     }
 
+    // =========================================================================
+    // 2b. DERIVED CLAIM COST (Claim Manager claims_master totals)
+    // =========================================================================
+    private static void ApplyDerivedClaimCosts(List<ProjectRecord> projects)
+    {
+        try
+        {
+            var claimTotals = ServerDispatcher.FetchProjectClaimTotals();
+            foreach (var project in projects)
+            {
+                string code = RowDelta.NormUpperKey(project.ProjectCode);
+                project.ProjectDetails.ClaimCost = claimTotals.TryGetValue(code, out var total) && total != 0m
+                    ? decimal.Round(total, 2, MidpointRounding.AwayFromZero)
+                    : null;
+            }
+            AppLogger.Info($"[{Module}] Derived claim cost across {claimTotals.Count} project(s).");
+        }
+        catch (Exception ex)
+        {
+            if (ServerEnvironment.IsConnectionException(ex)) throw;
+            AppLogger.Warn($"[{Module}] Derived claim cost calculation skipped: {ex.Message}");
+        }
+    }
+
     private static ProjectRecord BuildProject(dynamic p)
     {
         static DateOnly Date(object? v, DateOnly fallback) => ServerSyncHelper.DateOrDefault(v, fallback);
@@ -582,6 +608,29 @@ internal static class ServerSyncCommands
             {
                 if (ServerEnvironment.IsConnectionException(ex)) throw;
                 AppLogger.Warn($"[{Module}] Project summary: vehicle_odometers project dates skipped: {ex.Message}");
+            }
+
+            // 2b. Claims per receipt date (Approved/Paid = made, Draft = pending); claim-only dates get their own row.
+            var claimsByDate = new Dictionary<DateOnly, (decimal Made, decimal Pending)>();
+            try
+            {
+                foreach (var r in db.Query<dynamic>(
+                    @"SELECT receipt_date,
+                             SUM(CASE WHEN status IN ('Approved', 'Paid') THEN amount + tax_amount ELSE 0 END) AS claims_made,
+                             SUM(CASE WHEN status = 'Draft' THEN amount + tax_amount ELSE 0 END) AS pending_claims
+                      FROM claims_master
+                      WHERE UPPER(TRIM(project_id)) = @Code AND status <> 'Rejected'
+                      GROUP BY receipt_date;", new { Code = codeUpper }))
+                {
+                    DateOnly d = ServerSyncHelper.DateOrDefault((object?)r.receipt_date, DateOnly.MinValue);
+                    if (d == DateOnly.MinValue) continue;
+                    claimsByDate[d] = (ServerSyncHelper.Dec((object?)r.claims_made), ServerSyncHelper.Dec((object?)r.pending_claims));
+                    dates.Add(d);
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn($"[{Module}] Project summary: claims lookup skipped: {ex.Message}");
             }
             if (dates.Count == 0) return rows;
 
@@ -726,8 +775,8 @@ internal static class ServerSyncCommands
                     OdometerUsed = matched.Count > 0 ? matched.Sum(o => o.Delta) : null,
                     FuelCost = matched.Count > 0 ? matched.Sum(o => o.Amount) : null,
                     LabourCost = null,
-                    ClaimsMade = null,
-                    PendingClaims = null
+                    ClaimsMade = claimsByDate.TryGetValue(date, out var cl) && cl.Made != 0m ? cl.Made : null,
+                    PendingClaims = cl.Pending != 0m ? cl.Pending : null
                 });
             }
         }
@@ -736,6 +785,24 @@ internal static class ServerSyncCommands
             AppLogger.Warn($"[{Module}] FetchProjectSummaryRows failed for {codeUpper}: {ex.Message}");
         }
         return rows.OrderByDescending(r => r.Date).ToList();
+    }
+
+    /// <summary>Claim totals per claim type for one project (Rejected excluded). Empty on error/offline.</summary>
+    internal static List<ProjectClaimBreakdownRow> FetchProjectClaimBreakdown(string projectCode)
+    {
+        string code = (projectCode ?? string.Empty).Trim();
+        if (code.Length == 0) return new List<ProjectClaimBreakdownRow>();
+        try
+        {
+            return ServerDispatcher.FetchProjectClaimBreakdown()
+                .Where(r => string.Equals(r.ProjectId?.Trim(), code, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[{Module}] FetchProjectClaimBreakdown failed for {code}: {ex.Message}");
+            return new List<ProjectClaimBreakdownRow>();
+        }
     }
 
     // =========================================================================

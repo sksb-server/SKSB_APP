@@ -1,6 +1,16 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.2.4",
+        "date":  "2026-12-02",
+        "notes":  [
+                      "Updated all server, ERP, and thumbprint connections to the new office VLAN addresses",
+                      "Added Claim Manager for expense claims, receipts, and SQL Accounting GL sync",
+                      "Added Report Generator for on-demand iJob photo reports and markup",
+                      "Added JPG, PNG, and WEBP image support for AI document extraction"
+                  ]
+    },
+    {
         "version":  "1.2.3",
         "date":  "2026-12-01",
         "notes":  [

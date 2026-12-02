@@ -46,6 +46,7 @@ public static class ProjectFileClient
         ".xls" => "application/vnd.ms-excel",
         ".jpg" or ".jpeg" => "image/jpeg",
         ".png" => "image/png",
+        ".webp" => "image/webp",
         _ => "application/octet-stream"
     };
 

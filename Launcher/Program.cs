@@ -21,35 +21,7 @@ public class LauncherPackageManifest
 
 static class Program
 {
-    private static readonly string[] CandidateServerHosts = ["http://192.168.30.20:5000", "http://192.168.0.20:5000"];
-    private const int HostProbeTimeoutMs = 2000;
-    private static string? _resolvedServerHost;
-
-    /// <summary>First reachable update-server base URL (fast TCP probe, cached for the session); falls back to the first candidate when none respond.</summary>
-    private static string ResolveServerHost()
-    {
-        if (_resolvedServerHost != null) return _resolvedServerHost;
-
-        foreach (string candidate in CandidateServerHosts)
-        {
-            try
-            {
-                var uri = new Uri(candidate);
-                using var cts = new CancellationTokenSource(HostProbeTimeoutMs);
-                using var client = new System.Net.Sockets.TcpClient();
-                client.ConnectAsync(uri.Host, uri.Port, cts.Token).AsTask().GetAwaiter().GetResult();
-                if (!client.Connected) continue;
-                _resolvedServerHost = candidate;
-                LogLauncher($"[Server] Resolved update server: {candidate}");
-                return candidate;
-            }
-            catch (Exception ex)
-            {
-                LogLauncher($"[Server] {candidate} not reachable: {ex.Message}");
-            }
-        }
-        return CandidateServerHosts[0];
-    }
+    private const string ServerHost = "http://192.168.30.20:5000";
     // Long overall timeout for package downloads; the cheap version check uses its own short CTS.
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromMinutes(5) };
     private static readonly TimeSpan VersionCheckTimeout = TimeSpan.FromSeconds(10);
@@ -106,6 +78,7 @@ static class Program
         {
             EnsureDirectoryHierarchy();
             EnsureExcelTrustedLocation();
+            RemoveLegacyPhotoReportAddInRegistration();
 
             // 1b. Make sure the .NET 8 Desktop Runtime (needed by Portal and the Excel add-ins) is installed
             if (!EnsureDotNetRuntime()) return;
@@ -303,6 +276,53 @@ static class Program
         }
     }
 
+    /// <summary>
+    /// Removes stale Excel OPEN* auto-load entries pointing at the legacy PhotoReportAddIn.xll and
+    /// re-packs the survivors gap-free. Never throws or blocks startup.
+    /// </summary>
+    private static void RemoveLegacyPhotoReportAddInRegistration()
+    {
+        var openRegex = new System.Text.RegularExpressions.Regex(
+            @"^OPEN(\d*)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+        foreach (string ver in new[] { "16.0", "15.0" })
+        {
+            try
+            {
+                using var key = Registry.CurrentUser.OpenSubKey($@"Software\Microsoft\Office\{ver}\Excel\Options", writable: true);
+                if (key == null) continue;
+
+                var entries = new List<(int Index, string Name, object Value, RegistryValueKind Kind)>();
+                foreach (string name in key.GetValueNames())
+                {
+                    var m = openRegex.Match(name);
+                    if (!m.Success) continue;
+                    int idx = m.Groups[1].Value.Length == 0 ? 0 : (int.TryParse(m.Groups[1].Value, out var n) ? n : int.MaxValue);
+                    object? val = key.GetValue(name);
+                    if (val == null) continue;
+                    entries.Add((idx, name, val, key.GetValueKind(name)));
+                }
+                if (entries.Count == 0) continue;
+                entries.Sort((a, b) => a.Index.CompareTo(b.Index));
+
+                var survivors = entries
+                    .Where(e => !(e.Value is string s && s.Contains("PhotoReportAddIn.xll", StringComparison.OrdinalIgnoreCase)))
+                    .ToList();
+                if (survivors.Count == entries.Count) continue;
+
+                foreach (var e in entries) key.DeleteValue(e.Name, throwOnMissingValue: false);
+                for (int i = 0; i < survivors.Count; i++)
+                    key.SetValue(i == 0 ? "OPEN" : $"OPEN{i}", survivors[i].Value, survivors[i].Kind);
+
+                LogLauncher($"[LegacyCleanup] Removed PhotoReportAddIn.xll from Office {ver} OPEN* ({entries.Count - survivors.Count} entry).");
+            }
+            catch (Exception ex)
+            {
+                LogLauncher($"[LegacyCleanup] Failed for Office {ver}: {ex.Message}");
+            }
+        }
+    }
+
     private static async Task RunFullInstallationAsync(InstallationProgressForm progress)
     {
         progress.UpdateStatus("Connecting to SKSB server...");
@@ -342,7 +362,7 @@ static class Program
 
         try
         {
-            string endpoint = $"{ResolveServerHost()}/api/update/version";
+            string endpoint = $"{ServerHost}/api/update/version";
             using var cts = new CancellationTokenSource(VersionCheckTimeout);
             string manifestJson = Http.GetStringAsync(endpoint, cts.Token).GetAwaiter().GetResult();
             remoteVersion = JsonSerializer.Deserialize<LauncherPackageManifest>(manifestJson, new JsonSerializerOptions
@@ -445,7 +465,7 @@ static class Program
         try
         {
             progress?.UpdateStatus("Downloading update package...");
-            string packageUrl = $"{await Task.Run(ResolveServerHost)}/api/update/download";
+            string packageUrl = $"{ServerHost}/api/update/download";
 
             using var response = await Http.GetAsync(packageUrl, HttpCompletionOption.ResponseHeadersRead);
             if (!response.IsSuccessStatusCode)

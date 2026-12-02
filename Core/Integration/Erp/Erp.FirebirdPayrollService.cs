@@ -51,10 +51,8 @@ public class FirebirdPayrollService
     // =========================================================================
     // 2. EMBEDDED READ-ONLY CONNECTION CONFIG
     // =========================================================================
-    public const string PrimaryHost = "LAPTOP-MPMUNNTG";
-    public const string FallbackHost = "192.168.0.219";
-    public const string VlanHost = "192.168.35.10";
-    public static readonly string[] Hosts = [PrimaryHost, VlanHost, FallbackHost];
+    public const string PrimaryHost = "192.168.35.10";
+    public static readonly string[] Hosts = [PrimaryHost];
     public const int Port = 3050;
     public const string DatabasePath = @"C:\eStream\SQL Payroll\DB\PAY-0003.FDB";
     public const string UserId = "SKSB_RO";
@@ -89,9 +87,9 @@ public class FirebirdPayrollService
         BuildFirebirdConnectionString(host, Port, DatabasePath, UserId, Password, ConnectionTimeoutSeconds);
 
     // =========================================================================
-    // 3. SNAPSHOT FETCH (primary host -> fallback host)
+    // 3. SNAPSHOT FETCH (primary host)
     // =========================================================================
-    /// <summary>Reads HR_EMP + wage revision history, trying the primary host first and then the fallback IP.</summary>
+    /// <summary>Reads HR_EMP + wage revision history.</summary>
     public PayrollSnapshot FetchPayrollSnapshot()
     {
         var snapshot = RunFirebirdReadOnly(ServiceTag, Hosts, BuildConnectionString, label: null, ReadSnapshot);
@@ -206,7 +204,7 @@ public class FirebirdPayrollService
         });
     }
 
-    /// <summary>Runs <paramref name="body"/> in a read-only transaction on the primary host, then the fallback IP.</summary>
+    /// <summary>Runs <paramref name="body"/> in a read-only transaction on the primary host.</summary>
     private static T RunReadOnly<T>(string label, Func<FbConnection, FbTransaction, T> body) =>
         RunFirebirdReadOnly(ServiceTag, Hosts, BuildConnectionString, label,
             (conn, trans, _) => body(conn, trans));

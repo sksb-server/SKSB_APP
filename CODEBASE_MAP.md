@@ -33,6 +33,10 @@ Fast feature, Excel table, C# record, and PostgreSQL table crosswalk for transla
 - `WorkerPreferencesTable` / `TeamTable` <-> `WorkerPreference` / `TeamRecord` <-> `worker_preferences` / `teams_master`
 - `SkillsTable` / `ProjectRequirementsTable` <-> `ScheduleSkillRecord` / `ProjectSkillRequirement` <-> `lookup_schedule_skills` / `project_skill_requirements` *(legacy `ProjectTypeRequirement` staged in `Types.ScheduleRecord.cs`)*
 
+### ReportGenerator (`ReportGenerator/*.cs`, `Core/Integration/ReportGenerator/ReportGenerator.Launcher.cs`, `Templates/iJob_Report_Template.xltx`)
+- On-demand photo/markup add-in (no `SaveContract<T>`, no DB table); launched via `ReportGeneratorLauncher`; ribbon labels `report.ribbon.*` in `ui.*.json`; `ReportSessionContext` holds session/version.
+- Shape-name invariants: `PHOTO_IMG_*` (photos), `PHOTO_BTN_*` (+ insert buttons), `ANN_OVL_*` (annotation overlays); `Application.Caller` names are limited to 30 chars.
+
 ## 2. Core Subsystem & Symptom Index (`Core/`)
 - **Updater (`SKSB_App.exe`), Hub (`Portal.exe`) & Scripts**: `Launcher/Program.cs`, `Portal/PortalForm.cs`, `Portal/Router.cs`, `publish.ps1`, `test.ps1`, `version.json`, `release_notes.json`
 - **Bootstrap & Add-in Startup**: `Core/01_Bootstrap/*`, `Core/02_WorkbookOpen/Entry/Entry.EventsAutoOpen.cs`, `Entry.ManagerEventsBase.cs`

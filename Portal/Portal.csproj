@@ -9,7 +9,13 @@
 		<Nullable>enable</Nullable>
 		<GenerateRuntimeConfigurationFiles>true</GenerateRuntimeConfigurationFiles>
 		<ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+		<ApplicationIcon>..\Assets\Icons\SKSB_Icon_LightMode.ico</ApplicationIcon>
 	</PropertyGroup>
+
+	<ItemGroup>
+		<EmbeddedResource Include="..\Assets\Icons\SKSB_Icon_LightMode.ico" LogicalName="SKSB_Icon_LightMode.ico" />
+		<EmbeddedResource Include="..\Assets\Icons\SKSB_Icon_DarkMode.ico" LogicalName="SKSB_Icon_DarkMode.ico" />
+	</ItemGroup>
 
 	<ItemGroup>
 		<ProjectReference Include="..\Core\Core.csproj">

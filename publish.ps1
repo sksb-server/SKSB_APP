@@ -4,7 +4,7 @@ param(
     [string]$ReleaseVersion = "",
 
     [Parameter(Mandatory = $false)]
-    [string]$ServerHost = "",
+    [string]$ServerHost = "http://192.168.30.20:5000",
 
     [Parameter(Mandatory = $false, HelpMessage = "Build and zip only; skip upload and version.json update.")]
     [switch]$SkipUpload,
@@ -37,17 +37,11 @@ if (-not $SkipUpload) {
         } catch { return $false }
     }
 
-    $explicitHost = -not [string]::IsNullOrWhiteSpace($ServerHost)
-    $candidates = if ($explicitHost) { @($ServerHost) } else { @("http://192.168.30.20:5000", "http://192.168.0.20:5000") }
-    $resolved = $null
-    foreach ($candidate in $candidates) {
-        if (Test-HostReachable $candidate) { $resolved = $candidate; break }
+    if ([string]::IsNullOrWhiteSpace($ServerHost)) { $ServerHost = "http://192.168.30.20:5000" }
+    if (-not (Test-HostReachable $ServerHost)) {
+        throw "SERVER OFFLINE: cannot connect to $ServerHost. Start the update service (or pass -ServerHost / -SkipUpload) and try again."
     }
-    if (-not $resolved) {
-        throw "SERVER OFFLINE: cannot connect to any of: $($candidates -join ', '). Start the update service (or pass -ServerHost / -SkipUpload) and try again."
-    }
-    $ServerHost = $resolved
-    Write-Host "Update server resolved: $ServerHost" -ForegroundColor Green
+    Write-Host "Update server: $ServerHost" -ForegroundColor Green
 }
 # 1. Clean previous staging artifacts
 if (Test-Path $StagingDir) { Remove-Item $StagingDir -Recurse -Force }
@@ -103,7 +97,7 @@ $SlnxText = Get-Content $SlnxPath -Raw
 Invoke-ReleaseBuild $SlnxPath
 # Out-of-solution modules are optional: a failed build skips the module (its stale output is never packaged).
 $SkippedModules = @()
-foreach ($extra in @("ProjectManager", "ScheduleManager")) {
+foreach ($extra in @("ProjectManager", "ScheduleManager", "ClaimManager")) {
     $csproj = Join-Path $ScriptDir "$extra\$extra.csproj"
     if ((Test-Path $csproj) -and ($SlnxText -notmatch [regex]::Escape("$extra/$extra.csproj"))) {
         try { Invoke-ReleaseBuild $csproj }
@@ -150,8 +144,8 @@ if (Test-Path $LocalizationSource) {
 }
 
 # 6. Collect AddIns strictly from each project's Release output (never Debug/obj)
-$RequiredAddInProjects = @("Core", "StaffManager", "VehicleManager")
-$OptionalAddInProjects = @("ProjectManager", "ScheduleManager")
+$RequiredAddInProjects = @("Core", "StaffManager", "VehicleManager", "ReportGenerator")
+$OptionalAddInProjects = @("ProjectManager", "ScheduleManager", "ClaimManager")
 foreach ($proj in ($RequiredAddInProjects + $OptionalAddInProjects)) {
     if ($SkippedModules -contains $proj) { continue }
     $rel = Join-Path $ScriptDir "$proj\bin\Release\net8.0-windows"

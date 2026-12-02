@@ -42,7 +42,8 @@ public static partial class TableRowManager
             "AllVehiclesTable",
             "WorkshopsTable", "InsuranceCompaniesTable", "FuelCardsTable", "FuelCompanyNamesTable",
             "WorkerPreferencesTable", "TeamTable", "SkillsTable", "ProjectRequirementsTable",
-            "ProjectTypeRequirementsTable", "SkillIconsTable", "DailyAttendanceTable"
+            "ProjectTypeRequirementsTable", "SkillIconsTable", "DailyAttendanceTable",
+            "ClaimsTable", "ClaimTypesTable"
         };
 
     /// <summary>Per-table guidance shown when row deletion is blocked on a history-preserving master table.</summary>
@@ -57,6 +58,12 @@ public static partial class TableRowManager
         if (string.Equals(tableName, "AllVehiclesTable", StringComparison.OrdinalIgnoreCase))
             return "to preserve historical vehicle records.\n\n" +
                    "To retire a vehicle, fill in its 'Sold Date' (Status becomes 'Decommissioned') or set its 'Status' to 'Suspended' instead.";
+        if (string.Equals(tableName, "ClaimsTable", StringComparison.OrdinalIgnoreCase))
+            return "to preserve the claim audit trail.\n\n" +
+                   "To cancel a claim, set its 'Status' to 'Rejected' instead.";
+        if (string.Equals(tableName, "ClaimTypesTable", StringComparison.OrdinalIgnoreCase))
+            return "because Claim Types are read-only and synced from SQL Accounting.\n\n" +
+                   "Add, rename or retire GL accounts in SQL Accounting, then click 'Sync SQL Claim Types'.";
         if (tableName is "WorkshopsTable" or "InsuranceCompaniesTable" or "FuelCardsTable" or "FuelCompanyNamesTable")
             return "to preserve historical records.\n\n" +
                    "Past maintenances, services, insurances and fuel transactions still reference this entry; edit the row instead.";
@@ -95,6 +102,8 @@ public static partial class TableRowManager
         TableNatures["StaffSummaryTable"] = TableNature.Absolute;
         TableNatures["VehicleSummaryTable"] = TableNature.Absolute;
         TableNatures["ProjectSummaryTable"] = TableNature.Absolute;
+        TableNatures["ClaimTypesTable"] = TableNature.Absolute;
+        TableNatures["ClaimSummaryTable"] = TableNature.Absolute;
 
         // Additive Tables (Append-Only Event Logs / Transaction Ledgers)
         TableNatures["OdometersTable"] = TableNature.Additive;
@@ -110,6 +119,7 @@ public static partial class TableRowManager
         TableNatures["VehicleLicensesTable"] = TableNature.Additive;
         TableNatures["SkillLicensesTable"] = TableNature.Additive;
         TableNatures["AttendanceEntriesTable"] = TableNature.Additive;
+        TableNatures["ClaimsTable"] = TableNature.Additive;
     }
 
     public static TableNature GetTableNature(dynamic table)

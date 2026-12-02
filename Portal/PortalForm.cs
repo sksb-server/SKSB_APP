@@ -62,6 +62,23 @@ public class PortalForm : Form
         public Func<string> GetSubtitle { get; }
     }
 
+    private Icon? _windowIcon;
+
+    private static Icon? LoadThemeAwareIcon()
+    {
+        try
+        {
+            object? v = Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme", 1);
+            string name = v is int i && i == 0 ? "SKSB_Icon_DarkMode.ico" : "SKSB_Icon_LightMode.ico";
+            using var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(name);
+            return stream == null ? null : new Icon(stream);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     public PortalForm()
     {
         SuspendLayout();
@@ -75,6 +92,8 @@ public class PortalForm : Form
 #endif
 
         Text = BuildWindowTitle();
+        _windowIcon = LoadThemeAwareIcon();
+        if (_windowIcon != null) Icon = _windowIcon;
         StartPosition = FormStartPosition.CenterScreen;
         FormBorderStyle = FormBorderStyle.Sizable;
         MaximizeBox = true;
@@ -180,6 +199,8 @@ public class PortalForm : Form
         }
         _newBadgeToolTip?.Dispose();
         _newBadgeToolTip = null;
+        _windowIcon?.Dispose();
+        _windowIcon = null;
         base.OnFormClosed(e);
     }
 
@@ -350,6 +371,12 @@ public class PortalForm : Form
             Color.FromArgb(0xE7, 0xBC, 0x29), // Paper Accent 3 - Mustard Gold
             () => LaunchModule(ModuleRegistry.VehicleManager));
 
+        var btnClaim = CreateModuleButton(
+            () => Loc.T("module.claim.name"),
+            () => Loc.T("module.claim.desc"),
+            Color.FromArgb(156, 133, 192), // Paper Accent 5 - Muted Lavender (#9C85C0)
+            () => LaunchModule(ModuleRegistry.ClaimManager));
+
         // Utility action row: bug reporting (+ Debug-only inbox)
         var actionRow = new FlowLayoutPanel
         {
@@ -424,6 +451,7 @@ public class PortalForm : Form
         layout.Controls.Add(btnProject);
         layout.Controls.Add(btnStaff);
         layout.Controls.Add(btnVehicle);
+        layout.Controls.Add(btnClaim);
         layout.Controls.Add(actionRow);
         layout.Controls.Add(_lblFooter);
 

@@ -27,78 +27,6 @@ public static class DeviceSyncManager
     public const string DefaultIp = "192.168.50.110";
     public const int DefaultPort = 4370;
 
-    private static readonly string[] CandidateIps = ["192.168.50.110", "192.168.0.110"];
-    private const int ProbeTimeoutMs = 1500;
-    private static readonly object _ipLock = new();
-    private static volatile string? _resolvedIp;
-
-    /// <summary>Session-cached reachable terminal IP, or <see cref="DefaultIp"/> when none resolved yet.</summary>
-    public static string ActiveIp => _resolvedIp ?? DefaultIp;
-
-    /// <summary>Probes <see cref="CandidateIps"/> in order via fast TCP connect; the first reachable one is cached for the session.</summary>
-    public static string ResolveTerminalIp(int port = DefaultPort, bool forceReprobe = false)
-    {
-        var cached = _resolvedIp;
-        if (!forceReprobe && cached != null) return cached;
-
-        lock (_ipLock)
-        {
-            if (!forceReprobe && _resolvedIp != null) return _resolvedIp;
-
-            string? previous = _resolvedIp;
-            foreach (string candidate in CandidateIps)
-            {
-                try
-                {
-                    using var cts = new CancellationTokenSource(ProbeTimeoutMs);
-                    using var client = new System.Net.Sockets.TcpClient();
-                    client.ConnectAsync(candidate, port, cts.Token).AsTask().GetAwaiter().GetResult();
-                    if (!client.Connected) continue;
-                    _resolvedIp = candidate;
-                    if (!string.Equals(previous, candidate, StringComparison.OrdinalIgnoreCase))
-                        AppLogger.Info($"[DeviceSyncManager] Terminal resolved: {candidate}:{port}");
-                    return candidate;
-                }
-                catch { }
-            }
-
-            _resolvedIp = null;
-            return CandidateIps[0];
-        }
-    }
-
-    /// <summary>Resolves the IP (auto-probe when <paramref name="ip"/> is blank), runs the bridge, and invalidates the cache on failure of an auto-resolved IP.</summary>
-    private static string RunBridgeResolved(string? ip, int port, Func<string, string> argsFor, string? stdin, string? addinDirectory)
-    {
-        bool auto = string.IsNullOrWhiteSpace(ip);
-        string host = auto ? ResolveTerminalIp(port) : ip!;
-        try
-        {
-            return RunBridge(argsFor(host), stdin, $"{host}:{port}", addinDirectory);
-        }
-        catch
-        {
-            if (!auto) throw;
-
-            lock (_ipLock) _resolvedIp = null;
-            ResolveTerminalIp(port, forceReprobe: true);
-            string? newHost = _resolvedIp;
-            if (newHost != null && !string.Equals(newHost, host, StringComparison.OrdinalIgnoreCase))
-            {
-                try
-                {
-                    return RunBridge(argsFor(newHost), stdin, $"{newHost}:{port}", addinDirectory);
-                }
-                catch
-                {
-                    lock (_ipLock) _resolvedIp = null;
-                    throw;
-                }
-            }
-            throw;
-        }
-    }
-
     /// <summary>Punches of the same worker closer than this are one physical scan (double tap).</summary>
     private static readonly TimeSpan DoubleScanWindow = TimeSpan.FromMinutes(1);
 
@@ -141,7 +69,8 @@ public static class DeviceSyncManager
     {
         return Task.Run(() =>
         {
-            string output = RunBridgeResolved(ip, port, h => $"{h} {port} {commKey} attlog" + (since.HasValue ? $" {since.Value:yyyy-MM-dd}" : string.Empty), null, addinDirectory);
+            string host = string.IsNullOrWhiteSpace(ip) ? DefaultIp : ip;
+            string output = RunBridge($"{host} {port} {commKey} attlog" + (since.HasValue ? $" {since.Value:yyyy-MM-dd}" : string.Empty), null, $"{host}:{port}", addinDirectory);
             return Deserialize<List<TerminalPunch>>(output) ?? new List<TerminalPunch>();
         });
     }
@@ -151,7 +80,8 @@ public static class DeviceSyncManager
     {
         return Task.Run(() =>
         {
-            string output = RunBridgeResolved(ip, port, h => $"{h} {port} {commKey} users", null, addinDirectory);
+            string host = string.IsNullOrWhiteSpace(ip) ? DefaultIp : ip;
+            string output = RunBridge($"{host} {port} {commKey} users", null, $"{host}:{port}", addinDirectory);
             return Deserialize<List<TerminalUser>>(output) ?? new List<TerminalUser>();
         });
     }
@@ -165,7 +95,8 @@ public static class DeviceSyncManager
         return Task.Run(() =>
         {
             string json = JsonSerializer.Serialize(updates);
-            string output = RunBridgeResolved(ip, port, h => $"{h} {port} {commKey} applyusers", json, addinDirectory);
+            string host = string.IsNullOrWhiteSpace(ip) ? DefaultIp : ip;
+            string output = RunBridge($"{host} {port} {commKey} applyusers", json, $"{host}:{port}", addinDirectory);
             using var doc = JsonDocument.Parse(output);
             return doc.RootElement.TryGetProperty("Updated", out var n) ? n.GetInt32() : 0;
         });

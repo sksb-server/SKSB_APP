@@ -57,7 +57,7 @@ $notes = @(
 )
 powershell -NoProfile -ExecutionPolicy Bypass -File .\publish.ps1 -ReleaseVersion "<nextVersion>" -ReleaseNotes $notes
 ```
-- If `publish.ps1` fails (e.g. Release build error, Excel locking `.xll`, or update server `(192.168.30.20:5000 / 192.168.0.20:5000)` offline), **stop immediately** and report the error. Do **not** commit or push a failed release.
+- If `publish.ps1` fails (e.g. Release build error, Excel locking `.xll`, or update server `(192.168.30.20:5000)` offline), **stop immediately** and report the error. Do **not** commit or push a failed release.
 
 ### 5. Commit & Push
 Once `publish.ps1` reports `DEPLOYMENT SUCCESS!`:

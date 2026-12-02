@@ -8,6 +8,7 @@
 		<ImplicitUsings>enable</ImplicitUsings>
 		<Nullable>enable</Nullable>
 		<ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+		<ApplicationIcon>..\Assets\Icons\SKSB_Icon_LightMode.ico</ApplicationIcon>
 
 		<!-- 1. Executable Naming -->
 		<AssemblyName>SKSB_App</AssemblyName>
@@ -21,6 +22,11 @@
 		<IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
 		<EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
 	</PropertyGroup>
+
+	<ItemGroup>
+		<EmbeddedResource Include="..\Assets\Icons\SKSB_Icon_LightMode.ico" LogicalName="SKSB_Icon_LightMode.ico" />
+		<EmbeddedResource Include="..\Assets\Icons\SKSB_Icon_DarkMode.ico" LogicalName="SKSB_Icon_DarkMode.ico" />
+	</ItemGroup>
 
 	<ItemGroup>
 		<ProjectReference Include="..\Core\Core.csproj">

@@ -286,6 +286,7 @@ public static class Loc
             "projectmanager" => "project",
             "staffmanager" => "staff",
             "vehiclemanager" => "vehicle",
+            "claimmanager" => "claim",
             _ => null
         };
         if (id == null) return moduleName;

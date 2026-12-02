@@ -12,20 +12,49 @@ using System.Text.Json.Nodes;
 public static class GeminiClient
 {
     private const string BaseUrl = "https://generativelanguage.googleapis.com/v1beta/models/";
-    private const int MaxPdfBytes = 20 * 1024 * 1024;
+    private const int MaxDocumentBytes = 20 * 1024 * 1024;
+
+    private static readonly HashSet<string> SupportedMimeTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "application/pdf", "image/jpeg", "image/png", "image/webp"
+    };
 
     private static readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(90) };
 
-    /// <summary>Sends <paramref name="pdfBytes"/> + <paramref name="prompt"/> and returns the model's JSON text.</summary>
-    public static async Task<string> ExtractJsonFromPdfAsync(string apiKey, string model, byte[] pdfBytes, string prompt, CancellationToken ct = default)
+    /// <summary>MIME type for a supported AI-import file extension (.pdf / .jpg / .jpeg / .png / .webp); null otherwise.</summary>
+    public static string? GetDocumentMimeType(string path) => Path.GetExtension(path ?? string.Empty).ToLowerInvariant() switch
     {
+        ".pdf" => "application/pdf",
+        ".jpg" or ".jpeg" => "image/jpeg",
+        ".png" => "image/png",
+        ".webp" => "image/webp",
+        _ => null
+    };
+
+    /// <summary>Sends <paramref name="pdfBytes"/> + <paramref name="prompt"/> and returns the model's JSON text.</summary>
+    public static Task<string> ExtractJsonFromPdfAsync(string apiKey, string model, byte[] pdfBytes, string prompt, CancellationToken ct = default)
+        => ExtractJsonFromDocumentAsync(apiKey, model, pdfBytes, "application/pdf", prompt, ct);
+
+    /// <summary>
+    /// Sends a PDF or image (<c>application/pdf</c>, <c>image/jpeg</c>, <c>image/png</c>, <c>image/webp</c>; max 20 MB)
+    /// + <paramref name="prompt"/> and returns the model's JSON text.
+    /// </summary>
+    public static async Task<string> ExtractJsonFromDocumentAsync(string apiKey, string model, byte[] fileBytes, string mimeType, string prompt, CancellationToken ct = default)
+    {
+        string mime = (mimeType ?? string.Empty).Trim().ToLowerInvariant();
+        if (mime == "image/jpg") mime = "image/jpeg";
+        bool isPdf = mime == "application/pdf";
+        string kind = isPdf ? "PDF" : "image";
+
         if (string.IsNullOrWhiteSpace(apiKey))
             throw new InvalidOperationException("Gemini API key is not configured.");
-        if (pdfBytes == null || pdfBytes.Length == 0)
-            throw new InvalidOperationException("The selected PDF file is empty.");
-        if (pdfBytes.Length > MaxPdfBytes)
+        if (!SupportedMimeTypes.Contains(mime))
+            throw new InvalidOperationException($"Unsupported file type '{mimeType}'. Use a PDF, JPG, PNG or WEBP file.");
+        if (fileBytes == null || fileBytes.Length == 0)
+            throw new InvalidOperationException($"The selected {kind} file is empty.");
+        if (fileBytes.Length > MaxDocumentBytes)
             throw new InvalidOperationException(
-                $"The PDF is {pdfBytes.Length / (1024.0 * 1024.0):N1} MB; the AI import limit is 20 MB. Please compress or split the file.");
+                $"The {kind} is {fileBytes.Length / (1024.0 * 1024.0):N1} MB; the AI import limit is 20 MB. Please compress or split the file.");
 
         string modelName = string.IsNullOrWhiteSpace(model) ? AiSettingsRepository.DefaultGeminiModel : model.Trim();
         string url = $"{BaseUrl}{Uri.EscapeDataString(modelName)}:generateContent";
@@ -42,8 +71,8 @@ public static class GeminiClient
                         {
                             ["inline_data"] = new JsonObject
                             {
-                                ["mime_type"] = "application/pdf",
-                                ["data"] = Convert.ToBase64String(pdfBytes)
+                                ["mime_type"] = mime,
+                                ["data"] = Convert.ToBase64String(fileBytes)
                             }
                         },
                         new JsonObject { ["text"] = prompt ?? string.Empty }
