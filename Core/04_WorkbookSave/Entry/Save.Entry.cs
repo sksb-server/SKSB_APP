@@ -3,6 +3,7 @@ namespace SKSB_App.Core.WorkbookSave.Entry;
 using SKSB_App.Core.Diagnostics;
 using System.Globalization;
 using ExcelDna.Integration;
+using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Localization;
 using SKSB_App.Core.RuntimeUI.BugReport;
@@ -56,6 +57,11 @@ public static class SaveEntry
         Action<IReadOnlyList<ConcurrencyConflict>>? showConflictsOverride = null)
     {
         if (SheetOperations.IsMasterTemplateFile() || SheetOperations.IsTemplateEditMode) return false;
+        if (AuthContext.IsCurrentWorkbookReadOnly)
+        {
+            SheetOperations.ShowStatusConfirmation("Read-Only mode: saving is disabled.");
+            return false;
+        }
 
         dynamic xlApp = ExcelDnaUtil.Application;
         bool origUpdating = true;
@@ -677,6 +683,13 @@ public static class SaveEntry
             return;
         }
         if (SheetOperations.IsMasterTemplateFile() || SheetOperations.IsTemplateEditMode) return;
+
+        if (AuthContext.IsCurrentWorkbookReadOnly)
+        {
+            try { wb.Saved = true; } catch { }
+            try { unEventHooks(); } catch { }
+            return;
+        }
 
         // 1. Immediately hide any floating dropdown widgets to prevent Z-order fighting
         SKSB_App.Core.RuntimeUI.DropDown.Arrow.HideAll();

@@ -43,7 +43,7 @@ public sealed record PayrollHolidayRow(long AutoKey, DateOnly HolidayDate, strin
 public sealed record PayrollLeaveRow(long DocKey, string Code, DateOnly LeaveDate, string LeaveType, decimal LeaveDay, string Description);
 
 /// <summary>
-/// Read-only access to the SKSB SQL Payroll Firebird database (<c>PAY-0003.FDB</c>). Every query runs inside a
+/// Read-only access to the SKSB SQL Payroll Firebird database (<c>PAY-0002.FDB</c>). Every query runs inside a
 /// read-only, read-committed transaction; this service never writes to SQL Payroll.
 /// </summary>
 public class FirebirdPayrollService
@@ -54,9 +54,9 @@ public class FirebirdPayrollService
     public const string PrimaryHost = "192.168.35.10";
     public static readonly string[] Hosts = [PrimaryHost];
     public const int Port = 3050;
-    public const string DatabasePath = @"C:\eStream\SQL Payroll\DB\PAY-0003.FDB";
+    public const string DatabasePath = @"C:\eStream\SQL Payroll\DB\PAY-0002.FDB";
     public const string UserId = "SKSB_RO";
-    public const string Password = "2QCgCfj1lyUTvKKgJ4kA";
+    public const string Password = "s5PY8uhqJTYkv3lhaBV5";
     public const int ConnectionTimeoutSeconds = 5;
     public const int CommandTimeoutSeconds = 10;
 

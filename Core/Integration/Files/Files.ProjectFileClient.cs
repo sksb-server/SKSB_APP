@@ -4,6 +4,7 @@ using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
 
 public static class ProjectFileClient
@@ -165,6 +166,7 @@ public static class ProjectFileClient
     public static async Task<ProjectFileRecord> UploadFileAsync(string projectCode, string category, string localFilePath,
         string source = "Manual", string description = "", DateOnly? documentDate = null, CancellationToken ct = default)
     {
+        if (AuthContext.IsCurrentWorkbookReadOnly) throw new UnauthorizedAccessException("File upload is disabled in Read-Only mode.");
         ServerEnvironment.GuardConnection();
         using var stream = new FileStream(localFilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         using var form = new MultipartFormDataContent();
@@ -174,7 +176,7 @@ public static class ProjectFileClient
         form.Add(new StringContent(projectCode), "projectCode");
         form.Add(new StringContent(category), "category");
         form.Add(new StringContent(source), "source");
-        form.Add(new StringContent(Environment.UserName), "uploadedBy");
+        form.Add(new StringContent(AuthContext.ResolvedUsername), "uploadedBy");
         form.Add(new StringContent(Environment.MachineName), "uploadedMachine");
         form.Add(new StringContent(description ?? string.Empty), "description");
         if (documentDate.HasValue) form.Add(new StringContent(documentDate.Value.ToString("yyyy-MM-dd")), "documentDate");
@@ -187,13 +189,14 @@ public static class ProjectFileClient
 
     public static async Task<ProjectFileRecord> UpdateFileContentAsync(long fileId, string localFilePath, CancellationToken ct = default)
     {
+        if (AuthContext.IsCurrentWorkbookReadOnly) throw new UnauthorizedAccessException("File upload is disabled in Read-Only mode.");
         ServerEnvironment.GuardConnection();
         using var stream = new FileStream(localFilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         using var form = new MultipartFormDataContent();
         var filePart = new StreamContent(stream);
         filePart.Headers.ContentType = new MediaTypeHeaderValue(GetContentType(localFilePath));
         form.Add(filePart, "file", Path.GetFileName(localFilePath));
-        form.Add(new StringContent(Environment.UserName), "updatedBy");
+        form.Add(new StringContent(AuthContext.ResolvedUsername), "updatedBy");
 
         using var req = NewRequest(HttpMethod.Put, $"{BaseUrl}/{fileId}/content");
         req.Content = form;

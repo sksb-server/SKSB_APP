@@ -3,6 +3,7 @@ namespace SKSB_App.ClaimManager;
 using System.Diagnostics;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Integration.Files;
 using SKSB_App.Core.RuntimeUI.FileButton;
@@ -198,17 +199,24 @@ internal static class ClaimFileActionOverlay
         _bar ??= new FileActionBarOverlay();
         ActionBarButton[] buttons;
         int minWidthDip;
+        bool readOnly = AuthContext.IsCurrentWorkbookReadOnly;
 
         switch (PrimaryActionFor(ctx))
         {
             case OverlayAction.View:
-                buttons = new[]
-                {
-                    new ActionBarButton("▸ View", Teal, () => QueueAction(ctx, OverlayAction.View), 36f, "Preview receipt"),
-                    new ActionBarButton("↓ Download", SlateDark, () => QueueAction(ctx, OverlayAction.Download), 34f, "Download receipt"),
-                    new ActionBarButton("Replace", Slate, () => QueueAction(ctx, OverlayAction.Replace), 30f, "Replace receipt file")
-                };
-                minWidthDip = 220;
+                buttons = readOnly
+                    ? new[]
+                    {
+                        new ActionBarButton("▸ View", Teal, () => QueueAction(ctx, OverlayAction.View), 50f, "Preview receipt"),
+                        new ActionBarButton("↓ Download", SlateDark, () => QueueAction(ctx, OverlayAction.Download), 50f, "Download receipt")
+                    }
+                    : new[]
+                    {
+                        new ActionBarButton("▸ View", Teal, () => QueueAction(ctx, OverlayAction.View), 36f, "Preview receipt"),
+                        new ActionBarButton("↓ Download", SlateDark, () => QueueAction(ctx, OverlayAction.Download), 34f, "Download receipt"),
+                        new ActionBarButton("Replace", Slate, () => QueueAction(ctx, OverlayAction.Replace), 30f, "Replace receipt file")
+                    };
+                minWidthDip = readOnly ? 160 : 220;
                 break;
             case OverlayAction.Pending:
                 buttons = new[]
@@ -217,8 +225,10 @@ internal static class ClaimFileActionOverlay
                     new ActionBarButton("Change", Slate, () => QueueAction(ctx, OverlayAction.Attach), 42f)
                 };
                 minWidthDip = 175;
+                if (readOnly) { Hide(); return; }
                 break;
             default:
+                if (readOnly) { Hide(); return; }
                 buttons = new[] { new ActionBarButton("↑ Attach Receipt", Blue, () => QueueAction(ctx, OverlayAction.Attach), 100f) };
                 minWidthDip = 115;
                 break;
@@ -248,7 +258,9 @@ internal static class ClaimFileActionOverlay
                             "Use 'Change' to pick a different file.",
                             ClaimFilesCoordinator.PendingLabel, MessageBoxButtons.OK, MessageBoxIcon.Information);
                         break;
-                    default: RunAttach(ctx, replace: action == OverlayAction.Replace); break;
+                    default:
+                        if (AuthContext.IsCurrentWorkbookReadOnly) break;
+                        RunAttach(ctx, replace: action == OverlayAction.Replace); break;
                 }
             }
             catch (Exception ex)

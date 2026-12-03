@@ -176,6 +176,21 @@ public static class ServerSyncCommands
             LoadingOverlay.Report(Loc.T("save.overlay.committing"), Loc.T("save.overlay.committingDetail"));
             ServerDispatcher.PersistStaffDelta(payload, forceOverwrite);
 
+            try
+            {
+                SKSB_App.Core.Integration.Auth.AuthRepository.SyncStaffProfilesFromStaffManager(
+                    staffList.Where(s => s.StaffID > 0).Select(s => (
+                        s.StaffID,
+                        s.StaffDetails.StaffName,
+                        s.StaffDetails.AppUsername,
+                        s.StaffDetails.Email,
+                        s.StaffDetails.FallbackAccess)));
+            }
+            catch (Exception authEx)
+            {
+                AppLogger.Warn($"[StaffManager] app.users profile sync skipped: {authEx.Message}");
+            }
+
             if (skillTypes.Count > 0) OfflineSnapshot.Save(skillTypes, writeToDatabase: false);
             OfflineSnapshot.Save(staffList, writeToDatabase: false);
             return true;
@@ -445,6 +460,22 @@ public static class ServerSyncCommands
             }
             AppLogger.Info(sb.ToString());
 #endif
+            try
+            {
+                var authUsers = SKSB_App.Core.Integration.Auth.AuthRepository.GetUsersByStaffId();
+                foreach (var s in assembledList)
+                {
+                    if (!authUsers.TryGetValue(s.StaffID, out var au)) continue;
+                    s.StaffDetails.AppUsername = au.Username ?? string.Empty;
+                    s.StaffDetails.Email = au.Email ?? string.Empty;
+                    s.StaffDetails.FallbackAccess = au.FallbackManagers ?? string.Empty;
+                }
+            }
+            catch (Exception authEx)
+            {
+                AppLogger.Warn($"[StaffManager] app.users profiles not loaded: {authEx.Message}");
+            }
+
             CaptureBaselines(assembledList);
             return assembledList;
         }

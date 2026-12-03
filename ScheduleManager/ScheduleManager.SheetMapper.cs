@@ -1569,7 +1569,7 @@ internal static partial class SheetMapper
             DateOnly? previousDate = _loadedDate;
             bool savedPrevious = false;
 
-            if (HasUnsavedChanges && previousDate.HasValue)
+            if (HasUnsavedChanges && previousDate.HasValue && !SKSB_App.Core.Integration.Auth.AuthContext.IsCurrentWorkbookReadOnly)
             {
                 // Extraction reads A2/B2, so put the outgoing date back first or it would be saved under the new date.
                 SheetOperations.RunFrozen(() => ScheduleBoardMapper.WriteDate(boardObj, previousDate.Value));

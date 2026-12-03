@@ -5,9 +5,12 @@ using System.Runtime.InteropServices;
 using ExcelDna.Integration;
 using ExcelDna.Integration.CustomUI;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Auth;
+using SKSB_App.Core.Integration.Comments;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Localization;
 using SKSB_App.Core.RuntimeUI.BugReport;
+using SKSB_App.Core.RuntimeUI.Comments;
 using SKSB_App.Core.RuntimeUI.Dictionary;
 using SKSB_App.Core.RuntimeUI.DropDown;
 using SKSB_App.Core.RuntimeUI.Guide;
@@ -124,6 +127,7 @@ public abstract class ManagerRibbonBase : ExcelRibbon
                           getLabel='GetSaveButtonLabel'
                           size='large'
                           imageMso='FileSave'
+                          getEnabled='GetEditActionEnabled'
                           getScreentip='GetSaveButtonScreentip'
                           getSupertip='GetSaveButtonSupertip'
                           onAction='OnSaveClicked' />
@@ -163,6 +167,7 @@ public abstract class ManagerRibbonBase : ExcelRibbon
         return @"
                 <group id='grpRowDirection' getLabel='GetLocalizedLabel'>
                   <button id='btnInsertTableRow'
+                          getEnabled='GetEditActionEnabled'
                           getLabel='GetLocalizedLabel'
                           size='large'
                           imageMso='TableInsertRowsBelow'
@@ -170,6 +175,7 @@ public abstract class ManagerRibbonBase : ExcelRibbon
                           getSupertip='GetLocalizedSupertip'
                           onAction='OnInsertTableRowClicked' />
                   <toggleButton id='btnToggleInsertTop'
+                                getEnabled='GetEditActionEnabled'
                                 getLabel='GetLocalizedLabel'
                                 size='large'
                                 imageMso='TableInsertRowsAbove'
@@ -178,6 +184,7 @@ public abstract class ManagerRibbonBase : ExcelRibbon
                                 getPressed='GetInsertAtTopPressed'
                                 onAction='OnToggleInsertAtTopClicked' />
                   <button id='btnCleanEmptyRows'
+                          getEnabled='GetEditActionEnabled'
                           getLabel='GetLocalizedLabel'
                           size='large'
                           imageMso='TableDeleteRows'
@@ -185,6 +192,7 @@ public abstract class ManagerRibbonBase : ExcelRibbon
                           getSupertip='GetLocalizedSupertip'
                           onAction='OnCleanEmptyRowsClicked' />
                   <button id='btnCleanDuplicateRows'
+                          getEnabled='GetEditActionEnabled'
                           getLabel='GetLocalizedLabel'
                           size='large'
                           imageMso='RemoveDuplicates'
@@ -192,6 +200,7 @@ public abstract class ManagerRibbonBase : ExcelRibbon
                           getSupertip='GetLocalizedSupertip'
                           onAction='OnCleanDuplicateRowsClicked' />
                   <button id='btnDeleteTableRow'
+                          getEnabled='GetEditActionEnabled'
                           getLabel='GetLocalizedLabel'
                           size='large'
                           imageMso='TableRowsDelete'
@@ -199,6 +208,7 @@ public abstract class ManagerRibbonBase : ExcelRibbon
                           getSupertip='GetLocalizedSupertip'
                           onAction='OnDeleteTableRowClicked' />
                   <toggleButton id='btnToggleTotalRow'
+                                getEnabled='GetEditActionEnabled'
                                 getLabel='GetLocalizedLabel'
                                 size='large'
                                 imageMso='AutoSum'
@@ -220,6 +230,14 @@ public abstract class ManagerRibbonBase : ExcelRibbon
                           getScreentip='GetLocalizedScreentip'
                           getSupertip='GetLocalizedSupertip'
                           onAction='OnReportBugClicked' />
+                  <toggleButton id='btnToggleCommentsPanel'
+                                getLabel='GetCommentsPanelLabel'
+                                size='large'
+                                imageMso='ReviewShowAllComments'
+                                getScreentip='GetCommentsPanelScreentip'
+                                getSupertip='GetCommentsPanelSupertip'
+                                getPressed='GetCommentsPanelPressed'
+                                onAction='OnToggleCommentsPanelClicked' />
                   <toggleButton id='btnToggleGuidePanel'
                                 getLabel='GetLocalizedLabel'
                                 size='large'
@@ -274,12 +292,14 @@ public abstract class ManagerRibbonBase : ExcelRibbon
               <tab id='tabSksbDebug' label='Debug'>
                 <group id='grpDebugServer' label='Server &amp; Database'>
                   <toggleButton id='btnToggleOffline'
+                                getEnabled='GetDebugAdminEnabled'
                                 label='Simulate Server Offline'
                                 size='large'
                                 imageMso='HighImportance'
                                 getPressed='GetSimulateOfflinePressed'
                                 onAction='OnToggleOfflineClicked' />
                   <button id='btnMirrorReleaseData'
+                          getEnabled='GetDebugAdminEnabled'
                           label='Mirror Data from Release'
                           size='large'
                           imageMso='DatabaseCopyDatabaseFile'
@@ -289,6 +309,7 @@ public abstract class ManagerRibbonBase : ExcelRibbon
                 </group>
                 <group id='grpDebugTemplate' label='Template Tools'>
                   <button id='btnPurgeSheetData'
+                          getEnabled='GetDebugAdminEnabled'
                           label='Purge Sheet Data'
                           size='large'
                           imageMso='ClearAll'
@@ -310,6 +331,7 @@ public abstract class ManagerRibbonBase : ExcelRibbon
         RibbonUi = ribbon;
         _activeTabId = TabId;
         _statusContract = Contract;
+        CommentsTaskPaneManager.RibbonInvalidator = InvalidateCommentsControl;
         HookLanguageChanged();
         if (_statusHooked) return;
         _statusHooked = true;
@@ -474,6 +496,54 @@ public abstract class ManagerRibbonBase : ExcelRibbon
     }
 
     // =========================================================================
+    // 3b-2. COMMENTS PANEL CALLBACKS
+    // =========================================================================
+    private string ResolveManagerKey() =>
+        !string.IsNullOrEmpty(AuthContext.ActiveModuleKey) ? AuthContext.ActiveModuleKey : ManagerKeys.FromModuleName(Contract.ModuleName);
+
+    public string GetCommentsPanelLabel(IRibbonControl control)
+    {
+        string baseLabel = Loc.TryT("ribbon.support.comments.label", out var lbl) ? lbl : "Comments";
+        int open = CommentsRepository.GetCachedCounts(ResolveManagerKey()).OpenCount;
+        return open > 0 ? $"{baseLabel} ({open})" : baseLabel;
+    }
+
+    public string GetCommentsPanelScreentip(IRibbonControl control)
+    {
+        string baseTip = Loc.TryT("ribbon.support.comments.screentip", out var tip) ? tip : "Manager Comments";
+        var counts = CommentsRepository.GetCachedCounts(ResolveManagerKey());
+        if (counts.OpenCount > 0 || counts.UnreadCount > 0)
+        {
+            return Loc.TryT("ribbon.support.comments.screentipCounts", out var fmt)
+                ? string.Format(fmt, counts.OpenCount, counts.UnreadCount)
+                : $"{baseTip} — {counts.OpenCount} open, {counts.UnreadCount} unread";
+        }
+        return baseTip;
+    }
+
+    public string GetCommentsPanelSupertip(IRibbonControl control) =>
+        Loc.TryT("ribbon.support.comments.supertip", out var s)
+            ? s
+            : "View and post timestamped comments on records, sheets, or this manager. Both Read-Only and Edit users can comment.";
+
+    public bool GetCommentsPanelPressed(IRibbonControl control)
+    {
+        try { return CommentsTaskPaneManager.IsVisibleForActiveWorkbook(); }
+        catch { return false; }
+    }
+
+    public void OnToggleCommentsPanelClicked(IRibbonControl control, bool isPressed)
+    {
+        string moduleName = Contract.ModuleName;
+        ExcelAsyncUtil.QueueAsMacro(() => CommentsTaskPaneManager.SetVisible(moduleName, isPressed));
+    }
+
+    public static void InvalidateCommentsControl()
+    {
+        try { RibbonUi?.InvalidateControl("btnToggleCommentsPanel"); } catch { }
+    }
+
+    // =========================================================================
     // 3c. SERVER STATUS CALLBACKS
     // =========================================================================
     public string GetTabLabel(IRibbonControl control)
@@ -496,8 +566,21 @@ public abstract class ManagerRibbonBase : ExcelRibbon
 #endif
 
     public string GetServerPendingLabel(IRibbonControl control)
-        => Contract.HasLocalDraft ? Loc.T("ribbon.status.localDraft")
+        => AuthContext.IsCurrentWorkbookReadOnly ? "Access: READ-ONLY"
+         : Contract.HasLocalDraft ? Loc.T("ribbon.status.localDraft")
          : Contract.HasPendingUpload ? Loc.T("ribbon.status.pendingYes") : Loc.T("ribbon.status.pendingNone");
+
+    public static void InvalidateAll()
+    {
+        try { RibbonUi?.Invalidate(); } catch { }
+    }
+
+    /// <summary>False for Read-Only users (also in template edit mode) so DB / import / push / upload actions stay disabled.</summary>
+    public bool GetEditActionEnabled(IRibbonControl control) => !AuthContext.IsCurrentWorkbookReadOnly;
+
+#if DEBUG
+    public bool GetDebugAdminEnabled(IRibbonControl control) => AuthContext.IsAdmin;
+#endif
 
     /// <summary>Re-queries every Ribbon callback (status labels, draft / pending indicators).</summary>
     public static void InvalidateRibbon()
@@ -552,6 +635,7 @@ public abstract class ManagerRibbonBase : ExcelRibbon
                 try
                 {
                     Contract.UpdateWindowCaption();
+                    try { _ = CommentsTaskPaneManager.RefreshBadgeCountsAsync(ResolveManagerKey()); } catch { }
                     SheetOperations.ShowStatusConfirmation(Loc.T("ribbon.ping.backOnlineStatus", ModuleDisplayName));
 
                     var choice = MessageBox.Show(
@@ -640,6 +724,7 @@ public abstract class ManagerRibbonBase : ExcelRibbon
                         ? Loc.T("ribbon.load.doneOffline", ModuleDisplayName)
                         : Loc.T("ribbon.load.doneOnline", ModuleDisplayName));
                     RibbonUi?.Invalidate();
+                    try { _ = CommentsTaskPaneManager.RefreshBadgeCountsAsync(ResolveManagerKey()); } catch { }
 
                     // Overlay scope has ended and Excel state is restored: safe to show advisory dialogs.
                     try { Contract.NotifyAfterLoad(); }
@@ -679,6 +764,7 @@ public abstract class ManagerRibbonBase : ExcelRibbon
         try { RibbonUi?.InvalidateControl("btnToggleInsertTop"); } catch { }
         try { RibbonUi?.InvalidateControl("btnToggleTotalRow"); } catch { }
         try { RibbonUi?.InvalidateControl("btnToggleGuidePanel"); } catch { }
+        try { RibbonUi?.InvalidateControl("btnToggleCommentsPanel"); } catch { }
     }
 
     public void OnToggleInsertAtTopClicked(IRibbonControl control, bool isPressed)

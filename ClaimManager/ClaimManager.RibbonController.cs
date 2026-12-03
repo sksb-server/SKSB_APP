@@ -3,6 +3,7 @@ namespace SKSB_App.ClaimManager;
 using System.Runtime.InteropServices;
 using ExcelDna.Integration;
 using ExcelDna.Integration.CustomUI;
+using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.RuntimeUI.Ribbon;
 using SKSB_App.Core.WorkbookSave.Entry;
 
@@ -29,6 +30,7 @@ public class RibbonController : ManagerRibbonBase
     protected override string GetCustomGroupsXml() => @"
                 <group id='grpClaimOperations' getLabel='GetCustomLabel'>
                   <button id='btnSyncSqlClaimTypes'
+                          getEnabled='GetEditActionEnabled'
                           getLabel='GetCustomLabel'
                           size='large'
                           imageMso='RefreshAll'
@@ -43,6 +45,7 @@ public class RibbonController : ManagerRibbonBase
                           getSupertip='GetCustomSupertip'
                           onAction='OnExportClaimPvClicked' />
                   <button id='btnImportClaimReceipt'
+                          getEnabled='GetEditActionEnabled'
                           getLabel='GetCustomLabel'
                           size='large'
                           imageMso='ImportExcel'
@@ -67,12 +70,18 @@ public class RibbonController : ManagerRibbonBase
     // =========================================================================
     // 3. CLAIM OPERATION CALLBACKS (all COM / dialog work deferred to the macro thread)
     // =========================================================================
-    public void OnSyncSqlClaimTypesClicked(IRibbonControl control) =>
+    public void OnSyncSqlClaimTypesClicked(IRibbonControl control)
+    {
+        if (AuthContext.IsCurrentWorkbookReadOnly) return;
         ExcelAsyncUtil.QueueAsMacro(ServerSyncCommands.SyncSqlClaimTypesInteractive);
+    }
 
     public void OnExportClaimPvClicked(IRibbonControl control) =>
         ExcelAsyncUtil.QueueAsMacro(ClaimExporter.RunInteractive);
 
-    public void OnImportClaimReceiptClicked(IRibbonControl control) =>
+    public void OnImportClaimReceiptClicked(IRibbonControl control)
+    {
+        if (AuthContext.IsCurrentWorkbookReadOnly) return;
         ExcelAsyncUtil.QueueAsMacro(ClaimReceiptImporter.RunInteractive);
+    }
 }

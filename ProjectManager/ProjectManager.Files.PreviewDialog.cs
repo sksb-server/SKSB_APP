@@ -3,6 +3,7 @@ namespace SKSB_App.ProjectManager;
 using System.Diagnostics;
 using SKSB_App.Core.Bootstrap.Environment;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Files;
 
 // =========================================================================
@@ -113,7 +114,7 @@ internal sealed class ProjectFilesPreviewDialog : Form
         DragEnter += (_, e) => e.Effect = e.Data?.GetDataPresent(DataFormats.FileDrop) == true ? DragDropEffects.Copy : DragDropEffects.None;
         DragDrop += (_, e) =>
         {
-            if (e.Data?.GetData(DataFormats.FileDrop) is string[] paths) UploadPaths(paths.Where(File.Exists).ToArray());
+            if (!AuthContext.IsCurrentWorkbookReadOnly && e.Data?.GetData(DataFormats.FileDrop) is string[] paths) UploadPaths(paths.Where(File.Exists).ToArray());
         };
         Shown += (_, _) => LoadFiles();
     }
@@ -170,8 +171,11 @@ internal sealed class ProjectFilesPreviewDialog : Form
         _btnOpen.Enabled = has;
         _btnDownload.Enabled = has;
         _btnOpen.Text = excel ? "Edit in Report Generator" : "Preview (Read-Only)";
-        _btnSaveEdits.Visible = _editCopies.Count > 0;
-        _btnSaveEdits.Enabled = _editCopies.Count > 0;
+        bool readOnly = AuthContext.IsCurrentWorkbookReadOnly;
+        _btnSaveEdits.Visible = !readOnly && _editCopies.Count > 0;
+        _btnSaveEdits.Enabled = !readOnly && _editCopies.Count > 0;
+        _btnUpload.Visible = !readOnly;
+        _btnUpload.Enabled = !readOnly;
     }
 
     // =========================================================================

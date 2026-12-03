@@ -3,6 +3,7 @@
 using System.Runtime.InteropServices;
 using ExcelDna.Integration;
 using ExcelDna.Integration.CustomUI;
+using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Localization;
 using SKSB_App.Core.RuntimeUI.Progress;
 using SKSB_App.Core.RuntimeUI.Ribbon;
@@ -31,6 +32,7 @@ public class RibbonController : ManagerRibbonBase
     protected override string GetCustomGroupsXml() => @"
                 <group id='grpFuelImport' getLabel='GetCustomLabel'>
                   <button id='btnImportFuelStatement'
+                          getEnabled='GetEditActionEnabled'
                           getLabel='GetCustomLabel'
                           size='large'
                           imageMso='ImportExcel'
@@ -38,6 +40,7 @@ public class RibbonController : ManagerRibbonBase
                           getSupertip='GetCustomSupertip'
                           onAction='OnImportFuelStatementClicked' />
                   <button id='btnSortAndHealOdometers'
+                          getEnabled='GetEditActionEnabled'
                           getLabel='GetCustomLabel'
                           size='large'
                           imageMso='SortAscendingExcel'
@@ -64,6 +67,7 @@ public class RibbonController : ManagerRibbonBase
     // =========================================================================
     public void OnImportFuelStatementClicked(IRibbonControl control)
     {
+        if (AuthContext.IsCurrentWorkbookReadOnly) return;
         try
         {
             using var openFileDialog = new OpenFileDialog
@@ -132,6 +136,7 @@ public class RibbonController : ManagerRibbonBase
     // =========================================================================
     public void OnSortAndHealOdometersClick(IRibbonControl control)
     {
+        if (AuthContext.IsCurrentWorkbookReadOnly) return;
         // COM work must run on Excel's main thread. The engine restores ScreenUpdating / EnableEvents
         // before returning, so the summary dialogs below are safe to show.
         ExcelAsyncUtil.QueueAsMacro(() =>

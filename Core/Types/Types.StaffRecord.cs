@@ -226,6 +226,20 @@ public record StaffDetails
     /// <summary>Basis of <see cref="CurrentSalary"/>; drives the per-row "/mth" vs "/day" number format.</summary>
     [JsonIgnore]
     public SalaryBasis CurrentSalaryBasis { get; set; } = SalaryBasis.None;
+
+    /// <summary>Read-only here: users are created in Office Manager.</summary>
+    [ExcelColumn("App Username")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true, Transform = TransformKind.Trim)]
+    public string AppUsername { get; set; } = string.Empty;
+
+    [ExcelColumn("Email")]
+    [ColumnRule(IsRequired = false, Transform = TransformKind.Trim)]
+    public string Email { get; set; } = string.Empty;
+
+    /// <summary>Admin-managed in Office Manager; display-only in Staff Manager (never written back by Staff Manager saves).</summary>
+    [ExcelColumn("Fallback Access")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string FallbackAccess { get; set; } = string.Empty;
 }
 
 // =========================================================================

@@ -4,7 +4,9 @@ namespace SKSB_App.Core.RuntimeUI.Progress;
 using System.Reflection;
 using Npgsql;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
+using SKSB_App.Core.RuntimeUI.Auth;
 using SKSB_App.Core.RuntimeUI.BugReport;
 
 /// <summary>
@@ -148,12 +150,19 @@ public sealed class OfficeManagerDialog : Form
     private Label _lblStepPcHeader = null!;
     private DataGridView _stepPcGrid = null!;
 
+    // Tab 3: Users & Access (users, PC bindings, leave delegations)
+    private UsersAdminPanel _usersPanel = null!;
+    private bool _usersLoaded;
+
+    // machine_name (case-insensitive) -> bound user label
+    private Dictionary<string, string> _pcBindingLabels = new(StringComparer.OrdinalIgnoreCase);
+
     public OfficeManagerDialog()
     {
         _currentAppVersion = LoadingTimeEstimator.CurrentAppVersion;
 
         SuspendLayout();
-        Text = "Office Manager — PC Speeds & Bottlenecks (Debug)";
+        Text = "Office Manager — Telemetry, Users & Access (Debug)";
         StartPosition = FormStartPosition.CenterParent;
         FormBorderStyle = FormBorderStyle.Sizable;
         MinimizeBox = true;
@@ -261,7 +270,11 @@ public sealed class OfficeManagerDialog : Form
 
         _btnRefresh = CreateButton("Refresh", primary: false);
         _btnRefresh.Margin = new Padding(0, 1, 8, 0);
-        _btnRefresh.Click += async (s, e) => await ReloadAsync(GetSelectedMachineName());
+        _btnRefresh.Click += async (s, e) =>
+        {
+            if (_tabs.SelectedIndex >= 2) { LoadAdminTabIfNeeded(true); return; }
+            await ReloadAsync(GetSelectedMachineName());
+        };
 
         _btnDeletePc = CreateButton("Delete Selected PC", primary: false);
         _btnDeletePc.ForeColor = Red600;
@@ -368,12 +381,52 @@ public sealed class OfficeManagerDialog : Form
 
         tabBottlenecks.Controls.Add(_bottleneckSplit);
 
+        // --- Tab 3: Users & Access (lazy-loaded) ---
+        _usersPanel = new UsersAdminPanel();
+        var tabUsers = new TabPage("Users & Access") { BackColor = Slate50, Padding = new Padding(6) };
+        tabUsers.Controls.Add(_usersPanel);
+
         _tabs.TabPages.Add(tabRanking);
         _tabs.TabPages.Add(tabBottlenecks);
+        _tabs.TabPages.Add(tabUsers);
+        _tabs.SelectedIndexChanged += (s, e) => LoadAdminTabIfNeeded(false);
 
         Controls.Add(_tabs);
         Controls.Add(topBar);
     }
+
+    private void LoadAdminTabIfNeeded(bool force)
+    {
+        if (_tabs.SelectedIndex == 2 && (force || !_usersLoaded))
+        {
+            _usersLoaded = true;
+            _usersPanel.RefreshData();
+        }
+    }
+
+    /// <summary>Reloads machine_name -> bound user label; never throws (telemetry must work without auth tables).</summary>
+    private void LoadPcBindingLabels()
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            var users = AuthRepository.GetAllUsers().ToDictionary(u => u.UserId);
+            foreach (var b in AuthRepository.GetAllDeviceBindings())
+            {
+                if (string.IsNullOrWhiteSpace(b.MachineName) || !users.TryGetValue(b.DefaultUserId, out var u)) continue;
+                map[b.MachineName] = $"{u.Username} ({b.MachineName})";
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[OfficeManagerDialog] Device binding labels unavailable: {ex.Message}");
+        }
+        _pcBindingLabels = map;
+    }
+
+    /// <summary>Returns <c>username (PC-NAME)</c> when bound, otherwise the plain PC name.</summary>
+    private string FormatPcDisplay(string machineName) =>
+        _pcBindingLabels.TryGetValue(machineName ?? string.Empty, out string? label) ? label : machineName ?? string.Empty;
 
     private TableLayoutPanel BuildSectionContainer(string headerText, out Label headerLabel)
     {
@@ -1163,6 +1216,7 @@ GROUP BY operation_key, step_key, machine_name;";
         _suppressSelection = true;
         try
         {
+            LoadPcBindingLabels();
             _pcGrid.SuspendLayout();
             _pcGrid.Rows.Clear();
 
@@ -1192,7 +1246,7 @@ GROUP BY operation_key, step_key, machine_name;";
                 else
                 {
                     bool isThisPc = string.Equals(row.MachineName, Environment.MachineName, StringComparison.OrdinalIgnoreCase);
-                    pcDisplay = isThisPc ? $"{row.MachineName} (This PC)" : row.MachineName;
+                    pcDisplay = isThisPc ? $"{FormatPcDisplay(row.MachineName)} (This PC)" : FormatPcDisplay(row.MachineName);
                     userText = string.IsNullOrWhiteSpace(row.WindowsUser) ? "—" : row.WindowsUser;
                     versionText = string.IsNullOrWhiteSpace(row.AppVersion) ? "—" : row.AppVersion;
 
@@ -1274,8 +1328,8 @@ GROUP BY operation_key, step_key, machine_name;";
         string displayTitle = selected.IsGlobal
             ? $"Server Average ({LoadingTimeEstimator.GlobalMachineKey})"
             : string.Equals(selected.MachineName, Environment.MachineName, StringComparison.OrdinalIgnoreCase)
-                ? $"{selected.MachineName} (This PC)"
-                : selected.MachineName;
+                ? $"{FormatPcDisplay(selected.MachineName)} (This PC)"
+                : FormatPcDisplay(selected.MachineName);
 
         _lblOpsHeader.Text = $"Operations — {displayTitle}";
 
@@ -1408,7 +1462,7 @@ GROUP BY operation_key, step_key, machine_name;";
         foreach (StepPcRow pc in selected.PerPc)
         {
             bool isThisPc = string.Equals(pc.MachineName, Environment.MachineName, StringComparison.OrdinalIgnoreCase);
-            string pcDisplay = isThisPc ? $"{pc.MachineName} (This PC)" : pc.MachineName;
+            string pcDisplay = isThisPc ? $"{FormatPcDisplay(pc.MachineName)} (This PC)" : FormatPcDisplay(pc.MachineName);
 
             string vsAvgText;
             double? ratio = null;

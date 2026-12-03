@@ -5,6 +5,7 @@ using ExcelDna.Integration;
 using ExcelDna.Integration.CustomUI;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Ai;
+using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.RuntimeUI.Progress;
 using SKSB_App.Core.RuntimeUI.Ribbon;
 using SKSB_App.Core.Types;
@@ -33,6 +34,7 @@ public class RibbonController : ManagerRibbonBase
     protected override string GetCustomGroupsXml() => @"
                 <group id='grpProjectImport' getLabel='GetCustomLabel'>
                   <button id='btnImportProjectPdf'
+                          getEnabled='GetEditActionEnabled'
                           getLabel='GetCustomLabel'
                           size='large'
                           imageMso='ImportExcel'
@@ -59,6 +61,7 @@ public class RibbonController : ManagerRibbonBase
     // =========================================================================
     public void OnImportProjectPdfClicked(IRibbonControl control)
     {
+        if (AuthContext.IsCurrentWorkbookReadOnly) return;
         string[] selectedFiles;
         try
         {

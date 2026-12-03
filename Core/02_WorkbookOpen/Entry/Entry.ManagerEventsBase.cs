@@ -2,8 +2,11 @@ namespace SKSB_App.Core.WorkbookOpen.Entry;
 
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Localization;
+using SKSB_App.Core.RuntimeUI.Auth;
 using SKSB_App.Core.RuntimeUI.BugReport;
+using SKSB_App.Core.RuntimeUI.Comments;
 using SKSB_App.Core.RuntimeUI.Guide;
 using SKSB_App.Core.RuntimeUI.Progress;
 using SKSB_App.Core.RuntimeUI.Ribbon;
@@ -93,6 +96,8 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
         UnhookApplicationEvents();
         try { XlCall.Excel(XlCall.xlcOnKey, "^s"); } catch { }
         try { XlCall.Excel(XlCall.xlcOnKey, "^+s"); } catch { }
+        try { CommentsTaskPaneManager.CloseAll(); } catch { }
+        try { ReadOnlyBannerManager.CloseAll(); } catch { }
     }
 
     // =========================================================================
@@ -189,6 +194,8 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
         _isExiting = true;
         UnhookApplicationEvents();
         GuideTaskPaneManager.BeginShutdown();
+        try { CommentsTaskPaneManager.CloseAll(); } catch { }
+        try { ReadOnlyBannerManager.CloseAll(); } catch { }
         SaveEntry.ForceCloseAndQuit(wbObj, "ManagerEventsBase");
     }
 
@@ -199,6 +206,13 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
 
         if (!SheetOperations.IsModuleWorkbook((object?)wb, contract)) return;
         if (_isInternalSaving || SheetOperations.IsMasterTemplateFile() || SheetOperations.IsTemplateEditMode) return;
+
+        if (AuthContext.IsCurrentWorkbookReadOnly)
+        {
+            cancel = true;
+            SheetOperations.ShowStatusConfirmation("Read-Only mode: saving is disabled.");
+            return;
+        }
 
         // Cancel the native save and re-run it as a queued macro once this COM event has returned.
         cancel = true;
@@ -223,6 +237,12 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
             return;
         }
 
+        if (AuthContext.IsCurrentWorkbookReadOnly)
+        {
+            SheetOperations.ShowStatusConfirmation("Read-Only mode: saving is disabled.");
+            return;
+        }
+
         SaveEntry.Save(contract);
     }
 
@@ -233,6 +253,34 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
         if (!SheetOperations.IsModuleWorkbook(null, contract)) return;
 
         dynamic xlApp = ExcelDnaUtil.Application;
+
+        string managerKey = ManagerKeys.FromModuleName(contract.ModuleName);
+        AuthContext.ActiveModuleKey = managerKey;
+        if (AuthContext.CurrentSession == null)
+        {
+            AuthSessionSnapshot? resolved = null;
+            try { resolved = AuthRepository.TryAutoLoginForCurrentMachine(); }
+            catch (Exception ex) { AppLogger.Warn($"[{contract.ModuleName}] Auto-login failed: {ex.Message}"); }
+            if (resolved == null)
+            {
+                try { resolved = AuthSessionStore.LoadOfflineCache(MachineIdentity.GetMachineGuid()); } catch { }
+            }
+            if (resolved != null) AuthContext.SetCurrentSession(resolved, persistToDisk: false);
+        }
+
+        if (!SheetOperations.IsMasterTemplateFile() && !SheetOperations.IsTemplateEditMode)
+        {
+            var access = AuthContext.GetAccess(managerKey);
+            if (access == ManagerAccessLevel.None)
+            {
+                MessageBox.Show(
+                    "You do not have access to " + contract.ModuleName + ". Please sign in through Portal or contact an administrator.",
+                    "Access Denied", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                ForceCloseWorkbook((object)xlApp.ActiveWorkbook);
+                return;
+            }
+        }
+
         try
         {
             if (xlApp.ActiveWorkbook != null &&
@@ -270,6 +318,19 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
 
         if (wbObj != null && !SheetOperations.IsTemplateEditMode)
         {
+            if (AuthContext.IsCurrentWorkbookReadOnly)
+            {
+                try
+                {
+                    string caption = Convert.ToString(xlApp.ActiveWindow.Caption) ?? string.Empty;
+                    if (!caption.EndsWith(" — [READ-ONLY]", StringComparison.Ordinal))
+                        xlApp.ActiveWindow.Caption = caption + " — [READ-ONLY]";
+                }
+                catch { }
+                ReadOnlyBannerManager.ShowForActiveWorkbook(contract.ModuleName, AuthContext.ResolvedUsername);
+            }
+            ManagerRibbonBase.InvalidateAll();
+            try { _ = CommentsTaskPaneManager.RefreshBadgeCountsAsync(managerKey); } catch { }
             ManagerRibbonBase.ActivateManagerTab();
             try
             {

@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using ExcelDna.Integration;
 using ExcelDna.Integration.CustomUI;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Localization;
 using SKSB_App.Core.RuntimeUI.Ribbon;
@@ -65,9 +66,11 @@ public class RibbonController : ManagerRibbonBase
                 </group>
                 <group id='grpScheduleAttendance' getLabel='GetCustomLabel'>
                   <button id='btnRollup' getLabel='GetCustomLabel' size='large' imageMso='Refresh' onAction='OnRollupClicked'
+                          getEnabled='GetEditActionEnabled'
                           getScreentip='GetCustomScreentip'
                           getSupertip='GetCustomSupertip' />
                   <button id='btnSyncTerminal' getLabel='GetCustomLabel' size='large' imageMso='AccessRefreshAllLists' onAction='OnSyncTerminalClicked'
+                          getEnabled='GetEditActionEnabled'
                           getScreentip='GetCustomScreentip'
                           getSupertip='GetCustomSupertip' />
                 </group>";
@@ -134,11 +137,15 @@ public class RibbonController : ManagerRibbonBase
 
     protected override void OnAfterDuplicateRowsCleaned(int removedCount) => SheetMapper.OnDuplicateRowsCleaned();
 
-    public void OnRollupClicked(IRibbonControl control) =>
+    public void OnRollupClicked(IRibbonControl control)
+    {
+        if (AuthContext.IsCurrentWorkbookReadOnly) return;
         ExcelAsyncUtil.QueueAsMacro(() => SheetMapper.RefreshDerived(reloadContext: true, rollup: true, ensureAdminEntries: true));
+    }
 
     public void OnSyncTerminalClicked(IRibbonControl control)
     {
+        if (AuthContext.IsCurrentWorkbookReadOnly) return;
         // Read state on the macro thread, talk to the terminal/database on a worker thread, write back on the macro thread.
         ExcelAsyncUtil.QueueAsMacro(() =>
         {

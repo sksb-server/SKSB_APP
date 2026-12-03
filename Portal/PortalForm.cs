@@ -5,8 +5,10 @@ using System.Drawing.Text;
 using System.Reflection;
 using System.Text.Json;
 using SKSB_App.Core.Bootstrap.Storage;
+using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Localization;
+using SKSB_App.Core.RuntimeUI.Auth;
 using SKSB_App.Core.RuntimeUI.BugReport;
 using SKSB_App.Core.RuntimeUI.Dictionary;
 using SKSB_App.Core.RuntimeUI.Progress;
@@ -36,6 +38,18 @@ public class PortalForm : Form
     private bool _suppressLanguageEvent;
     private bool _languageRefreshPending;
 
+    // Auth UI
+    private FlowLayoutPanel _userPanel = null!;
+    private Button _btnProfileAvatar = null!;
+    private ToolTip _avatarToolTip = null!;
+    private Image? _avatarImage;
+    private bool _avatarHovered;
+    private readonly PortalInitialAuth _initialAuth;
+    private Panel _pnlNoAccess = null!;
+    private Label _lblNoAccess = null!;
+    private string? _defaultBoundUsername;
+    private bool _isOnlineSession = true;
+
     // Pinned static delegate (CLAUDE.md Rule 4); unhooked in OnFormClosed.
     private static Action? _languageChangedHandler;
 
@@ -52,14 +66,16 @@ public class PortalForm : Form
     /// <summary>Live text source for a painted module card (repaints in the active language on Invalidate).</summary>
     private sealed class ModuleCardBinding
     {
-        public ModuleCardBinding(Button button, Func<string> getTitle, Func<string> getSubtitle)
+        public ModuleCardBinding(Button button, string managerKey, Func<string> getTitle, Func<string> getSubtitle)
         {
             Button = button;
+            ManagerKey = managerKey;
             GetTitle = getTitle;
             GetSubtitle = getSubtitle;
         }
 
         public Button Button { get; }
+        public string ManagerKey { get; }
         public Func<string> GetTitle { get; }
         public Func<string> GetSubtitle { get; }
     }
@@ -81,8 +97,13 @@ public class PortalForm : Form
         }
     }
 
-    public PortalForm()
+    /// <summary>Result of the pre-Portal login gate (see <see cref="ResolveInitialSession"/>).</summary>
+    public sealed record PortalInitialAuth(AuthSessionSnapshot Session, bool IsOnline, string? DefaultBoundUsername);
+
+    public PortalForm(PortalInitialAuth initialAuth)
     {
+        _initialAuth = initialAuth;
+        _defaultBoundUsername = initialAuth.DefaultBoundUsername;
         SuspendLayout();
         Loc.ReloadFromPreferences();
         _currentVersion = ResolveAppVersion();
@@ -176,6 +197,7 @@ public class PortalForm : Form
         FitClientSizeToLayout();
         CenterToScreen();
         CollectiveDictionaryRepository.SyncFromServerInBackground();
+        ApplySession(_initialAuth.Session, _initialAuth.IsOnline);
 #if !DEBUG
         LoadingTimeEstimator.ReportClientDeviceSafe("Portal");
 #endif
@@ -323,8 +345,8 @@ public class PortalForm : Form
             WrapContents = false,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Anchor = AnchorStyles.Top | AnchorStyles.Right,
-            Margin = new Padding(16, 4, 0, 0)
+            Anchor = AnchorStyles.Right,
+            Margin = new Padding(16, 6, 0, 0)
         };
 
         _lblLanguage = new Label
@@ -351,7 +373,55 @@ public class PortalForm : Form
         languagePanel.Controls.Add(_cmbLanguage);
 
         headerRow.Controls.Add(headerPanel, 0, 0);
-        headerRow.Controls.Add(languagePanel, 1, 0);
+
+        // User identity panel (top-right): [user chip] [Switch User]
+        _userPanel = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Anchor = AnchorStyles.Top | AnchorStyles.Right,
+            Margin = new Padding(16, 2, 0, 0)
+        };
+        // Circular profile picture (form AutoScaleMode.Dpi scales this 38px base size per monitor DPI).
+        _btnProfileAvatar = new Button
+        {
+            FlatStyle = FlatStyle.Flat,
+            Size = new Size(38, 38),
+            BackColor = BackColor,
+            Margin = new Padding(0),
+            TabStop = false,
+            Cursor = Cursors.Hand,
+            UseVisualStyleBackColor = false
+        };
+        _btnProfileAvatar.FlatAppearance.BorderSize = 0;
+        _btnProfileAvatar.FlatAppearance.MouseOverBackColor = BackColor;
+        _btnProfileAvatar.FlatAppearance.MouseDownBackColor = BackColor;
+        _btnProfileAvatar.Paint += OnProfileAvatarPaint;
+        _btnProfileAvatar.MouseEnter += (s, e) => { _avatarHovered = true; _btnProfileAvatar.Invalidate(); };
+        _btnProfileAvatar.MouseLeave += (s, e) => { _avatarHovered = false; _btnProfileAvatar.Invalidate(); };
+        _btnProfileAvatar.Click += (s, e) => ShowUserMenu();
+        _avatarToolTip = new ToolTip();
+        _userPanel.Controls.Add(_btnProfileAvatar);
+        headerRow.Controls.Add(_userPanel, 1, 0);
+
+        _pnlNoAccess = new Panel
+        {
+            Height = 72,
+            Dock = DockStyle.Top,
+            BackColor = Color.FromArgb(241, 245, 249),
+            Margin = new Padding(0, 0, 0, 10),
+            Visible = false
+        };
+        _lblNoAccess = new Label
+        {
+            Dock = DockStyle.Fill,
+            Padding = new Padding(12, 8, 12, 8),
+            ForeColor = Color.FromArgb(71, 85, 105),
+            TextAlign = ContentAlignment.MiddleLeft
+        };
+        _pnlNoAccess.Controls.Add(_lblNoAccess);
 
         _lblSubheader = new Label
         {
@@ -366,31 +436,31 @@ public class PortalForm : Form
             () => Loc.T("module.schedule.name"),
             () => Loc.T("module.schedule.desc"),
             Color.FromArgb(0xF3, 0xA4, 0x47), // Paper Accent 2 - Warm Amber
-            () => LaunchModule(ModuleRegistry.ScheduleManager));
+            () => LaunchModule(ModuleRegistry.ScheduleManager), ManagerKeys.Schedule);
 
         var btnProject = CreateModuleButton(
             () => Loc.T("module.project.name"),
             () => Loc.T("module.project.desc"),
             Color.FromArgb(0xA5, 0xB5, 0x92), // Paper Accent 1 - Sage Green
-            () => LaunchModule(ModuleRegistry.ProjectManager));
+            () => LaunchModule(ModuleRegistry.ProjectManager), ManagerKeys.Project);
 
         var btnStaff = CreateModuleButton(
             () => Loc.T("module.staff.name"),
             () => Loc.T("module.staff.desc"),
             Color.FromArgb(0x80, 0x9E, 0xC2), // Paper Accent 6 - Steel Blue
-            () => LaunchModule(ModuleRegistry.StaffManager));
+            () => LaunchModule(ModuleRegistry.StaffManager), ManagerKeys.Staff);
 
         var btnVehicle = CreateModuleButton(
             () => Loc.T("module.vehicle.name"),
             () => Loc.T("module.vehicle.desc"),
             Color.FromArgb(0xE7, 0xBC, 0x29), // Paper Accent 3 - Mustard Gold
-            () => LaunchModule(ModuleRegistry.VehicleManager));
+            () => LaunchModule(ModuleRegistry.VehicleManager), ManagerKeys.Vehicle);
 
         var btnClaim = CreateModuleButton(
             () => Loc.T("module.claim.name"),
             () => Loc.T("module.claim.desc"),
             Color.FromArgb(156, 133, 192), // Paper Accent 5 - Muted Lavender (#9C85C0)
-            () => LaunchModule(ModuleRegistry.ClaimManager));
+            () => LaunchModule(ModuleRegistry.ClaimManager), ManagerKeys.Claim);
 
         // Utility action row: bug reporting (+ Debug-only inbox)
         var actionRow = new FlowLayoutPanel
@@ -416,6 +486,7 @@ public class PortalForm : Form
         _btnBugInbox.Margin = new Padding(8, 0, 0, 0);
         _btnBugInbox.Click += async (s, e) =>
         {
+            if (!EnsureDebugAdmin()) return;
             using (var inbox = new BugReportInboxDialog())
             {
                 inbox.ShowDialog(this);
@@ -428,6 +499,7 @@ public class PortalForm : Form
         _btnOfficeManager.Margin = new Padding(8, 0, 0, 0);
         _btnOfficeManager.Click += (s, e) =>
         {
+            if (!EnsureDebugAdmin()) return;
             using var dlg = new OfficeManagerDialog();
             dlg.ShowDialog(this);
         };
@@ -462,13 +534,31 @@ public class PortalForm : Form
 
         layout.Controls.Add(headerRow);
         layout.Controls.Add(_lblSubheader);
+        layout.Controls.Add(_pnlNoAccess);
         layout.Controls.Add(btnScheduler);
         layout.Controls.Add(btnProject);
         layout.Controls.Add(btnStaff);
         layout.Controls.Add(btnVehicle);
         layout.Controls.Add(btnClaim);
         layout.Controls.Add(actionRow);
-        layout.Controls.Add(_lblFooter);
+
+        // Footer row: [runtime status] ............ [Language: ComboBox]
+        var footerRow = new TableLayoutPanel
+        {
+            ColumnCount = 2,
+            RowCount = 1,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0),
+            Padding = new Padding(0)
+        };
+        footerRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        footerRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _lblFooter.Anchor = AnchorStyles.Left;
+        footerRow.Controls.Add(_lblFooter, 0, 0);
+        footerRow.Controls.Add(languagePanel, 1, 0);
+        layout.Controls.Add(footerRow);
 
         Controls.Add(layout);
     }
@@ -563,6 +653,7 @@ public class PortalForm : Form
             _lblFooter.Text = Loc.T("portal.footer", Environment.Version.Major, FolderRegistry.SKSB_App.GetPath());
 
             foreach (var card in _moduleCards) card.Button.Invalidate();
+            RefreshAuthUi(fit: false);
         }
         finally
         {
@@ -593,7 +684,14 @@ public class PortalForm : Form
                 float textX = barWidth + (12f * scale);
                 float titleW = g.MeasureString(card.GetTitle(), titleFont).Width;
                 float subW = g.MeasureString(card.GetSubtitle(), subFont).Width;
-                int needed = (int)Math.Ceiling(textX + Math.Max(titleW, subW) + (16f * scale));
+                float badgeW = 0f;
+                string? badge = GetCardBadgeText(card.ManagerKey, AuthContext.GetAccess(card.ManagerKey));
+                if (badge != null)
+                {
+                    using var badgeFont = new Font("Segoe UI", 7.5f, FontStyle.Bold);
+                    badgeW = g.MeasureString(badge, badgeFont).Width + (32f * scale);
+                }
+                int needed = (int)Math.Ceiling(textX + Math.Max(titleW, subW) + (16f * scale) + badgeW);
                 required = Math.Max(required, needed);
             }
 
@@ -604,6 +702,405 @@ public class PortalForm : Form
         }
         catch { }
     }
+
+    // =========================================================================
+    // AUTHENTICATION
+    // =========================================================================
+    /// <summary>
+    /// Pre-Portal login gate: resolves an accepted session (auto-login, offline cache, or login dialog) BEFORE
+    /// <see cref="PortalForm"/> is created/shown. Returns null when Portal must exit without appearing.
+    /// </summary>
+    public static PortalInitialAuth? ResolveInitialSession()
+    {
+        Loc.ReloadFromPreferences();
+        AuthSessionSnapshot? session = null;
+        bool online = !ServerEnvironment.IsOffline;
+        string machine = MachineIdentity.GetMachineGuid();
+        string? defaultBound = null;
+
+        if (online)
+        {
+            try
+            {
+                session = AuthRepository.TryAutoLoginForCurrentMachine();
+                if (session != null && AuthRepository.NeedsPasswordChange(session.UserId)
+                    && !ShowForcedPasswordChange(session.UserId)) return null;
+                var binding = AuthRepository.GetDeviceBinding(machine);
+                if (binding != null)
+                    defaultBound = AuthRepository.GetUserById(binding.DefaultUserId)?.Username;
+                if (session == null)
+                {
+                    bool unbound = binding == null;
+                    session = ShowGateLogin(unbound, out bool mustChange,
+                        initialUsername: defaultBound ?? AuthSessionStore.LoadLastUsername());
+                    if (session == null) return null;
+                    if (mustChange && !ShowForcedPasswordChange(session.UserId)) return null;
+                    if (unbound && !session.IsAdmin)
+                        defaultBound = AuthRepository.GetDeviceBinding(machine) != null ? session.Username : null;
+                }
+            }
+            catch (Exception ex) when (ServerEnvironment.IsConnectionException(ex))
+            {
+                online = false;
+                session = null;
+            }
+        }
+
+        if (!online)
+        {
+            session = AuthSessionStore.LoadOfflineCache(machine);
+            if (session == null)
+            {
+                MessageBox.Show(Loc.T("portal.user.noAccessOffline"), Loc.T("portal.header"),
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return null;
+            }
+        }
+        return new PortalInitialAuth(session!, online, defaultBound);
+    }
+
+    /// <summary>Shows the ownerless login dialog; returns the authenticated session or null if cancelled.</summary>
+    private static AuthSessionSnapshot? ShowGateLogin(bool canRemember, out bool mustChangePassword, string? initialUsername = null)
+    {
+        using var dlg = new AuthLoginDialog(canRememberOnThisPc: canRemember, initialUsername: initialUsername)
+        {
+            StartPosition = FormStartPosition.CenterScreen,
+            ShowInTaskbar = true,
+            TopMost = true
+        };
+        mustChangePassword = false;
+        if (dlg.ShowDialog() != DialogResult.OK || dlg.AuthenticatedSession == null) return null;
+        mustChangePassword = dlg.MustChangePassword;
+        return dlg.AuthenticatedSession;
+    }
+
+    private static bool ShowForcedPasswordChange(int userId)
+    {
+        using var dlg = new ChangePasswordDialog(userId, forced: true)
+        {
+            StartPosition = FormStartPosition.CenterScreen,
+            ShowInTaskbar = true,
+            TopMost = true
+        };
+        return dlg.ShowDialog() == DialogResult.OK;
+    }
+
+    private void ApplySession(AuthSessionSnapshot? session, bool isOnline)
+    {
+        _isOnlineSession = isOnline;
+        if (session != null && !isOnline) session.IsOfflineSession = true;
+        AuthContext.SetCurrentSession(session, persistToDisk: true);
+
+        if (isOnline && session != null && !session.IsAdmin && !session.IsSwitchedUser)
+        {
+            try { AuthSessionStore.SaveOfflineCache(session); } catch { }
+        }
+        ReplaceAvatarImage(session != null ? AvatarHelper.LoadLocalAvatar(session.Username) : null);
+        if (isOnline && session != null)
+        {
+            int uid = session.UserId;
+            string uname = session.Username;
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    byte[]? png = AuthRepository.EnsureUserAvatarPopulated(uid, uname);
+                    if (png == null) return;
+                    if (!IsDisposed && IsHandleCreated)
+                        BeginInvoke(new Action(() =>
+                        {
+                            if (AuthContext.CurrentSession?.UserId == uid)
+                                ReplaceAvatarImage(AvatarHelper.LoadLocalAvatar(uname));
+                        }));
+                }
+                catch { }
+            });
+            _ = Task.Run(() =>
+            {
+                try { TemplateSyncService.SyncDownForUser(uid, uname); } catch { }
+            }).ContinueWith(_ =>
+            {
+#if !DEBUG
+                try
+                {
+                    if (!IsDisposed && IsHandleCreated)
+                        BeginInvoke(new Action(() =>
+                        {
+                            if (_btnResetTemplates != null) _btnResetTemplates.Enabled = PortalRouter.HasAnyCustomTemplates();
+                        }));
+                }
+                catch { }
+#endif
+            });
+        }
+#if !DEBUG
+        if (_btnResetTemplates != null) _btnResetTemplates.Enabled = PortalRouter.HasAnyCustomTemplates();
+#endif
+        RefreshAuthUi();
+    }
+
+    private static Color DesaturateColor(Color c)
+    {
+        int gray = (c.R + c.G + c.B) / 3;
+        return Color.FromArgb((c.R + gray * 2) / 3, (c.G + gray * 2) / 3, (c.B + gray * 2) / 3);
+    }
+
+    private static GraphicsPath RoundedRect(RectangleF r, float radius)
+    {
+        float d = Math.Max(1f, radius * 2f);
+        var path = new GraphicsPath();
+        path.AddArc(r.X, r.Y, d, d, 180, 90);
+        path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
+    }
+
+    private static string? GetCardBadgeText(string managerKey, ManagerAccessLevel level)
+    {
+        if (level == ManagerAccessLevel.ReadOnly) return Loc.T("portal.user.badgeReadOnly");
+        if (level == ManagerAccessLevel.Edit
+            && AuthContext.CurrentSession?.CoverageGrants.ContainsKey(managerKey) == true)
+            return Loc.T("portal.user.badgeCoverage");
+        return null;
+    }
+
+    private void RefreshAuthUi(bool fit = true)
+    {
+        if (_btnProfileAvatar == null || IsDisposed) return;
+        var session = AuthContext.CurrentSession;
+        _avatarToolTip.SetToolTip(_btnProfileAvatar, session == null ? Loc.T("portal.user.signIn") : GetIdentityText(session));
+        _btnProfileAvatar.Invalidate();
+
+        // Manager cards
+        int visible = 0;
+        foreach (var card in _moduleCards)
+        {
+            var level = AuthContext.GetAccess(card.ManagerKey);
+            var btn = card.Button;
+            if (level == ManagerAccessLevel.None) { btn.Visible = false; continue; }
+            visible++;
+            btn.Visible = true;
+            bool ro = level == ManagerAccessLevel.ReadOnly;
+            btn.BackColor = ro ? Color.FromArgb(241, 245, 249) : Color.White;
+            btn.FlatAppearance.BorderColor = ro ? Color.FromArgb(203, 213, 225) : Color.FromArgb(226, 232, 240);
+            btn.Invalidate();
+        }
+
+        _pnlNoAccess.Visible = visible == 0;
+        if (visible == 0)
+        {
+            _lblNoAccess.Text = session == null
+                ? (_isOnlineSession ? Loc.T("portal.user.notSignedIn") : Loc.T("portal.user.noAccessOffline"))
+                : Loc.T("portal.user.noAccessOnline");
+        }
+        _btnEditTemplate.Enabled = visible > 0;
+        if (visible == 0 && _editTemplateMode) { _editTemplateMode = false; UpdateEditTemplateVisuals(); }
+
+        if (IsHandleCreated)
+        {
+            EnsureModuleButtonWidths();
+            if (fit) FitClientSizeToLayout();
+        }
+    }
+
+    private void ReplaceAvatarImage(Image? img)
+    {
+        var old = _avatarImage;
+        _avatarImage = img;
+        _btnProfileAvatar?.Invalidate();
+        old?.Dispose();
+    }
+
+    private static string GetDisplayOrUsername(AuthSessionSnapshot s) => string.IsNullOrWhiteSpace(s.DisplayName) ? s.Username : s.DisplayName;
+
+    private string GetStatusText(AuthSessionSnapshot s)
+    {
+        var tags = new List<string>();
+        if (s.IsAdmin) tags.Add(
+#if DEBUG
+            "Admin (Debug)"
+#else
+            "Admin"
+#endif
+        );
+        if (s.IsSwitchedUser) tags.Add(Loc.T("portal.user.badgeSwitched"));
+        if (!_isOnlineSession || s.IsOfflineSession) tags.Add(Loc.T("portal.user.badgeOffline"));
+        return string.Join(" · ", tags);
+    }
+
+    private string GetIdentityText(AuthSessionSnapshot s)
+    {
+        string text = $"{GetDisplayOrUsername(s)} (@{s.Username})";
+        string status = GetStatusText(s);
+        return status.Length > 0 ? text + "\n" + status : text;
+    }
+
+    private void OnProfileAvatarPaint(object? sender, PaintEventArgs e)
+    {
+        var session = AuthContext.CurrentSession;
+        Color ring;
+        if (session != null && (!_isOnlineSession || session.IsOfflineSession)) ring = ColorTranslator.FromHtml("#94A3B8");
+        else if (session?.IsAdmin == true) ring = ColorTranslator.FromHtml("#4F46E5");
+        else if (session?.IsSwitchedUser == true) ring = ColorTranslator.FromHtml("#D97706");
+        else ring = _avatarHovered ? ColorTranslator.FromHtml("#4F46E5") : ColorTranslator.FromHtml("#CBD5E1");
+        e.Graphics.Clear(BackColor);
+        AvatarHelper.RenderCircularAvatar(e.Graphics, _btnProfileAvatar.ClientRectangle, _avatarImage,
+            session == null ? "?" : GetDisplayOrUsername(session), ring, _avatarHovered);
+    }
+
+    private void OnChangeAvatarClicked()
+    {
+        var cur = AuthContext.CurrentSession;
+        if (cur == null || !_isOnlineSession) return;
+        using var ofd = new OpenFileDialog
+        {
+            Title = Loc.T("portal.user.changeAvatar"),
+            Filter = "Images (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp",
+            CheckFileExists = true
+        };
+        if (ofd.ShowDialog(this) != DialogResult.OK) return;
+        try
+        {
+            byte[] png = AvatarHelper.NormalizeImageFileToAvatarPng(ofd.FileName);
+            AuthRepository.SetUserAvatarPng(cur.UserId, png);
+            AvatarHelper.SaveLocalAvatar(cur.Username, png);
+            ReplaceAvatarImage(AvatarHelper.LoadLocalAvatar(cur.Username));
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, ex.Message, Loc.T("portal.header"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private void OnSignOutClicked()
+    {
+        if (!_isOnlineSession) return;
+        if (!ConfirmAndCloseManagers()) return;
+        string? previousUsername = AuthContext.CurrentSession?.Username;
+        AuthContext.SetCurrentSession(null, persistToDisk: true);
+        try { AuthSessionStore.SaveActiveSession(null); } catch { }
+        Hide();
+        var session = ShowGateLogin(canRemember: false, out bool mustChange,
+            initialUsername: previousUsername ?? AuthSessionStore.LoadLastUsername());
+        if (session == null || (mustChange && !ShowForcedPasswordChange(session.UserId)))
+        {
+            Close();
+            return;
+        }
+        ApplySession(session, isOnline: true);
+        Show();
+        Activate();
+    }
+
+    private void ShowUserMenu()
+    {
+        var session = AuthContext.CurrentSession;
+        var menu = new ContextMenuStrip();
+        if (session != null)
+        {
+            string role = session.IsAdmin ? "Admin" : (session.IsSwitchedUser ? Loc.T("portal.user.badgeSwitched") : "User");
+            if (!_isOnlineSession || session.IsOfflineSession) role += " · " + Loc.T("portal.user.badgeOffline");
+            var header = menu.Items.Add($"{GetDisplayOrUsername(session)} (@{session.Username}) — {role}");
+            header.Enabled = false;
+            header.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
+            menu.Items.Add(new ToolStripSeparator());
+        }
+        menu.Items.Add(Loc.T("portal.user.switchUser"), null, (s, e) => OnSwitchUserClicked()).Enabled = _isOnlineSession;
+        if (session?.IsSwitchedUser == true && !string.IsNullOrWhiteSpace(session.DefaultUsername))
+            menu.Items.Add(Loc.T("portal.user.returnToDefault", session.DefaultUsername), null, (s, e) => OnReturnToDefaultClicked());
+        var cp = menu.Items.Add(Loc.T("portal.user.changePassword"), null, (s, e) =>
+        {
+            var cur = AuthContext.CurrentSession;
+            if (cur != null) ShowChangePassword(cur.UserId, forced: false);
+        });
+        cp.Enabled = session != null && _isOnlineSession;
+        var miDelegateAccess = menu.Items.Add(Loc.T("portal.user.delegateAccess"), null, (s, e) =>
+        {
+            var cur = AuthContext.CurrentSession;
+            if (cur == null || !_isOnlineSession || cur.IsOfflineSession) return;
+            using var dlg = new SelfDelegationDialog(cur);
+            dlg.ShowDialog(this);
+        });
+        miDelegateAccess.Enabled = session != null && _isOnlineSession && !session.IsOfflineSession;
+        menu.Items.Add(Loc.T("portal.user.changeAvatar"), null, (s, e) => OnChangeAvatarClicked())
+            .Enabled = session != null && _isOnlineSession && !session.IsOfflineSession;
+#if DEBUG
+        if (!AuthContext.IsAdmin)
+            menu.Items.Add(Loc.T("portal.user.unlockAdmin"), null, (s, e) => { EnsureDebugAdmin(); });
+#endif
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(Loc.T("portal.user.signOut"), null, (s, e) => OnSignOutClicked()).Enabled = _isOnlineSession;
+        menu.Closed += (s, e) => BeginInvoke(new Action(menu.Dispose));
+        menu.Show(_btnProfileAvatar, new Point(_btnProfileAvatar.Width - menu.GetPreferredSize(Size.Empty).Width, _btnProfileAvatar.Height));
+    }
+
+    private void ShowChangePassword(int userId, bool forced)
+    {
+        using var dlg = new ChangePasswordDialog(userId, forced);
+        dlg.ShowDialog(this);
+    }
+
+    /// <summary>Closes open managers (after confirmation) so a privilege change can't leave stale sessions. Returns false to abort.</summary>
+    private bool ConfirmAndCloseManagers()
+    {
+        var open = PortalRouter.GetOpenSksbManagerNames();
+        if (open.Count == 0) return true;
+        string list = string.Join("\n", open.Select(n => "• " + n));
+        var ans = MessageBox.Show(this, Loc.T("auth.switch.warnBody", list), Loc.T("auth.switch.warnTitle"),
+            MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+        if (ans != DialogResult.Yes) return false;
+        if (!PortalRouter.CloseAllOpenManagers(out var failed))
+        {
+            MessageBox.Show(this, Loc.T("auth.switch.closeFailed", string.Join("\n", failed.Select(n => "• " + n))),
+                Loc.T("auth.switch.warnTitle"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return false;
+        }
+        return true;
+    }
+
+    private void OnSwitchUserClicked()
+    {
+        if (!_isOnlineSession) return;
+        if (!ConfirmAndCloseManagers()) return;
+        using var dlg = new AuthLoginDialog(isSwitchUser: true, defaultUsername: _defaultBoundUsername, canRememberOnThisPc: false,
+            initialUsername: _defaultBoundUsername ?? AuthSessionStore.LoadLastUsername());
+        if (dlg.ShowDialog(this) != DialogResult.OK || dlg.AuthenticatedSession == null) return;
+        if (dlg.MustChangePassword) ShowChangePassword(dlg.AuthenticatedSession.UserId, forced: true);
+        ApplySession(dlg.AuthenticatedSession, isOnline: true);
+    }
+
+    private void OnReturnToDefaultClicked()
+    {
+        if (!ConfirmAndCloseManagers()) return;
+        try
+        {
+            var session = AuthRepository.TryAutoLoginForCurrentMachine();
+            if (session != null)
+            {
+                if (AuthRepository.NeedsPasswordChange(session.UserId)) ShowChangePassword(session.UserId, forced: true);
+                ApplySession(session, isOnline: true);
+                return;
+            }
+        }
+        catch (Exception ex) when (ServerEnvironment.IsConnectionException(ex)) { return; }
+        OnSwitchUserClicked();
+    }
+
+#if DEBUG
+    /// <summary>Debug tools gate: requires an Admin session; prompts for admin credentials when needed.</summary>
+    private bool EnsureDebugAdmin()
+    {
+        if (AuthContext.IsAdmin) return true;
+        if (!ConfirmAndCloseManagers()) return false;
+        using var dlg = new AuthLoginDialog(requireAdmin: true, headerNote: "Admin password required to access Debug tools.",
+            initialUsername: "He");
+        if (dlg.ShowDialog(this) != DialogResult.OK || dlg.AuthenticatedSession == null) return false;
+        ApplySession(dlg.AuthenticatedSession, isOnline: true);
+        return AuthContext.IsAdmin;
+    }
+#endif
 
     // =========================================================================
     // ACTIONS
@@ -752,7 +1249,7 @@ public class PortalForm : Form
     }
 #endif
 
-    private Button CreateModuleButton(Func<string> getTitle, Func<string> getSubtitle, Color accentColor, Action onClick)
+    private Button CreateModuleButton(Func<string> getTitle, Func<string> getSubtitle, Color accentColor, Action onClick, string managerKey)
     {
         var btn = new Button
         {
@@ -767,7 +1264,7 @@ public class PortalForm : Form
         btn.FlatAppearance.BorderColor = Color.FromArgb(226, 232, 240);
         btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(241, 245, 249);
 
-        var binding = new ModuleCardBinding(btn, getTitle, getSubtitle);
+        var binding = new ModuleCardBinding(btn, managerKey, getTitle, getSubtitle);
         _moduleCards.Add(binding);
         btn.AccessibleName = getTitle();
 
@@ -783,9 +1280,32 @@ public class PortalForm : Form
 
             float scale = btn.DeviceDpi / 96f;
             int barWidth = Math.Max(4, (int)Math.Round(6f * scale));
-            using (var accentBrush = new SolidBrush(accentColor))
+            var access = AuthContext.GetAccess(binding.ManagerKey);
+            bool readOnly = access == ManagerAccessLevel.ReadOnly;
+            Color bar = readOnly ? DesaturateColor(accentColor) : accentColor;
+            using (var accentBrush = new SolidBrush(bar))
             {
                 e.Graphics.FillRectangle(accentBrush, 1, 1, barWidth, Math.Max(0, btn.ClientSize.Height - 2));
+            }
+            if (readOnly)
+            {
+                using var dash = new Pen(Color.FromArgb(203, 213, 225)) { DashStyle = DashStyle.Dash };
+                e.Graphics.DrawRectangle(dash, barWidth + 3, 3, Math.Max(0, btn.ClientSize.Width - barWidth - 7), Math.Max(0, btn.ClientSize.Height - 7));
+            }
+            string? badge = GetCardBadgeText(binding.ManagerKey, access);
+            if (badge != null)
+            {
+                using var badgeFont = new Font("Segoe UI", 7.5f, FontStyle.Bold);
+                SizeF ts = e.Graphics.MeasureString(badge, badgeFont);
+                float bw = ts.Width + (12f * scale), bh = ts.Height + (2f * scale);
+                float bx = btn.ClientSize.Width - bw - (10f * scale), by = (btn.ClientSize.Height - bh) / 2f;
+                Color fill = readOnly ? Color.FromArgb(226, 232, 240) : Color.FromArgb(209, 250, 229);
+                Color fore = readOnly ? Color.FromArgb(71, 85, 105) : Color.FromArgb(4, 120, 87);
+                using var path = RoundedRect(new RectangleF(bx, by, bw, bh), bh / 2f);
+                using var fillBrush = new SolidBrush(fill);
+                using var textBrush = new SolidBrush(fore);
+                e.Graphics.FillPath(fillBrush, path);
+                e.Graphics.DrawString(badge, badgeFont, textBrush, bx + (6f * scale), by + (1f * scale));
             }
 
             float x = barWidth + (12f * scale);

@@ -2,6 +2,7 @@ namespace SKSB_App.ProjectManager;
 
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Integration.Files;
 using SKSB_App.Core.RuntimeUI.FileButton;
@@ -180,7 +181,19 @@ internal static class ProjectFileActionOverlay
 
         ActionBarButton[] buttons;
         int minWidthDip;
-        if (count == 0 && pending)
+        if (AuthContext.IsCurrentWorkbookReadOnly)
+        {
+            if (count == 0) { Hide(); return; }
+            buttons = new[]
+            {
+                new ActionBarButton(count > 1 ? $"▸ Preview ({count})" : "▸ Preview", Teal,
+                    () => QueuePreview(code, category, table, sheetName), 44f, "Preview files"),
+                new ActionBarButton("↓ Download", Slate,
+                    () => QueueDownload(code, category, table, sheetName), 32f, "Download file")
+            };
+            minWidthDip = 170;
+        }
+        else if (count == 0 && pending)
         {
             buttons = new[] { new ActionBarButton("◷ Pending Save", Amber, () => QueueAction(code, category, table, sheetName)) };
             minWidthDip = 120;
@@ -215,6 +228,7 @@ internal static class ProjectFileActionOverlay
         RunQueued(code, () =>
         {
             int count = ProjectFilesCoordinator.GetCount(code, category);
+            if (count == 0 && AuthContext.IsCurrentWorkbookReadOnly) return;
             if (count == 0 &&ProjectFilesCoordinator.HasPendingUpload(code, category))
             {
                 SheetOperations.UnfreezeForModal();
@@ -234,7 +248,11 @@ internal static class ProjectFileActionOverlay
         => RunQueued(code, () => RunDirectDownload(code, category, table, sheetName));
 
     private static void QueueUpload(string code, string category, string table, string sheetName)
-        => RunQueued(code, () => RunDirectUpload(code, category, table, sheetName));
+        => RunQueued(code, () =>
+        {
+            if (AuthContext.IsCurrentWorkbookReadOnly) return;
+            RunDirectUpload(code, category, table, sheetName);
+        });
 
     private static void RunQueued(string code, Action action)
     {

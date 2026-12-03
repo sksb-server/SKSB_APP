@@ -23,7 +23,7 @@ public sealed class BugReportContext
     public string BuildMode { get; set; } = "Release";
 #endif
     public bool IsOffline { get; set; }
-    public string ReportedBy { get; set; } = Environment.UserName;
+    public string ReportedBy { get; set; } = SKSB_App.Core.Integration.Auth.AuthContext.ResolvedUsername;
     public string MachineName { get; set; } = Environment.MachineName;
 
     /// <summary>Screenshot captured before the dialog was shown (pre-attached, removable by the user).</summary>

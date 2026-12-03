@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using Dapper;
 using Npgsql;
+using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
 
 // =========================================================================
@@ -180,9 +181,9 @@ public static class CollectiveDictionaryRepository
     public static string CacheFilePath { get; } = Path.Combine(UserPreferences.DirectoryPath, CacheFileName);
 
     public static string CurrentVoterKey =>
-        $"{Environment.UserName}@{Environment.MachineName}".Trim().ToLowerInvariant();
+        $"{AuthContext.ResolvedUsername}@{Environment.MachineName}".Trim().ToLowerInvariant();
 
-    public static string CurrentVoterName => Environment.UserName ?? string.Empty;
+    public static string CurrentVoterName => AuthContext.ResolvedUsername;
 
     private static readonly object _schemaLock = new();
     private static readonly object _cacheIoLock = new();

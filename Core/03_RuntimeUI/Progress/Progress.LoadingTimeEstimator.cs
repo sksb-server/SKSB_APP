@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Npgsql;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.RuntimeUI.BugReport;
 
@@ -658,7 +659,7 @@ GROUP BY operation_key, (machine_name = @Machine), app_version, (recorded_at >= 
     {
         using var cmd = new NpgsqlCommand(UpsertClientDeviceSql, conn, tx);
         cmd.Parameters.AddWithValue("Machine", _machine);
-        cmd.Parameters.AddWithValue("User", Environment.UserName ?? string.Empty);
+        cmd.Parameters.AddWithValue("User", AuthContext.ResolvedUsername);
         cmd.Parameters.AddWithValue("Version", CurrentAppVersion);
         cmd.Parameters.AddWithValue("Source", string.IsNullOrWhiteSpace(source) ? string.Empty : source.Trim());
         cmd.ExecuteNonQuery();

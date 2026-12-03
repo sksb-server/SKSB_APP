@@ -58,7 +58,10 @@ static class Program
         catch { }
         LauncherSelfUpdater.RunInBackground(ParseLauncherPath(args), runningLauncherPath);
 #endif
-        Application.Run(new PortalForm());
+        // Login gate: Portal is never shown until a login is accepted.
+        var initialAuth = PortalForm.ResolveInitialSession();
+        if (initialAuth == null) return 0;
+        Application.Run(new PortalForm(initialAuth));
         return 0;
     }
 

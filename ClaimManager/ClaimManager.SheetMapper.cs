@@ -3,6 +3,7 @@ namespace SKSB_App.ClaimManager;
 using System.Globalization;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Sheet;
@@ -343,7 +344,7 @@ internal static partial class SheetMapper
                 {
                     if (status == ClaimStatus.Approved)
                     {
-                        if (apprByCol > 0 && grid.Text(r, apprByCol).Length == 0) grid.Set(r, apprByCol, Environment.UserName);
+                        if (apprByCol > 0 && grid.Text(r, apprByCol).Length == 0) grid.Set(r, apprByCol, AuthContext.ResolvedUsername);
                         if (apprDateCol > 0 && grid.Text(r, apprDateCol).Length == 0) grid.Set(r, apprDateCol, DateTime.Today.ToOADate());
                     }
                     else if (status is ClaimStatus.Draft or ClaimStatus.Rejected)

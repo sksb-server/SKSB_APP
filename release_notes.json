@@ -1,6 +1,17 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.2.6",
+        "date":  "2026-12-03",
+        "notes":  [
+                      "Added user sign-in, quick user switching, profile pictures, and access delegation in Portal",
+                      "Added Read-Only \u0026 Edit access control across managers with a Read-Only banner in Excel",
+                      "Added a Manager Comments side panel to post, reply, resolve, and archive record or sheet notes",
+                      "Added Users \u0026 Access management tab in Office Manager for accounts, PC bindings, and delegations",
+                      "Added App Username, Email, and Fallback Access sync in Staff Manager with 5-language UI support"
+                  ]
+    },
+    {
         "version":  "1.2.5",
         "date":  "2026-12-03",
         "notes":  [

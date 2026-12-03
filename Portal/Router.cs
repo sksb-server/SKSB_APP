@@ -6,6 +6,8 @@ using System.Text;
 using Microsoft.Win32;
 using SKSB_App.Core.Bootstrap.Environment;
 using SKSB_App.Core.Bootstrap.Storage;
+using SKSB_App.Core.Integration.Auth;
+using SKSB_App.Core.Integration.Database;
 
 public static class PortalRouter
 {
@@ -302,7 +304,17 @@ public static class PortalRouter
 #endif
     }
 
-    public static string CustomTemplatesDirectory => Path.Combine(FolderRegistry.Templates.GetPath(), "Custom");
+    /// <summary>Per-user roaming folder when signed in; legacy shared Templates\Custom only when unauthenticated.</summary>
+    public static string CustomTemplatesDirectory
+    {
+        get
+        {
+            string? user = AuthContext.CurrentSession?.Username;
+            return string.IsNullOrWhiteSpace(user)
+                ? Path.Combine(FolderRegistry.Templates.GetPath(), "Custom")
+                : TemplateSyncService.GetUserTemplatesDirectory(user);
+        }
+    }
 
     public static bool HasAnyCustomTemplates()
     {
@@ -340,7 +352,102 @@ public static class PortalRouter
         }
         if (locked)
             error = "Some templates are in use and could not be reset. Please close Excel and try again.";
+        else
+        {
+            var session = AuthContext.CurrentSession;
+            if (session != null && !ServerEnvironment.IsOffline)
+            {
+                try { TemplateSyncService.DeleteAllUserTemplates(session.UserId, session.Username); }
+                catch { /* local reset succeeded; roaming copy clears on next online reset */ }
+            }
+        }
         return deleted;
+    }
+
+    // =========================================================================
+    // OPEN MANAGER DETECTION / CLOSE (Switch User)
+    // =========================================================================
+    private const uint WM_CLOSE = 0x0010;
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    private static readonly (string Display, string Needle)[] ManagerWindowNames =
+    [
+        ("Schedule Manager", Path.GetFileNameWithoutExtension(ModuleRegistry.ScheduleManager.Template())),
+        ("Project Manager", Path.GetFileNameWithoutExtension(ModuleRegistry.ProjectManager.Template())),
+        ("Staff Manager", Path.GetFileNameWithoutExtension(ModuleRegistry.StaffManager.Template())),
+        ("Vehicle Manager", Path.GetFileNameWithoutExtension(ModuleRegistry.VehicleManager.Template())),
+        ("Claim Manager", Path.GetFileNameWithoutExtension(ModuleRegistry.ClaimManager.Template())),
+    ];
+
+    private static string? MatchManager(string title)
+    {
+        foreach (var (display, needle) in ManagerWindowNames)
+            if (title.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0) return display;
+        return null;
+    }
+
+    private static List<(IntPtr Hwnd, string Manager)> FindManagerWindows()
+    {
+        var found = new List<(IntPtr, string)>();
+        EnumWindows((hWnd, _) =>
+        {
+            if (!IsWindowVisible(hWnd)) return true;
+            int len = GetWindowTextLength(hWnd);
+            if (len <= 0) return true;
+            var sb = new StringBuilder(len + 1);
+            GetWindowText(hWnd, sb, sb.Capacity);
+            string? mgr = MatchManager(sb.ToString());
+            if (mgr == null) return true;
+            try
+            {
+                GetWindowThreadProcessId(hWnd, out uint pid);
+                using var p = Process.GetProcessById((int)pid);
+                if (p.ProcessName.Equals("EXCEL", StringComparison.OrdinalIgnoreCase)) found.Add((hWnd, mgr));
+            }
+            catch { }
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    public static List<string> GetOpenSksbManagerNames()
+    {
+        var names = FindManagerWindows().Select(w => w.Manager).ToList();
+        lock (_launchLock)
+        {
+            foreach (var (key, launch) in _activeLaunches)
+            {
+                try
+                {
+                    if (launch.Process.HasExited) continue;
+                    string? mgr = MatchManager(key);
+                    if (mgr != null) names.Add(mgr);
+                }
+                catch { }
+            }
+        }
+        return names.Distinct().ToList();
+    }
+
+    public static bool CloseAllOpenManagers(out List<string> failedNames)
+    {
+        failedNames = new List<string>();
+        foreach (var w in FindManagerWindows())
+            PostMessage(w.Hwnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero);
+
+        var deadline = DateTime.UtcNow.AddSeconds(4);
+        List<string> remaining;
+        do
+        {
+            Thread.Sleep(250);
+            remaining = FindManagerWindows().Select(w => w.Manager).Distinct().ToList();
+        } while (remaining.Count > 0 && DateTime.UtcNow < deadline);
+
+        failedNames = remaining;
+        return remaining.Count == 0;
     }
 
     private static bool IsTemplateWindowName(string name) =>

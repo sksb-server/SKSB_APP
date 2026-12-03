@@ -3,8 +3,12 @@
 using System.Diagnostics;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Auth;
+using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Localization;
+using SKSB_App.Core.RuntimeUI.Auth;
 using SKSB_App.Core.RuntimeUI.BugReport;
+using SKSB_App.Core.RuntimeUI.Comments;
 using SKSB_App.Core.RuntimeUI.DropDown;
 using SKSB_App.Core.RuntimeUI.Guide;
 using SKSB_App.Core.RuntimeUI.Progress;
@@ -33,10 +37,8 @@ public class EventsAutoOpen : IExcelAddIn
     private delegate void WindowActivateDelegate(dynamic wb, dynamic wn);
     private static WindowActivateDelegate? _windowActivateHandler;
 
-#if DEBUG
     private delegate void WorkbookAfterSaveDelegate(dynamic wb, bool success);
     private static WorkbookAfterSaveDelegate? _afterSaveHandler;
-#endif
 
     private static SheetDoubleClickDelegate? _doubleClickHandler;
     private static SheetSelectionChangeDelegate? _selectionHandler;
@@ -108,6 +110,8 @@ public class EventsAutoOpen : IExcelAddIn
         UndoManager.ClearAll();
         ValidationTaskPaneManager.CloseAll();
         GuideTaskPaneManager.CloseAll();
+        try { CommentsTaskPaneManager.CloseAll(); } catch { }
+        try { ReadOnlyBannerManager.CloseAll(); } catch { }
         _lastSelectedTableName = null;
         AutoBugReporter.UninstallForExcelAddIn();
         UnEventHooks();
@@ -255,10 +259,8 @@ public class EventsAutoOpen : IExcelAddIn
             _changeHandler = new SheetChangeDelegate(OnSheetChange);
             _xlAppRoot.SheetChange += _changeHandler;
 
-#if DEBUG
             _afterSaveHandler = new WorkbookAfterSaveDelegate(OnWorkbookAfterSave);
             _xlAppRoot.WorkbookAfterSave += _afterSaveHandler;
-#endif
 
             try
             {
@@ -293,9 +295,7 @@ public class EventsAutoOpen : IExcelAddIn
                 if (_doubleClickHandler != null) { _xlAppRoot.SheetBeforeDoubleClick -= _doubleClickHandler; _doubleClickHandler = null; }
                 if (_selectionHandler != null) { _xlAppRoot.SheetSelectionChange -= _selectionHandler; _selectionHandler = null; }
                 if (_changeHandler != null) { _xlAppRoot.SheetChange -= _changeHandler; _changeHandler = null; }
-#if DEBUG
                 if (_afterSaveHandler != null) { _xlAppRoot.WorkbookAfterSave -= _afterSaveHandler; _afterSaveHandler = null; }
-#endif
                 if (_origListDataValidation.HasValue)
                 {
                     try { _xlAppRoot.ErrorCheckingOptions.ListDataValidation = _origListDataValidation.Value; }
@@ -308,7 +308,6 @@ public class EventsAutoOpen : IExcelAddIn
         catch { }
     }
 
-#if DEBUG
     private static void OnWorkbookAfterSave(dynamic wb, bool success)
     {
         try
@@ -318,7 +317,30 @@ public class EventsAutoOpen : IExcelAddIn
             bool isTemplate = SheetOperations.IsTemplateEditMode || SheetOperations.IsMasterTemplateFile(wb);
             if (!isTemplate) return;
 
+#if DEBUG
             ExcelAsyncUtil.QueueAsMacro(() => RulesAuditExporter.ExportAuditReport(targetWorkbook: wb, silent: true));
+#endif
+
+            // Roaming custom template: upload personal templates saved inside the user's template folder.
+            string? fullName = null;
+            try { fullName = wb.FullName?.ToString(); } catch { }
+            if (AuthContext.CurrentSession is { UserId: > 0 } session &&
+                !ServerEnvironment.IsOffline &&
+                !string.IsNullOrWhiteSpace(fullName))
+            {
+                string userDir = Path.GetFullPath(TemplateSyncService.GetUserTemplatesDirectory(session.Username))
+                    .TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                string path = fullName;
+                if (Path.GetFullPath(path).StartsWith(userDir, StringComparison.OrdinalIgnoreCase))
+                {
+                    int userId = session.UserId;
+                    _ = Task.Run(() =>
+                    {
+                        try { TemplateSyncService.UploadTemplate(userId, path); }
+                        catch (Exception ex) { AppLogger.Warn($"Roaming template upload failed: {ex.Message}"); }
+                    });
+                }
+            }
         }
         catch (Exception ex)
         {
@@ -326,7 +348,23 @@ public class EventsAutoOpen : IExcelAddIn
         }
     }
 
-#endif
+    private static bool IsReadOnlyEnforced =>
+        AuthContext.IsCurrentWorkbookReadOnly && !SheetOperations.IsTemplateEditMode;
+
+    private static bool HitAnyListObject(dynamic xlApp, dynamic sh, dynamic target)
+    {
+        try
+        {
+            foreach (dynamic tbl in sh.ListObjects)
+            {
+                dynamic? range = null;
+                try { range = tbl.Range; } catch { }
+                if (range != null && SheetOperations.Hits((object)xlApp, target, range)) return true;
+            }
+        }
+        catch { }
+        return false;
+    }
 
     private static void OnSheetSelectionChange(dynamic sh, dynamic target)
     {
@@ -361,8 +399,12 @@ public class EventsAutoOpen : IExcelAddIn
 
         if (DropDownCommands.IsDropdownCell(singleCell))
         {
-            Arrow.ShowArrowForCell(singleCell);
-            return;
+            // Read-Only: keep arrows on top-bar parameter cells only, never on table data cells.
+            if (!IsReadOnlyEnforced || tblName == null)
+            {
+                Arrow.ShowArrowForCell(singleCell);
+                return;
+            }
         }
 
         Arrow.HideAll();
@@ -415,8 +457,32 @@ public class EventsAutoOpen : IExcelAddIn
                 return;
             }
 
-            // 1. Guard Table Headers from modification
             dynamic xlApp = ExcelDnaUtil.Application;
+
+            // 0. Read-Only: block every edit except top-bar parameter cells (outside tables, row <= 4)
+            if (IsReadOnlyEnforced)
+            {
+                bool inTable = HitAnyListObject(xlApp, sh, target);
+                int firstRow = 0;
+                try { firstRow = (int)target.Row; } catch { }
+                int lastRow = firstRow;
+                try { lastRow = firstRow + (int)target.Rows.Count - 1; } catch { }
+
+                if (inTable || lastRow > 4)
+                {
+                    using (SheetOperations.FreezeEventsOnly((object)xlApp))
+                    {
+                        try { xlApp.Undo(); } catch { }
+                    }
+                    SheetOperations.ShowStatusConfirmation("Read-Only mode: editing is disabled.");
+                    return;
+                }
+
+                ParameterCells.NotifyChanged(sh, target);
+                return;
+            }
+
+            // 1. Guard Table Headers from modification
             bool hitProtectedStructure = false;
             try
             {
@@ -521,6 +587,17 @@ public class EventsAutoOpen : IExcelAddIn
     {
         try
         {
+            if (IsReadOnlyEnforced)
+            {
+                bool inTable = false;
+                try { inTable = target.ListObject != null; } catch { }
+                if (inTable)
+                {
+                    cancel = true;
+                    return;
+                }
+            }
+
             if (!DropDownCommands.IsDropdownCell(target))
                 return;
 

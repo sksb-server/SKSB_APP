@@ -22,7 +22,7 @@ public sealed record AccountingVehicleGlRow(string GlCode, string ParentGlCode, 
 public sealed record AccountingClaimAccountsResult(List<AccountingClaimTypeRow> ClaimTypes, List<AccountingVehicleGlRow> VehicleGlAccounts);
 
 /// <summary>
-/// Read-only access to the SKSB SQL Accounting Firebird database (<c>ACC-0014.FDB</c>). Every query runs inside a
+/// Read-only access to the SKSB SQL Accounting Firebird database (<c>ACC-0007.FDB</c>). Every query runs inside a
 /// read-only, read-committed transaction; this service never writes to SQL Accounting.
 /// </summary>
 public class FirebirdAccountingService
@@ -33,7 +33,7 @@ public class FirebirdAccountingService
     public const string PrimaryHost = "192.168.35.10";
     public static readonly string[] Hosts = [PrimaryHost];
     public const int Port = 3050;
-    public const string DatabasePath = @"C:\eStream\SQLAccounting\DB\ACC-0014.FDB";
+    public const string DatabasePath = @"C:\eStream\SQLAccounting\DB\ACC-0007.FDB";
     public const string UserId = "SKSB_RO";
     public const string Password = "s5PY8uhqJTYkv3lhaBV5";
     public const int ConnectionTimeoutSeconds = 5;
