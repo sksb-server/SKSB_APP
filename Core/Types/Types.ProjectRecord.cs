@@ -308,8 +308,8 @@ public record CompanyRecord
 //
 // Source wiring is not implemented yet. Columns marked "(derived)" are meant to be filled from the daily
 // schedule / attendance tables and the vehicle module, and must never be typed by the user. Only
-// "Total Hours" is computed in-row today; the others stay plain properties until their sources exist,
-// and the sheet-level lock for them is the template's custom '=FALSE' validation.
+// "Total Hours" is computed in-row today; the others stay plain properties marked IsReadOnly = true,
+// so RuleRegistry.ApplyCalculatedColumnLock auto-applies the '=FALSE' DV lock (and OnSheetChange guards paste/Delete).
 // =========================================================================
 
 [ExcelTable("ProjectSummaryTable")]
@@ -395,8 +395,11 @@ public record ProjectSummaryRow
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
     public decimal? PendingClaims { get; set; }
 
-    [JsonIgnore]
-    [ExcelColumn("Claim Receipts")]
+    [ExcelColumn("Claim Type")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
-    public string ClaimReceiptsFile { get; set; } = string.Empty;
+    public string ClaimType { get; set; } = string.Empty;
+
+    [ExcelColumn("Rejected Claims")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string RejectedClaims { get; set; } = string.Empty;
 }

@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using ExcelDna.Integration;
 using ExcelDna.Integration.CustomUI;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Ai;
 using SKSB_App.Core.RuntimeUI.Progress;
 using SKSB_App.Core.RuntimeUI.Ribbon;
 using SKSB_App.Core.Types;
@@ -82,82 +83,66 @@ public class RibbonController : ManagerRibbonBase
         }
 
         if (selectedFiles.Length == 0) return;
-        if (selectedFiles.Length > 1)
-        {
-            ExcelAsyncUtil.QueueAsMacro(() => RunBulkPdfImport(selectedFiles));
-            return;
-        }
-
-        string selectedFilePath = selectedFiles[0];
-        string fileNameOnly = Path.GetFileName(selectedFilePath);
-
-        ExcelAsyncUtil.QueueAsMacro(() =>
-        {
-            try
-            {
-                ProjectPdfImportResult result;
-                using (LoadingOverlay.BeginScope(
-                    $"{ModuleDisplayName} — Import Project (PDF)",
-                    $"Reading '{fileNameOnly}' with AI…",
-                    operationKey: "Project Manager — Importing Project PDF"))
-                {
-                    var ctx = ProjectPdfImporter.ReadWorkbookContext();
-                    result = Task.Run(() => ProjectPdfImporter.ExtractFromPdfAsync(selectedFilePath, ctx)).GetAwaiter().GetResult();
-                }
-
-                // Overlay scope ended (Excel state restored) before showing the modal.
-                DialogResult choice;
-                using (var dialog = new ProjectPdfImportDialog(result))
-                {
-                    choice = dialog.ShowDialog();
-                }
-                if (choice != DialogResult.OK) return;
-
-                // Queue before insert so the row is labelled 'Pending Upload'; uploads on 'Save to System'.
-                ProjectFilesCoordinator.QueuePdfImportUpload(result.Record.ProjectCode, selectedFilePath);
-                string sheetName = ProjectPdfImporter.InsertExtractedProject(result.Record);
-
-                MessageBox.Show(
-                    $"Project '{result.Record.ProjectCode}' was added to '{sheetName}'.\n\n" +
-                    "Review or edit any cell if needed, then click 'Save to System' to commit it.\n" +
-                    "The PDF letter will be uploaded automatically when you click 'Save to System'.",
-                    "Project Imported", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            }
-            catch (Exception ex)
-            {
-                var root = ex is AggregateException agg ? agg.Flatten().InnerException ?? ex : ex;
-                AppLogger.Error($"[ProjectPdfImport] Import of '{fileNameOnly}' failed", root);
-                MessageBox.Show($"The project letter could not be imported.\n\n{root.Message}", "Import Project (PDF)",
-                    MessageBoxButtons.OK, MessageBoxIcon.Error);
-            }
-        });
+        ExcelAsyncUtil.QueueAsMacro(() => RunBulkPdfImport(selectedFiles));
     }
 
-    /// <summary>Multi-PDF flow (runs on the Excel STA macro thread via QueueAsMacro).</summary>
+    /// <summary>Single / multi-PDF flow (runs on the Excel STA macro thread via QueueAsMacro).</summary>
     private void RunBulkPdfImport(string[] selectedFiles)
     {
         try
         {
             List<ProjectPdfBatchItem> items;
             using (LoadingOverlay.BeginScope(
-                $"{ModuleDisplayName} — Bulk Import Projects (PDF)",
-                $"Reading {selectedFiles.Length} PDFs with AI…",
-                operationKey: "Project Manager — Bulk Importing Project PDFs"))
+                $"{ModuleDisplayName} — Import Projects (PDF)",
+                selectedFiles.Length == 1 ? $"Reading '{Path.GetFileName(selectedFiles[0])}'…" : $"Reading {selectedFiles.Length} PDFs…",
+                operationKey: "Project Manager — Importing Project PDFs"))
             {
                 var ctx = ProjectPdfImporter.ReadWorkbookContext();
                 items = Task.Run(() => ProjectPdfImporter.ExtractBatchFromPdfsAsync(
                         selectedFiles, ctx,
-                        (done, total, fileName) => LoadingOverlay.Report($"Reading PDFs with AI… ({done}/{total} done)", fileName)))
+                        (done, total, fileName) => LoadingOverlay.Report($"Reading PDFs… ({done}/{total} done)", fileName)))
                     .GetAwaiter().GetResult();
             }
 
             // Overlay scope ended (Excel state restored) before showing the modal.
+            if (items.Count == 1)
+            {
+                var only = items[0];
+                if (!only.Succeeded)
+                {
+                    MessageBox.Show($"The project letter could not be imported.\n\n{only.ErrorMessage}", "Import Project (PDF)",
+                        MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+
+                DialogResult choice;
+                using (var dialog = new ProjectPdfImportDialog(only.Result!))
+                {
+                    choice = dialog.ShowDialog();
+                }
+                if (choice != DialogResult.OK) return;
+
+                // Queue before insert so the row is labelled 'Pending Upload'; uploads on 'Save to System'.
+                ProjectFilesCoordinator.QueuePdfImportUpload(only.Result!.Record.ProjectCode, only.FilePath);
+                string sheetName = ProjectPdfImporter.InsertExtractedProject(only.Result.Record);
+                LearnFromImport(only.Result);
+
+                MessageBox.Show(
+                    $"Project '{only.Result.Record.ProjectCode}' was added to '{sheetName}'.\n\n" +
+                    "Review or edit any cell if needed, then click 'Save to System' to commit it.\n" +
+                    "The PDF letter will be uploaded automatically when you click 'Save to System'.",
+                    "Project Imported", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
             // All-failed batches still open the dialog (Insert disabled) so each error can be inspected.
             List<ProjectRecord> selected;
+            List<ProjectPdfBatchItem> importedItems;
             using (var dialog = new ProjectPdfBulkImportDialog(items))
             {
                 if (dialog.ShowDialog() != DialogResult.OK) return;
                 var selectedItems = dialog.SelectedItems;
+                importedItems = selectedItems.ToList();
                 selected = selectedItems.Select(i => i.Result!.Record).ToList();
                 // Queue before insert so rows are labelled 'Pending Upload'; uploads on 'Save to System'.
                 foreach (var item in selectedItems)
@@ -166,6 +151,7 @@ public class RibbonController : ManagerRibbonBase
             if (selected.Count == 0) return;
 
             var (genCount, intCount) = ProjectPdfImporter.InsertExtractedProjects(selected);
+            foreach (var item in importedItems) LearnFromImport(item.Result!);
 
             var parts = new List<string>();
             if (genCount > 0) parts.Add($"{genCount} into '{SheetMapper.GeneralSheet.DefaultSheetName}'");
@@ -185,5 +171,18 @@ public class RibbonController : ManagerRibbonBase
             MessageBox.Show($"The project letters could not be imported.\n\n{root.Message}", "Bulk Import Projects (PDF)",
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
+    }
+
+    /// <summary>Remembers the imported category (for correction detection on save) and records the pattern; best-effort.</summary>
+    private static void LearnFromImport(ProjectPdfImportResult r)
+    {
+        try
+        {
+            var rec = r.Record;
+            ProjectPdfImporter.RememberImportedProject(rec.ProjectCode, r.DocumentType, rec.Category);
+            AiLearningRepository.RecordProjectPattern(rec.ProjectDetails.CompanyID, r.DocumentType,
+                rec.ProjectDetails.ReferenceNo, rec.Category, rec.ProjectDetails.ProjectType, isCorrection: false);
+        }
+        catch (Exception ex) { AppLogger.Warn($"[ProjectPdfImport] Learning skipped: {ex.Message}"); }
     }
 }

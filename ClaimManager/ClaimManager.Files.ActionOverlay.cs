@@ -1,18 +1,17 @@
 namespace SKSB_App.ClaimManager;
 
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Integration.Files;
-using SKSB_App.Core.RuntimeUI.DropDown;
+using SKSB_App.Core.RuntimeUI.FileButton;
 using SKSB_App.Core.RuntimeUI.Progress;
 using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
 
 // =========================================================================
-// FLOATING "View Receipt" / "Replace" / "Attach Receipt" BUTTONS OVER ClaimsTable[Receipt File]
+// FLOATING QUICK ACTION BAR (View / Download / Replace / Attach) OVER ClaimsTable[Receipt File]
 // =========================================================================
 internal static class ClaimFileActionOverlay
 {
@@ -27,17 +26,14 @@ internal static class ClaimFileActionOverlay
     private static SheetDeactivateDelegate? _sheetDeactivateHandler;
     private static bool _isHooked;
 
-    private static OverlayForm? _host;
-    private static Button? _primary;
-    private static Button? _secondary;
-    private static System.Windows.Forms.Timer? _timer;
-    private static bool _isVisible;
+    private static FileActionBarOverlay? _bar;
     private static bool _isBusy;
 
     private static readonly Color Blue = Color.FromArgb(0x25, 0x63, 0xEB);
     private static readonly Color Teal = Color.FromArgb(0x0F, 0x76, 0x6E);
     private static readonly Color Amber = Color.FromArgb(0xB4, 0x53, 0x09);
     private static readonly Color Slate = Color.FromArgb(0x47, 0x55, 0x69);
+    private static readonly Color SlateDark = Color.FromArgb(0x33, 0x41, 0x55);
 
     private static readonly string CacheDir = Path.Combine(Path.GetTempPath(), "SKSB_ReceiptCache");
 
@@ -45,51 +41,7 @@ internal static class ClaimFileActionOverlay
     private sealed record CellContext(string SheetName, int SheetRow, int SheetCol, long ClaimId, string ProjectId,
         long StaffId, string ClaimType, string Description, DateOnly ReceiptDate, decimal Amount, string ReceiptNo, string Display);
 
-    private enum OverlayAction { View, Replace, Attach, Pending }
-
-    private static CellContext? _ctx;
-
-    private const int GWL_HWNDPARENT = -8;
-    private const uint SWP_NOSIZE = 0x0001, SWP_NOMOVE = 0x0002, SWP_NOZORDER = 0x0004, SWP_NOACTIVATE = 0x0010, SWP_SHOWWINDOW = 0x0040, SWP_HIDEWINDOW = 0x0080;
-    private const int WM_MOUSEACTIVATE = 0x0021, MA_NOACTIVATE = 3;
-    private static readonly IntPtr HWND_TOP = new(0);
-
-    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
-    [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr hWnd);
-    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
-    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtr")] private static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int idx, IntPtr v);
-    [DllImport("user32.dll", EntryPoint = "SetWindowLong")] private static extern int SetWindowLong32(IntPtr hWnd, int idx, int v);
-
-    private static IntPtr SetOwner(IntPtr hWnd, IntPtr owner)
-        => IntPtr.Size == 8 ? SetWindowLongPtr64(hWnd, GWL_HWNDPARENT, owner) : new IntPtr(SetWindowLong32(hWnd, GWL_HWNDPARENT, owner.ToInt32()));
-
-    private sealed class OverlayForm : Form
-    {
-        public OverlayForm()
-        {
-            FormBorderStyle = FormBorderStyle.None;
-            ShowInTaskbar = false;
-            StartPosition = FormStartPosition.Manual;
-            AutoScaleMode = AutoScaleMode.None;
-        }
-        protected override CreateParams CreateParams
-        {
-            get
-            {
-                var cp = base.CreateParams;
-                cp.ExStyle |= 0x00000080; // WS_EX_TOOLWINDOW
-                cp.ExStyle |= 0x08000000; // WS_EX_NOACTIVATE
-                return cp;
-            }
-        }
-        protected override bool ShowWithoutActivation => true;
-        protected override void WndProc(ref Message m)
-        {
-            if (m.Msg == WM_MOUSEACTIVATE) { m.Result = new IntPtr(MA_NOACTIVATE); return; }
-            base.WndProc(ref m);
-        }
-    }
+    private enum OverlayAction { View, Download, Replace, Attach, Pending }
 
     // =========================================================================
     // 1. REGISTER / UNREGISTER
@@ -136,14 +88,8 @@ internal static class ClaimFileActionOverlay
         _windowDeactivateHandler = null;
         _sheetDeactivateHandler = null;
 
-        try { _timer?.Stop(); _timer?.Dispose(); } catch { }
-        _timer = null;
-        try { _host?.Dispose(); } catch { }
-        _host = null;
-        _primary = null;
-        _secondary = null;
-        _isVisible = false;
-        _ctx = null;
+        try { _bar?.Dispose(); } catch { }
+        _bar = null;
     }
 
     // =========================================================================
@@ -238,174 +184,46 @@ internal static class ClaimFileActionOverlay
     {
         if (ClaimFilesCoordinator.GetServerReceipt(ctx.ClaimId).FileId is > 0) return OverlayAction.View;
         bool pending = ClaimFilesCoordinator.HasPendingFor(ctx.ClaimId)
-            && (ctx.ClaimId > 0 || string.Equals(ctx.Display, ClaimFilesCoordinator.PendingLabel, StringComparison.OrdinalIgnoreCase));
+            && (ctx.ClaimId > 0 || ClaimFilesCoordinator.IsPendingLabel(ctx.Display));
         return pending ? OverlayAction.Pending : OverlayAction.Attach;
     }
 
     // =========================================================================
-    // 3. OVERLAY RENDERING
+    // 3. QUICK ACTION BAR
     // =========================================================================
-    private static Button NewButton(Action onClick)
-    {
-        var b = new Button
-        {
-            Dock = DockStyle.Fill,
-            FlatStyle = FlatStyle.Flat,
-            ForeColor = Color.White,
-            Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
-            Cursor = Cursors.Hand,
-            Margin = Padding.Empty,
-            Padding = Padding.Empty,
-            UseVisualStyleBackColor = false
-        };
-        b.FlatAppearance.BorderSize = 0;
-        b.Click += (_, _) => onClick();
-        return b;
-    }
-
-    private static void EnsureHost()
-    {
-        if (_host != null && !_host.IsDisposed) return;
-        _host = new OverlayForm { BackColor = Color.White };
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty, Padding = Padding.Empty };
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 60f));
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40f));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-
-        _primary = NewButton(() => OnButton(primary: true));
-        _secondary = NewButton(() => OnButton(primary: false));
-        layout.Controls.Add(_primary, 0, 0);
-        layout.Controls.Add(_secondary, 1, 0);
-        _host.Controls.Add(layout);
-    }
-
-    private static void OnButton(bool primary)
-    {
-        var ctx = _ctx;
-        Hide();
-        if (ctx == null) return;
-        var action = PrimaryActionFor(ctx);
-        if (!primary) action = action == OverlayAction.View ? OverlayAction.Replace : OverlayAction.Attach;
-        QueueAction(ctx, action);
-    }
-
-    private static void Style(Button b, string text, Color back)
-    {
-        b.Text = text;
-        b.BackColor = back;
-        b.FlatAppearance.MouseOverBackColor = ControlPaint.Light(back, 0.15f);
-        b.FlatAppearance.MouseDownBackColor = ControlPaint.Dark(back, 0.1f);
-    }
+    private static void Hide() => _bar?.Hide();
 
     private static void Show(dynamic target, CellContext ctx)
     {
-        dynamic xlApp = ExcelDnaUtil.Application;
-        if (xlApp.WindowState == -4140) { Hide(); return; }
+        _bar ??= new FileActionBarOverlay();
+        ActionBarButton[] buttons;
+        int minWidthDip;
 
-        EnsureHost();
-        _ctx = ctx;
-        var action = PrimaryActionFor(ctx);
-        var layout = (TableLayoutPanel)_host!.Controls[0];
-        bool twoButtons = action is OverlayAction.View or OverlayAction.Pending;
-
-        switch (action)
+        switch (PrimaryActionFor(ctx))
         {
-            case OverlayAction.View: Style(_primary!, "View Receipt", Teal); Style(_secondary!, "Replace", Slate); break;
-            case OverlayAction.Pending: Style(_primary!, ClaimFilesCoordinator.PendingLabel, Amber); Style(_secondary!, "Change", Slate); break;
-            default: Style(_primary!, "Attach Receipt", Blue); break;
-        }
-        _secondary!.Visible = twoButtons;
-        layout.ColumnStyles[0].Width = twoButtons ? 60f : 100f;
-        layout.ColumnStyles[1].Width = twoButtons ? 40f : 0f;
-
-        dynamic cell = target.Cells[1, 1];
-        dynamic window = xlApp.ActiveWindow;
-        dynamic pane = ResolvePane(window, (int)cell.Row, (int)cell.Column);
-        int left = pane.PointsToScreenPixelsX((double)cell.Left);
-        int right = pane.PointsToScreenPixelsX((double)cell.Left + (double)cell.Width);
-        int top = pane.PointsToScreenPixelsY((double)cell.Top);
-        int bottom = pane.PointsToScreenPixelsY((double)cell.Top + (double)cell.Height);
-
-        var screen = SystemInformation.VirtualScreen;
-        if (right <= screen.Left || bottom <= screen.Top || left >= screen.Right || top >= screen.Bottom) { Hide(); return; }
-
-        IntPtr excelHwnd = Arrow.GetExcelHwnd(xlApp);
-        double dpi = 1.0;
-        try { uint d = excelHwnd == IntPtr.Zero ? 0 : GetDpiForWindow(excelHwnd); if (d != 0) dpi = d / 96.0; } catch { }
-        int inset = Math.Max(1, (int)Math.Round(2 * dpi));
-        int minWidth = (int)Math.Round((twoButtons ? 150 : 96) * dpi);
-        int x = left + inset, y = top + inset;
-        int w = Math.Max(minWidth, right - left - inset * 2), h = Math.Max(14, bottom - top - inset * 2);
-
-        if (!_host.Visible) _host.Show();
-        if (excelHwnd != IntPtr.Zero) SetOwner(_host.Handle, excelHwnd);
-        SetWindowPos(_host.Handle, HWND_TOP, x, y, w, h, SWP_SHOWWINDOW | SWP_NOACTIVATE);
-        _isVisible = true;
-        _primary!.Invalidate();
-        _secondary.Invalidate();
-        EnsureTimer();
-    }
-
-    private static dynamic ResolvePane(dynamic window, int row, int col)
-    {
-        try
-        {
-            int panes = (int)window.Panes.Count;
-            if (panes > 1)
-            {
-                for (int i = 1; i <= panes; i++)
+            case OverlayAction.View:
+                buttons = new[]
                 {
-                    try
-                    {
-                        dynamic p = window.Panes[i];
-                        dynamic vr = p.VisibleRange;
-                        int r1 = (int)vr.Row, c1 = (int)vr.Column;
-                        if (row >= r1 && row <= r1 + (int)vr.Rows.Count - 1 && col >= c1 && col <= c1 + (int)vr.Columns.Count - 1) return p;
-                    }
-                    catch { }
-                }
-            }
-        }
-        catch { }
-        return window.ActivePane;
-    }
-
-    private static void EnsureTimer()
-    {
-        if (_timer == null)
-        {
-            _timer = new System.Windows.Forms.Timer { Interval = 250 };
-            _timer.Tick += (_, _) =>
-            {
-                if (!_isVisible) { _timer?.Stop(); return; }
-                try
+                    new ActionBarButton("▸ View", Teal, () => QueueAction(ctx, OverlayAction.View), 36f, "Preview receipt"),
+                    new ActionBarButton("↓ Download", SlateDark, () => QueueAction(ctx, OverlayAction.Download), 34f, "Download receipt"),
+                    new ActionBarButton("Replace", Slate, () => QueueAction(ctx, OverlayAction.Replace), 30f, "Replace receipt file")
+                };
+                minWidthDip = 220;
+                break;
+            case OverlayAction.Pending:
+                buttons = new[]
                 {
-                    // Hide when another application owns the foreground.
-                    IntPtr fg = GetForegroundWindow();
-                    if (fg == IntPtr.Zero) { Hide(); return; }
-                    GetWindowThreadProcessId(fg, out uint pid);
-                    if (pid != (uint)Environment.ProcessId) Hide();
-                }
-                catch { Hide(); }
-            };
+                    new ActionBarButton("◷ Pending", Amber, () => QueueAction(ctx, OverlayAction.Pending), 58f),
+                    new ActionBarButton("Change", Slate, () => QueueAction(ctx, OverlayAction.Attach), 42f)
+                };
+                minWidthDip = 175;
+                break;
+            default:
+                buttons = new[] { new ActionBarButton("↑ Attach Receipt", Blue, () => QueueAction(ctx, OverlayAction.Attach), 100f) };
+                minWidthDip = 115;
+                break;
         }
-        if (!_timer.Enabled) _timer.Start();
-    }
-
-    private static void Hide()
-    {
-        try { _timer?.Stop(); } catch { }
-        if (!_isVisible) return;
-        _isVisible = false;
-        var host = _host;
-        if (host == null || host.IsDisposed || !host.IsHandleCreated) return;
-        try
-        {
-            SetOwner(host.Handle, IntPtr.Zero);
-            SetWindowPos(host.Handle, IntPtr.Zero, 0, 0, 0, 0, SWP_HIDEWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-            host.Visible = false;
-        }
-        catch { }
+        _bar.Show(target, buttons, minWidthDip);
     }
 
     // =========================================================================
@@ -422,6 +240,7 @@ internal static class ClaimFileActionOverlay
                 switch (action)
                 {
                     case OverlayAction.View: RunView(ctx); break;
+                    case OverlayAction.Download: RunDownload(ctx); break;
                     case OverlayAction.Pending:
                         SheetOperations.UnfreezeForModal();
                         MessageBox.Show(
@@ -451,13 +270,20 @@ internal static class ClaimFileActionOverlay
         return false;
     }
 
+    private static string SafeFileName(string? name, string fallback)
+    {
+        string raw = string.IsNullOrWhiteSpace(name) ? fallback : name;
+        var invalid = Path.GetInvalidFileNameChars();
+        return string.Concat(raw.Select(ch => invalid.Contains(ch) ? '_' : ch));
+    }
+
     private static void RunView(CellContext ctx)
     {
         var (fileId, fileName) = ClaimFilesCoordinator.GetServerReceipt(ctx.ClaimId);
         if (fileId is not > 0) return;
         if (!CheckOnline("Receipts can only be viewed while online.")) return;
 
-        string safe = string.Concat((string.IsNullOrWhiteSpace(fileName) ? "receipt" : fileName).Select(ch => Path.GetInvalidFileNameChars().Contains(ch) ? '_' : ch));
+        string safe = SafeFileName(fileName, "receipt");
         string path = Path.Combine(CacheDir, $"{fileId}_{safe}");
 
         using (LoadingOverlay.BeginScope("Claim Manager — View Receipt", $"Downloading '{fileName}'…", operationKey: "Claim Manager — Downloading Receipt"))
@@ -465,6 +291,34 @@ internal static class ClaimFileActionOverlay
             Task.Run(() => ProjectFileClient.DownloadFileToPathAsync(fileId.Value, path, makeReadOnly: true)).GetAwaiter().GetResult();
         }
         Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+    }
+
+    private static void RunDownload(CellContext ctx)
+    {
+        var (fileId, fileName) = ClaimFilesCoordinator.GetServerReceipt(ctx.ClaimId);
+        if (fileId is not > 0) return;
+        if (!CheckOnline("Receipts can only be downloaded while online.")) return;
+
+        SheetOperations.UnfreezeForModal();
+        string dest;
+        using (var dlg = new SaveFileDialog
+        {
+            Title = $"Download Receipt — Claim {ctx.ClaimId}",
+            FileName = SafeFileName(fileName, $"receipt_{ctx.ClaimId}"),
+            OverwritePrompt = true,
+            RestoreDirectory = true
+        })
+        {
+            if (dlg.ShowDialog() != DialogResult.OK) return;
+            dest = dlg.FileName;
+        }
+
+        using (LoadingOverlay.BeginScope("Claim Manager — Download Receipt", $"Downloading '{Path.GetFileName(dest)}'…",
+            operationKey: "Claim Manager — Downloading Receipt"))
+        {
+            Task.Run(() => ProjectFileClient.DownloadFileToPathAsync(fileId.Value, dest, makeReadOnly: false)).GetAwaiter().GetResult();
+        }
+        SheetOperations.ShowStatusConfirmation($"Downloaded '{Path.GetFileName(dest)}'.");
     }
 
     private static void RunAttach(CellContext ctx, bool replace)
@@ -502,7 +356,7 @@ internal static class ClaimFileActionOverlay
                 MessageBox.Show($"The receipt could not be attached: {error}", "Claim Receipt", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
-            WriteReceiptCell(ctx, ClaimFilesCoordinator.GetServerReceipt(ctx.ClaimId).FileName);
+            WriteReceiptCell(ctx, "▸ " + ClaimFilesCoordinator.GetServerReceipt(ctx.ClaimId).FileName);
             SheetOperations.ShowStatusConfirmation($"Receipt attached to claim {ctx.ClaimId}.");
             return;
         }
@@ -529,7 +383,7 @@ internal static class ClaimFileActionOverlay
         SheetOperations.ShowStatusConfirmation("Receipt queued; it will be uploaded when you click 'Save to System'.");
     }
 
-    /// <summary>Single-cell write of the "Receipt File" label (macro thread, frozen, no Select/Activate).</summary>
+    /// <summary>Single-cell write + button styling of the "Receipt File" label (macro thread, frozen, no Select/Activate).</summary>
     private static void WriteReceiptCell(CellContext ctx, string text)
     {
         try
@@ -537,7 +391,9 @@ internal static class ClaimFileActionOverlay
             dynamic xlApp = ExcelDnaUtil.Application;
             dynamic ws = xlApp.ActiveWorkbook.Worksheets[ctx.SheetName];
             using var _ = SheetOperations.Freeze();
-            ws.Cells[ctx.SheetRow, ctx.SheetCol].Value2 = text;
+            dynamic cell = ws.Cells[ctx.SheetRow, ctx.SheetCol];
+            cell.Value2 = text;
+            FileButtonCellStyler.StyleSingleCell(cell, ClaimFilesCoordinator.ClassifyCellLabel(text));
         }
         catch (Exception ex)
         {

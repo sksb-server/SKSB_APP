@@ -1,9 +1,14 @@
 namespace SKSB_App.Core.Integration.Ai;
 
+using System.Collections.Concurrent;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using SKSB_App.Core.Diagnostics;
 
 /// <summary>
 /// Minimal Google Gemini REST client (no extra NuGet packages). The API key is sent only in the
@@ -13,6 +18,7 @@ public static class GeminiClient
 {
     private const string BaseUrl = "https://generativelanguage.googleapis.com/v1beta/models/";
     private const int MaxDocumentBytes = 20 * 1024 * 1024;
+    private const int MaxImageEdge = 1600;
 
     private static readonly HashSet<string> SupportedMimeTypes = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -20,6 +26,9 @@ public static class GeminiClient
     };
 
     private static readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(90) };
+
+    /// <summary>Models that rejected <c>thinkingConfig</c> (HTTP 400 mentioning "thinking"); skipped on later calls.</summary>
+    private static readonly ConcurrentDictionary<string, bool> _modelsWithoutThinkingBudget = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>MIME type for a supported AI-import file extension (.pdf / .jpg / .jpeg / .png / .webp); null otherwise.</summary>
     public static string? GetDocumentMimeType(string path) => Path.GetExtension(path ?? string.Empty).ToLowerInvariant() switch
@@ -33,13 +42,24 @@ public static class GeminiClient
 
     /// <summary>Sends <paramref name="pdfBytes"/> + <paramref name="prompt"/> and returns the model's JSON text.</summary>
     public static Task<string> ExtractJsonFromPdfAsync(string apiKey, string model, byte[] pdfBytes, string prompt, CancellationToken ct = default)
-        => ExtractJsonFromDocumentAsync(apiKey, model, pdfBytes, "application/pdf", prompt, ct);
+        => ExtractJsonFromDocumentAsync(apiKey, model, pdfBytes, "application/pdf", prompt, null, null, 4096, ct);
+
+    /// <summary>PDF extraction with a separate system instruction, response schema and output-token cap.</summary>
+    public static Task<string> ExtractJsonFromPdfAsync(string apiKey, string model, byte[] pdfBytes, string prompt,
+        string? systemInstruction, JsonObject? responseSchema = null, int maxOutputTokens = 4096, CancellationToken ct = default)
+        => ExtractJsonFromDocumentAsync(apiKey, model, pdfBytes, "application/pdf", prompt, systemInstruction, responseSchema, maxOutputTokens, ct);
+
+    /// <summary>Backward-compatible overload (no system instruction / schema).</summary>
+    public static Task<string> ExtractJsonFromDocumentAsync(string apiKey, string model, byte[] fileBytes, string mimeType, string prompt, CancellationToken ct = default)
+        => ExtractJsonFromDocumentAsync(apiKey, model, fileBytes, mimeType, prompt, null, null, 4096, ct);
 
     /// <summary>
     /// Sends a PDF or image (<c>application/pdf</c>, <c>image/jpeg</c>, <c>image/png</c>, <c>image/webp</c>; max 20 MB)
-    /// + <paramref name="prompt"/> and returns the model's JSON text.
+    /// + <paramref name="prompt"/> and returns the model's JSON text. When <paramref name="systemInstruction"/> is given it is
+    /// sent in the trusted <c>systemInstruction</c> role; only the untrusted file and a minimal user text go in <c>contents</c>.
     /// </summary>
-    public static async Task<string> ExtractJsonFromDocumentAsync(string apiKey, string model, byte[] fileBytes, string mimeType, string prompt, CancellationToken ct = default)
+    public static async Task<string> ExtractJsonFromDocumentAsync(string apiKey, string model, byte[] fileBytes, string mimeType, string prompt,
+        string? systemInstruction, JsonObject? responseSchema = null, int maxOutputTokens = 4096, CancellationToken ct = default)
     {
         string mime = (mimeType ?? string.Empty).Trim().ToLowerInvariant();
         if (mime == "image/jpg") mime = "image/jpeg";
@@ -47,83 +67,186 @@ public static class GeminiClient
         string kind = isPdf ? "PDF" : "image";
 
         if (string.IsNullOrWhiteSpace(apiKey))
-            throw new InvalidOperationException("Gemini API key is not configured.");
+            throw new InvalidOperationException("Document reader service is not configured.");
         if (!SupportedMimeTypes.Contains(mime))
             throw new InvalidOperationException($"Unsupported file type '{mimeType}'. Use a PDF, JPG, PNG or WEBP file.");
         if (fileBytes == null || fileBytes.Length == 0)
             throw new InvalidOperationException($"The selected {kind} file is empty.");
         if (fileBytes.Length > MaxDocumentBytes)
             throw new InvalidOperationException(
-                $"The {kind} is {fileBytes.Length / (1024.0 * 1024.0):N1} MB; the AI import limit is 20 MB. Please compress or split the file.");
+                $"The {kind} is {fileBytes.Length / (1024.0 * 1024.0):N1} MB; the import limit is 20 MB. Please compress or split the file.");
 
         string modelName = string.IsNullOrWhiteSpace(model) ? AiSettingsRepository.DefaultGeminiModel : model.Trim();
         string url = $"{BaseUrl}{Uri.EscapeDataString(modelName)}:generateContent";
 
-        var body = new JsonObject
+        var (sendBytes, sendMime) = PrepareDocumentForRequest(fileBytes, mime);
+        string base64 = Convert.ToBase64String(sendBytes);
+        bool hasSystem = !string.IsNullOrWhiteSpace(systemInstruction);
+        string userText = hasSystem
+            ? (string.IsNullOrWhiteSpace(prompt) ? "Extract." : prompt)
+            : prompt ?? string.Empty;
+
+        string BuildBody(bool withThinkingCfg)
         {
-            ["contents"] = new JsonArray
+            var gen = new JsonObject
             {
-                new JsonObject
-                {
-                    ["parts"] = new JsonArray
-                    {
-                        new JsonObject
-                        {
-                            ["inline_data"] = new JsonObject
-                            {
-                                ["mime_type"] = mime,
-                                ["data"] = Convert.ToBase64String(fileBytes)
-                            }
-                        },
-                        new JsonObject { ["text"] = prompt ?? string.Empty }
-                    }
-                }
-            },
-            ["generationConfig"] = new JsonObject
-            {
-                ["temperature"] = 0.1,
+                ["temperature"] = 0,
+                ["maxOutputTokens"] = maxOutputTokens,
                 ["responseMimeType"] = "application/json"
-            }
-        };
+            };
+            if (responseSchema != null) gen["responseSchema"] = responseSchema.DeepClone();
+            if (withThinkingCfg) gen["thinkingConfig"] = new JsonObject { ["thinkingBudget"] = 0 };
 
-        using var request = new HttpRequestMessage(HttpMethod.Post, url)
+            var body = new JsonObject
+            {
+                ["contents"] = new JsonArray
+                {
+                    new JsonObject
+                    {
+                        ["role"] = "user",
+                        ["parts"] = new JsonArray
+                        {
+                            new JsonObject { ["inline_data"] = new JsonObject { ["mime_type"] = sendMime, ["data"] = base64 } },
+                            new JsonObject { ["text"] = userText }
+                        }
+                    }
+                },
+                ["generationConfig"] = gen
+            };
+            if (hasSystem)
+                body["systemInstruction"] = new JsonObject { ["parts"] = new JsonArray { new JsonObject { ["text"] = systemInstruction } } };
+            return body.ToJsonString();
+        }
+
+        async Task<(bool Ok, int Status, string Reason, string Text)> SendAsync(bool withThinkingCfg)
         {
-            Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json")
-        };
-        request.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey.Trim());
+            using var request = new HttpRequestMessage(HttpMethod.Post, url)
+            {
+                Content = new StringContent(BuildBody(withThinkingCfg), Encoding.UTF8, "application/json")
+            };
+            request.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey.Trim());
+            try
+            {
+                using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
+                string t = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                return (response.IsSuccessStatusCode, (int)response.StatusCode, response.ReasonPhrase ?? string.Empty, t);
+            }
+            catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+            {
+                throw new InvalidOperationException("The document reading request timed out after 90 seconds. Please try again.");
+            }
+            catch (HttpRequestException ex)
+            {
+                throw new InvalidOperationException($"Could not reach the document reader service: {ex.Message}");
+            }
+        }
 
-        HttpResponseMessage response;
+        bool useThinkingCfg = !_modelsWithoutThinkingBudget.ContainsKey(modelName);
+        var res = await SendAsync(useThinkingCfg).ConfigureAwait(false);
+        if (!res.Ok && res.Status == 400 && useThinkingCfg
+            && TryReadErrorMessage(res.Text).Contains("thinking", StringComparison.OrdinalIgnoreCase))
+        {
+            _modelsWithoutThinkingBudget[modelName] = true;
+            res = await SendAsync(false).ConfigureAwait(false);
+        }
+
+        if (!res.Ok)
+        {
+            string detail = TryReadErrorMessage(res.Text);
+            throw new InvalidOperationException(
+                $"Document reading failed ({res.Status} {res.Reason})" + (detail.Length > 0 ? $": {detail}" : "."));
+        }
+
+        LogUsage(modelName, res.Text);
+
+        string? json = TryReadCandidateText(res.Text);
+        if (string.IsNullOrWhiteSpace(json))
+            throw new InvalidOperationException("Could not read the document (it may be unreadable or unsupported).");
+
+        return StripCodeFences(json);
+    }
+
+    /// <summary>
+    /// Downscales oversized JPEG/PNG to a 1600px longest edge. Affects only the in-memory copy sent to Gemini
+    /// (box_2d is normalized 0..1000, so it maps identically to the original). Falls back to the original on any failure.
+    /// </summary>
+    private static (byte[] Bytes, string Mime) PrepareDocumentForRequest(byte[] fileBytes, string mime)
+    {
+        if (mime != "image/jpeg" && mime != "image/png") return (fileBytes, mime);
         try
         {
-            response = await _http.SendAsync(request, ct).ConfigureAwait(false);
-        }
-        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
-        {
-            throw new InvalidOperationException("The Gemini request timed out after 90 seconds. Please try again.");
-        }
-        catch (HttpRequestException ex)
-        {
-            throw new InvalidOperationException($"Could not reach the Gemini service: {ex.Message}");
-        }
+            using var ms = new MemoryStream(fileBytes);
+            using var img = Image.FromStream(ms);
+            int longest = Math.Max(img.Width, img.Height);
+            if (longest <= MaxImageEdge) return (fileBytes, mime);
 
-        using (response)
-        {
-            string text = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-
-            if (!response.IsSuccessStatusCode)
+            double scale = (double)MaxImageEdge / longest;
+            int w = Math.Max(1, (int)Math.Round(img.Width * scale));
+            int h = Math.Max(1, (int)Math.Round(img.Height * scale));
+            using var bmp = new Bitmap(w, h);
+            using (var g = Graphics.FromImage(bmp))
             {
-                string detail = TryReadErrorMessage(text);
-                throw new InvalidOperationException(
-                    $"Gemini request failed ({(int)response.StatusCode} {response.ReasonPhrase})" +
-                    (detail.Length > 0 ? $": {detail}" : "."));
+                g.Clear(Color.White);
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.SmoothingMode = SmoothingMode.HighQuality;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.DrawImage(img, 0, 0, w, h);
             }
 
-            string? json = TryReadCandidateText(text);
-            if (string.IsNullOrWhiteSpace(json))
-                throw new InvalidOperationException("Gemini returned an empty response (the document may have been blocked or unreadable).");
-
-            return StripCodeFences(json);
+            var codec = ImageCodecInfo.GetImageEncoders().FirstOrDefault(c => c.FormatID == ImageFormat.Jpeg.Guid);
+            if (codec == null) return (fileBytes, mime);
+            using var ep = new EncoderParameters(1);
+            ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 82L);
+            using var outMs = new MemoryStream();
+            bmp.Save(outMs, codec, ep);
+            byte[] resized = outMs.ToArray();
+            return resized.Length < fileBytes.Length ? (resized, "image/jpeg") : (fileBytes, mime);
         }
+        catch
+        {
+            return (fileBytes, mime);
+        }
+    }
+
+    private static void LogUsage(string modelName, string responseJson)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(responseJson);
+            if (!doc.RootElement.TryGetProperty("usageMetadata", out var u)) return;
+            long Get(string n) => u.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out long l) ? l : 0;
+            AppLogger.Info($"[GeminiClient] model={modelName} tokens: in={Get("promptTokenCount")} out={Get("candidatesTokenCount")} think={Get("thoughtsTokenCount")} total={Get("totalTokenCount")}");
+        }
+        catch (JsonException) { }
+    }
+
+    /// <summary>
+    /// Makes AI-extracted text safe for one Excel cell: strips control chars, collapses spaces, neutralises leading
+    /// formula triggers (<c>= + @</c>, or <c>-</c> before a non-digit) and truncates to <paramref name="maxLength"/>.
+    /// </summary>
+    public static string SanitizeExcelText(string? value, int maxLength = 200)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return string.Empty;
+
+        var sb = new StringBuilder(value.Length);
+        bool lastSpace = false;
+        foreach (char ch in value)
+        {
+            char c = ch < 0x20 || ch == 0x7F ? ' ' : ch;
+            if (c == ' ')
+            {
+                if (lastSpace) continue;
+                lastSpace = true;
+            }
+            else lastSpace = false;
+            sb.Append(c);
+        }
+
+        string s = sb.ToString().Trim();
+        while (s.Length > 0 && (s[0] is '=' or '+' or '@' || (s[0] == '-' && (s.Length == 1 || !char.IsDigit(s[1])))))
+            s = s[1..].Trim();
+
+        return maxLength > 0 && s.Length > maxLength ? s[..maxLength] : s;
     }
 
     private static string? TryReadCandidateText(string responseJson)

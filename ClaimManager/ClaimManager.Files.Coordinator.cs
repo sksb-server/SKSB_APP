@@ -5,6 +5,7 @@ using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Integration.Files;
+using SKSB_App.Core.RuntimeUI.FileButton;
 using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Sheet;
 
@@ -16,7 +17,8 @@ using SKSB_App.Core.WorkbookOpen.Sheet;
 internal static class ClaimFilesCoordinator
 {
     public const string ReceiptHeader = "Receipt File";
-    public const string PendingLabel = "Pending Upload";
+    public const string PendingLabel = "◷ Pending Upload";
+    public const string AttachLabel = "↑ Attach";
     public const string SourceImport = "ClaimImport";
     public const string SourceManual = "Manual";
 
@@ -94,19 +96,43 @@ internal static class ClaimFilesCoordinator
         }
     }
 
-    /// <summary>"Receipt File" cell text: file name, "Pending Upload" while queued, or "".</summary>
+    /// <summary>True for the pending label (current or legacy "Pending Upload"), case-insensitive.</summary>
+    public static bool IsPendingLabel(string? text)
+    {
+        string t = (text ?? string.Empty).Trim();
+        return t.Equals(PendingLabel, StringComparison.OrdinalIgnoreCase) || t.Equals("Pending Upload", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>"Receipt File" cell text: "▸ file name", pending label while queued, attach label for filled rows, or "".</summary>
     internal static string DisplayFor(ClaimRecord c)
     {
         if (c.ReceiptFileId is > 0)
-            return string.IsNullOrWhiteSpace(c.ReceiptFileName) ? $"Receipt #{c.ReceiptFileId}" : c.ReceiptFileName;
+            return "▸ " + (string.IsNullOrWhiteSpace(c.ReceiptFileName) ? $"Receipt #{c.ReceiptFileId}" : c.ReceiptFileName);
         lock (_sync)
         {
             if (c.ClaimId > 0 && _pending.Any(p => p.ClaimId == c.ClaimId)) return PendingLabel;
-            if (c.ClaimId <= 0 && string.Equals(c.ReceiptFileDisplay, PendingLabel, StringComparison.OrdinalIgnoreCase)
-                && _pending.Any(p => p.ClaimId <= 0))
+            if (c.ClaimId <= 0 && IsPendingLabel(c.ReceiptFileDisplay) && _pending.Any(p => p.ClaimId <= 0))
                 return PendingLabel;
         }
-        return string.Empty;
+        bool hasData = c.ClaimId > 0 || c.StaffId > 0 || c.Amount != 0m || !string.IsNullOrWhiteSpace(c.ProjectId)
+                       || !string.IsNullOrWhiteSpace(c.ClaimType) || !string.IsNullOrWhiteSpace(c.Description);
+        return hasData ? AttachLabel : string.Empty;
+    }
+
+    internal static FileButtonState ClassifyCellLabel(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return FileButtonState.Empty;
+        if (IsPendingLabel(text)) return FileButtonState.Pending;
+        string t = text.Trim();
+        if (t.Equals(AttachLabel, StringComparison.OrdinalIgnoreCase) || t.Contains("Attach", StringComparison.OrdinalIgnoreCase)) return FileButtonState.Upload;
+        return FileButtonState.Preview;
+    }
+
+    /// <summary>Styles ClaimsTable[Receipt File] as soft-tinted buttons (Excel macro thread).</summary>
+    internal static void StyleReceiptColumn(dynamic ws, string tableName)
+    {
+        using var _ = SheetOperations.Freeze();
+        FileButtonCellStyler.StyleTableColumns(ws, tableName, new[] { ReceiptHeader }, (Func<string, FileButtonState>)ClassifyCellLabel);
     }
 
     // =========================================================================
@@ -177,7 +203,7 @@ internal static class ClaimFilesCoordinator
 
         // b. New-row items: exact signature match among saved rows still flagged "Pending Upload" (or any row).
         bool IsCandidate(ClaimRecord c) => !used.Contains(c.ClaimId) && c.ReceiptFileId is not > 0
-            && string.Equals(c.ReceiptFileDisplay, PendingLabel, StringComparison.OrdinalIgnoreCase);
+            && IsPendingLabel(c.ReceiptFileDisplay);
 
         var unmatched = new List<PendingReceipt>();
         foreach (var p in snapshot.Where(p => p.ClaimId <= 0))

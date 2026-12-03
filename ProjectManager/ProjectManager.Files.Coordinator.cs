@@ -3,6 +3,7 @@ namespace SKSB_App.ProjectManager;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Integration.Files;
+using SKSB_App.Core.RuntimeUI.FileButton;
 using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Sheet;
 
@@ -16,7 +17,6 @@ internal static class ProjectFilesCoordinator
     private static readonly (string Header, string Category)[] Map =
     {
         ("Project Letter", ProjectFileCategory.Letter),
-        ("Claim Receipts", ProjectFileCategory.ClaimReceipt),
         ("Project Report", ProjectFileCategory.Report),
         ("Other Files",    ProjectFileCategory.Other)
     };
@@ -207,9 +207,9 @@ internal static class ProjectFilesCoordinator
         int count = GetCount(projectCode, category);
         bool pending = HasPendingUpload(projectCode, category);
         if (ServerEnvironment.IsOffline && !HasCachedCount(projectCode, category) && !pending) return "—";
-        if (pending && count == 0) return "Pending Upload";
-        if (count <= 0) return "Upload";
-        return count == 1 ? "Preview" : $"Preview ({count})";
+        if (pending && count == 0) return "◷ Pending";
+        if (count <= 0) return "↑ Upload";
+        return count == 1 ? "▸ Preview" : $"▸ Preview ({count})";
     }
 
     internal static void ApplyFileLabels(IEnumerable<ProjectRecord> records)
@@ -227,121 +227,6 @@ internal static class ProjectFilesCoordinator
             d.ProjectLetterFile = FormatCellLabel(code, ProjectFileCategory.Letter);
             d.ProjectReportFile = FormatCellLabel(code, ProjectFileCategory.Report);
             d.OtherFilesFile = FormatCellLabel(code, ProjectFileCategory.Other);
-        }
-    }
-
-    // =========================================================================
-    // 5. DATE-SCOPED COUNTS & LABELS (ProjectSummaryTable "Claim Receipts")
-    // =========================================================================
-    private static readonly Dictionary<string, Dictionary<string, int>> _dateCounts = new(StringComparer.OrdinalIgnoreCase);
-
-    private static string DateCountKey(string projectCode, string category) => $"{Key(projectCode)}|{category}";
-    private static string DateKey(DateOnly date) => date.ToString("yyyy-MM-dd");
-
-    internal static void RefreshDateCountsFromServer(string projectCode, string category)
-    {
-        if (ServerEnvironment.IsOffline) return;
-        try
-        {
-            var fresh = Task.Run(() => ProjectFileClient.GetFileCountsByDateAsync(projectCode, category)).GetAwaiter().GetResult();
-            lock (_sync) _dateCounts[DateCountKey(projectCode, category)] = new Dictionary<string, int>(fresh, StringComparer.OrdinalIgnoreCase);
-        }
-        catch (Exception ex)
-        {
-            AppLogger.Warn($"[ProjectFiles] Date count refresh failed: {ex.Message}");
-        }
-    }
-
-    internal static int GetDateCount(string projectCode, string category, DateOnly date)
-    {
-        lock (_sync)
-            return _dateCounts.TryGetValue(DateCountKey(projectCode, category), out var map) && map.TryGetValue(DateKey(date), out int n) ? n : 0;
-    }
-
-    internal static void SetDateCount(string projectCode, string category, DateOnly date, int count)
-    {
-        lock (_sync)
-        {
-            string key = DateCountKey(projectCode, category);
-            if (!_dateCounts.TryGetValue(key, out var map))
-                _dateCounts[key] = map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            map[DateKey(date)] = Math.Max(0, count);
-        }
-    }
-
-    internal static void IncrementDateCount(string projectCode, string category, DateOnly date, int delta = 1)
-        => SetDateCount(projectCode, category, date, GetDateCount(projectCode, category, date) + delta);
-
-    internal static string FormatDateCellLabel(string projectCode, string category, DateOnly date)
-    {
-        bool cached;
-        lock (_sync) cached = _dateCounts.ContainsKey(DateCountKey(projectCode, category));
-        if (ServerEnvironment.IsOffline && !cached) return "—";
-        int count = GetDateCount(projectCode, category, date);
-        if (count <= 0) return "Upload";
-        return count == 1 ? "Preview" : $"Preview ({count})";
-    }
-
-    internal static void ApplySummaryFileLabels(string projectCode, IEnumerable<ProjectSummaryRow> rows)
-    {
-        foreach (var row in rows)
-            row.ClaimReceiptsFile = FormatDateCellLabel(projectCode, ProjectFileCategory.ClaimReceipt, row.Date);
-    }
-
-    /// <summary>Rewrites one "Claim Receipts" cell of the summary row matching <paramref name="date"/> (Excel macro thread only).</summary>
-    internal static void UpdateSummaryRowCellLabel(dynamic ws, string tableName, DateOnly date, string projectCode, string category)
-    {
-        try
-        {
-            dynamic table = ws.ListObjects[tableName];
-            dynamic? body = table.DataBodyRange;
-            if (body == null) return;
-
-            object? headerRaw = table.HeaderRowRange.Value2;
-            if (headerRaw is not object[,] headers) return;
-            int lo = headers.GetLowerBound(1), hi = headers.GetUpperBound(1);
-            int dateIdx = -1, fileIdx = -1;
-            string fileHeader = GetHeader(category);
-            for (int c = lo; c <= hi; c++)
-            {
-                string h = Convert.ToString(headers[headers.GetLowerBound(0), c])?.Trim() ?? string.Empty;
-                if (dateIdx < 0 && h.Equals("Date", StringComparison.OrdinalIgnoreCase)) dateIdx = c - lo + 1;
-                if (fileIdx < 0 && h.Equals(fileHeader, StringComparison.OrdinalIgnoreCase)) fileIdx = c - lo + 1;
-            }
-            if (dateIdx < 0 || fileIdx < 0) return;
-
-            object? datesRaw = body.Columns[dateIdx].Value2;
-            int rowIdx = -1;
-            if (datesRaw is object[,] dates)
-            {
-                int rl = dates.GetLowerBound(0), ru = dates.GetUpperBound(0), cl = dates.GetLowerBound(1);
-                for (int r = rl; r <= ru; r++)
-                {
-                    if (TryParseDate(dates[r, cl], out var d) && d == date) { rowIdx = r - rl + 1; break; }
-                }
-            }
-            else if (TryParseDate(datesRaw, out var single) && single == date) rowIdx = 1;
-            if (rowIdx < 0) return;
-
-            using var _ = SheetOperations.Freeze();
-            body.Cells[rowIdx, fileIdx].Value2 = FormatDateCellLabel(projectCode, category, date);
-        }
-        catch (Exception ex)
-        {
-            AppLogger.Warn($"[ProjectFiles] Summary cell label update failed for '{projectCode}' {date:yyyy-MM-dd}: {ex.Message}");
-        }
-    }
-
-    internal static bool TryParseDate(object? raw, out DateOnly date)
-    {
-        date = default;
-        switch (raw)
-        {
-            case double d: date = DateOnly.FromDateTime(DateTime.FromOADate(d)); return true;
-            case DateTime dt: date = DateOnly.FromDateTime(dt); return true;
-            case DateOnly dOnly: date = dOnly; return true;
-            case string s: return DateOnly.TryParse(s, out date);
-            default: return false;
         }
     }
 
@@ -383,11 +268,35 @@ internal static class ProjectFilesCoordinator
             if (rowIdx < 0) return;
 
             using var _ = SheetOperations.Freeze();
-            body.Cells[rowIdx, fileIdx].Value2 = FormatCellLabel(projectCode, category);
+            dynamic cell = body.Cells[rowIdx, fileIdx];
+            string label = FormatCellLabel(projectCode, category);
+            cell.Value2 = label;
+            FileButtonCellStyler.StyleSingleCell(cell, ClassifyCellLabel(label));
         }
         catch (Exception ex)
         {
             AppLogger.Warn($"[ProjectFiles] Cell label update failed for '{projectCode}': {ex.Message}");
         }
+    }
+
+    // =========================================================================
+    // 6. BUTTON STYLING
+    // =========================================================================
+    internal static FileButtonState ClassifyCellLabel(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return FileButtonState.Empty;
+        string t = text.Trim();
+        if (t == "—") return FileButtonState.Offline;
+        if (t.Contains("Pending", StringComparison.OrdinalIgnoreCase)) return FileButtonState.Pending;
+        if (t.Contains("Preview", StringComparison.OrdinalIgnoreCase)) return FileButtonState.Preview;
+        if (t.Contains("Upload", StringComparison.OrdinalIgnoreCase)) return FileButtonState.Upload;
+        return FileButtonState.Empty;
+    }
+
+    /// <summary>Styles the one-time file columns of a project table as soft-tinted buttons (Excel macro thread).</summary>
+    internal static void StyleProjectFileColumns(dynamic ws, string tableName)
+    {
+        using var _ = SheetOperations.Freeze();
+        FileButtonCellStyler.StyleTableColumns(ws, tableName, new[] { "Project Letter", "Project Report", "Other Files" }, (Func<string, FileButtonState>)ClassifyCellLabel);
     }
 }

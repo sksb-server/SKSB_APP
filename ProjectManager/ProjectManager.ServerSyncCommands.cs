@@ -2,6 +2,7 @@ namespace SKSB_App.ProjectManager;
 
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Ai;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Integration.Erp;
 using SKSB_App.Core.Integration.Files;
@@ -105,6 +106,19 @@ internal static class ServerSyncCommands
 
             // 2. PostgreSQL: single transaction, companies first so project rows can resolve them (rolled back on any conflict).
             ServerDispatcher.PersistProjectDelta(payload, forceOverwrite);
+
+            // 2a. Self-learning from genuinely new / edited projects (best-effort; never breaks Save).
+            try
+            {
+                foreach (var p in payload.Projects.Added.Concat(payload.Projects.Modified.Select(m => m.Record)))
+                {
+                    bool found = ProjectPdfImporter.TryGetImportedMeta(p.ProjectCode, out string docType, out var initialCat);
+                    bool isCorrection = found && initialCat != p.Category;
+                    AiLearningRepository.RecordProjectPattern(p.ProjectDetails.CompanyID, docType, p.ProjectDetails.ReferenceNo,
+                        p.Category, p.ProjectDetails.ProjectType, isCorrection);
+                }
+            }
+            catch (Exception ex) { AppLogger.Warn($"[ProjectManager] Project learning skipped: {ex.Message}"); }
 
             // 2b. Migrate stored files to the new category folder (best-effort; the DB save is already committed).
             foreach (var change in categoryChanges)
@@ -566,6 +580,11 @@ internal static class ServerSyncCommands
             ? list.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim()).ToList()
             : new List<string>();
 
+    private static string FormatClaimTypeCounts(Dictionary<string, int>? counts) =>
+        counts == null || counts.Count == 0
+            ? string.Empty
+            : string.Join(", ", counts.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).Select(kv => $"{kv.Value} x {kv.Key}"));
+
     internal static List<ProjectSummaryRow> FetchProjectSummaryRows(ProjectRecord project)
     {
         var rows = new List<ProjectSummaryRow>();
@@ -611,20 +630,42 @@ internal static class ServerSyncCommands
             }
 
             // 2b. Claims per receipt date (Approved/Paid = made, Draft = pending); claim-only dates get their own row.
-            var claimsByDate = new Dictionary<DateOnly, (decimal Made, decimal Pending)>();
+            var claimsByDate = new Dictionary<DateOnly, (decimal Made, decimal Pending, Dictionary<string, int> MadeTypes, Dictionary<string, int> RejectedTypes)>();
             try
             {
                 foreach (var r in db.Query<dynamic>(
-                    @"SELECT receipt_date,
-                             SUM(CASE WHEN status IN ('Approved', 'Paid') THEN amount + tax_amount ELSE 0 END) AS claims_made,
-                             SUM(CASE WHEN status = 'Draft' THEN amount + tax_amount ELSE 0 END) AS pending_claims
-                      FROM claims_master
-                      WHERE UPPER(TRIM(project_id)) = @Code AND status <> 'Rejected'
-                      GROUP BY receipt_date;", new { Code = codeUpper }))
+                    @"SELECT c.receipt_date,
+                             c.status,
+                             COALESCE(NULLIF(TRIM(t.description), ''), TRIM(c.claim_type_code)) AS claim_type_label,
+                             COUNT(*)::int AS claim_count,
+                             COALESCE(SUM(c.amount + c.tax_amount), 0) AS total_amount
+                      FROM claims_master c
+                      LEFT JOIN lookup_sql_claim_types t ON t.gl_code = c.claim_type_code
+                      WHERE UPPER(TRIM(c.project_id)) = @Code
+                      GROUP BY c.receipt_date, c.status, COALESCE(NULLIF(TRIM(t.description), ''), TRIM(c.claim_type_code));",
+                    new { Code = codeUpper }))
                 {
                     DateOnly d = ServerSyncHelper.DateOrDefault((object?)r.receipt_date, DateOnly.MinValue);
                     if (d == DateOnly.MinValue) continue;
-                    claimsByDate[d] = (ServerSyncHelper.Dec((object?)r.claims_made), ServerSyncHelper.Dec((object?)r.pending_claims));
+                    if (!claimsByDate.TryGetValue(d, out var agg))
+                        claimsByDate[d] = agg = (0m, 0m,
+                            new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase),
+                            new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase));
+                    string status = ((string?)(r.status ?? string.Empty)).Trim();
+                    string label = ((string?)(r.claim_type_label ?? string.Empty)).Trim();
+                    int count = Convert.ToInt32((object)r.claim_count, CultureInfo.InvariantCulture);
+                    decimal total = ServerSyncHelper.Dec((object?)r.total_amount);
+                    bool made = status.Equals("Approved", StringComparison.OrdinalIgnoreCase) || status.Equals("Paid", StringComparison.OrdinalIgnoreCase);
+                    if (made)
+                    {
+                        agg.Made += total;
+                        if (label.Length > 0) agg.MadeTypes[label] = agg.MadeTypes.GetValueOrDefault(label) + count;
+                    }
+                    else if (status.Equals("Draft", StringComparison.OrdinalIgnoreCase))
+                        agg.Pending += total;
+                    else if (status.Equals("Rejected", StringComparison.OrdinalIgnoreCase) && label.Length > 0)
+                        agg.RejectedTypes[label] = agg.RejectedTypes.GetValueOrDefault(label) + count;
+                    claimsByDate[d] = agg;
                     dates.Add(d);
                 }
             }
@@ -758,6 +799,7 @@ internal static class ServerSyncCommands
                 var matched = odoRows.Where(o => o.Date == date &&
                     (o.Project == codeUpper || (o.Project.Length == 0 && plates.Contains(o.Plate)))).ToList();
 
+                bool hasClaims = claimsByDate.TryGetValue(date, out var cl);
                 rows.Add(new ProjectSummaryRow
                 {
                     Date = date,
@@ -775,8 +817,10 @@ internal static class ServerSyncCommands
                     OdometerUsed = matched.Count > 0 ? matched.Sum(o => o.Delta) : null,
                     FuelCost = matched.Count > 0 ? matched.Sum(o => o.Amount) : null,
                     LabourCost = null,
-                    ClaimsMade = claimsByDate.TryGetValue(date, out var cl) && cl.Made != 0m ? cl.Made : null,
-                    PendingClaims = cl.Pending != 0m ? cl.Pending : null
+                    ClaimsMade = hasClaims && cl.Made != 0m ? cl.Made : null,
+                    PendingClaims = hasClaims && cl.Pending != 0m ? cl.Pending : null,
+                    ClaimType = hasClaims ? FormatClaimTypeCounts(cl.MadeTypes) : string.Empty,
+                    RejectedClaims = hasClaims ? FormatClaimTypeCounts(cl.RejectedTypes) : string.Empty
                 });
             }
         }

@@ -16,12 +16,14 @@ public class PortalForm : Form
     private const int ModuleButtonBaseWidth = 360;
 
     private readonly string _currentVersion;
+#if !DEBUG
     private readonly bool _isNewVersion;
     private readonly string? _releaseNotesText;
     private ToolTip? _newBadgeToolTip;
+    private Label? _lblNewBadge;
+#endif
     private TableLayoutPanel _layout = null!;
     private Label _lblHeader = null!;
-    private Label? _lblNewBadge;
     private Label _lblSubheader = null!;
     private Label _lblLanguage = null!;
     private ComboBox _cmbLanguage = null!;
@@ -84,8 +86,10 @@ public class PortalForm : Form
         SuspendLayout();
         Loc.ReloadFromPreferences();
         _currentVersion = ResolveAppVersion();
+#if !DEBUG
         _isNewVersion = CheckAndMarkNewVersion(_currentVersion, out string? previousVersion);
         if (_isNewVersion) _releaseNotesText = ResolveReleaseNotes(_currentVersion, previousVersion);
+#endif
         Loc.WatchPreferences();
 #if DEBUG
         _debugBranchLabel = ResolveDebugBranchLabel();
@@ -197,8 +201,10 @@ public class PortalForm : Form
             Loc.LanguageChanged -= _languageChangedHandler;
             _languageChangedHandler = null;
         }
+#if !DEBUG
         _newBadgeToolTip?.Dispose();
         _newBadgeToolTip = null;
+#endif
         _windowIcon?.Dispose();
         _windowIcon = null;
         base.OnFormClosed(e);
@@ -267,10 +273,17 @@ public class PortalForm : Form
 
         var lblVersion = new Label
         {
+#if DEBUG
+            Text = "DEBUG",
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+            ForeColor = Color.FromArgb(180, 83, 9),
+            BackColor = Color.FromArgb(254, 243, 199),
+#else
             Text = $"v{_currentVersion}",
             Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
             ForeColor = Color.FromArgb(79, 70, 229),
             BackColor = Color.FromArgb(238, 242, 255),
+#endif
             Padding = new Padding(6, 2, 6, 2),
             AutoSize = true,
             Margin = new Padding(0, 6, 0, 0)
@@ -279,6 +292,7 @@ public class PortalForm : Form
         headerPanel.Controls.Add(_lblHeader);
         headerPanel.Controls.Add(lblVersion);
 
+#if !DEBUG
         if (_isNewVersion)
         {
             _lblNewBadge = new Label
@@ -301,6 +315,7 @@ public class PortalForm : Form
             };
             headerPanel.Controls.Add(_lblNewBadge);
         }
+#endif
 
         var languagePanel = new FlowLayoutPanel
         {
@@ -515,13 +530,9 @@ public class PortalForm : Form
         try
         {
             Text = BuildWindowTitle();
-#if DEBUG
-            _lblHeader.Text = Loc.T("portal.headerDebug");
-            _lblHeader.Tag = "ui::portal.headerDebug";
-#else
             _lblHeader.Text = Loc.T("portal.header");
             _lblHeader.Tag = "ui::portal.header";
-#endif
+#if !DEBUG
             if (_lblNewBadge != null) _lblNewBadge.Text = Loc.T("portal.versionNew");
             if (_lblNewBadge != null && _newBadgeToolTip != null)
             {
@@ -531,6 +542,7 @@ public class PortalForm : Form
                     : _releaseNotesText;
                 _newBadgeToolTip.SetToolTip(_lblNewBadge, details);
             }
+#endif
             _lblLanguage.Text = Loc.T("language.label");
             _lblLanguage.Tag = "ui::language.label";
             SyncLanguageComboSelection();
@@ -814,6 +826,7 @@ public class PortalForm : Form
         return btn;
     }
 
+#if !DEBUG
     private sealed record ReleaseEntry(string Version, string Date, List<string> Notes);
 
     private static ReleaseEntry? ParseReleaseEntry(JsonElement el)
@@ -928,6 +941,8 @@ public class PortalForm : Form
         return null;
     }
 
+#endif
+
     private static string ResolveAppVersion()
     {
         try
@@ -972,6 +987,7 @@ public class PortalForm : Form
         return "1.0.0";
     }
 
+#if !DEBUG
     private static bool CheckAndMarkNewVersion(string currentVersion, out string? previousVersion)
     {
         string normalized = currentVersion.Trim().TrimStart('v');
@@ -987,4 +1003,5 @@ public class PortalForm : Form
         UserPreferences.Save(prefs);
         return true;
     }
+#endif
 }

@@ -1,6 +1,17 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.2.5",
+        "date":  "2026-12-03",
+        "notes":  [
+                      "Auto-split multi-receipt files and multi-letter PDFs during document import",
+                      "AI document import now learns from your category, project type, and GL/tax edits",
+                      "Project Manager summary now displays Claim Type and Rejected Claims breakdowns",
+                      "Unified file action buttons across Project Manager and Claim Manager",
+                      "Improved launcher update progress bar, offline startup handling, and runtime check"
+                  ]
+    },
+    {
         "version":  "1.2.4",
         "date":  "2026-12-02",
         "notes":  [

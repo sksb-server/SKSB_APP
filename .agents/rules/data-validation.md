@@ -15,7 +15,7 @@ Authoritative data validation (DV) rules for `Templates/*.xltx` alongside `Core/
 - **Archetype-Row & Single-Column `sqref`:** Author table DVs on the single archetype data row (Row `2` for Row-`1` headers; Row `5` for Row-`4` headers). Keep locked/prompted columns strictly single-column (`W5` and `X5` separately, never overlapping `W5:X5`) so prompts/errors never bleed across columns.
 - **Never Duplicate C#-Owned DVs:**
   - **`[ColumnRule(sources)]` Table Dropdowns:** Do **not** add native Excel `List` DV — `RuleRegistry.ApplyDropdownStylesToWorkbook` strips native DV on `HasDropdown` columns at open and uses the floating dropdown + `RulesExtractor` save validation.
-  - **`[ColumnCalculate]` / `[ColumnRollup]` (`Always`):** Do **not** author manual lock DVs — `RuleRegistry.ApplyCalculatedColumnLock` auto-applies Pattern 5A on open.
+  - **`[ColumnCalculate]` / `[ColumnRollup]` (`Always`) & `[ColumnRule(IsReadOnly = true)]`:** Do **not** author manual lock DVs — `RuleRegistry.ApplyCalculatedColumnLock` auto-applies Pattern 5A on open (and `OnSheetChange` reverts paste/Delete/clear edits via `Undo()`).
 - **Severity (`Stop` vs. `Warning`):** Use **`Stop`** for strict invariants (mandatory identity, chronology, `=FALSE` locks, top-bar parameters); use **`Warning`** for conventions or either-or checks with legitimate real-world exceptions. Use standard spelling (`Header not editable`, `cannot be edited`).
 - **No Sheet Protection:** Never use Worksheet Protection (breaks `ListObject` resize and C# COM writes); always lock read-only cells via `Custom` `=FALSE` DV.
 - **`Ignore Blank` & Em-Dash (`"—"`):** Uncheck **`Ignore Blank = OFF`** (`allowBlank=0`) on mandatory fields (Pattern 1) and C# locks (Pattern 5A) so clearing a cell cannot bypass validation; keep **`Ignore Blank = ON`** on optional/format/either-or/chronology rules. Always guard table date formulas against `"—"` (`OR(ISBLANK(<Cell>), <Cell>="—", ...)`).
@@ -47,7 +47,7 @@ Authoritative data validation (DV) rules for `Templates/*.xltx` alongside `Core/
 
 | Variant | Ownership | `Ignore Blank` | Input Prompt | Error Title & Message |
 | :--- | :--- | :--- | :--- | :--- |
-| **5A — C#-Calculated** (`[ColumnCalculate]`/`[ColumnRollup]`, `Always`) | Auto (`ApplyCalculatedColumnLock`) | `OFF` | `Formula Evaluated Cell (Locked)` / `<DisplayFormula>` *(<=220c)* | `Locked Calculated Column` / `'<Header>' is automatically calculated (<DisplayFormula>) and cannot be edited manually.` *(<=255c)* |
+| **5A — C#-Locked** (`[ColumnCalculate]`/`[ColumnRollup]` `Always`, or `[ColumnRule(IsReadOnly = true)]`) | Auto (`ApplyCalculatedColumnLock`) | `OFF` | *(None — `ShowInput = false`; details live in header Note)* | Calculated: `Locked Calculated Column` / `'<Header>' is automatically calculated (<DisplayFormula>) and cannot be edited manually.` *(<=255c)*<br>Read-only: `Read-Only Column` / `'<Header>' is managed automatically by SKSB and cannot be edited manually.` |
 | **5B — Legacy Excel Formula** | Manual `.xltx` | `ON` | *(Optional)* | `Formula Cell` / `This field is generated through formula, and cannot be edited.` |
 | **5C — Unused / Reserved Column** | Manual `.xltx` | `ON` | *(None)* | `Field Unused` / `These fields are reserved for future tracking. Leave empty for now.` |
 | **5D — Protected Header Cell** | Manual `.xltx` | `ON` | *(None)* | `Header not editable` / *(Optional)* |

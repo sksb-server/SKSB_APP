@@ -278,7 +278,7 @@ internal sealed class ProjectPdfBulkImportDialog : Form
             Margin = new Padding(0, 0, 0, 2)
         }, 0, 0);
 
-        string summary = $"{items.Count} PDFs processed — {okCount} ready to insert";
+        string summary = $"{items.Count} project(s) extracted — {okCount} ready to insert";
         if (failCount > 0) summary += $", {failCount} failed";
         header.Controls.Add(new Label
         {

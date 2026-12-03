@@ -8,13 +8,19 @@ description: >-
 
 # SKSB_App Pinned & Active Context Index
 
-*Last synced: 2026-11-30 (auto-maintained by the SKSB_App Weekday Conversation Cleanup automation).*
+*Last synced: 2026-12-03 (auto-maintained by the SKSB_App Weekday Conversation Cleanup automation).*
 
 ## Pinned Conversations
-- **[SQL Accounting Software on Linux](conversation://b540ca70-edfc-4ee1-9f10-6084c2223d26)** (`roadmap-erp`)
+- **[Company Manager ERP Data Plan](conversation://798e776f-0086-4f96-afc5-6c452641ce83)** (`roadmap-erp`)
 - **[WhatsApp SKSB App Development Plan](conversation://99391b48-dbfa-4d1c-97b9-8b486571e3cc)** (`roadmap-erp`)
 
 ## Active Ongoing Planning & Architecture
+- **[Todoist Read Only User Phase](conversation://567e1b77-06e9-4976-b940-55ffcc55f606)** (`roadmap-erp`)
+- **[Claim Manager ERP Inspection](conversation://c3d1c05e-467a-4821-a616-8ee5ed234cc5)** (`roadmap-erp`)
+- **[Integrating Report Generator Into sksb_App](conversation://2eb09e26-d61d-4069-9dcd-e1c01c1c072d)** (`roadmap-erp`)
+- **[Report Generator And User Login Plan](conversation://cd5918a6-4e3a-48b1-8aac-66c7e2e98f2c)** (`roadmap-erp`, `core-ui`)
+- **[Project Manager File Storage Plan](conversation://307212f7-4085-4687-b631-5bcd6227bc39)** (`project-manager`, `roadmap-erp`)
+- **[AI Project Letter Automation Architecture](conversation://5ead4719-7d07-4c90-84c5-e171a2a0f3c6)** (`project-manager`, `roadmap-erp`)
 - **[ERP and Telegram Bot Setup](conversation://9452e316-7588-4a24-8306-b0679be3a142)** (`roadmap-erp`, `ops-git`)
 - **[SQL Account Project Storage Inspection](conversation://76f4eb89-f29a-4850-aca5-2d8e54ce00b0)** (`project-manager`, `roadmap-erp`)
 - **[SQL Account and Finance SDK Verification](conversation://fb305565-a234-4bd1-8026-cbe9c7c72954)** (`roadmap-erp`)
@@ -25,4 +31,3 @@ description: >-
 - **[Server PC Selection for ERP](conversation://36704a53-288e-4720-b6df-b88bf8cc43a0)** (`roadmap-erp`)
 - **[Report Generator AI Architecture Review](conversation://84163572-9790-42c0-9017-66948582de8f)** (`roadmap-erp`)
 - **[Program Concurrent Edits Handling](conversation://d56776e5-0457-4623-86ef-701a593c6203)** (`core-ui`)
-

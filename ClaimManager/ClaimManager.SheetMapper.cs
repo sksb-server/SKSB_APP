@@ -60,6 +60,12 @@ internal static partial class SheetMapper
         {
             PopulateClaimTypesTable((object)wb);
             InitializeClaimSummaryContext((object)wb, masters);
+            try
+            {
+                dynamic? masterWs = SheetMapperHelper.ResolveSheetSafely(wb, MasterSheetAliases, MasterSheetName);
+                if (masterWs != null) ClaimFilesCoordinator.StyleReceiptColumn(masterWs, MasterTableName);
+            }
+            catch (Exception ex) { AppLogger.Warn($"[ClaimManager] Receipt button styling failed: {ex.Message}"); }
         },
 
         RecalculateAfterPopulate = true,
@@ -410,6 +416,7 @@ internal static partial class SheetMapper
                 {
                     AppLogger.Warn($"[ClaimManager] Heal after receipt import failed: {ex.Message}");
                 }
+                ClaimFilesCoordinator.StyleReceiptColumn(ws, MasterTableName);
             }
         }
         finally

@@ -17,6 +17,7 @@
 	  <EmbeddedResource Include="Integration\Database\Schema\bug_report_schema.sql" LogicalName="bug_report_schema.sql" />
 	  <EmbeddedResource Include="Integration\Database\Schema\collective_dictionary_schema.sql" LogicalName="collective_dictionary_schema.sql" />
 	  <EmbeddedResource Include="Integration\Database\Schema\app_settings_schema.sql" LogicalName="app_settings_schema.sql" />
+	  <EmbeddedResource Include="Integration\Database\Schema\ai_learning_schema.sql" LogicalName="ai_learning_schema.sql" />
 	</ItemGroup>
 
 	<!-- Localization: embedded dictionaries (Loc fallback) + loose copies (admin-editable overrides).
@@ -33,6 +34,7 @@
 		<PackageReference Include="ExcelDna.AddIn" Version="1.9.0" />
 		<PackageReference Include="Npgsql" Version="8.0.3" />
 		<PackageReference Include="Dapper" Version="2.1.35" />
+		<PackageReference Include="PDFsharp" Version="6.1.1" />
 		<PackageReference Include="FirebirdSql.Data.FirebirdClient" Version="10.3.1" />
 	</ItemGroup>
 

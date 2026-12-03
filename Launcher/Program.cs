@@ -42,7 +42,7 @@ static class Program
 
     private static string DescribeServerError(Exception ex) =>
         IsServerUnreachable(ex)
-            ? $"{ServerOfflinePrefix}: the SKSB update server is not reachable.\nCheck that the server is running and that you are on the office network.\n\nDetails: {ex.Message}"
+            ? $"{ServerOfflinePrefix}: the SKSB update server is not reachable.\nSKSB requires a wired Ethernet (LAN) cable - Wi-Fi cannot access the office server. Plug in your Ethernet cable firmly and check that the server is running.\n\nDetails: {ex.Message}"
             : ex.Message;
 
     private static void LogLauncher(string message)
@@ -76,48 +76,34 @@ static class Program
 
         try
         {
-            EnsureDirectoryHierarchy();
-            EnsureExcelTrustedLocation();
-            RemoveLegacyPhotoReportAddInRegistration();
-
-            // 1b. Make sure the .NET 8 Desktop Runtime (needed by Portal and the Excel add-ins) is installed
-            if (!EnsureDotNetRuntime()) return;
-
-            // 2. Detection Gate: Check if initial installation is needed
-            bool isFirstInstall = !File.Exists(PortalExePath) || !File.Exists(VersionFilePath);
-
-            if (isFirstInstall)
+            var startupForm = new InstallationProgressForm();
+            startupForm.Shown += async (s, e) =>
             {
-                bool installFailed = false;
-                var progressForm = new InstallationProgressForm();
-                progressForm.Shown += async (s, e) =>
+                try
                 {
-                    try
-                    {
-                        await RunFullInstallationAsync(progressForm);
-                    }
-                    catch (Exception ex)
-                    {
-                        installFailed = true;
-                        LogLauncher($"[Install] Failed: {ex}");
-                        MessageBox.Show($"Installation failed: {ex.Message}", "Installation Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                    }
-                    finally
-                    {
-                        progressForm.Close();
-                    }
-                };
-                Application.Run(progressForm);
-                if (installFailed) return;
-            }
-            else
-            {
-                // Smart incremental update check
-                CheckAndApplyIncrementalUpdate();
-            }
-
-            // 3. Launch the Portal application
-            LaunchOperationsPortal();
+                    await RunStartupAsync(startupForm);
+                }
+                catch (OperationCanceledException)
+                {
+                    // User closed the startup prompt.
+                }
+                catch (Exception ex)
+                {
+                    LogLauncher($"[Startup] Fatal: {ex}");
+                    MessageBox.Show(
+                        startupForm,
+                        $"Fatal startup failure in SKSB_App:\n\n{ex.Message}",
+                        "Gateway Error",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error
+                    );
+                }
+                finally
+                {
+                    startupForm.Close();
+                }
+            };
+            Application.Run(startupForm);
         }
         catch (Exception ex)
         {
@@ -127,6 +113,231 @@ static class Program
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error
             );
+        }
+    }
+
+    // =========================================================================
+    // STARTUP PIPELINE
+    // =========================================================================
+    private const string ServerIp = "192.168.30.20";
+
+    private sealed class InstallServerOfflineException(string message) : Exception(message);
+
+    private static void Log(InstallationProgressForm form, string message)
+    {
+        form.AppendLog(message);
+        LogLauncher(message);
+    }
+
+    private static string OfflineBody(string? installedVersion) =>
+        $"Cannot reach the SKSB server ({ServerIp}). SKSB is only accessible over a wired Ethernet (LAN) cable — Wi-Fi is not supported.\n\n" +
+        (installedVersion != null
+            ? $"Please plug in your Ethernet cable firmly and click Retry, or continue offline with the installed version (v{installedVersion})."
+            : "Please plug in your Ethernet cable firmly and click Retry.");
+
+    private static async Task RunStartupAsync(InstallationProgressForm form)
+    {
+        Log(form, "Initializing SKSB environment...");
+        EnsureDirectoryHierarchy();
+        EnsureExcelTrustedLocation();
+        RemoveLegacyPhotoReportAddInRegistration();
+        Log(form, "Environment ready (folders, Excel trusted location, legacy cleanup).");
+
+        if (!await EnsureDotNetRuntimeAsync(form)) return;
+
+        bool isFirstInstall = !File.Exists(PortalExePath) || !File.Exists(VersionFilePath);
+
+        if (isFirstInstall)
+        {
+            form.SetTitle("Setting up SKSB Operations Hub...");
+            form.SetSubtitle("First-time installation");
+
+            while (true)
+            {
+                try
+                {
+                    await RunFullInstallationAsync(form);
+                    break;
+                }
+                catch (InstallServerOfflineException ex)
+                {
+                    Log(form, $"SERVER OFFLINE: {ex.Message.Split('\n')[0]}");
+                    var action = await form.ShowPromptAsync("Server Offline — Ethernet Cable Required",
+                        OfflineBody(null), false, true, "Close", StartupPromptAction.Close);
+                    if (action != StartupPromptAction.Retry) return;
+                    Log(form, "Retrying server connection...");
+                    form.SetIndeterminate();
+                }
+                catch (Exception ex)
+                {
+                    LogLauncher($"[Install] Failed: {ex}");
+                    form.AppendLog($"Installation failed: {ex.Message}");
+                    await form.ShowPromptAsync("Installation Failed", ex.Message, true, false, "Close", StartupPromptAction.Close);
+                    return;
+                }
+            }
+        }
+        else
+        {
+            await CheckAndApplyUpdateAsync(form);
+        }
+
+        form.SetProgress(100);
+        form.UpdateStatus("Launching SKSB Operations Portal...");
+        LaunchOperationsPortal(form);
+        await Task.Delay(300);
+    }
+
+    private static async Task CheckAndApplyUpdateAsync(InstallationProgressForm form)
+    {
+        var localVersion = ReadVersionManifest();
+        string localVer = localVersion?.Version ?? "unknown";
+        form.SetSubtitle($"Installed version: v{localVer}");
+
+        while (true)
+        {
+            form.UpdateStatus($"Checking SKSB server ({ServerIp}) for updates...");
+            form.SetIndeterminate();
+
+            LauncherPackageManifest? remoteVersion;
+            try
+            {
+                string endpoint = $"{ServerHost}/api/update/version";
+                using var cts = new CancellationTokenSource(VersionCheckTimeout);
+                string manifestJson = await Http.GetStringAsync(endpoint, cts.Token);
+                remoteVersion = JsonSerializer.Deserialize<LauncherPackageManifest>(manifestJson, new JsonSerializerOptions
+                {
+                    PropertyNameCaseInsensitive = true
+                });
+            }
+            catch (Exception ex)
+            {
+                LogLauncher($"[AutoUpdate] Version check failed: {ex.Message}");
+                if (IsServerUnreachable(ex))
+                {
+                    form.AppendLog("SERVER OFFLINE: cannot reach SKSB update server.");
+                    form.AppendLog($"Detail: {ex.Message}");
+                    var action = await form.ShowPromptAsync("Server Offline — Ethernet Cable Required",
+                        OfflineBody(localVer), false, true, "Continue Offline", StartupPromptAction.ContinueOffline);
+                    if (action == StartupPromptAction.Retry)
+                    {
+                        form.AppendLog("Retrying server connection...");
+                        continue;
+                    }
+                    if (action == StartupPromptAction.Close) throw new OperationCanceledException();
+                    form.AppendLog($"Continuing offline with v{localVer}.");
+                    return;
+                }
+
+                form.AppendLog($"Version check skipped: {ex.Message}");
+                return;
+            }
+
+            if (remoteVersion != null && localVersion != null && IsNewerVersion(remoteVersion.Version, localVersion.Version))
+            {
+                form.AppendLog($"Update available: v{localVer} -> v{remoteVersion.Version}");
+
+                if (Process.GetProcessesByName("excel").Length > 0)
+                {
+                    form.AppendLog("Excel is currently open — awaiting confirmation...");
+                    string message =
+                        $"A new system update (v{remoteVersion.Version}) is available.\n\n" +
+                        "IMPORTANT: Excel is currently open. Installing this update requires closing Excel so file locks can be released.\n\n" +
+                        "Please save any open work in your spreadsheets before continuing.\n\n" +
+                        "Would you like to close Excel and install the update now?";
+                    var choice = MessageBox.Show(form, message, "System Update - Excel Open",
+                        MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
+                    if (choice != DialogResult.Yes)
+                    {
+                        form.AppendLog("Update skipped (Excel open).");
+                        return;
+                    }
+                }
+
+                try
+                {
+                    KillExistingProcesses();
+                    form.SetSubtitle($"Updating v{localVer} -> v{remoteVersion.Version}");
+                    form.UpdateStatus($"Updating system to v{remoteVersion.Version}...");
+
+                    var (applied, err) = await DownloadAndExtractFromServerAsync(form);
+                    if (applied)
+                    {
+                        WriteVersionManifest(remoteVersion);
+                        form.SetSubtitle($"Installed version: v{remoteVersion.Version}");
+                        Log(form, $"Update to v{remoteVersion.Version} applied successfully!");
+                    }
+                    else
+                    {
+                        Log(form, $"Update to v{remoteVersion.Version} failed: {err}");
+                        MessageBox.Show(form,
+                            $"The update to v{remoteVersion.Version} could not be installed.\n\n{err}\n\nThe currently installed version will be launched. Details: {LogFilePath}",
+                            "Update Failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    LogLauncher($"[AutoUpdate Exception]: {ex}");
+                    form.AppendLog($"Update failed unexpectedly: {ex.Message}");
+                    MessageBox.Show(form,
+                        $"The update failed unexpectedly:\n\n{ex.Message}\n\nDetails: {LogFilePath}",
+                        "Update Failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            }
+            else
+            {
+                form.AppendLog($"Up to date (v{localVer}).");
+            }
+            return;
+        }
+    }
+
+    /// <summary>Streams a download to disk, reporting real progress (throttled ~100ms).</summary>
+    private static async Task DownloadFileWithProgressAsync(string url, string destinationPath, InstallationProgressForm? progress, string statusPrefix)
+    {
+        using var response = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
+        response.EnsureSuccessStatusCode();
+
+        long? total = response.Content.Headers.ContentLength;
+        if (total is null or <= 0) progress?.SetIndeterminate();
+
+        await using var source = await response.Content.ReadAsStreamAsync();
+        await using var fs = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
+
+        var buffer = new byte[81920];
+        long downloaded = 0;
+        var sw = Stopwatch.StartNew();
+        long lastReport = -1000;
+        int read;
+        while ((read = await source.ReadAsync(buffer)) > 0)
+        {
+            await fs.WriteAsync(buffer.AsMemory(0, read));
+            downloaded += read;
+
+            if (progress != null && (sw.ElapsedMilliseconds - lastReport >= 100))
+            {
+                lastReport = sw.ElapsedMilliseconds;
+                double dlMb = downloaded / 1048576.0;
+                if (total is > 0)
+                {
+                    int pct = (int)Math.Min(100, downloaded * 100 / total.Value);
+                    progress.SetProgress(pct);
+                    progress.UpdateStatus($"{statusPrefix} {dlMb:F1} / {total.Value / 1048576.0:F1} MB ({pct}%)", log: false);
+                }
+                else
+                {
+                    progress.UpdateStatus($"{statusPrefix} {dlMb:F1} MB", log: false);
+                }
+            }
+        }
+
+        if (progress != null)
+        {
+            double dlMb = downloaded / 1048576.0;
+            if (total is > 0) progress.SetProgress(100);
+            progress.UpdateStatus(total is > 0
+                ? $"{statusPrefix} {dlMb:F1} / {total.Value / 1048576.0:F1} MB (100%)"
+                : $"{statusPrefix} {dlMb:F1} MB", log: false);
         }
     }
 
@@ -158,71 +369,74 @@ static class Program
         catch { return false; }
     }
 
-    private static bool EnsureDotNetRuntime()
+    private static async Task<bool> EnsureDotNetRuntimeAsync(InstallationProgressForm form)
     {
+        form.AppendLog("Checking .NET 8 Desktop Runtime...");
         var missing = new List<(string Name, string Url)>();
         if (!HasDesktopRuntime8(System.Environment.GetFolderPath(System.Environment.SpecialFolder.ProgramFiles)))
             missing.Add((".NET 8 Desktop Runtime (x64)", RuntimeUrlX64));
         if (!IsExcel64Bit() && !HasDesktopRuntime8(System.Environment.GetFolderPath(System.Environment.SpecialFolder.ProgramFilesX86)))
             missing.Add((".NET 8 Desktop Runtime (x86, for 32-bit Excel)", RuntimeUrlX86));
 
-        if (missing.Count == 0) return true;
+        if (missing.Count == 0)
+        {
+            form.AppendLog(".NET 8 Desktop Runtime found.");
+            return true;
+        }
 
+        form.AppendLog($"Missing: {string.Join(", ", missing.Select(m => m.Name))}");
         var confirm = MessageBox.Show(
+            form,
             "SKSB needs the following Microsoft component(s), which will be downloaded and installed now:\n\n  - " +
             string.Join("\n  - ", missing.Select(m => m.Name)) +
             "\n\nAn administrator permission prompt (UAC) will appear. Continue?",
             "SKSB Setup - Prerequisites", MessageBoxButtons.OKCancel, MessageBoxIcon.Information);
-        if (confirm != DialogResult.OK) return false;
+        if (confirm != DialogResult.OK)
+        {
+            form.AppendLog("Runtime installation declined.");
+            return false;
+        }
 
         string? failure = null;
-        var form = new InstallationProgressForm();
-        form.Shown += async (s, e) =>
+        try
         {
-            try
+            foreach (var (name, url) in missing)
             {
-                foreach (var (name, url) in missing)
+                form.UpdateStatus($"Downloading {name}...");
+                string exe = Path.Combine(Path.GetTempPath(), $"SKSB_Runtime_{Guid.NewGuid():N}.exe");
+                try
                 {
-                    form.UpdateStatus($"Downloading {name}...");
-                    string exe = Path.Combine(Path.GetTempPath(), $"SKSB_Runtime_{Guid.NewGuid():N}.exe");
-                    try
-                    {
-                        using (var resp = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead))
-                        {
-                            resp.EnsureSuccessStatusCode();
-                            await using var fs = new FileStream(exe, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true);
-                            await resp.Content.CopyToAsync(fs);
-                        }
-
-                        form.UpdateStatus($"Installing {name}...");
-                        var psi = new ProcessStartInfo(exe, "/install /quiet /norestart") { UseShellExecute = true, Verb = "runas" };
-                        using var proc = Process.Start(psi)!;
-                        await proc.WaitForExitAsync();
-                        // 0 = ok, 3010 = ok (reboot pending), 1638 = newer version already present
-                        if (proc.ExitCode is not (0 or 3010 or 1638))
-                            throw new InvalidOperationException($"Installer exited with code {proc.ExitCode}.");
-                    }
-                    finally { try { File.Delete(exe); } catch { } }
+                    await DownloadFileWithProgressAsync(url, exe, form, $"Downloading {name}...");
+                    form.SetIndeterminate();
+                    Log(form, $"Installing {name} (UAC prompt may appear)...");
+                    form.UpdateStatus($"Installing {name}...", log: false);
+                    var psi = new ProcessStartInfo(exe, "/install /quiet /norestart") { UseShellExecute = true, Verb = "runas" };
+                    using var proc = Process.Start(psi)!;
+                    await proc.WaitForExitAsync();
+                    // 0 = ok, 3010 = ok (reboot pending), 1638 = newer version already present
+                    if (proc.ExitCode is not (0 or 3010 or 1638))
+                        throw new InvalidOperationException($"Installer exited with code {proc.ExitCode}.");
+                    Log(form, $"{name} installed.");
                 }
+                finally { try { File.Delete(exe); } catch { } }
             }
-            catch (System.ComponentModel.Win32Exception wex) when (wex.NativeErrorCode == 1223)
-            {
-                failure = "The administrator permission prompt was cancelled.";
-            }
-            catch (Exception ex)
-            {
-                failure = IsServerUnreachable(ex)
-                    ? $"Could not download the component. Check your internet connection.\n\n{ex.Message}"
-                    : ex.Message;
-            }
-            finally { form.Close(); }
-        };
-        Application.Run(form);
+        }
+        catch (System.ComponentModel.Win32Exception wex) when (wex.NativeErrorCode == 1223)
+        {
+            failure = "The administrator permission prompt was cancelled.";
+        }
+        catch (Exception ex)
+        {
+            failure = IsServerUnreachable(ex)
+                ? $"Could not download the component. Check your internet connection.\n\n{ex.Message}"
+                : ex.Message;
+        }
 
         if (failure != null)
         {
-            LogLauncher($"[Runtime] Install failed: {failure}");
+            Log(form, $"[Runtime] Install failed: {failure}");
             MessageBox.Show(
+                form,
                 $"The required .NET 8 Desktop Runtime could not be installed.\n\n{failure}\n\n" +
                 "Please install it manually from https://dotnet.microsoft.com/download/dotnet/8.0 and start SKSB again.",
                 "SKSB Setup - Prerequisites", MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -325,7 +539,8 @@ static class Program
 
     private static async Task RunFullInstallationAsync(InstallationProgressForm progress)
     {
-        progress.UpdateStatus("Connecting to SKSB server...");
+        progress.UpdateStatus($"Connecting to SKSB server ({ServerIp})...");
+        progress.SetIndeterminate();
 
         KillExistingProcesses();
 
@@ -333,13 +548,15 @@ static class Program
 
         if (!downloaded)
         {
-            LogLauncher($"[Install] Download failed: {error}");
+            Log(progress, $"[Install] Download failed: {error}");
             progress.UpdateStatus("Server unreachable. Resolving local dependencies...");
             CopyLocalFolderArtifacts();
 
             if (!File.Exists(PortalExePath))
             {
                 // Do NOT write version.json: the next launch must retry a full install.
+                if (error.StartsWith(ServerOfflinePrefix, StringComparison.Ordinal))
+                    throw new InstallServerOfflineException(error);
                 throw new InvalidOperationException(
                     $"Could not install SKSB: no local Portal.exe is available and the package could not be downloaded.\n\n{error}\n\nLog: {LogFilePath}");
             }
@@ -355,108 +572,6 @@ static class Program
         await Task.Delay(400);
     }
 
-    private static void CheckAndApplyIncrementalUpdate()
-    {
-        LauncherPackageManifest? remoteVersion = null;
-        var localVersion = ReadVersionManifest();
-
-        try
-        {
-            string endpoint = $"{ServerHost}/api/update/version";
-            using var cts = new CancellationTokenSource(VersionCheckTimeout);
-            string manifestJson = Http.GetStringAsync(endpoint, cts.Token).GetAwaiter().GetResult();
-            remoteVersion = JsonSerializer.Deserialize<LauncherPackageManifest>(manifestJson, new JsonSerializerOptions
-            {
-                PropertyNameCaseInsensitive = true
-            });
-        }
-        catch (Exception ex)
-        {
-            // Server offline: continue to launch installed local files (logged for diagnostics)
-            LogLauncher($"[AutoUpdate] Version check skipped: {ex.Message}");
-            if (IsServerUnreachable(ex))
-            {
-                MessageBox.Show(
-                    $"{ServerOfflinePrefix}: cannot reach the SKSB update server.\n\n" +
-                    $"Starting the installed version (v{localVersion?.Version ?? "unknown"}) without checking for updates.",
-                    "Server Offline", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            }
-            return;
-        }
-
-        if (remoteVersion != null && localVersion != null && IsNewerVersion(remoteVersion.Version, localVersion.Version))
-        {
-            // Check if Excel is currently running on the workstation
-            bool isExcelRunning = Process.GetProcessesByName("excel").Length > 0;
-
-            if (isExcelRunning)
-            {
-                DialogResult choice;
-                using (var dummyForm = new Form { TopMost = true })
-                {
-                    string message =
-                        $"A new system update (v{remoteVersion.Version}) is available.\n\n" +
-                        "IMPORTANT: Excel is currently open. Installing this update requires closing Excel so file locks can be released.\n\n" +
-                        "Please save any open work in your spreadsheets before continuing.\n\n" +
-                        "Would you like to close Excel and install the update now?";
-
-                    choice = MessageBox.Show(
-                        dummyForm,
-                        message,
-                        "System Update - Excel Open",
-                        MessageBoxButtons.YesNo,
-                        MessageBoxIcon.Warning
-                    );
-                }
-
-                // If user chooses 'No', skip updating for now so their unsaved work is preserved
-                if (choice != DialogResult.Yes)
-                {
-                    return;
-                }
-            }
-
-            // Execute the update
-            var updateForm = new InstallationProgressForm();
-            updateForm.Shown += async (s, e) =>
-            {
-                try
-                {
-                    KillExistingProcesses();
-                    updateForm.UpdateStatus($"Updating system to v{remoteVersion.Version}...");
-
-                    var (applied, err) = await DownloadAndExtractFromServerAsync(updateForm);
-                    if (applied)
-                    {
-                        WriteVersionManifest(remoteVersion);
-                        updateForm.UpdateStatus("Update applied successfully!");
-                        await Task.Delay(300);
-                    }
-                    else
-                    {
-                        LogLauncher($"[AutoUpdate Failed] v{remoteVersion.Version}: {err}");
-                        MessageBox.Show(
-                            $"The update to v{remoteVersion.Version} could not be installed.\n\n{err}\n\nThe currently installed version will be launched. Details: {LogFilePath}",
-                            "Update Failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    LogLauncher($"[AutoUpdate Exception]: {ex}");
-                    MessageBox.Show(
-                        $"The update failed unexpectedly:\n\n{ex.Message}\n\nDetails: {LogFilePath}",
-                        "Update Failed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                }
-                finally
-                {
-                    updateForm.Close();
-                }
-            };
-
-            Application.Run(updateForm);
-        }
-    }
-
     private static async Task<(bool Success, string Error)> DownloadAndExtractFromServerAsync(InstallationProgressForm? progress)
     {
         string tempZip = Path.Combine(Path.GetTempPath(), $"SKSB_Setup_{Guid.NewGuid():N}.zip");
@@ -467,17 +582,9 @@ static class Program
             progress?.UpdateStatus("Downloading update package...");
             string packageUrl = $"{ServerHost}/api/update/download";
 
-            using var response = await Http.GetAsync(packageUrl, HttpCompletionOption.ResponseHeadersRead);
-            if (!response.IsSuccessStatusCode)
-            {
-                return (false, $"Server returned HTTP {response.StatusCode}");
-            }
+            await DownloadFileWithProgressAsync(packageUrl, tempZip, progress, "Downloading update package...");
 
-            await using (var fs = new FileStream(tempZip, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
-            {
-                await response.Content.CopyToAsync(fs);
-            }
-
+            progress?.SetIndeterminate();
             progress?.UpdateStatus("Unpacking modules and Excel add-ins...");
             await Task.Run(() => ZipFile.ExtractToDirectory(tempZip, tempExtract, overwriteFiles: true));
 
@@ -574,7 +681,7 @@ static class Program
         catch { }
     }
 
-    private static void LaunchOperationsPortal()
+    private static void LaunchOperationsPortal(IWin32Window? owner = null)
     {
 #if DEBUG
         string localDebugPortal = Path.GetFullPath(Path.Combine(
@@ -598,6 +705,7 @@ static class Program
         if (!File.Exists(portalExe))
         {
             MessageBox.Show(
+                owner,
                 $"Operations Portal was not found at:\n{portalExe}\n\n" +
                 $"Please verify server deployment or run the installer again.",
                 "Application Missing",

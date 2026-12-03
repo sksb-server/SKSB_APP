@@ -2,6 +2,7 @@ namespace SKSB_App.ClaimManager;
 
 using System.Globalization;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Ai;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Integration.Erp;
 using SKSB_App.Core.RuntimeUI.Progress;
@@ -93,7 +94,28 @@ internal static class ServerSyncCommands
             claims ??= new List<ClaimRecord>();
             AppLogger.Info($"[{Module}.SaveClaimsWithDelta] force={forceOverwrite}, Claims={claims.Count}");
 
+            // Only genuinely new / edited claims feed self-learning (captured before the baseline is refreshed).
+            List<ClaimRecord> learnable = new();
+            try
+            {
+                learnable.AddRange(claims.Where(c => c.ClaimId <= 0));
+                var preDelta = ClaimBaseline.Diff(claims.Where(c => c.ClaimId > 0), c => c.ClaimId, ServerDispatcher.ClaimFingerprint);
+                if (preDelta.HasBaseline) learnable.AddRange(preDelta.Modified.Select(m => m.Record));
+            }
+            catch (Exception ex) { AppLogger.Warn($"[{Module}] Learning delta capture failed: {ex.Message}"); }
+
             var fresh = ServerDispatcher.PersistClaimsDelta(claims, ClaimBaseline, forceOverwrite);
+
+            try
+            {
+                foreach (var c in learnable)
+                {
+                    if (c.Status == ClaimStatus.Rejected || string.IsNullOrWhiteSpace(c.VendorName) || string.IsNullOrWhiteSpace(c.ClaimType)) continue;
+                    AiLearningRepository.RecordClaimPattern(c.VendorName, ClaimTypeRecord.ExtractGlCode(c.ClaimType), c.TaxCode);
+                }
+            }
+            catch (Exception ex) { AppLogger.Warn($"[{Module}] Claim learning skipped: {ex.Message}"); }
+
             ClaimFilesCoordinator.RememberServerRows(fresh);
             EnsureLookupCaches();
             EnrichClaims(fresh);

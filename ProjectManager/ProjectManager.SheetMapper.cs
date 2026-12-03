@@ -167,6 +167,7 @@ internal static partial class SheetMapper
                 // Actual Project Cost / Profit / Margin are written from the C# calculation above.
                 ProjectFilesCoordinator.ApplyFileLabels(forSheet);
                 TableMapper.PopulateTableSafe<ProjectRecord>((object)ws, sheet.TableName, forSheet);
+                ProjectFilesCoordinator.StyleProjectFileColumns(ws, sheet.TableName);
             }
             catch (Exception ex)
             {
