@@ -53,6 +53,7 @@ public static class ServerSyncCommands
             RowDelta.Norm(d.NRIC),
             RowDelta.Norm(d.Passport),
             RowDelta.Norm(d.Phone),
+            RowDelta.Norm(d.Email),
             RowDelta.Norm(d.JoinDate),
             RowDelta.Norm(d.ResignDate),
             d.ContractStatus.ToString());
@@ -181,7 +182,7 @@ public static class ServerSyncCommands
                 SKSB_App.Core.Integration.Auth.AuthRepository.SyncStaffProfilesFromStaffManager(
                     staffList.Where(s => s.StaffID > 0).Select(s => (
                         s.StaffID,
-                        s.StaffDetails.StaffName,
+                        s.StaffDetails.StaffShortName,
                         s.StaffDetails.AppUsername,
                         s.StaffDetails.Email,
                         s.StaffDetails.FallbackAccess)));
@@ -467,7 +468,8 @@ public static class ServerSyncCommands
                 {
                     if (!authUsers.TryGetValue(s.StaffID, out var au)) continue;
                     s.StaffDetails.AppUsername = au.Username ?? string.Empty;
-                    s.StaffDetails.Email = au.Email ?? string.Empty;
+                    if (string.IsNullOrWhiteSpace(s.StaffDetails.Email))
+                        s.StaffDetails.Email = au.Email ?? string.Empty;
                     s.StaffDetails.FallbackAccess = au.FallbackManagers ?? string.Empty;
                 }
             }
@@ -505,6 +507,8 @@ public static class ServerSyncCommands
             long.TryParse(w.nric.ToString(), out parsedNric);
         }
 
+        string email = ((IDictionary<string, object>)w).TryGetValue("email", out var emObj) ? (emObj?.ToString() ?? string.Empty).Trim() : string.Empty;
+
         return new StaffRecord
         {
             StaffID = staffId,
@@ -516,6 +520,7 @@ public static class ServerSyncCommands
                 NRIC = parsedNric,
                 Passport = (string)(w.passport ?? string.Empty),
                 Phone = (string)(w.phone ?? string.Empty),
+                Email = email,
                 JoinDate = w.join_date != null ? DateOnly.FromDateTime((DateTime)w.join_date) : DateOnly.FromDateTime(DateTime.Today),
                 ResignDate = w.resign_date != null ? DateOnly.FromDateTime((DateTime)w.resign_date) : null,
                 ContractStatus = Enum.TryParse<ContractStatus>((string)(w.contract_status ?? "Active"), true, out var cs) ? cs : ContractStatus.Active

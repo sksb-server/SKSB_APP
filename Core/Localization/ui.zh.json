@@ -721,5 +721,24 @@
   "comments.replyingTo": "回复 @{0}",
   "comments.placeholder": "添加评论...（Ctrl+Enter 发布）",
   "comments.post": "发布",
-  "comments.err.empty": "评论不能为空。"
+  "comments.err.empty": "评论不能为空。",
+
+  "ribbon.status.modeUpdateRequired": "模式：需要更新",
+  "ribbon.ping.labelUpdateRequired": "需要更新\n（v{0}）",
+  "ribbon.ping.updateRequiredTitle": "需要更新",
+  "ribbon.ping.updateRequiredHeading": "需要更新版本（v{0}）才能恢复在线",
+  "ribbon.ping.updateRequiredBody": "您当前运行的是 v{0}，但服务器要求 v{1}。\n\n更新前将无法在线访问，请通过 SKSB Launcher 更新。",
+  "update.btn.launchUpdater": "启动更新程序",
+  "update.btn.stayOffline": "保持离线",
+  "update.btn.saveLocallyAndUpdate": "本地保存并启动更新程序",
+  "update.btn.cancel": "取消",
+  "update.btn.close": "关闭",
+  "update.err.launcherNotFound": "无法自动找到 SKSB_App.exe。请关闭 Excel/Portal，然后从桌面运行 SKSB Launcher。",
+  "portal.update.title": "需要更新",
+  "portal.update.heading": "有新版本（v{0}）可用",
+  "portal.update.body": "您当前运行的是 v{0}，而服务器版本为 v{1}。\n\n旧版本已禁用在线登录。请启动更新程序立即更新，或仅以离线方式继续。",
+  "save.update.breakingTitle": "保存前需要更新",
+  "save.update.breakingHeading": "您编辑期间发布了必需的更新（v{0}）",
+  "save.update.breakingBody": "您当前的版本（v{0}）已与服务器不兼容（最低要求：v{1}）。\n\n请先将编辑内容保存到本地，然后运行更新程序——在新版本中重新打开此工作簿时，已保存的更改会自动恢复。",
+  "save.update.routineNotice": "已保存到服务器！有新版本（v{0}）可用——请在方便时关闭 Excel 并运行 SKSB Launcher 进行更新。"
 }

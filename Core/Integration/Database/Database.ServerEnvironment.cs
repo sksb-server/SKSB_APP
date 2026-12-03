@@ -38,12 +38,34 @@ public static class ServerEnvironment
     public static bool IsOnline => !IsOffline;
     public static string LastOfflineReason => _simulateOffline ? "Simulated offline mode active." : _lastOfflineReason;
 
+    /// <summary>True when the server is reachable but this client version is too old to go online.</summary>
+    public static bool IsUpdateRequired { get; private set; }
+    public static string RequiredVersion { get; private set; } = string.Empty;
+
+    public static void EnterUpdateRequiredMode(string requiredVersion, string reason)
+    {
+        bool before = IsOffline;
+        bool changed = !IsUpdateRequired || RequiredVersion != requiredVersion;
+        IsUpdateRequired = true;
+        RequiredVersion = requiredVersion;
+        _isServerOffline = true;
+        _lastOfflineReason = reason;
+        if (!before || changed)
+        {
+            AppLogger.Warn($"[ServerEnvironment] Entering UPDATE REQUIRED mode (v{requiredVersion}): {reason}");
+            RaiseStatusChanged();
+        }
+    }
+
     public static void EnterOfflineMode(string? reason = null)
     {
         bool before = IsOffline;
+        bool hadUpdate = IsUpdateRequired;
+        IsUpdateRequired = false;
+        RequiredVersion = string.Empty;
         _isServerOffline = true;
         _lastOfflineReason = reason ?? string.Empty;
-        if (!before)
+        if (!before || hadUpdate)
         {
             AppLogger.Warn($"[ServerEnvironment] Entering OFFLINE MODE: {reason}");
             RaiseStatusChanged();
@@ -53,6 +75,8 @@ public static class ServerEnvironment
     public static void SetOnline()
     {
         bool before = IsOffline;
+        IsUpdateRequired = false;
+        RequiredVersion = string.Empty;
         _isServerOffline = false;
         _lastOfflineReason = string.Empty;
         if (before && !IsOffline)
@@ -91,6 +115,13 @@ public static class ServerEnvironment
             conn.Open();
             using var cmd = new NpgsqlCommand("SELECT 1;", conn);
             cmd.ExecuteScalar();
+            var verCheck = ClientVersionGuard.CheckForOnlineTransition(conn);
+            if (verCheck.Status == VersionGateStatus.UpdateRequired)
+            {
+                errorMessage = verCheck.Reason;
+                EnterUpdateRequiredMode(verCheck.LatestVersion ?? verCheck.MinCompatibleVersion ?? "latest", verCheck.Reason);
+                return false;
+            }
             SetOnline();
 #if DEBUG
             try { EnsureDebugSchemaBootstrapped(); }

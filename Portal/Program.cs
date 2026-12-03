@@ -59,6 +59,7 @@ static class Program
         LauncherSelfUpdater.RunInBackground(ParseLauncherPath(args), runningLauncherPath);
 #endif
         // Login gate: Portal is never shown until a login is accepted.
+        SKSB_App.Core.Integration.Database.ClientVersionGuard.RegisterLauncherPath(ParseLauncherPath(args));
         var initialAuth = PortalForm.ResolveInitialSession();
         if (initialAuth == null) return 0;
         Application.Run(new PortalForm(initialAuth));

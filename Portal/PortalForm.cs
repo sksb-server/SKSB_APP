@@ -714,7 +714,16 @@ public class PortalForm : Form
     {
         Loc.ReloadFromPreferences();
         AuthSessionSnapshot? session = null;
-        bool online = !ServerEnvironment.IsOffline;
+        bool online = ServerEnvironment.PingServer(out _);
+        if (!online && ServerEnvironment.IsUpdateRequired)
+        {
+            bool launched = ClientVersionGuard.ShowUpdateRequiredDialog(
+                Loc.T("portal.update.title"),
+                Loc.T("portal.update.heading", ServerEnvironment.RequiredVersion),
+                Loc.T("portal.update.body", ClientVersionGuard.GetLocalVersion(), ServerEnvironment.RequiredVersion),
+                allowStayOffline: true);
+            if (launched) return null;
+        }
         string machine = MachineIdentity.GetMachineGuid();
         string? defaultBound = null;
 

@@ -3,6 +3,7 @@ namespace SKSB_App.Core.WorkbookOpen.Sync;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Database;
+using SKSB_App.Core.Localization;
 using SKSB_App.Core.RuntimeUI.Progress;
 using SKSB_App.Core.RuntimeUI.Ribbon;
 using SKSB_App.Core.WorkbookOpen.Sheet;
@@ -77,6 +78,21 @@ public static class OfflineSave
             if (ServerEnvironment.IsOffline)
             {
                 LoadOfflineSnapshotIntoWorkbook(contract, xlApp, activeSheetBefore, hasPending);
+                if (!online && ServerEnvironment.IsUpdateRequired)
+                {
+                    ExcelAsyncUtil.QueueAsMacro(() =>
+                    {
+                        try
+                        {
+                            ClientVersionGuard.ShowUpdateRequiredDialog(
+                                Loc.T("ribbon.ping.updateRequiredTitle"),
+                                Loc.T("ribbon.ping.updateRequiredHeading", ServerEnvironment.RequiredVersion),
+                                Loc.T("ribbon.ping.updateRequiredBody", ClientVersionGuard.GetLocalVersion(), ServerEnvironment.RequiredVersion),
+                                allowStayOffline: true);
+                        }
+                        catch (Exception ex) { AppLogger.Warn($"Update-required dialog failed: {ex.Message}"); }
+                    });
+                }
                 return;
             }
 
@@ -256,6 +272,7 @@ public static class OfflineSave
                         loaded = true;
                     });
                 }
+                return;
             }
         }
         catch (Exception ex)

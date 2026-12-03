@@ -187,6 +187,47 @@ public static class SaveEntry
                 }
 #endif
 
+                string? routineUpdateVersion = null;
+                if (ServerEnvironment.IsOnline)
+                {
+                    var midCheck = ClientVersionGuard.CheckBeforeMidEditCommit();
+                    if (midCheck.Status == VersionGateStatus.UpdateRequired)
+                    {
+                        string reqVer = midCheck.MinCompatibleVersion ?? midCheck.LatestVersion ?? "";
+                        SheetOperations.UnfreezeForModal((object)xlApp);
+                        bool saveLocally;
+                        using (LoadingOverlay.Suspend())
+                        {
+                            saveLocally = ClientVersionGuard.ShowBreakingMidEditSaveDialog(midCheck.LocalVersion, reqVer);
+                        }
+                        if (!saveLocally)
+                        {
+                            AppLogger.Info($"[{contract.ModuleName}] Save cancelled: required update v{reqVer}.");
+                            return false;
+                        }
+                        LoadingOverlay.Report(Loc.T("save.overlay.savingOffline"));
+                        contract.SaveOffline(data);
+                        WorkbookDraft.Clear<T>();
+                        ServerEnvironment.EnterUpdateRequiredMode(reqVer, midCheck.Reason);
+                        contract.UpdateWindowCaption();
+                        ManagerRibbonBase.InvalidateRibbon();
+                        LoadingOverlay.Report(Loc.T("save.overlay.refreshing"));
+                        if (repopulateAfterSave) (contract.RefreshAfterSave ?? contract.PopulateWorksheet)?.Invoke(data);
+                        StackedEntryGuard.RefreshWorkbookSnapshots(activeWb);
+                        UndoManager.ClearWorkbook(activeWb);
+                        try { ((dynamic)ExcelDnaUtil.Application).ActiveWorkbook.Saved = true; } catch { }
+                        if (!ClientVersionGuard.TryLaunchUpdater(out string? launchErr))
+                        {
+                            using (LoadingOverlay.Suspend())
+                            {
+                                MessageBox.Show(launchErr ?? Loc.T("update.err.launcherNotFound"), Loc.T("portal.update.title"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            }
+                        }
+                        return true;
+                    }
+                    if (midCheck.Status == VersionGateStatus.UpdateAvailable) routineUpdateVersion = midCheck.LatestVersion;
+                }
+
                 LoadingOverlay.Report(Loc.T("save.overlay.committing"), Loc.T("save.overlay.committingDetail"));
                 var (success, dbErrRelease, conflicts) = CommitToServer(contract, data, forceOverwrite);
                 if (!success && conflicts is { Count: > 0 })
@@ -243,8 +284,13 @@ public static class SaveEntry
                     StackedEntryGuard.RefreshWorkbookSnapshots(activeWb);
                     UndoManager.ClearWorkbook(activeWb);
                     try { ((dynamic)ExcelDnaUtil.Application).ActiveWorkbook.Saved = true; } catch { }
+                    string successMsg = routineUpdateVersion != null
+                        ? Loc.T("save.update.routineNotice", routineUpdateVersion)
+                        : Loc.T("save.msg.success");
                     if (showSuccessNotification)
-                        SaveNotificationDialog.ShowSuccess(contract.ModuleName, Loc.T("save.msg.success"));
+                        SaveNotificationDialog.ShowSuccess(contract.ModuleName, successMsg);
+                    if (routineUpdateVersion != null)
+                        SheetOperations.ShowStatusConfirmation(successMsg);
                     return true;
                 }
 
@@ -818,6 +864,41 @@ public static class SaveEntry
                 try { xlApp.ScreenUpdating = false; } catch { }
                 try { xlApp.EnableEvents = false; } catch { }
 
+                string? routineUpdateVersion = null;
+                if (ServerEnvironment.IsOnline)
+                {
+                    var midCheck = ClientVersionGuard.CheckBeforeMidEditCommit();
+                    if (midCheck.Status == VersionGateStatus.UpdateRequired)
+                    {
+                        string reqVer = midCheck.MinCompatibleVersion ?? midCheck.LatestVersion ?? "";
+                        try { xlApp.ScreenUpdating = true; } catch { }
+                        try { xlApp.EnableEvents = true; } catch { }
+                        bool saveLocally;
+                        using (LoadingOverlay.Suspend())
+                        {
+                            saveLocally = ClientVersionGuard.ShowBreakingMidEditSaveDialog(midCheck.LocalVersion, reqVer);
+                        }
+                        if (!saveLocally)
+                        {
+                            cancel = true;
+                            return;
+                        }
+                        LoadingOverlay.Report(Loc.T("save.overlay.savingOffline"));
+                        contract.SaveOffline(data);
+                        WorkbookDraft.Clear<T>();
+                        ServerEnvironment.EnterUpdateRequiredMode(reqVer, midCheck.Reason);
+                        ManagerRibbonBase.InvalidateRibbon();
+                        isExiting = true;
+                        unEventHooks();
+                        wb.Saved = true;
+                        cancel = false;
+                        ClientVersionGuard.TryLaunchUpdater(out _);
+                        QuitExcelIfLastWorkbook();
+                        return;
+                    }
+                    if (midCheck.Status == VersionGateStatus.UpdateAvailable) routineUpdateVersion = midCheck.LatestVersion;
+                }
+
                 LoadingOverlay.Report(Loc.T("save.overlay.committing"), Loc.T("save.overlay.committingDetail"));
                 var (success, dbError, conflicts) = CommitToServer(contract, data, forceOverwrite: false);
 
@@ -849,6 +930,19 @@ public static class SaveEntry
                     unEventHooks();
                     wb.Saved = true;
                     cancel = false;
+                    if (routineUpdateVersion != null)
+                    {
+                        try { xlApp.ScreenUpdating = true; } catch { }
+                        try { xlApp.EnableEvents = true; } catch { }
+                        using (LoadingOverlay.Suspend())
+                        {
+                            ClientVersionGuard.ShowUpdateRequiredDialog(
+                                Loc.T("portal.update.title"),
+                                Loc.T("portal.update.heading", routineUpdateVersion),
+                                Loc.T("save.update.routineNotice", routineUpdateVersion),
+                                allowStayOffline: false);
+                        }
+                    }
                     QuitExcelIfLastWorkbook();
                     return;
                 }

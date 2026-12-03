@@ -1,6 +1,17 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.2.7",
+        "date":  "2026-12-03",
+        "notes":  [
+                      "Added automatic version checks in Portal and Excel so outdated apps prompt to launch the updater",
+                      "Mid-edit saves now protect your work locally if a required update is published while editing",
+                      "Synced staff Email addresses read-only from SQL Payroll with import warnings for invalid emails",
+                      "Office Manager Users \u0026 Access now auto-fills and locks Display Name and Email for linked staff",
+                      "Fixed accidental permission dropdown changes when scrolling in Office Manager"
+                  ]
+    },
+    {
         "version":  "1.2.6",
         "date":  "2026-12-03",
         "notes":  [

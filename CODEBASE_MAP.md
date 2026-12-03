@@ -52,11 +52,14 @@ Fast feature, Excel table, C# record, and PostgreSQL table crosswalk for transla
 - **Save Pipeline, Drafts & Offline Snapshot**: `Core/04_WorkbookSave/Entry/Save.{Contract,Entry,ExitConflictDialog}.cs`, `Storage/Storage.{OfflineSnapshot,WorkbookDraft,SaveNotificationDialog}.cs`
 - **2D Array Table Mappers & Lookups**: `Core/04_WorkbookSave/SheetMapper/SheetMapper.{TableMapper,SheetMapperHelper,WorkbookMapper,StaffLookupHelper,VehiclePlateHelper}.cs`
 - **Save Validation & Task Pane**: `Core/04_WorkbookSave/Validation/Validation.{RulesExtractor,SummaryDialog,PastRecordGuard,StackedEntryGuard,TaskPaneManager,TaskPaneControl,Issue}.cs`
-- **PostgreSQL, Row-Delta Concurrency & Schemas**: `Core/Integration/Database/Database.{PostgreSqlService,RowDelta,ServerDispatcher,ServerDispatcher.Schedule,ServerSyncHelper,ServerEnvironment}.cs`, `Schema/schedule_schema.sql`
+- **Auth, Roles, Delegation & Manager Comments**: `Core/Integration/Auth/Auth.{Repository,Models,Session}.cs`, `Core/03_RuntimeUI/Auth/Auth.{UsersAdminPanel,LoginDialog}.cs`, `Core/03_RuntimeUI/Comments/*`
+- **PostgreSQL, Row-Delta Concurrency, Version Gate & Schemas**: `Core/Integration/Database/Database.{PostgreSqlService,RowDelta,ServerDispatcher,ServerDispatcher.Schedule,ServerSyncHelper,ServerEnvironment,ClientVersionGuard}.cs`, `Schema/{schedule_schema,app_settings_schema}.sql`
 - **ERP Firebird (SQL Accounting / Payroll), Export & Fuel Import**: `Core/Integration/Erp/Erp.{FirebirdAccountingService,FirebirdPayrollService,Exporter,Helper,ImportResultDialog}.cs`, `StaffManager/StaffManager.Importer.cs`, `VehicleManager/VehicleManager.SheetMapper.FuelImport.cs`
 - **Declarative Attributes & Logging**: `Core/Types/Attributes/Attributes.{ColumnRules,DataAttributes,ExcelColumn}.cs`, `Core/Diagnostics/Diagnoestics.AppLogger.cs`
 
 ## 3. Core Domain Invariants
 - **Online Authority & Optimistic Concurrency:** Online mode is strictly server-authoritative (`ServerSyncHelper.cs`) and saves master/child tables via upsert-only row-delta concurrency (`Database.RowDelta.cs`); both online and offline saves refresh `OfflineSnapshot`.
+- **Two-Tier Client Version Gate:** In Release builds (`#if !DEBUG`), `ClientVersionGuard` checks the update server (`latest_version`) and `app.settings.min_compatible_version` on online transitions and before mid-edit commits; breaking updates force local offline save + updater launch, while routine mid-edit updates allow commit with a reminder.
+- **Staff-Derived Auth Profiles:** When `app.users.staff_id` is linked, `display_name` derives from `staff_master.short_name` and `email` derives read-only from SQL Payroll (`HR_EMP.EMAIL` → `staff_master.email`).
 - **Historical `ScheduleDate`:** Staff active status and license validity on schedules evaluate as of `ScheduleDate`, gated by `PastRecordGuard` before today.
 - **Number Formats & `—` Placeholders:** `RuleEngine.Formats.cs` owns static column formats (`0000` Staff ID, `#` Company ID); computed `—` placeholders must never fail numeric/date validation on save.

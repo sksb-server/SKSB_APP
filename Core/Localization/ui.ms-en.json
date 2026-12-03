@@ -721,5 +721,24 @@
   "comments.replyingTo": "Replying to @{0}",
   "comments.placeholder": "Add comment... (Ctrl+Enter to post)",
   "comments.post": "Post",
-  "comments.err.empty": "Comment tak boleh kosong."
+  "comments.err.empty": "Comment tak boleh kosong.",
+
+  "ribbon.status.modeUpdateRequired": "Mode: UPDATE KENA BUAT",
+  "ribbon.ping.labelUpdateRequired": "Kena Update\n(v{0})",
+  "ribbon.ping.updateRequiredTitle": "Kena Update",
+  "ribbon.ping.updateRequiredHeading": "Kena guna version baru (v{0}) baru boleh go online",
+  "ribbon.ping.updateRequiredBody": "Anda guna v{0} sekarang, tapi server nak v{1}.\n\nAkses online ditutup sampai anda update guna SKSB Launcher.",
+  "update.btn.launchUpdater": "Launch Updater",
+  "update.btn.stayOffline": "Kekal Offline",
+  "update.btn.saveLocallyAndUpdate": "Save Local && Launch Updater",
+  "update.btn.cancel": "Cancel",
+  "update.btn.close": "Close",
+  "update.err.launcherNotFound": "Tak jumpa SKSB_App.exe secara auto. Tolong tutup Excel/Portal dan run SKSB Launcher dari Desktop anda.",
+  "portal.update.title": "Kena Update",
+  "portal.update.heading": "Ada version baru (v{0})",
+  "portal.update.body": "Anda guna v{0}, tapi server dah v{1}.\n\nLogin online ditutup untuk version lama. Launch updater untuk update sekarang, atau terus guna offline je.",
+  "save.update.breakingTitle": "Kena Update Sebelum Save",
+  "save.update.breakingHeading": "Update wajib (v{0}) keluar masa anda tengah edit",
+  "save.update.breakingBody": "Version anda (v{0}) dah tak serasi dengan server (minimum: v{1}).\n\nSave edit anda secara local dulu, lepas tu run updater — perubahan yang disave akan auto dipulihkan bila anda buka balik workbook ni dalam version baru.",
+  "save.update.routineNotice": "Dah save ke server! Version baru (v{0}) ada — tolong tutup Excel dan run SKSB Launcher untuk update bila free."
 }

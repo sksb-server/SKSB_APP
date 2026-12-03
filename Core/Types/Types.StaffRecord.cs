@@ -232,8 +232,9 @@ public record StaffDetails
     [ColumnRule(IsRequired = false, IsReadOnly = true, Transform = TransformKind.Trim)]
     public string AppUsername { get; set; } = string.Empty;
 
+    /// <summary>Synced read-only from SQL Payroll (<c>HR_EMP.EMAIL</c>).</summary>
     [ExcelColumn("Email")]
-    [ColumnRule(IsRequired = false, Transform = TransformKind.Trim)]
+    [ColumnRule(IsRequired = false, IsReadOnly = true, Transform = TransformKind.Trim)]
     public string Email { get; set; } = string.Empty;
 
     /// <summary>Admin-managed in Office Manager; display-only in Staff Manager (never written back by Staff Manager saves).</summary>

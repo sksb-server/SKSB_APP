@@ -556,7 +556,8 @@ public abstract class ManagerRibbonBase : ExcelRibbon
         => ServerEnvironment.IsOffline ? Loc.T("ribbon.status.groupOffline") : Loc.T("ribbon.status.group");
 
     public string GetServerModeLabel(IRibbonControl control)
-        => ServerEnvironment.IsOffline ? Loc.T("ribbon.status.modeOffline") : Loc.T("ribbon.status.modeOnline");
+        => ServerEnvironment.IsUpdateRequired ? Loc.T("ribbon.status.modeUpdateRequired")
+         : ServerEnvironment.IsOffline ? Loc.T("ribbon.status.modeOffline") : Loc.T("ribbon.status.modeOnline");
 
     public string GetServerSourceLabel(IRibbonControl control)
 #if DEBUG
@@ -589,7 +590,8 @@ public abstract class ManagerRibbonBase : ExcelRibbon
     }
 
     public string GetPingServerButtonLabel(IRibbonControl control)
-        => ServerEnvironment.IsOffline ? Loc.T("ribbon.ping.labelOffline") : Loc.T("ribbon.ping.labelOnline");
+        => ServerEnvironment.IsUpdateRequired ? Loc.T("ribbon.ping.labelUpdateRequired", ServerEnvironment.RequiredVersion)
+         : ServerEnvironment.IsOffline ? Loc.T("ribbon.ping.labelOffline") : Loc.T("ribbon.ping.labelOnline");
 
     public object? GetPingServerImage(IRibbonControl control)
     {
@@ -620,6 +622,16 @@ public abstract class ManagerRibbonBase : ExcelRibbon
 #endif
             bool online = ServerEnvironment.PingServer(out string err);
             RibbonUi?.Invalidate();
+
+            if (!online && ServerEnvironment.IsUpdateRequired)
+            {
+                ClientVersionGuard.ShowUpdateRequiredDialog(
+                    Loc.T("ribbon.ping.updateRequiredTitle"),
+                    Loc.T("ribbon.ping.updateRequiredHeading", ServerEnvironment.RequiredVersion),
+                    Loc.T("ribbon.ping.updateRequiredBody", ClientVersionGuard.GetLocalVersion(), ServerEnvironment.RequiredVersion),
+                    allowStayOffline: true);
+                return;
+            }
 
             if (!online)
             {

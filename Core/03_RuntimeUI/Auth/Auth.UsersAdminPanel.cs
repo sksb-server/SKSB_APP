@@ -62,6 +62,7 @@ public sealed class UsersAdminPanel : UserControl
     private List<AccessDelegation> _delegations = new();
     private List<UserAccount> _users = new();
     private UserAccount? _current;
+    private Dictionary<long, (string ShortName, string Email)> _staffLookup = new();
     private bool _loading;
 
     public UsersAdminPanel()
@@ -152,6 +153,7 @@ public sealed class UsersAdminPanel : UserControl
         _cboNotify = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
         _cboNotify.Items.AddRange(NotifyModes);
         _txtStaffId = MakeText();
+        _txtStaffId.TextChanged += (s, e) => ApplyStaffDerivedFields();
         _txtErp = MakeText();
         _chkActive = new CheckBox { Text = "Active", AutoSize = true };
         _chkAdmin = new CheckBox { Text = "Admin", AutoSize = true };
@@ -191,6 +193,14 @@ public sealed class UsersAdminPanel : UserControl
             var cbo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
             cbo.Items.AddRange(LevelLabels);
             cbo.SelectedIndex = 0;
+            cbo.MouseWheel += (s, e) =>
+            {
+                if (cbo.DroppedDown) return;
+                if (e is HandledMouseEventArgs h) h.Handled = true;
+                int step = e.Delta * 48 / 120;
+                if (step == 0 && e.Delta != 0) step = Math.Sign(e.Delta);
+                scroll.AutoScrollPosition = new Point(-scroll.AutoScrollPosition.X, Math.Max(0, -scroll.AutoScrollPosition.Y - step));
+            };
             _matrix[key] = cbo;
             AddRow(matrixTbl, char.ToUpperInvariant(key[0]) + key[1..], cbo);
         }
@@ -336,6 +346,7 @@ public sealed class UsersAdminPanel : UserControl
         {
             Cursor = Cursors.WaitCursor;
             _users = AuthRepository.GetAllUsers();
+            _staffLookup = AuthRepository.GetStaffProfileLookup();
             try
             {
                 _bindings = AuthRepository.GetAllDeviceBindings();
@@ -432,6 +443,36 @@ public sealed class UsersAdminPanel : UserControl
         }
         RenderPcs();
         RenderDelegations();
+        ApplyStaffDerivedFields();
+    }
+
+    /// <summary>When a Staff ID is present, Display Name (Staff Short Name) and Email (SQL Payroll) are derived and read-only.</summary>
+    private void ApplyStaffDerivedFields()
+    {
+        if (_current == null) return;
+        if (long.TryParse(_txtStaffId.Text.Trim(), out long sid) && sid > 0)
+        {
+            _txtDisplay.ReadOnly = true;
+            _txtEmail.ReadOnly = true;
+            _txtDisplay.BackColor = _txtEmail.BackColor = Slate50;
+            _tip.SetToolTip(_txtDisplay, "Derived from Staff Short Name");
+            _tip.SetToolTip(_txtEmail, "Synced from SQL Payroll (HR_EMP.EMAIL)");
+            if (_staffLookup.TryGetValue(sid, out var sp))
+            {
+                if (!string.IsNullOrWhiteSpace(sp.ShortName)) _txtDisplay.Text = sp.ShortName;
+                _txtEmail.Text = !string.IsNullOrWhiteSpace(sp.Email)
+                    ? sp.Email
+                    : (_current.StaffId == sid ? (_current.Email ?? string.Empty) : string.Empty);
+            }
+        }
+        else
+        {
+            _txtDisplay.ReadOnly = false;
+            _txtEmail.ReadOnly = false;
+            _txtDisplay.BackColor = _txtEmail.BackColor = SystemColors.Window;
+            _tip.SetToolTip(_txtDisplay, string.Empty);
+            _tip.SetToolTip(_txtEmail, string.Empty);
+        }
     }
 
     // =========================================================================

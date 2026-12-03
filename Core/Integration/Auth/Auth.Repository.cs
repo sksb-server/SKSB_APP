@@ -56,6 +56,7 @@ public static class AuthRepository
 
             using var conn = OpenConnection();
             conn.Execute(sql);
+            try { conn.Execute("ALTER TABLE IF EXISTS staff_master ADD COLUMN IF NOT EXISTS email VARCHAR(200) NOT NULL DEFAULT '';"); } catch (PostgresException) { }
             if (conn.ExecuteScalar<int?>("SELECT 1 FROM app.users WHERE username = 'he'") == null)
             {
                 conn.Execute(@"
@@ -77,8 +78,13 @@ public static class AuthRepository
     // =========================================================================
     // 2. USERS
     // =========================================================================
-    private const string UserCols = @"user_id, staff_id, username, display_name, email, email_notify_mode, fallback_managers,
-        password_hash, is_admin, is_active, erp_username, must_change_password, created_at, updated_at, last_login_at";
+    private const string UsersFrom = "app.users u LEFT JOIN staff_master s ON s.staff_id = u.staff_id";
+
+    private const string UserCols = @"u.user_id, u.staff_id, u.username,
+        COALESCE(NULLIF(TRIM(s.short_name), ''), u.display_name) AS display_name,
+        COALESCE(NULLIF(TRIM(s.email), ''), u.email) AS email,
+        u.email_notify_mode, u.fallback_managers, u.password_hash, u.is_admin, u.is_active, u.erp_username,
+        u.must_change_password, u.created_at, u.updated_at, u.last_login_at";
 
     public static bool HasAnyAdminUser()
     {
@@ -89,26 +95,26 @@ public static class AuthRepository
     public static List<UserAccount> GetAllUsers()
     {
         using var conn = OpenEnsured();
-        return conn.Query<UserAccount>($"SELECT {UserCols} FROM app.users ORDER BY username").ToList();
+        return conn.Query<UserAccount>($"SELECT {UserCols} FROM {UsersFrom} ORDER BY u.username").ToList();
     }
 
     public static UserAccount? GetUserByUsername(string username)
     {
         using var conn = OpenEnsured();
         return conn.QueryFirstOrDefault<UserAccount>(
-            $"SELECT {UserCols} FROM app.users WHERE LOWER(username) = LOWER(@u)", new { u = (username ?? string.Empty).Trim() });
+            $"SELECT {UserCols} FROM {UsersFrom} WHERE LOWER(u.username) = LOWER(@u)", new { u = (username ?? string.Empty).Trim() });
     }
 
     public static UserAccount? GetUserById(int userId)
     {
         using var conn = OpenEnsured();
-        return conn.QueryFirstOrDefault<UserAccount>($"SELECT {UserCols} FROM app.users WHERE user_id = @userId", new { userId });
+        return conn.QueryFirstOrDefault<UserAccount>($"SELECT {UserCols} FROM {UsersFrom} WHERE u.user_id = @userId", new { userId });
     }
 
     public static UserAccount? GetUserByStaffId(long staffId)
     {
         using var conn = OpenEnsured();
-        return conn.QueryFirstOrDefault<UserAccount>($"SELECT {UserCols} FROM app.users WHERE staff_id = @staffId", new { staffId });
+        return conn.QueryFirstOrDefault<UserAccount>($"SELECT {UserCols} FROM {UsersFrom} WHERE u.staff_id = @staffId", new { staffId });
     }
 
     /// <summary>Inserts (UserId == 0) or updates a user; never touches <c>password_hash</c>. Returns the user id.</summary>
@@ -116,6 +122,23 @@ public static class AuthRepository
     {
         using var conn = OpenEnsured();
         string username = u.Username.Trim();
+        string? displayName = u.DisplayName;
+        string? email = u.Email;
+        if (u.StaffId.HasValue)
+        {
+            try
+            {
+                var sp = conn.Query<(string, string)>(
+                    "SELECT COALESCE(short_name, '') AS short_name, COALESCE(email, '') AS email FROM staff_master WHERE staff_id = @StaffId",
+                    new { StaffId = u.StaffId.Value }).ToList();
+                if (sp.Count > 0)
+                {
+                    if (!string.IsNullOrWhiteSpace(sp[0].Item1)) displayName = sp[0].Item1;
+                    if (!string.IsNullOrWhiteSpace(sp[0].Item2)) email = sp[0].Item2;
+                }
+            }
+            catch (PostgresException) { }
+        }
         if (u.UserId <= 0)
         {
             return conn.ExecuteScalar<int>(@"
@@ -124,7 +147,7 @@ public static class AuthRepository
                 VALUES (@StaffId, @username, @DisplayName, @Email, @EmailNotifyMode, @FallbackManagers,
                         @IsAdmin, @IsActive, @ErpUsername, @MustChangePassword)
                 RETURNING user_id",
-                new { u.StaffId, username, u.DisplayName, u.Email, u.EmailNotifyMode, u.FallbackManagers, u.IsAdmin, u.IsActive, u.ErpUsername, u.MustChangePassword });
+                new { u.StaffId, username, DisplayName = displayName, Email = email, u.EmailNotifyMode, u.FallbackManagers, u.IsAdmin, u.IsActive, u.ErpUsername, u.MustChangePassword });
         }
         conn.Execute(@"
             UPDATE app.users SET staff_id = @StaffId, username = @username, display_name = @DisplayName, email = @Email,
@@ -132,7 +155,7 @@ public static class AuthRepository
                 is_active = @IsActive, erp_username = @ErpUsername, must_change_password = @MustChangePassword,
                 updated_at = CURRENT_TIMESTAMP
             WHERE user_id = @UserId",
-            new { u.UserId, u.StaffId, username, u.DisplayName, u.Email, u.EmailNotifyMode, u.FallbackManagers, u.IsAdmin, u.IsActive, u.ErpUsername, u.MustChangePassword });
+            new { u.UserId, u.StaffId, username, DisplayName = displayName, Email = email, u.EmailNotifyMode, u.FallbackManagers, u.IsAdmin, u.IsActive, u.ErpUsername, u.MustChangePassword });
         return u.UserId;
     }
 
@@ -198,8 +221,22 @@ public static class AuthRepository
     {
         using var conn = OpenEnsured();
         var result = new Dictionary<long, UserAccount>();
-        foreach (var u in conn.Query<UserAccount>($"SELECT {UserCols} FROM app.users WHERE staff_id IS NOT NULL ORDER BY user_id"))
+        foreach (var u in conn.Query<UserAccount>($"SELECT {UserCols} FROM {UsersFrom} WHERE u.staff_id IS NOT NULL ORDER BY u.user_id"))
             if (u.StaffId.HasValue) result[u.StaffId.Value] = u;
+        return result;
+    }
+
+    /// <summary>Staff Short Name + Email from <c>staff_master</c>, keyed by staff id (empty when the table is absent).</summary>
+    public static Dictionary<long, (string ShortName, string Email)> GetStaffProfileLookup()
+    {
+        var result = new Dictionary<long, (string ShortName, string Email)>();
+        using var conn = OpenEnsured();
+        try
+        {
+            foreach (var r in conn.Query("SELECT staff_id, COALESCE(short_name, '') AS short_name, COALESCE(email, '') AS email FROM staff_master"))
+                result[(long)r.staff_id] = ((string)r.short_name, (string)r.email);
+        }
+        catch (PostgresException) { }
         return result;
     }
 
@@ -208,12 +245,13 @@ public static class AuthRepository
     /// Never touches <c>password_hash</c>, <c>is_admin</c>, <c>is_active</c> or <c>app.user_permissions</c>.
     /// </summary>
     public static void SyncStaffProfilesFromStaffManager(
-        IEnumerable<(long StaffId, string StaffName, string AppUsername, string Email, string FallbackAccess)> profiles)
+        IEnumerable<(long StaffId, string StaffShortName, string AppUsername, string Email, string FallbackAccess)> profiles)
     {
         using var conn = OpenEnsured();
-        var existing = new Dictionary<long, UserAccount>();
-        foreach (var u in conn.Query<UserAccount>($"SELECT {UserCols} FROM app.users WHERE staff_id IS NOT NULL"))
-            if (u.StaffId.HasValue) existing[u.StaffId.Value] = u;
+        // Raw app.users values (not the staff_master-projected ones) so changes are detected against what is stored.
+        var existing = new Dictionary<long, (string DisplayName, string Email)>();
+        foreach (var r in conn.Query("SELECT staff_id, COALESCE(display_name, '') AS display_name, COALESCE(email, '') AS email FROM app.users WHERE staff_id IS NOT NULL"))
+            existing[(long)r.staff_id] = ((string)r.display_name, (string)r.email);
 
         using var tx = conn.BeginTransaction();
         foreach (var p in profiles)
@@ -222,11 +260,15 @@ public static class AuthRepository
             string email = (p.Email ?? string.Empty).Trim();
             // Email-only: users are created in Office Manager; username/fallback_managers are never written here.
             if (!existing.TryGetValue(p.StaffId, out var cur)) continue;
-            if (string.Equals(cur.Email ?? string.Empty, email, StringComparison.Ordinal)) continue;
+            string shortName = (p.StaffShortName ?? string.Empty).Trim();
+            bool emailSame = string.Equals(cur.Email, email, StringComparison.Ordinal);
+            bool nameSame = shortName.Length == 0 || string.Equals(cur.DisplayName, shortName, StringComparison.Ordinal);
+            if (emailSame && nameSame) continue;
             conn.Execute(@"
-                UPDATE app.users SET email = NULLIF(@email, ''), updated_at = CURRENT_TIMESTAMP
+                UPDATE app.users SET email = NULLIF(@email, ''),
+                    display_name = COALESCE(NULLIF(@shortName, ''), display_name), updated_at = CURRENT_TIMESTAMP
                 WHERE staff_id = @StaffId",
-                new { email, p.StaffId }, tx);
+                new { email, shortName, p.StaffId }, tx);
         }
         tx.Commit();
     }
@@ -246,7 +288,7 @@ public static class AuthRepository
         catch (PostgresException) { return result; }
         if (onLeave.Count == 0) return result;
 
-        var users = conn.Query<UserAccount>($"SELECT {UserCols} FROM app.users WHERE is_active AND NOT is_admin").ToList();
+        var users = conn.Query<UserAccount>($"SELECT {UserCols} FROM {UsersFrom} WHERE u.is_active AND NOT u.is_admin").ToList();
         foreach (string m in ManagerKeys.All)
         {
             var holders = conn.Query<long>(@"
@@ -447,7 +489,7 @@ public static class AuthRepository
     {
         using var conn = OpenEnsured();
         return conn.Query<UserAccount>(
-            $"SELECT {UserCols} FROM app.users WHERE is_active AND NOT is_admin AND user_id <> @excludeUserId ORDER BY display_name, username",
+            $"SELECT {UserCols} FROM {UsersFrom} WHERE u.is_active AND NOT u.is_admin AND u.user_id <> @excludeUserId ORDER BY u.display_name, u.username",
             new { excludeUserId }).ToList();
     }
 
@@ -474,13 +516,13 @@ public static class AuthRepository
         if (!ManagerKeys.All.Contains(key)) { errorMessage = "Unknown manager."; return false; }
 
         using var conn = OpenEnsured();
-        var fromUser = conn.QueryFirstOrDefault<UserAccount>($"SELECT {UserCols} FROM app.users WHERE user_id = @fromUserId", new { fromUserId });
+        var fromUser = conn.QueryFirstOrDefault<UserAccount>($"SELECT {UserCols} FROM {UsersFrom} WHERE u.user_id = @fromUserId", new { fromUserId });
         if (fromUser == null || !fromUser.IsActive) { errorMessage = "Your account is not active."; return false; }
         bool primaryEdit = conn.ExecuteScalar<bool>(
             "SELECT EXISTS (SELECT 1 FROM app.user_permissions WHERE user_id = @fromUserId AND manager_key = @key AND access_level = 'edit')",
             new { fromUserId, key });
         if (!primaryEdit) { errorMessage = "You do not hold primary Edit access to this manager."; return false; }
-        var toUser = conn.QueryFirstOrDefault<UserAccount>($"SELECT {UserCols} FROM app.users WHERE user_id = @toUserId", new { toUserId });
+        var toUser = conn.QueryFirstOrDefault<UserAccount>($"SELECT {UserCols} FROM {UsersFrom} WHERE u.user_id = @toUserId", new { toUserId });
         if (toUser == null || !toUser.IsActive || toUser.IsAdmin) { errorMessage = "Covering user must be an active non-admin user."; return false; }
 
         conn.Execute(@"

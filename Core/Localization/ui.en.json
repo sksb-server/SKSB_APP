@@ -721,5 +721,24 @@
   "comments.replyingTo": "Replying to @{0}",
   "comments.placeholder": "Add a comment... (Ctrl+Enter to post)",
   "comments.post": "Post",
-  "comments.err.empty": "Comment cannot be empty."
+  "comments.err.empty": "Comment cannot be empty.",
+
+  "ribbon.status.modeUpdateRequired": "Mode: UPDATE REQUIRED",
+  "ribbon.ping.labelUpdateRequired": "Update Required\n(v{0})",
+  "ribbon.ping.updateRequiredTitle": "Update Required",
+  "ribbon.ping.updateRequiredHeading": "A newer version (v{0}) is required to go online",
+  "ribbon.ping.updateRequiredBody": "You are currently running v{0}, but the server requires v{1}.\n\nOnline access is disabled until you update via SKSB Launcher.",
+  "update.btn.launchUpdater": "Launch Updater",
+  "update.btn.stayOffline": "Stay Offline",
+  "update.btn.saveLocallyAndUpdate": "Save Locally && Launch Updater",
+  "update.btn.cancel": "Cancel",
+  "update.btn.close": "Close",
+  "update.err.launcherNotFound": "Could not locate SKSB_App.exe automatically. Please close Excel/Portal and run SKSB Launcher from your Desktop.",
+  "portal.update.title": "Update Required",
+  "portal.update.heading": "A newer version (v{0}) is available",
+  "portal.update.body": "You are running v{0}, but the server is on v{1}.\n\nOnline login is disabled on previous versions. Launch the updater to update now, or continue strictly offline.",
+  "save.update.breakingTitle": "Update Required Before Saving",
+  "save.update.breakingHeading": "A required update (v{0}) was published while you were editing",
+  "save.update.breakingBody": "Your current version (v{0}) is no longer compatible with the server (minimum required: v{1}).\n\nSave your edits locally now, then run the updater — your saved changes will be recovered automatically when you reopen this workbook in the new version.",
+  "save.update.routineNotice": "Saved to server! A new version (v{0}) is available — please close Excel and run SKSB Launcher to update when convenient."
 }

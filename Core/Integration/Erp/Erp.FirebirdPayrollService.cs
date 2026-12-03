@@ -24,7 +24,8 @@ public sealed record PayrollEmployeeRow(
     DateOnly? ResignDate,
     bool IsActive,
     string WagesType,
-    decimal Wages);
+    decimal Wages,
+     string Email);
 
 /// <summary>One "Revise Wages..." row of SQL Payroll <c>HR_EMP_HISTORY</c>.</summary>
 public sealed record PayrollWageHistoryRow(long AutoKey, string Code, DateOnly PostDate, string Description);
@@ -61,7 +62,7 @@ public class FirebirdPayrollService
     public const int CommandTimeoutSeconds = 10;
 
     private const string SqlEmployees =
-        "SELECT CODE, NAME, DEPARTMENT, HRGROUP, JOBTITLE, NEWIC, PASSPORT, MOBILE, PHONE1, JOINDATE, RESIGNDATE, ISACTIVE, WAGESTYPE, WAGES FROM HR_EMP ORDER BY CODE";
+        "SELECT CODE, NAME, DEPARTMENT, HRGROUP, JOBTITLE, NEWIC, PASSPORT, MOBILE, PHONE1, JOINDATE, RESIGNDATE, ISACTIVE, WAGESTYPE, WAGES, EMAIL FROM HR_EMP ORDER BY CODE";
 
     private const string SqlWageHistory =
         "SELECT AUTOKEY, CODE, POSTDATE, DESCRIPTION FROM HR_EMP_HISTORY WHERE DESCRIPTION LIKE 'Revise Wages%' ORDER BY CODE, POSTDATE, AUTOKEY";
@@ -119,7 +120,8 @@ public class FirebirdPayrollService
                     ResignDate: Date(reader, 10),
                     IsActive: Bool(reader, 11),
                     WagesType: Str(reader, 12),
-                    Wages: Dec(reader, 13)));
+                    Wages: Dec(reader, 13),
+                    Email: Str(reader, 14)));
             }
         }
 

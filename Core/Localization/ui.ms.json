@@ -721,5 +721,24 @@
   "comments.replyingTo": "Membalas @{0}",
   "comments.placeholder": "Tambah ulasan... (Ctrl+Enter untuk siar)",
   "comments.post": "Siar",
-  "comments.err.empty": "Ulasan tidak boleh kosong."
+  "comments.err.empty": "Ulasan tidak boleh kosong.",
+
+  "ribbon.status.modeUpdateRequired": "Mod: KEMAS KINI DIPERLUKAN",
+  "ribbon.ping.labelUpdateRequired": "Kemas Kini Diperlukan\n(v{0})",
+  "ribbon.ping.updateRequiredTitle": "Kemas Kini Diperlukan",
+  "ribbon.ping.updateRequiredHeading": "Versi lebih baharu (v{0}) diperlukan untuk kembali dalam talian",
+  "ribbon.ping.updateRequiredBody": "Anda sedang menggunakan v{0}, tetapi pelayan memerlukan v{1}.\n\nAkses dalam talian dinyahaktifkan sehingga anda mengemas kini melalui SKSB Launcher.",
+  "update.btn.launchUpdater": "Lancarkan Pengemas Kini",
+  "update.btn.stayOffline": "Kekal Luar Talian",
+  "update.btn.saveLocallyAndUpdate": "Simpan Secara Setempat && Lancarkan Pengemas Kini",
+  "update.btn.cancel": "Batal",
+  "update.btn.close": "Tutup",
+  "update.err.launcherNotFound": "Tidak dapat mengesan SKSB_App.exe secara automatik. Sila tutup Excel/Portal dan jalankan SKSB Launcher dari Desktop anda.",
+  "portal.update.title": "Kemas Kini Diperlukan",
+  "portal.update.heading": "Versi lebih baharu (v{0}) tersedia",
+  "portal.update.body": "Anda menggunakan v{0}, tetapi pelayan berada pada v{1}.\n\nLog masuk dalam talian dinyahaktifkan pada versi lama. Lancarkan pengemas kini untuk mengemas kini sekarang, atau teruskan secara luar talian sahaja.",
+  "save.update.breakingTitle": "Kemas Kini Diperlukan Sebelum Menyimpan",
+  "save.update.breakingHeading": "Kemas kini wajib (v{0}) telah diterbitkan semasa anda menyunting",
+  "save.update.breakingBody": "Versi semasa anda (v{0}) tidak lagi serasi dengan pelayan (minimum diperlukan: v{1}).\n\nSimpan suntingan anda secara setempat sekarang, kemudian jalankan pengemas kini — perubahan yang disimpan akan dipulihkan secara automatik apabila anda membuka semula buku kerja ini dalam versi baharu.",
+  "save.update.routineNotice": "Disimpan ke pelayan! Versi baharu (v{0}) tersedia — sila tutup Excel dan jalankan SKSB Launcher untuk mengemas kini apabila sesuai."
 }

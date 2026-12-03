@@ -96,6 +96,29 @@ public static class Importer
     private static readonly Regex RxReviseWages = new(@"Revise Wages from\s+([\d,\.]+)\s+to\s+([\d,\.]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex RxReviseWagesType = new(@"Revise Wages Type from\s+(\S+)\s+to\s+(\S+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    private static readonly Regex RxEmail = new(@"[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static string ParsePayrollEmail(string? rawEmail, out string? advisoryReason)
+    {
+        advisoryReason = null;
+        string trimmed = (rawEmail ?? string.Empty).Trim();
+        if (trimmed.Length == 0) return string.Empty;
+
+        var matches = RxEmail.Matches(trimmed);
+        if (matches.Count == 0)
+        {
+            advisoryReason = $"Email '{trimmed}' is not a valid email address (ignored).";
+            return string.Empty;
+        }
+
+        string first = matches[0].Value;
+        if (matches.Count > 1)
+            advisoryReason = $"Multiple emails found in '{trimmed}'; using '{first}'.";
+        else if (!string.Equals(trimmed, first, StringComparison.Ordinal))
+            advisoryReason = $"Email '{trimmed}' contains extra text/notes; using '{first}'.";
+        return first;
+    }
+
     private const string CatStatus = "Status";
     private const string CatJoinDate = "Join Date";
     private const string CatDepartment = "Department";
@@ -243,6 +266,11 @@ public static class Importer
                 long.TryParse(cleanIc, NumberStyles.Integer, CultureInfo.InvariantCulture, out nric);
             }
             string phone = !string.IsNullOrWhiteSpace(emp.Mobile) ? emp.Mobile.Trim() : (emp.Phone1 ?? string.Empty).Trim();
+            string email = ParsePayrollEmail(emp.Email, out string? emailAdvisory);
+            if (emailAdvisory != null)
+                Advise(result, CatProfile, "profile.invalidEmail", "Invalid or messy Email in SQL Payroll",
+                    "Enter a single clean email address in SQL Payroll (remove extra notes, passwords, or extra addresses).",
+                    code, name, emailAdvisory);
 
             var staff = new StaffRecord
             {
@@ -259,7 +287,10 @@ public static class Importer
                     Phone = phone,
                     JoinDate = joinDate,
                     ResignDate = emp.ResignDate,
-                    ContractStatus = status
+                    ContractStatus = status,
+                    Email = email,
+                    AppUsername = pg?.StaffDetails?.AppUsername ?? string.Empty,
+                    FallbackAccess = pg?.StaffDetails?.FallbackAccess ?? string.Empty
                 },
                 VehicleLicenses = pg?.VehicleLicenses ?? new List<VehicleLicense>(),
                 SkillLicenses = pg?.SkillLicenses ?? new List<SkillLicense>(),

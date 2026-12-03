@@ -250,7 +250,7 @@ static class Program
                     if (choice != DialogResult.Yes)
                     {
                         form.AppendLog("Update skipped (Excel open).");
-                        return;
+                        throw new OperationCanceledException();
                     }
                 }
 

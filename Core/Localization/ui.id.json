@@ -721,5 +721,24 @@
   "comments.replyingTo": "Membalas @{0}",
   "comments.placeholder": "Tambahkan komentar... (Ctrl+Enter untuk kirim)",
   "comments.post": "Kirim",
-  "comments.err.empty": "Komentar tidak boleh kosong."
+  "comments.err.empty": "Komentar tidak boleh kosong.",
+
+  "ribbon.status.modeUpdateRequired": "Mode: PEMBARUAN DIPERLUKAN",
+  "ribbon.ping.labelUpdateRequired": "Pembaruan Diperlukan\n(v{0})",
+  "ribbon.ping.updateRequiredTitle": "Pembaruan Diperlukan",
+  "ribbon.ping.updateRequiredHeading": "Versi yang lebih baru (v{0}) diperlukan untuk kembali online",
+  "ribbon.ping.updateRequiredBody": "Anda sedang menjalankan v{0}, tetapi server membutuhkan v{1}.\n\nAkses online dinonaktifkan sampai Anda memperbarui melalui SKSB Launcher.",
+  "update.btn.launchUpdater": "Jalankan Updater",
+  "update.btn.stayOffline": "Tetap Offline",
+  "update.btn.saveLocallyAndUpdate": "Simpan Lokal && Jalankan Updater",
+  "update.btn.cancel": "Batal",
+  "update.btn.close": "Tutup",
+  "update.err.launcherNotFound": "SKSB_App.exe tidak dapat ditemukan secara otomatis. Tutup Excel/Portal lalu jalankan SKSB Launcher dari Desktop Anda.",
+  "portal.update.title": "Pembaruan Diperlukan",
+  "portal.update.heading": "Versi yang lebih baru (v{0}) tersedia",
+  "portal.update.body": "Anda menjalankan v{0}, tetapi server berada di v{1}.\n\nLogin online dinonaktifkan pada versi lama. Jalankan updater untuk memperbarui sekarang, atau lanjutkan hanya secara offline.",
+  "save.update.breakingTitle": "Pembaruan Diperlukan Sebelum Menyimpan",
+  "save.update.breakingHeading": "Pembaruan wajib (v{0}) dirilis saat Anda sedang mengedit",
+  "save.update.breakingBody": "Versi Anda saat ini (v{0}) tidak lagi kompatibel dengan server (minimum yang diperlukan: v{1}).\n\nSimpan hasil edit Anda secara lokal sekarang, lalu jalankan updater — perubahan yang tersimpan akan dipulihkan otomatis saat Anda membuka kembali workbook ini di versi baru.",
+  "save.update.routineNotice": "Tersimpan ke server! Versi baru (v{0}) tersedia — silakan tutup Excel dan jalankan SKSB Launcher untuk memperbarui saat Anda siap."
 }
