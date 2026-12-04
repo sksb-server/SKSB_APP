@@ -266,6 +266,21 @@ WHERE user_id = @uid AND category = 'manager_edited' AND manager_key = @mk
         EmitNotify(conn, recipients);
     }
 
+    /// <summary>Marks unresolved <c>manager_edited</c> notifications for a user and manager as resolved and pushes the badge update.</summary>
+    public static void ResolveManagerEditedNotifications(int userId, string managerKey)
+    {
+        if (userId <= 0 || string.IsNullOrWhiteSpace(managerKey)) return;
+        string mk = managerKey.Trim().ToLowerInvariant();
+        using var conn = OpenEnsured();
+        int affected = conn.Execute($@"
+UPDATE {Table}
+SET is_read = TRUE, read_at = COALESCE(read_at, CURRENT_TIMESTAMP),
+    is_resolved = TRUE, resolved_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+WHERE user_id = @userId AND category = @category AND LOWER(manager_key) = @mk AND NOT is_resolved",
+            new { userId, category = NotificationCategories.ManagerEdited, mk });
+        if (affected > 0) EmitNotify(conn, new[] { userId });
+    }
+
     // =========================================================================
     // 4. READ / DISMISS
     // =========================================================================

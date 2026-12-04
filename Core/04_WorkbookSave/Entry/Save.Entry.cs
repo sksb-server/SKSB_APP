@@ -1160,14 +1160,28 @@ public static class SaveEntry
     }
 
     /// <summary>
-    /// Startup after a draft was restored: validates and opens the Validation Issues pane (no blocking popup) with
-    /// "Proceed with Save" (enabled once errors are fixed) and "Discard Draft &amp; Load Server". Macro thread only.
+    /// Startup after a draft was restored: validates, prompts that the data is an uncommitted local offline save,
+    /// then opens the Validation Issues pane with "Proceed with Save" (enabled once errors are fixed) and
+    /// "Discard Draft &amp; Load Server". Macro thread only.
     /// </summary>
     public static void ShowDraftIssues<T>(SaveContract<T> contract)
     {
         Action proceed = () => TrySave(contract, bypassWarnings: true);
         var (errors, warnings) = RunValidation(contract);
         SKSB_App.Core.RuntimeUI.DropDown.Arrow.HideAll();
+
+        SheetOperations.UnfreezeForModal();
+        IWin32Window? owner = ExcelOwnerWindow.TryCreate();
+        var title = Loc.T("save.draft.restoredTitle", Loc.ModuleDisplayName(contract.ModuleName));
+        var body = Loc.T("save.draft.restoredBody");
+        using (LoadingOverlay.Suspend())
+        {
+            if (owner != null)
+                MessageBox.Show(owner, body, title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            else
+                MessageBox.Show(body, title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+
         ValidationTaskPaneManager.ShowIssues(
             contract.ModuleName,
             errors,

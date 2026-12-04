@@ -102,7 +102,7 @@ CREATE TABLE IF NOT EXISTS vehicle_insurance_claims (
     maintenance_id  BIGINT NULL,
     workshop_name   VARCHAR(256) DEFAULT '',
     status          VARCHAR(32) NOT NULL DEFAULT 'Pending',
-    claim_amount    NUMERIC(14,2) DEFAULT 0,
+    claim_amount    NUMERIC(14,2) NULL,
     remarks         TEXT DEFAULT '',
     updated_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );", transaction: trans);
@@ -161,7 +161,17 @@ ALTER TABLE vehicle_odometers ALTER COLUMN staff_id DROP DEFAULT;
 ALTER TABLE vehicle_insurance_claims ALTER COLUMN staff_id DROP NOT NULL;
 ALTER TABLE vehicle_insurance_claims ALTER COLUMN staff_id DROP DEFAULT;
 ALTER TABLE vehicle_insurance_claims ALTER COLUMN maintenance_id DROP NOT NULL;
-ALTER TABLE vehicle_insurance_claims ALTER COLUMN maintenance_id DROP DEFAULT;", transaction: trans);
+ALTER TABLE vehicle_insurance_claims ALTER COLUMN maintenance_id DROP DEFAULT;
+ALTER TABLE vehicle_inspections ALTER COLUMN amount DROP NOT NULL;
+ALTER TABLE vehicle_inspections ALTER COLUMN amount DROP DEFAULT;
+ALTER TABLE vehicle_road_taxes ALTER COLUMN amount DROP NOT NULL;
+ALTER TABLE vehicle_road_taxes ALTER COLUMN amount DROP DEFAULT;
+ALTER TABLE vehicle_permits ALTER COLUMN amount DROP NOT NULL;
+ALTER TABLE vehicle_permits ALTER COLUMN amount DROP DEFAULT;
+ALTER TABLE vehicle_insurances ALTER COLUMN amount DROP NOT NULL;
+ALTER TABLE vehicle_insurances ALTER COLUMN amount DROP DEFAULT;
+ALTER TABLE vehicle_insurance_claims ALTER COLUMN claim_amount DROP NOT NULL;
+ALTER TABLE vehicle_insurance_claims ALTER COLUMN claim_amount DROP DEFAULT;", transaction: trans);
 
         foreach (var table in VehicleConcurrencyTables)
             conn.Execute($"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP;", transaction: trans);

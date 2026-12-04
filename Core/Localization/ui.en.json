@@ -392,6 +392,8 @@
   "save.draft.savedBody": "Your work has been saved as a local draft (not uploaded to the server).\n\nNext time you open this module, your draft will load automatically so you can fix the remaining errors and save to the server.",
   "save.draft.discardConfirmBody": "Discard your local draft and reload the latest records from the server?\n\nAll unsaved draft edits will be lost.",
   "save.draft.discardConfirmTitle": "{0} — Discard Draft",
+  "save.draft.restoredTitle": "{0} — Offline Draft Loaded",
+  "save.draft.restoredBody": "Your data right now is loaded from a local offline save and has not been committed to the server.\n\nTo commit your save, please solve all validation errors and try saving again.\n\nClick OK to open the Validation Issues panel to fix the errors.",
 
   "startup.overlay.title": "{0} — Starting Up",
   "startup.overlay.checkingConnection": "Checking PostgreSQL server connection...",

@@ -392,6 +392,8 @@
   "save.draft.savedBody": "Pekerjaan Anda telah disimpan sebagai draf lokal (tidak diunggah ke server).\n\nSaat Anda membuka modul ini lagi nanti, draf akan dimuat otomatis sehingga Anda bisa memperbaiki sisa kesalahan lalu menyimpannya ke server.",
   "save.draft.discardConfirmBody": "Buang draf lokal Anda dan muat ulang data terbaru dari server?\n\nSemua perubahan draf yang belum disimpan akan hilang.",
   "save.draft.discardConfirmTitle": "{0} — Buang Draf",
+  "save.draft.restoredTitle": "{0} — Draf Offline Dimuat",
+  "save.draft.restoredBody": "Data Anda saat ini dimuat dari penyimpanan offline lokal dan belum di-commit ke server.\n\nUntuk meng-commit simpanan Anda, harap selesaikan semua kesalahan validasi lalu coba simpan lagi.\n\nKlik OK untuk membuka panel Masalah Validasi guna memperbaiki kesalahan.",
 
   "startup.overlay.title": "{0} — Memulai",
   "startup.overlay.checkingConnection": "Memeriksa koneksi server PostgreSQL...",

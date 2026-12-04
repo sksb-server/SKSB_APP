@@ -392,6 +392,8 @@
   "save.draft.savedBody": "Kerja anda telah disimpan sebagai draf setempat (tidak dimuat naik ke pelayan).\n\nLain kali anda membuka modul ini, draf anda akan dimuatkan secara automatik supaya anda boleh membetulkan ralat selebihnya dan menyimpan ke pelayan.",
   "save.draft.discardConfirmBody": "Buang draf setempat anda dan muat semula rekod terkini dari pelayan?\n\nSemua suntingan draf yang belum disimpan akan hilang.",
   "save.draft.discardConfirmTitle": "{0} — Buang Draf",
+  "save.draft.restoredTitle": "{0} — Draf Luar Talian Dimuatkan",
+  "save.draft.restoredBody": "Data anda sekarang dimuatkan daripada simpanan luar talian setempat dan belum dikomit ke pelayan.\n\nUntuk mengomit simpanan anda, sila selesaikan semua ralat pengesahan dan cuba simpan semula.\n\nKlik OK untuk membuka panel Isu Pengesahan bagi membetulkan ralat.",
 
   "startup.overlay.title": "{0} — Memulakan",
   "startup.overlay.checkingConnection": "Menyemak sambungan pelayan PostgreSQL...",

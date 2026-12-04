@@ -392,6 +392,8 @@
   "save.draft.savedBody": "Kerja anda dah disimpan sebagai local draft (belum upload ke server).\n\nLain kali bila buka module ni, draft anda akan auto-load supaya anda boleh betulkan error yang tinggal dan Save to System.",
   "save.draft.discardConfirmBody": "Nak buang local draft anda dan load balik rekod latest dari server?\n\nSemua edit draft yang belum save akan hilang.",
   "save.draft.discardConfirmTitle": "{0} — Buang Draft",
+  "save.draft.restoredTitle": "{0} — Offline Draft Loaded",
+  "save.draft.restoredBody": "Data anda sekarang loaded daripada local offline save dan belum di-commit ke server.\n\nUntuk commit save anda, sila selesaikan semua validation errors dan cuba save semula.\n\nKlik OK untuk buka panel Validation Issues bagi membetulkan errors.",
 
   "startup.overlay.title": "{0} — Tengah Buka",
   "startup.overlay.checkingConnection": "Tengah check connection PostgreSQL server...",

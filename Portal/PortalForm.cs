@@ -154,6 +154,7 @@ public class PortalForm : Form
 #endif
     private ContextMenuStrip? _trayContextMenu;
     private Icon? _trayBadgeIcon;
+    private TaskbarBadgeService? _taskbarBadge = new();
     private (bool HasUnread, bool HasUrgent)? _lastTrayBadgeState;
 
     [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
@@ -380,6 +381,7 @@ public class PortalForm : Form
         ShowInTaskbar = true;
         if (!Visible) Show();
         if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        _taskbarBadge?.Reapply(Handle);
         EnsureModuleButtonWidths();
         FitClientSizeToLayout();
         Activate();
@@ -453,6 +455,8 @@ public class PortalForm : Form
         _trayNotifyIcon = null;
         _trayBadgeIcon?.Dispose();
         _trayBadgeIcon = null;
+        _taskbarBadge?.Dispose();
+        _taskbarBadge = null;
         _bellToolTip.Dispose();
         if (_languageChangedHandler != null)
         {
@@ -1296,6 +1300,11 @@ public class PortalForm : Form
         if (!snap.IsOffline)
         {
             var db = snap.Items.Where(i => !i.IsLocalVirtual).ToList();
+            foreach (var prev in _notificationSnapshot.Items.Where(p => !p.IsLocalVirtual && p.NotificationId > 0).ToList())
+            {
+                if (!db.Any(d => d.NotificationId == prev.NotificationId))
+                    WindowsToastService.RemoveNotification(prev.NotificationId);
+            }
             long maxId = db.Count == 0 ? 0 : db.Max(i => i.NotificationId);
             DateTime maxUpd = db.Count == 0 ? DateTime.MinValue : db.Max(i => i.UpdatedAt);
             if (!_initialNotificationSyncDone)
@@ -1722,6 +1731,27 @@ public class PortalForm : Form
         _bellToolTip.SetToolTip(_btnNotifications, tip);
         _btnNotifications.Invalidate();
         UpdateTrayVisuals();
+        UpdateTaskbarBadge(tip);
+    }
+
+    private void UpdateTaskbarBadge(string? description = null)
+    {
+        if (IsDisposed || _taskbarBadge == null) return;
+        IntPtr hwnd = IsHandleCreated && ShowInTaskbar ? Handle : IntPtr.Zero;
+        _taskbarBadge.Update(hwnd, _notificationSnapshot.UnresolvedCount, _notificationSnapshot.UrgentCount, description);
+    }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        if (IsHandleCreated && ShowInTaskbar) _taskbarBadge?.Reapply(Handle);
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        base.WndProc(ref m);
+        if (_taskbarBadge != null && _taskbarBadge.IsTaskbarButtonCreatedMessage(m.Msg) && IsHandleCreated && ShowInTaskbar)
+            _taskbarBadge.Reapply(Handle);
     }
 
     private void UpdateTrayVisuals()

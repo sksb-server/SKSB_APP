@@ -3,6 +3,7 @@ namespace SKSB_App.Core.WorkbookOpen.Entry;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Auth;
+using SKSB_App.Core.Integration.Notifications;
 using SKSB_App.Core.Localization;
 using SKSB_App.Core.RuntimeUI.Auth;
 using SKSB_App.Core.RuntimeUI.BugReport;
@@ -458,6 +459,15 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
             }
             ManagerRibbonBase.InvalidateAll();
             try { _ = CommentsTaskPaneManager.RefreshBadgeCountsAsync(managerKey); } catch { }
+            if (!string.IsNullOrEmpty(managerKey) && AuthContext.CurrentSession is { UserId: > 0 } currentSession)
+            {
+                int uid = currentSession.UserId;
+                _ = Task.Run(() =>
+                {
+                    try { NotificationsRepository.ResolveManagerEditedNotifications(uid, managerKey); }
+                    catch (Exception ex) { AppLogger.Warn($"[{contract.ModuleName}] Auto-resolve manager edit notifications failed: {ex.Message}"); }
+                });
+            }
             ManagerRibbonBase.ActivateManagerTab();
             try
             {
@@ -471,7 +481,7 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
                 AppLogger.Warn($"[{contract.ModuleName}] Auto-open Cell Guide failed: {ex.Message}");
             }
 
-            if (startupResult.ShowDraftIssues) SaveEntry.ShowDraftIssues(contract);
+            if (startupResult.ShowDraftIssues) ExcelAsyncUtil.QueueAsMacro(() => SaveEntry.ShowDraftIssues(contract));
 
             var postLoadDialogs = startupResult.PostLoadDialogs;
             bool hasDialogs = postLoadDialogs != null && postLoadDialogs.Count > 0;

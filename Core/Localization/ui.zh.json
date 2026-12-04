@@ -392,6 +392,8 @@
   "save.draft.savedBody": "您的工作已保存为本地草稿（未上传至服务器）。\n\n下次打开此模块时，系统将自动载入您的草稿，方便您修正剩余错误并保存到服务器。",
   "save.draft.discardConfirmBody": "是否放弃您的本地草稿并从服务器重新载入最新记录？\n\n所有未保存的草稿更改都将丢失。",
   "save.draft.discardConfirmTitle": "{0} — 放弃草稿",
+  "save.draft.restoredTitle": "{0} — 已载入离线草稿",
+  "save.draft.restoredBody": "您当前的数据是从本地离线保存载入的，尚未提交到服务器。\n\n要提交保存，请解决所有验证错误，然后再次尝试保存。\n\n点击“确定”打开“验证问题”面板以修复错误。",
 
   "startup.overlay.title": "{0} — 正在启动",
   "startup.overlay.checkingConnection": "正在检查 PostgreSQL 服务器连接...",
