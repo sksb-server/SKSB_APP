@@ -16,6 +16,7 @@ public static class SheetTooltipCatalog
     private static readonly Color Vehicle = ColorTranslator.FromHtml("#E7BC29");
     private static readonly Color Project = ColorTranslator.FromHtml("#A5B592");
     private static readonly Color Schedule = ColorTranslator.FromHtml("#F3A447");
+    private static readonly Color Claim = ColorTranslator.FromHtml("#9C85C0");
 
     private static readonly Dictionary<string, SheetTooltipEntry> _entries = Build();
 
@@ -56,6 +57,11 @@ public static class SheetTooltipCatalog
         Add("Daily Attendances", SheetMode.ReadOnly, "sheet.dailyattendances.desc", Schedule);
         Add("Attendance Entries", SheetMode.Input, "sheet.attendanceentries.desc", Schedule);
         Add("Preference", SheetMode.Input, "sheet.preference.desc", Schedule);
+
+        // ClaimManager
+        Add("Claims", SheetMode.Input, "sheet.claims.desc", Claim);
+        Add("Claim Summary", SheetMode.ReadOnly, "sheet.claimsummary.desc", Claim);
+        Add("Claim Types", SheetMode.ReadOnly, "sheet.claimtypes.desc", Claim);
 
         return d;
     }

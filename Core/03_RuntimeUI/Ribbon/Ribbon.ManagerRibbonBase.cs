@@ -9,6 +9,7 @@ using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Comments;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Localization;
+using SKSB_App.Core.RuntimeUI.Auth;
 using SKSB_App.Core.RuntimeUI.BugReport;
 using SKSB_App.Core.RuntimeUI.Comments;
 using SKSB_App.Core.RuntimeUI.Dictionary;
@@ -23,8 +24,9 @@ using SKSB_App.Core.WorkbookSave.Entry;
 using SKSB_App.Core.WorkbookSave.Validation;
 
 /// <summary>
-/// Shared Ribbon tab for every Manager module: tab/group XML assembly plus the Load / Save,
-/// Row Management and Debug callbacks. Modules override the descriptor properties, add their own
+/// Shared Ribbon for every Manager module, split into a module-specific Manager tab (Load / Save,
+/// custom groups, Comments; auto-activated) and a shared "SKSB App" tab (server status, Row Management,
+/// Support), plus the Debug tab. Holds the tab/group XML assembly and the callbacks. Modules override the descriptor properties, add their own
 /// groups through <see cref="GetCustomGroupsXml"/> and declare only domain-specific button handlers.
 ///
 /// IMPORTANT: this class is deliberately NOT generic. Excel resolves Ribbon callbacks by name through
@@ -84,9 +86,12 @@ public abstract class ManagerRibbonBase : ExcelRibbon
           <ribbon>
             <tabs>
               <tab id='{TabId}' getLabel='GetTabLabel'>
-                {BuildServerStatusGroupXml()}
                 {PersistenceGroupXml}
                 {GetCustomGroupsXml()}
+                {BuildCommentsGroupXml()}
+              </tab>
+              <tab id='tabSksbApp' getLabel='GetAppTabLabel'>
+                {BuildServerStatusGroupXml()}
                 {(ShowRowManagementGroup ? BuildRowManagementGroupXml() : string.Empty)}
                 {BuildSupportGroupXml()}
               </tab>
@@ -219,6 +224,21 @@ public abstract class ManagerRibbonBase : ExcelRibbon
                 </group>";
     }
 
+    protected static string BuildCommentsGroupXml()
+    {
+        return @"
+                <group id='grpComments' getLabel='GetLocalizedLabel'>
+                  <toggleButton id='btnToggleCommentsPanel'
+                                getLabel='GetCommentsPanelLabel'
+                                size='large'
+                                imageMso='ReviewShowAllComments'
+                                getScreentip='GetCommentsPanelScreentip'
+                                getSupertip='GetCommentsPanelSupertip'
+                                getPressed='GetCommentsPanelPressed'
+                                onAction='OnToggleCommentsPanelClicked' />
+                </group>";
+    }
+
     protected static string BuildSupportGroupXml()
     {
         return @"
@@ -230,14 +250,6 @@ public abstract class ManagerRibbonBase : ExcelRibbon
                           getScreentip='GetLocalizedScreentip'
                           getSupertip='GetLocalizedSupertip'
                           onAction='OnReportBugClicked' />
-                  <toggleButton id='btnToggleCommentsPanel'
-                                getLabel='GetCommentsPanelLabel'
-                                size='large'
-                                imageMso='ReviewShowAllComments'
-                                getScreentip='GetCommentsPanelScreentip'
-                                getSupertip='GetCommentsPanelSupertip'
-                                getPressed='GetCommentsPanelPressed'
-                                onAction='OnToggleCommentsPanelClicked' />
                   <toggleButton id='btnToggleGuidePanel'
                                 getLabel='GetLocalizedLabel'
                                 size='large'
@@ -277,6 +289,7 @@ public abstract class ManagerRibbonBase : ExcelRibbon
         ["btnDeleteTableRow"] = "ribbon.rows.delete",
         ["btnToggleTotalRow"] = "ribbon.rows.total",
         ["grpSupport"] = "ribbon.support.group",
+        ["grpComments"] = "ribbon.support.comments.label",
         ["btnReportBug"] = "ribbon.support.bug",
         ["btnToggleGuidePanel"] = "ribbon.support.guide",
         ["btnCollectiveDictionary"] = "ribbon.support.dictionary",
@@ -306,6 +319,17 @@ public abstract class ManagerRibbonBase : ExcelRibbon
                           screentip='Mirror Release Data to Debug Server'
                           supertip='Resets the isolated Debug schema (debug.*) to an exact copy of the live Release database (public.*) and reloads this workbook.'
                           onAction='OnMirrorReleaseDataClicked' />
+                </group>
+                <group id='grpDebugAccess' label='Access Simulation'>
+                  <toggleButton id='btnToggleSimulateReadOnly'
+                                getEnabled='GetDebugAdminEnabled'
+                                label='Simulate Read-Only'
+                                size='large'
+                                imageMso='Lock'
+                                screentip='Simulate Read-Only Mode'
+                                supertip='Downgrades your Edit permission on this manager to Read-Only to test Read-Only UI, edit blocking, banner, and non-moderator commenting.'
+                                getPressed='GetSimulateReadOnlyPressed'
+                                onAction='OnToggleSimulateReadOnlyClicked' />
                 </group>
                 <group id='grpDebugTemplate' label='Template Tools'>
                   <button id='btnPurgeSheetData'
@@ -552,6 +576,8 @@ public abstract class ManagerRibbonBase : ExcelRibbon
         return ServerEnvironment.IsOffline ? Loc.T("ribbon.tab.offline", name) : name;
     }
 
+    public string GetAppTabLabel(IRibbonControl control) => Loc.TryT("ribbon.appTab.label", out string lbl) ? lbl : "SKSB App";
+
     public string GetServerStatusGroupLabel(IRibbonControl control)
         => ServerEnvironment.IsOffline ? Loc.T("ribbon.status.groupOffline") : Loc.T("ribbon.status.group");
 
@@ -725,11 +751,14 @@ public abstract class ManagerRibbonBase : ExcelRibbon
                     using (LoadingOverlay.BeginScope(Loc.T("ribbon.load.overlayTitle", ModuleDisplayName), Loc.T("ribbon.load.syncLookups"), operationKey: loadOperationKey))
                     using (SyncHelper.BeginSynchronousScope())
                     {
-                        LoadingOverlay.Report(Loc.T("ribbon.load.syncLookups"));
-                        Contract.SyncLookups?.Invoke(false);
+                        using (SheetOperations.Freeze())
+                        {
+                            LoadingOverlay.Report(Loc.T("ribbon.load.syncLookups"));
+                            Contract.SyncLookups?.Invoke(false);
 
-                        LoadingOverlay.Report(Loc.T("ribbon.load.populating"));
-                        populate();
+                            LoadingOverlay.Report(Loc.T("ribbon.load.populating"));
+                            populate();
+                        }
                     }
                     Contract.UpdateWindowCaption();
                     SheetOperations.ShowStatusConfirmation(ServerEnvironment.IsOffline
@@ -1168,6 +1197,38 @@ public abstract class ManagerRibbonBase : ExcelRibbon
 
     public void OnToggleOfflineClicked(IRibbonControl control, bool pressed)
         => ServerEnvironment.ToggleSimulatedOffline(RibbonUi, control.Id, pressed);
+
+    public bool GetSimulateReadOnlyPressed(IRibbonControl control) => AuthContext.SimulateReadOnly;
+
+    public void OnToggleSimulateReadOnlyClicked(IRibbonControl control, bool pressed)
+    {
+        AuthContext.SimulateReadOnly = pressed;
+        RibbonUi?.Invalidate();
+        AppLogger.Warn($"[Debug] Simulated Read-Only mode {(pressed ? "ENABLED" : "DISABLED")}.");
+
+        ExcelAsyncUtil.QueueAsMacro(() =>
+        {
+            try
+            {
+                Contract.UpdateWindowCaption();
+                if (AuthContext.IsCurrentWorkbookReadOnly)
+                {
+                    Arrow.HideAll();
+                    ReadOnlyBannerManager.ShowForActiveWorkbook(Contract.ModuleName, AuthContext.ResolvedUsername);
+                }
+                else
+                {
+                    ReadOnlyBannerManager.CloseAll();
+                }
+                CommentsTaskPaneManager.RefreshAccessForAllPanes();
+                SheetOperations.ShowStatusConfirmation(pressed ? "[DEBUG] Simulated Read-Only Mode ENABLED." : "[DEBUG] Simulated Read-Only Mode DISABLED.");
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn($"[Debug] Simulate Read-Only refresh failed: {ex.Message}");
+            }
+        });
+    }
 
     public void OnMirrorReleaseDataClicked(IRibbonControl control)
     {

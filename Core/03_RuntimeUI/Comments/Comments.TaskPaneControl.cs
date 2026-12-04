@@ -738,6 +738,26 @@ public class CommentsTaskPaneControl : UserControl, ICommentsTaskPaneControl
         _scopeCombo.SelectedIndex = idx;
     }
 
+    /// <summary>Re-evaluates access-dependent UI (composer / moderation actions) after the access level changed.</summary>
+    public void RefreshAccessUi()
+    {
+        if (IsDisposed) return;
+        if (InvokeRequired)
+        {
+            BeginInvoke(new Action(() =>
+            {
+                if (IsDisposed) return;
+                ApplyComposerState();
+                RenderFeed();
+            }));
+        }
+        else
+        {
+            ApplyComposerState();
+            RenderFeed();
+        }
+    }
+
     private void ApplyComposerState()
     {
         bool replying = _replyToComment != null;

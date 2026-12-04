@@ -1,4 +1,4 @@
--- In-app manager comments (app.* schema only; never mirrored to debug).
+-- In-app manager comments. Release uses app.*; Debug builds rewrite to debug.* (created empty on debug mirror, never copied from app).
 CREATE SCHEMA IF NOT EXISTS app;
 
 CREATE TABLE IF NOT EXISTS app.manager_comments (

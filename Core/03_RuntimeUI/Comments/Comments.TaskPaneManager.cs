@@ -368,6 +368,16 @@ public static class CommentsTaskPaneManager
         });
     }
 
+    /// <summary>Re-applies access-dependent UI on every live comments pane (e.g. after a simulated access change).</summary>
+    public static void RefreshAccessForAllPanes()
+    {
+        PruneDeadPanes();
+        foreach (var entry in _panes.Values)
+        {
+            try { entry.Control.RefreshAccessUi(); } catch { }
+        }
+    }
+
     public static void CloseAll()
     {
         foreach (var entry in _panes.Values.ToList())

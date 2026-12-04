@@ -15,6 +15,12 @@ public sealed class UserPreferencesData
     /// <summary>Last app version seen by this user in Portal.exe (used to show the NEW badge once per version).</summary>
     public string? LastSeenVersion { get; set; }
 
+    /// <summary>When true, notification sounds are muted on this PC.</summary>
+    public bool NotificationsMuted { get; set; }
+
+    /// <summary>App version whose update notification the user dismissed locally.</summary>
+    public string? DismissedUpdateVersion { get; set; }
+
     /// <summary>Round-trips keys written by newer versions (e.g. Step 2 guide preferences) so they are never lost.</summary>
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? Extra { get; set; }

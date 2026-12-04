@@ -651,15 +651,12 @@ public sealed class UsersAdminPanel : UserControl
             MinimizeBox = false,
             MaximizeBox = false,
             ShowInTaskbar = false,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             BackColor = Slate50,
             Font = new Font("Segoe UI", 9f),
-            Padding = new Padding(12),
-            AutoScaleMode = AutoScaleMode.Dpi,
-            AutoScaleDimensions = new SizeF(96f, 96f)
+            Padding = new Padding(12)
         };
-        table = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 2, Dock = DockStyle.Top, MinimumSize = new Size(420, 0) };
+        f.SuspendLayout();
+        table = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 2, Dock = DockStyle.Fill, Margin = new Padding(0), MinimumSize = new Size(440, 0) };
         table.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         table.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         return f;
@@ -671,13 +668,18 @@ public sealed class UsersAdminPanel : UserControl
         var cancel = MakeButton("Cancel", false);
         ok.DialogResult = DialogResult.OK;
         cancel.DialogResult = DialogResult.Cancel;
-        var bar = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 10, 0, 0) };
+        var bar = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Fill, Margin = new Padding(0, 10, 0, 0) };
         bar.Controls.AddRange(new Control[] { cancel, ok });
         AddSpan(table, bar);
         dlg.Controls.Add(table);
         dlg.AcceptButton = ok;
         dlg.CancelButton = cancel;
-        return dlg.ShowDialog(this) == DialogResult.OK;
+        dlg.AutoScaleDimensions = new SizeF(96f, 96f);
+        dlg.AutoScaleMode = AutoScaleMode.Dpi;
+        dlg.AutoSize = true;
+        dlg.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        dlg.ResumeLayout(true);
+        return dlg.ShowDialog(FindForm() ?? (IWin32Window)this) == DialogResult.OK;
     }
 
     private void SaveUser()

@@ -20,6 +20,7 @@
 	  <EmbeddedResource Include="Integration\Database\Schema\ai_learning_schema.sql" LogicalName="ai_learning_schema.sql" />
 	  <EmbeddedResource Include="Integration\Database\Schema\auth_schema.sql" LogicalName="auth_schema.sql" />
 	  <EmbeddedResource Include="Integration\Database\Schema\comments_schema.sql" LogicalName="comments_schema.sql" />
+	  <EmbeddedResource Include="Integration\Database\Schema\notifications_schema.sql" LogicalName="notifications_schema.sql" />
 	</ItemGroup>
 
 	<!-- Localization: embedded dictionaries (Loc fallback) + loose copies (admin-editable overrides).

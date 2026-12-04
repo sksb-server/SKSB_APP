@@ -2,6 +2,7 @@
 
 using Npgsql;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Comments;
 using System.Net.Sockets;
 
 public static class ServerEnvironment
@@ -207,6 +208,7 @@ public static class ServerEnvironment
                 using var conn = new NpgsqlConnection(csb.ConnectionString);
                 conn.Open();
                 MirrorReleaseToDebugCore(conn, out tableCount, out totalRows);
+                CommentsRepository.ResetSchemaCache();
                 _debugSchemaBootstrapped = true;
                 return true;
             }
@@ -281,6 +283,13 @@ WHERE c.relkind = 'S'
             Exec("ALTER TABLE debug.project_files DROP CONSTRAINT IF EXISTS project_files_project_id_fkey;", out _);
             Exec("ALTER TABLE debug.project_files ADD CONSTRAINT project_files_project_id_fkey FOREIGN KEY (project_id) REFERENCES debug.project_master(project_id) ON UPDATE CASCADE;", out _);
         }
+
+        // Comments are never mirrored; recreate empty debug.manager_comments / debug.manager_comment_reads.
+        bool hasUsers;
+        using (var cmd = new NpgsqlCommand("SELECT to_regclass('app.users') IS NOT NULL;", conn, trans))
+            hasUsers = (bool)cmd.ExecuteScalar()!;
+        if (hasUsers)
+            Exec(CommentsRepository.LoadSchemaSql(), out _);
 
         trans.Commit();
         tableCount = tables.Count;

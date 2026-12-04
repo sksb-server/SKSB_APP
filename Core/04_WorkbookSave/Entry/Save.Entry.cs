@@ -5,6 +5,7 @@ using System.Globalization;
 using ExcelDna.Integration;
 using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
+using SKSB_App.Core.Integration.Notifications;
 using SKSB_App.Core.Localization;
 using SKSB_App.Core.RuntimeUI.BugReport;
 using SKSB_App.Core.RuntimeUI.Progress;
@@ -18,6 +19,21 @@ using SKSB_App.Core.WorkbookSave.Validation;
 
 public static class SaveEntry
 {
+    private static void NotifyManagerEditedSafe(string moduleName)
+    {
+        string managerKey = ManagerKeys.FromModuleName(moduleName);
+        if (string.IsNullOrEmpty(managerKey)) return;
+        var session = AuthContext.CurrentSession;
+        if (session == null || session.UserId <= 0) return;
+        int actorUserId = session.UserId;
+        string actorName = !string.IsNullOrWhiteSpace(session.DisplayName) ? session.DisplayName : session.Username;
+        _ = Task.Run(() =>
+        {
+            try { NotificationsRepository.NotifyManagerEdited(managerKey, actorUserId, actorName); }
+            catch (Exception ex) { AppLogger.Warn($"[Notifications] Failed to notify manager edit ({managerKey}): {ex.Message}"); }
+        });
+    }
+
     // =========================================================================
     // 1. SAVE PIPELINE
     // =========================================================================
@@ -274,6 +290,7 @@ public static class SaveEntry
                 if (success)
                 {
                     AppLogger.Info($"[{contract.ModuleName}] Save committed to PostgreSQL.");
+                    NotifyManagerEditedSafe(contract.ModuleName);
                     ValidationTaskPaneManager.HideForActiveWorkbook();
                     OfflineSnapshot.ClearPendingSnapshot<T>();
                     WorkbookDraft.Clear<T>();
@@ -923,6 +940,7 @@ public static class SaveEntry
                 if (success)
                 {
                     OfflineSnapshot.ClearPendingSnapshot<T>();
+                    NotifyManagerEditedSafe(contract.ModuleName);
                     WorkbookDraft.Clear<T>();
                     contract.UpdateWindowCaption();
                     ManagerRibbonBase.InvalidateRibbon();

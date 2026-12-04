@@ -7,10 +7,12 @@ using System.Text.Json;
 using SKSB_App.Core.Bootstrap.Storage;
 using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
+using SKSB_App.Core.Integration.Notifications;
 using SKSB_App.Core.Localization;
 using SKSB_App.Core.RuntimeUI.Auth;
 using SKSB_App.Core.RuntimeUI.BugReport;
 using SKSB_App.Core.RuntimeUI.Dictionary;
+using SKSB_App.Core.RuntimeUI.Notifications;
 using SKSB_App.Core.RuntimeUI.Progress;
 
 public class PortalForm : Form
@@ -42,6 +44,27 @@ public class PortalForm : Form
     private FlowLayoutPanel _userPanel = null!;
     private Button _btnProfileAvatar = null!;
     private ToolTip _avatarToolTip = null!;
+
+    // Notifications (bell, flyout, hybrid LISTEN/NOTIFY + polling delivery)
+    private Button _btnNotifications = null!;
+    private ToolTip _bellToolTip = new();
+    private bool _bellHovered;
+    private NotificationSnapshot _notificationSnapshot = new();
+    private NotificationFlyoutForm? _notificationFlyout;
+    private DateTime _flyoutClosedUtc = DateTime.MinValue;
+    private NotificationListener? _notificationListener;
+    private System.Windows.Forms.Timer? _notificationPollTimer;
+    private NotifyIcon? _trayNotifyIcon;
+    private int _notificationUserId;
+    private int _notificationPollTick;
+    private int _notificationRefreshBusy;
+    private DateTime _lastNotificationRefreshUtc = DateTime.MinValue;
+    private bool _initialNotificationSyncDone;
+    private long _lastMaxNotificationId;
+    private DateTime _lastMaxUpdatedAtUtc = DateTime.MinValue;
+#if !DEBUG
+    private volatile VersionCheckResult? _versionCheckResult;
+#endif
     private Image? _avatarImage;
     private bool _avatarHovered;
     private readonly PortalInitialAuth _initialAuth;
@@ -198,6 +221,7 @@ public class PortalForm : Form
         CenterToScreen();
         CollectiveDictionaryRepository.SyncFromServerInBackground();
         ApplySession(_initialAuth.Session, _initialAuth.IsOnline);
+        StartNotificationPolling();
 #if !DEBUG
         LoadingTimeEstimator.ReportClientDeviceSafe("Portal");
 #endif
@@ -214,10 +238,25 @@ public class PortalForm : Form
             _languageRefreshPending = false;
             ApplyLanguage();
         }
+        if ((DateTime.UtcNow - _lastNotificationRefreshUtc).TotalSeconds > 3)
+            RefreshNotificationsInBackground();
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
+        _notificationPollTimer?.Stop();
+        _notificationPollTimer?.Dispose();
+        _notificationPollTimer = null;
+        DisposeNotificationListener();
+        try { _notificationFlyout?.Close(); _notificationFlyout?.Dispose(); } catch { }
+        _notificationFlyout = null;
+        if (_trayNotifyIcon != null)
+        {
+            _trayNotifyIcon.Visible = false;
+            _trayNotifyIcon.Dispose();
+            _trayNotifyIcon = null;
+        }
+        _bellToolTip.Dispose();
         if (_languageChangedHandler != null)
         {
             Loc.LanguageChanged -= _languageChangedHandler;
@@ -403,6 +442,34 @@ public class PortalForm : Form
         _btnProfileAvatar.MouseLeave += (s, e) => { _avatarHovered = false; _btnProfileAvatar.Invalidate(); };
         _btnProfileAvatar.Click += (s, e) => ShowUserMenu();
         _avatarToolTip = new ToolTip();
+
+        _btnNotifications = new Button
+        {
+            FlatStyle = FlatStyle.Flat,
+            Size = new Size(38, 38),
+            BackColor = BackColor,
+            Margin = new Padding(0, 0, 8, 0),
+            TabStop = false,
+            Cursor = Cursors.Hand,
+            UseVisualStyleBackColor = false
+        };
+        _btnNotifications.FlatAppearance.BorderSize = 0;
+        _btnNotifications.FlatAppearance.MouseOverBackColor = BackColor;
+        _btnNotifications.FlatAppearance.MouseDownBackColor = BackColor;
+        _btnNotifications.Paint += OnBellPaint;
+        _btnNotifications.MouseEnter += (s, e) => { _bellHovered = true; _btnNotifications.Invalidate(); };
+        _btnNotifications.MouseLeave += (s, e) => { _bellHovered = false; _btnNotifications.Invalidate(); };
+        _btnNotifications.Click += (s, e) => ToggleNotificationFlyout();
+        _trayNotifyIcon = new NotifyIcon { Icon = _windowIcon ?? SystemIcons.Application, Text = "SKSB App", Visible = true };
+        _trayNotifyIcon.BalloonTipClicked += (s, e) =>
+        {
+            if (IsDisposed) return;
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            Show();
+            Activate();
+            ToggleNotificationFlyout(forceOpen: true);
+        };
+        _userPanel.Controls.Add(_btnNotifications);
         _userPanel.Controls.Add(_btnProfileAvatar);
         headerRow.Controls.Add(_userPanel, 1, 0);
 
@@ -653,6 +720,7 @@ public class PortalForm : Form
             _lblFooter.Text = Loc.T("portal.footer", Environment.Version.Major, FolderRegistry.SKSB_App.GetPath());
 
             foreach (var card in _moduleCards) card.Button.Invalidate();
+            UpdateBellVisuals();
             RefreshAuthUi(fit: false);
         }
         finally
@@ -845,7 +913,364 @@ public class PortalForm : Form
 #if !DEBUG
         if (_btnResetTemplates != null) _btnResetTemplates.Enabled = PortalRouter.HasAnyCustomTemplates();
 #endif
+        SwitchNotificationUser(session, isOnline);
         RefreshAuthUi();
+    }
+
+    // =========================================================================
+    // NOTIFICATIONS
+    // =========================================================================
+    private void SwitchNotificationUser(AuthSessionSnapshot? session, bool isOnline)
+    {
+        int uid = session?.UserId ?? 0;
+        if (uid != _notificationUserId)
+        {
+            DisposeNotificationListener();
+            _notificationUserId = uid;
+            _initialNotificationSyncDone = false;
+            _lastMaxNotificationId = 0;
+            _lastMaxUpdatedAtUtc = DateTime.MinValue;
+            _notificationSnapshot = new NotificationSnapshot();
+            try { _notificationFlyout?.Close(); } catch { }
+            UpdateBellVisuals();
+        }
+        if (uid > 0 && isOnline && _notificationListener == null)
+        {
+            var listener = new NotificationListener(uid);
+            listener.SignalReceived += OnNotificationSignal;
+            _notificationListener = listener;
+            listener.Start();
+        }
+        else if (!isOnline) DisposeNotificationListener();
+        if (uid > 0 && IsHandleCreated) RefreshNotificationsInBackground();
+    }
+
+    private void DisposeNotificationListener()
+    {
+        var l = _notificationListener;
+        _notificationListener = null;
+        if (l == null) return;
+        l.SignalReceived -= OnNotificationSignal;
+        l.Dispose();
+    }
+
+    private void OnNotificationSignal()
+    {
+        try
+        {
+            if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(RefreshNotificationsInBackground));
+        }
+        catch { }
+    }
+
+    private void StartNotificationPolling()
+    {
+        if (_notificationPollTimer != null) return;
+        _notificationPollTimer = new System.Windows.Forms.Timer { Interval = 45000 };
+        _notificationPollTimer.Tick += (s, e) =>
+        {
+            _notificationPollTick++;
+            RefreshNotificationsInBackground();
+        };
+        _notificationPollTimer.Start();
+        RefreshNotificationsInBackground();
+    }
+
+    private void RefreshNotificationsInBackground()
+    {
+        var session = AuthContext.CurrentSession;
+        if (session == null || IsDisposed || !IsHandleCreated) return;
+        if (Interlocked.Exchange(ref _notificationRefreshBusy, 1) != 0) return;
+        _lastNotificationRefreshUtc = DateTime.UtcNow;
+        int uid = session.UserId;
+        bool online = _isOnlineSession;
+#if !DEBUG
+        bool checkVersion = online && (_versionCheckResult == null || _notificationPollTick % 6 == 0);
+#endif
+        _ = Task.Run(() =>
+        {
+            NotificationSnapshot snap;
+            try
+            {
+                snap = online ? NotificationsRepository.FetchUnresolved(uid) : new NotificationSnapshot { IsOffline = true };
+            }
+            catch (Exception ex)
+            {
+                snap = new NotificationSnapshot { IsOffline = true, ErrorMessage = ex.Message };
+            }
+#if !DEBUG
+            if (checkVersion)
+            {
+                try { _versionCheckResult = ClientVersionGuard.CheckForOnlineTransition(); } catch { }
+            }
+#endif
+            try
+            {
+                if (!IsDisposed && IsHandleCreated)
+                    BeginInvoke(new Action(() =>
+                    {
+                        Interlocked.Exchange(ref _notificationRefreshBusy, 0);
+                        ApplyNotificationSnapshot(uid, snap);
+                    }));
+                else Interlocked.Exchange(ref _notificationRefreshBusy, 0);
+            }
+            catch { Interlocked.Exchange(ref _notificationRefreshBusy, 0); }
+        });
+    }
+
+    private void ApplyNotificationSnapshot(int uid, NotificationSnapshot snap)
+    {
+        if (IsDisposed || AuthContext.CurrentSession?.UserId != uid) return;
+
+        if (!snap.IsOffline)
+        {
+            var db = snap.Items.Where(i => !i.IsLocalVirtual).ToList();
+            long maxId = db.Count == 0 ? 0 : db.Max(i => i.NotificationId);
+            DateTime maxUpd = db.Count == 0 ? DateTime.MinValue : db.Max(i => i.UpdatedAt);
+            if (!_initialNotificationSyncDone)
+            {
+                _initialNotificationSyncDone = true;
+            }
+            else
+            {
+                var fresh = db.Where(i => i.NotificationId > _lastMaxNotificationId || i.UpdatedAt > _lastMaxUpdatedAtUtc).ToList();
+                if (fresh.Count > 0)
+                {
+                    NotificationAudio.Play(fresh.Any(i => i.IsUrgent));
+                    if ((WindowState == FormWindowState.Minimized || !ContainsFocus) && _trayNotifyIcon != null)
+                    {
+                        var newest = fresh.OrderByDescending(i => i.UpdatedAt).First();
+                        try
+                        {
+                            _trayNotifyIcon.ShowBalloonTip(5000, newest.Title, newest.Body,
+                                newest.IsUrgent ? ToolTipIcon.Warning : ToolTipIcon.Info);
+                        }
+                        catch { }
+                    }
+                }
+            }
+            _lastMaxNotificationId = Math.Max(_lastMaxNotificationId, maxId);
+            if (maxUpd > _lastMaxUpdatedAtUtc) _lastMaxUpdatedAtUtc = maxUpd;
+        }
+
+        MergeLocalUpdateNotification(snap);
+        _notificationSnapshot = snap;
+        UpdateBellVisuals();
+        _notificationFlyout?.UpdateItems(snap);
+    }
+
+    private void MergeLocalUpdateNotification(NotificationSnapshot snap)
+    {
+#if !DEBUG
+        var r = _versionCheckResult;
+        if (r == null || r.Status == VersionGateStatus.UpToDate) return;
+        string latest = r.LatestVersion ?? r.MinCompatibleVersion ?? "latest";
+        bool required = r.Status == VersionGateStatus.UpdateRequired;
+        if (!required)
+        {
+            try { if (UserPreferences.Load().DismissedUpdateVersion == latest) return; } catch { }
+        }
+        var virt = new UserNotification
+        {
+            NotificationId = -1,
+            UserId = AuthContext.CurrentSession?.UserId ?? 0,
+            Category = NotificationCategories.AppUpdate,
+            Priority = required ? NotificationPriority.Urgent : NotificationPriority.Normal,
+            Title = Loc.T(required ? "notifications.update.requiredTitle" : "notifications.update.availableTitle", latest),
+            Body = Loc.T(required ? "notifications.update.requiredBody" : "notifications.update.availableBody"),
+            ActionType = NotificationActions.OpenUpdater,
+            ActionPayload = latest,
+            CreatedAt = DateTime.Now,
+            UpdatedAt = DateTime.Now,
+            IsLocalVirtual = true
+        };
+        snap.Items.Insert(0, virt);
+        snap.UnresolvedCount++;
+        if (required) snap.UrgentCount++;
+#endif
+    }
+
+    private void ToggleNotificationFlyout(bool forceOpen = false)
+    {
+        if (IsDisposed) return;
+        if (_notificationFlyout != null && !_notificationFlyout.IsDisposed)
+        {
+            _notificationFlyout.Close();
+            if (!forceOpen) return;
+        }
+        // The flyout closes itself on Deactivate; ignore the click that deactivated it.
+        if (!forceOpen && (DateTime.UtcNow - _flyoutClosedUtc).TotalMilliseconds < 250) return;
+
+        Action<bool>? debugTest = null;
+#if DEBUG
+        debugTest = isUrgent =>
+        {
+            var s = AuthContext.CurrentSession;
+            if (s == null) return;
+            int uid = s.UserId;
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    NotificationsRepository.CreateNotification(uid, NotificationCategories.General,
+                        isUrgent ? NotificationPriority.Urgent : NotificationPriority.Normal,
+                        isUrgent ? "Test Urgent Notification" : "Test Notification",
+                        "Triggered from Portal Debug panel to verify badge, sound, LISTEN/NOTIFY, and toast.",
+                        actionType: NotificationActions.None);
+                }
+                catch { }
+            });
+        };
+#endif
+        var flyout = new NotificationFlyoutForm(_notificationSnapshot, HandleNotificationActivate,
+            DismissNotification, ClearAllNotifications, debugTest);
+        flyout.FormClosed += (s, e) =>
+        {
+            _flyoutClosedUtc = DateTime.UtcNow;
+            if (ReferenceEquals(_notificationFlyout, s)) _notificationFlyout = null;
+            (s as Form)?.Dispose();
+        };
+        _notificationFlyout = flyout;
+        flyout.ShowAt(_btnNotifications.RectangleToScreen(_btnNotifications.ClientRectangle), this);
+        RefreshNotificationsInBackground();
+    }
+
+    private void DismissNotification(UserNotification item)
+    {
+        if (item.IsLocalVirtual)
+        {
+            if (!item.IsUrgent)
+            {
+                try
+                {
+                    var prefs = UserPreferences.Load();
+                    prefs.DismissedUpdateVersion = item.ActionPayload;
+                    UserPreferences.Save(prefs);
+                }
+                catch { }
+            }
+        }
+        else
+        {
+            var session = AuthContext.CurrentSession;
+            if (session != null)
+            {
+                int uid = session.UserId;
+                long id = item.NotificationId;
+                _ = Task.Run(() =>
+                {
+                    try { NotificationsRepository.Dismiss(id, uid); } catch { }
+                    try { if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(() => { _lastNotificationRefreshUtc = DateTime.MinValue; RefreshNotificationsInBackground(); })); } catch { }
+                });
+            }
+        }
+        if (_notificationSnapshot.Items.Remove(item))
+        {
+            _notificationSnapshot.UnresolvedCount = Math.Max(0, _notificationSnapshot.UnresolvedCount - 1);
+            if (item.IsUrgent) _notificationSnapshot.UrgentCount = Math.Max(0, _notificationSnapshot.UrgentCount - 1);
+        }
+        UpdateBellVisuals();
+    }
+
+    private void ClearAllNotifications()
+    {
+        var session = AuthContext.CurrentSession;
+        if (session == null) return;
+        int uid = session.UserId;
+        foreach (var v in _notificationSnapshot.Items.Where(i => i.IsLocalVirtual && !i.IsUrgent).ToList())
+            DismissNotification(v);
+        _notificationSnapshot = new NotificationSnapshot { Items = _notificationSnapshot.Items.Where(i => i.IsLocalVirtual).ToList() };
+        _notificationSnapshot.UnresolvedCount = _notificationSnapshot.Items.Count;
+        _notificationSnapshot.UrgentCount = _notificationSnapshot.Items.Count(i => i.IsUrgent);
+        UpdateBellVisuals();
+        _ = Task.Run(() =>
+        {
+            try { NotificationsRepository.MarkAllResolved(uid); } catch { }
+            try { if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(() => { _lastNotificationRefreshUtc = DateTime.MinValue; RefreshNotificationsInBackground(); })); } catch { }
+        });
+    }
+
+    private void HandleNotificationActivate(UserNotification item)
+    {
+        DismissNotification(item);
+        if (item.ActionType == NotificationActions.OpenManager)
+        {
+            TemplateAddInPair? pair = (item.ActionPayload ?? string.Empty).Trim().ToLowerInvariant() switch
+            {
+                "schedule" => ModuleRegistry.ScheduleManager,
+                "project" => ModuleRegistry.ProjectManager,
+                "staff" => ModuleRegistry.StaffManager,
+                "vehicle" => ModuleRegistry.VehicleManager,
+                "claim" => ModuleRegistry.ClaimManager,
+                _ => null
+            };
+            if (pair != null) LaunchModule(pair);
+        }
+        else if (item.ActionType == NotificationActions.OpenUpdater)
+        {
+            if (!ClientVersionGuard.TryLaunchUpdater(out _))
+                MessageBox.Show(this, Loc.T("update.err.launcherNotFound"), Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private void UpdateBellVisuals()
+    {
+        if (_btnNotifications == null || IsDisposed) return;
+        int n = _notificationSnapshot.UnresolvedCount;
+        int u = _notificationSnapshot.UrgentCount;
+        string tip = n <= 0 ? Loc.T("notifications.tooltip.none")
+            : u > 0 ? Loc.T("notifications.tooltip.countUrgent", n, u)
+            : Loc.T("notifications.tooltip.count", n);
+        _bellToolTip.SetToolTip(_btnNotifications, tip);
+        _btnNotifications.Invalidate();
+    }
+
+    private void OnBellPaint(object? sender, PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+        float s = _btnNotifications.Width / 38f;
+        g.ScaleTransform(s, s);
+
+        if (_bellHovered)
+        {
+            using var hover = new SolidBrush(Color.FromArgb(0xE2, 0xE8, 0xF0));
+            g.FillEllipse(hover, 1, 1, 36, 36);
+        }
+
+        var slate = Color.FromArgb(0x33, 0x41, 0x55);
+        using (var bell = new GraphicsPath())
+        {
+            bell.AddArc(11f, 9f, 16f, 16f, 180f, 180f);
+            bell.AddLine(27f, 17f, 27f, 22f);
+            bell.AddLine(27f, 22f, 30f, 26f);
+            bell.AddLine(30f, 26f, 8f, 26f);
+            bell.AddLine(8f, 26f, 11f, 22f);
+            bell.AddLine(11f, 22f, 11f, 17f);
+            bell.CloseFigure();
+            using var fill = new SolidBrush(slate);
+            g.FillPath(fill, bell);
+            g.FillEllipse(fill, 16f, 27.5f, 6f, 4f);
+            g.FillEllipse(fill, 17.5f, 6f, 3f, 3.5f);
+        }
+
+        int count = _notificationSnapshot.UnresolvedCount;
+        if (count > 0)
+        {
+            g.ResetTransform();
+            string text = count > 99 ? "99+" : count.ToString();
+            using var font = new Font("Segoe UI", 7f * s, FontStyle.Bold, GraphicsUnit.Point);
+            var size = TextRenderer.MeasureText(g, text, font, Size.Empty, TextFormatFlags.NoPadding);
+            int h = (int)Math.Round(16 * s);
+            int w = Math.Max(h, size.Width + (int)Math.Round(8 * s));
+            var rect = new Rectangle(_btnNotifications.Width - w - 1, 0, w, h);
+            using var path = RoundedRect(rect, h / 2f);
+            using var badge = new SolidBrush(_notificationSnapshot.UrgentCount > 0 ? Color.FromArgb(0xDC, 0x26, 0x26) : Color.FromArgb(0x4F, 0x46, 0xE5));
+            g.FillPath(badge, path);
+            TextRenderer.DrawText(g, text, font, rect, Color.White,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+        }
     }
 
     private static Color DesaturateColor(Color c)

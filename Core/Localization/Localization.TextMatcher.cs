@@ -912,6 +912,8 @@ public static class LocalizationTextMatcher
         if (Is("StaffSummaryTable")) return "guide.spotlight.ctx.staff_summary";
         if (Is("VehicleSummaryTable")) return "guide.spotlight.ctx.vehicle_summary";
         if (Is("ProjectSummaryTable")) return "guide.spotlight.ctx.project_summary";
+        if (Is("ClaimSummaryTable")) return "guide.spotlight.ctx.claim_summary";
+        if (Is("ClaimTypesTable")) return "guide.spotlight.ctx.claim_types";
         if (Is("AttendanceEntriesTable") && (s.Zone == CellZone.Data || (s.Zone == CellZone.Header && dateHeader)))
             return dateHeader ? "guide.spotlight.ctx.attendance_entries_filter" : "guide.spotlight.ctx.attendance_entries_add";
         if (s.Zone == CellZone.OutsideTable && string.Equals(s.SheetName, "Daily Schedule", StringComparison.OrdinalIgnoreCase))
@@ -923,6 +925,13 @@ public static class LocalizationTextMatcher
         if (string.Equals(s.ColumnHeader, "Actual Project Cost", StringComparison.OrdinalIgnoreCase)
             && (Is("GeneralProjectsTable") || Is("InternalProjectsTable")))
             return "guide.spotlight.ctx.dynamic_cost";
+        if (Is("ClaimsTable") && string.Equals(s.ColumnHeader, "Receipt File", StringComparison.OrdinalIgnoreCase))
+            return "guide.spotlight.ctx.receipt_file";
+        if ((Is("GeneralProjectsTable") || Is("InternalProjectsTable"))
+            && (string.Equals(s.ColumnHeader, "Project Letter", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(s.ColumnHeader, "Project Report", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(s.ColumnHeader, "Other Files", StringComparison.OrdinalIgnoreCase)))
+            return "guide.spotlight.ctx.project_file_vault";
         if (s.IsMultiSelect && !s.IsLocked) return "guide.spotlight.ctx.multiselect";
         if (s.SyncedFromSources.Count > 0) return "guide.spotlight.ctx.autosync";
         if (s.HasDropdown && !s.IsLocked) return "guide.spotlight.gen.dropdown";

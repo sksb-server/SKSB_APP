@@ -4,6 +4,7 @@ using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.RuntimeUI.Progress;
 using SKSB_App.Core.RuntimeUI.RuleEngine;
+using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookSave.Validation;
 
 // =============================================================================
@@ -670,7 +671,7 @@ public static class WorkbookMapper
         //    must never open while ScreenUpdating / EnableEvents are suppressed.
         if (auditWorkbook != null)
         {
-            using (LoadingOverlay.Suspend())
+            using (SheetOperations.SuspendFreezeForModal((object)xlApp))
             {
                 SheetMapperHelper.ShowPopulateDiagnostics(auditWorkbook, map.AuditTitle, map.MasterLabel, ordered.Count, map.InspectTables);
             }

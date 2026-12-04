@@ -49,16 +49,29 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         "ctrl_s", "insert_top", "trim_empty", "dedupe", "total_row", "dropdown", "language", "dock_pane",
         "dictionary", "template_portal", "validate", "report_bug", "header_sort", "reload_data",
         "total_row_filter", "insert_row", "delete_row", "offline_safe", "cell_guide_toggle", "date_filter", "auto_defaults", "multi_select",
-        "sheet_tab_colours", "header_source_colours"
+        "sheet_tab_colours", "header_source_colours",
+        "sheet_tab_hover", "manager_comments", "readonly_mode", "portal_switch_user", "portal_whats_new",
+        "dictionary_picker", "report_generator", "auto_update_safe"
     ];
 
     // Manager-scoped rotating tips (guide.spotlight.mgr.<manager>.<id>): only rotate inside their own manager.
     private static readonly Dictionary<string, string[]> ManagerTipIds = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["project"] = ["dynamic_cost", "close_project", "companies_master", "summary_view"],
-        ["schedule"] = ["attendance_vs_entries", "entries_date_filter", "entries_add_row", "board_date_switch", "project_times", "ot_and_icons"],
-        ["staff"] = ["deactivate_staff", "payroll_sync", "terminal_push", "license_history", "summary_view"],
-        ["vehicle"] = ["retire_vehicle", "fuel_import", "sort_odometers", "service_history", "summary_view"]
+        ["project"] = ["dynamic_cost", "close_project", "companies_master", "summary_view", "ai_pdf_import", "file_vault", "category_migration", "summary_claims"],
+        ["schedule"] = ["attendance_vs_entries", "entries_date_filter", "entries_add_row", "board_date_switch", "project_times", "ot_and_icons", "no_time_labels"],
+        ["staff"] = ["deactivate_staff", "payroll_sync", "terminal_push", "license_history", "summary_view", "email_and_access"],
+        ["vehicle"] = ["retire_vehicle", "fuel_import", "sort_odometers", "service_history", "summary_view", "services_schedule"],
+        ["claim"] = ["import_receipts", "receipt_file", "sync_types", "export_pv", "summary_view"]
+    };
+
+    private static readonly HashSet<string> ClaimTables = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ClaimsTable", "ClaimSummaryTable", "ClaimTypesTable"
+    };
+
+    private static readonly HashSet<string> ClaimSheets = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Claims", "Claim Summary", "Claim Types"
     };
 
     private static readonly HashSet<string> ScheduleTables = new(StringComparer.OrdinalIgnoreCase)
@@ -220,7 +233,7 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         if (squashed.Length == 0) return string.Empty;
         if (squashed.EndsWith("manager", StringComparison.Ordinal))
             squashed = squashed[..^"manager".Length];
-        return squashed is "schedule" or "project" or "staff" or "vehicle" ? squashed : string.Empty;
+        return squashed is "schedule" or "project" or "staff" or "vehicle" or "claim" ? squashed : string.Empty;
     }
 
     /// <summary>
@@ -238,6 +251,7 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         if (table.EndsWith("ProjectsTable", StringComparison.OrdinalIgnoreCase) || ProjectTables.Contains(table)) return "project";
         if (StaffTables.Contains(table)) return "staff";
         if (VehicleTables.Contains(table)) return "vehicle";
+        if (ClaimTables.Contains(table) || ClaimSheets.Contains(sheet)) return "claim";
         return string.Empty;
     }
 
@@ -1019,6 +1033,16 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
                 trigger = "project_summary";
                 builtInKey = "guide.spotlight.ctx.project_summary";
             }
+            else if (string.Equals(_snapshot.TableName, "ClaimSummaryTable", StringComparison.OrdinalIgnoreCase))
+            {
+                trigger = "claim_summary";
+                builtInKey = "guide.spotlight.ctx.claim_summary";
+            }
+            else if (string.Equals(_snapshot.TableName, "ClaimTypesTable", StringComparison.OrdinalIgnoreCase))
+            {
+                trigger = "claim_types";
+                builtInKey = "guide.spotlight.ctx.claim_types";
+            }
             else if (string.Equals(_snapshot.TableName, "AttendanceEntriesTable", StringComparison.OrdinalIgnoreCase)
                 && (_snapshot.Zone == CellZone.Data
                     || (_snapshot.Zone == CellZone.Header
@@ -1060,6 +1084,21 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
                         || string.Equals(_snapshot.TableName, "InternalProjectsTable", StringComparison.OrdinalIgnoreCase)))
                 {
                     return ("guide.spotlight.ctx.dynamic_cost", true);
+                }
+                else if (string.Equals(_snapshot.TableName, "ClaimsTable", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(_snapshot.ColumnHeader, "Receipt File", StringComparison.OrdinalIgnoreCase))
+                {
+                    trigger = "receipt_file";
+                    builtInKey = "guide.spotlight.ctx.receipt_file";
+                }
+                else if ((string.Equals(_snapshot.TableName, "GeneralProjectsTable", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(_snapshot.TableName, "InternalProjectsTable", StringComparison.OrdinalIgnoreCase))
+                    && (string.Equals(_snapshot.ColumnHeader, "Project Letter", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(_snapshot.ColumnHeader, "Project Report", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(_snapshot.ColumnHeader, "Other Files", StringComparison.OrdinalIgnoreCase)))
+                {
+                    trigger = "project_file_vault";
+                    builtInKey = "guide.spotlight.ctx.project_file_vault";
                 }
                 else if (_snapshot.IsMultiSelect && !_snapshot.IsLocked)
                 {

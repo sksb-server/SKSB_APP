@@ -3,6 +3,7 @@
 using System.Globalization;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.WorkbookOpen.Sheet;
 
 public enum WriteMode
 {
@@ -60,6 +61,7 @@ public static class SyncHelper
                 dynamic xlApp = ExcelDnaUtil.Application;
                 dynamic wb = xlApp.ActiveWorkbook;
                 if (wb == null) return;
+                using var freeze = SheetOperations.Freeze((object)xlApp);
 
                 string activeSheetBefore = xlApp.ActiveSheet?.Name?.ToString() ?? "Unknown";
                 AppLogger.Info($"[SyncEntityBlocks Start] Target: '{targetSheet}' | User ActiveSheet: '{activeSheetBefore}'");
@@ -203,6 +205,7 @@ public static class SyncHelper
                 dynamic xlApp = ExcelDnaUtil.Application;
                 dynamic wb = xlApp.ActiveWorkbook;
                 if (wb == null) return;
+                using var freeze = SheetOperations.Freeze((object)xlApp);
 
                 string activeSheetBefore = xlApp.ActiveSheet?.Name?.ToString() ?? "Unknown";
                 AppLogger.Info($"[SyncNamedLists Start] Target: '{targetSheet}' | User ActiveSheet: '{activeSheetBefore}'");

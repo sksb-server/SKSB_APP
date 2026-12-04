@@ -1,6 +1,7 @@
 namespace SKSB_App.Core.WorkbookSave.Entry;
 
 using ExcelDna.Integration;
+using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.WorkbookSave.Storage;
 using SKSB_App.Core.WorkbookSave.Validation;
@@ -156,20 +157,25 @@ public class SaveContract<T> : ISaveContract
         {
             dynamic xlApp = ExcelDnaUtil.Application;
             if (xlApp?.ActiveWindow == null) return;
+            string caption;
             if (HasLocalDraft)
             {
 #if DEBUG
-                xlApp.ActiveWindow.Caption = ServerEnvironment.IsOffline ? $"{WindowCaption} [DEBUG - OFFLINE / LOCAL DRAFT]" : $"{WindowCaption} [DEBUG - LOCAL DRAFT]";
+                caption = ServerEnvironment.IsOffline ? $"{WindowCaption} [DEBUG - OFFLINE / LOCAL DRAFT]" : $"{WindowCaption} [DEBUG - LOCAL DRAFT]";
 #else
-                xlApp.ActiveWindow.Caption = ServerEnvironment.IsOffline ? $"{WindowCaption} [OFFLINE - LOCAL DRAFT]" : $"{WindowCaption} [LOCAL DRAFT - FIX ERRORS]";
+                caption = ServerEnvironment.IsOffline ? $"{WindowCaption} [OFFLINE - LOCAL DRAFT]" : $"{WindowCaption} [LOCAL DRAFT - FIX ERRORS]";
 #endif
-                return;
             }
+            else
+            {
 #if DEBUG
-            xlApp.ActiveWindow.Caption = ServerEnvironment.IsOffline ? $"{WindowCaption} [DEBUG - OFFLINE MODE]" : $"{WindowCaption} [DEBUG SERVER]";
+                caption = ServerEnvironment.IsOffline ? $"{WindowCaption} [DEBUG - OFFLINE MODE]" : $"{WindowCaption} [DEBUG SERVER]";
 #else
-            xlApp.ActiveWindow.Caption = ServerEnvironment.IsOffline ? $"{WindowCaption} [OFFLINE MODE]" : WindowCaption;
+                caption = ServerEnvironment.IsOffline ? $"{WindowCaption} [OFFLINE MODE]" : WindowCaption;
 #endif
+            }
+            if (AuthContext.IsCurrentWorkbookReadOnly) caption += " — [READ-ONLY]";
+            xlApp.ActiveWindow.Caption = caption;
         }
         catch { }
     }

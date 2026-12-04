@@ -1,6 +1,17 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.2.8",
+        "date":  "2026-12-04",
+        "notes":  [
+                      "Real-time Notification Center in Portal with tray alerts for edits, comments, and updates",
+                      "Cleaner Excel ribbon: moved Server Status, Row Management, and Support to a new \"SKSB App\" tab",
+                      "Expanded Cell Guide tips and Claim Manager sheet tab tooltips across all 5 languages",
+                      "Smoother, flicker-free workbook startup and data reload across all managers",
+                      "Clearer [READ-ONLY] window title indicator and improved Users \u0026 Access dialog sizing"
+                  ]
+    },
+    {
         "version":  "1.2.7",
         "date":  "2026-12-03",
         "notes":  [

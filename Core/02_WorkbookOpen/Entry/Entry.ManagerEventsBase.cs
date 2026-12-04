@@ -299,13 +299,16 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
         }
 
         object? wbObj;
+        StartupResult startupResult;
+        // Freeze is the outermost scope: it is disposed (state restored) only after the overlay is hidden.
+        using (var freeze = SheetOperations.Freeze((object)xlApp))
         using (var progress = LoadingOverlay.BeginScope(
             Loc.T("startup.overlay.title", Loc.ModuleDisplayName(contract.ModuleName)),
             Loc.T("startup.overlay.checkingConnection"),
             operationKey: $"{contract.ModuleName} — Starting Up"))
         using (var syncScope = SyncHelper.BeginSynchronousScope())
         {
-            OfflineSave.HandleStartup(contract);
+            startupResult = OfflineSave.HandleStartup(contract, deferPostLoadUi: true);
 
             wbObj = xlApp.ActiveWorkbook;
             if (wbObj == null || SheetOperations.IsTemplateEditMode) return;
@@ -318,6 +321,9 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
 
         if (wbObj != null && !SheetOperations.IsTemplateEditMode)
         {
+            if (startupResult.ShowDraftIssues) SaveEntry.ShowDraftIssues(contract);
+            else if (startupResult.LoadedData) OfflineSave.RunAfterLoadHook(contract);
+
             if (AuthContext.IsCurrentWorkbookReadOnly)
             {
                 try

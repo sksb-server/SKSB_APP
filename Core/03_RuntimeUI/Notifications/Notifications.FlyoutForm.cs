@@ -1,0 +1,441 @@
+namespace SKSB_App.Core.RuntimeUI.Notifications;
+
+using SKSB_App.Core.Integration.Notifications;
+using SKSB_App.Core.Localization;
+
+/// <summary>Borderless drop-shadow flyout listing the current user's unresolved notifications.</summary>
+public sealed class NotificationFlyoutForm : Form
+{
+    private const int CS_DROPSHADOW = 0x00020000;
+    private const int BaseWidth = 390;
+    private const int BaseHeight = 460;
+    private const int HeaderHeight = 76;
+    private const int DebugFooterHeight = 36;
+
+    private static readonly Color Indigo = Color.FromArgb(0x4F, 0x46, 0xE5);
+    private static readonly Color Red = Color.FromArgb(0xDC, 0x26, 0x26);
+    private static readonly Color UrgentTint = Color.FromArgb(0xFE, 0xF2, 0xF2);
+    private static readonly Color HoverTint = Color.FromArgb(0xF1, 0xF5, 0xF9);
+    private static readonly Color BodyText = Color.FromArgb(0x47, 0x55, 0x69);
+    private static readonly Color MutedText = Color.FromArgb(0x64, 0x74, 0x8B);
+    private static readonly Color LinkBlue = Color.FromArgb(0x25, 0x63, 0xEB);
+
+    private readonly Action<UserNotification> _onActivate;
+    private readonly Action<UserNotification> _onDismiss;
+    private readonly Action _onClearAll;
+    private readonly Action<bool>? _onDebugTest;
+    private readonly ToolTip _toolTip = new();
+    private readonly Label _lblTitle;
+    private readonly Button _btnAll;
+    private readonly Button _btnUrgent;
+    private readonly Button _btnMute;
+    private readonly Button _btnClear;
+    private readonly FlowLayoutPanel _list;
+    private Rectangle _anchorScreen;
+    private NotificationSnapshot _snapshot;
+    private bool _urgentOnly;
+    private bool _loaded;
+
+    public NotificationFlyoutForm(NotificationSnapshot snapshot, Action<UserNotification> onActivate,
+        Action<UserNotification> onDismiss, Action onClearAll, Action<bool>? onDebugTest = null)
+    {
+        _snapshot = snapshot;
+        _onActivate = onActivate;
+        _onDismiss = onDismiss;
+        _onClearAll = onClearAll;
+        _onDebugTest = onDebugTest;
+
+        SuspendLayout();
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        StartPosition = FormStartPosition.Manual;
+        KeyPreview = true;
+        BackColor = Color.White;
+        Font = new Font("Segoe UI", 9f, FontStyle.Regular);
+        AutoScaleDimensions = new SizeF(96f, 96f);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        ClientSize = new Size(BaseWidth, BaseHeight);
+
+        _list = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoScroll = true,
+            BackColor = Color.White,
+            Padding = new Padding(0, 4, 0, 4)
+        };
+        Controls.Add(_list);
+
+#if DEBUG
+        var footer = new Panel { Dock = DockStyle.Bottom, Height = DebugFooterHeight, BackColor = Color.FromArgb(0xF8, 0xFA, 0xFC) };
+        var btnNormal = MakeButton("+ Test Normal", 8, 6, 110, 24);
+        var btnUrgent = MakeButton("+ Test Urgent", 124, 6, 110, 24);
+        btnNormal.Click += (_, _) => _onDebugTest?.Invoke(false);
+        btnUrgent.Click += (_, _) => _onDebugTest?.Invoke(true);
+        footer.Controls.Add(btnNormal);
+        footer.Controls.Add(btnUrgent);
+        Controls.Add(footer);
+#endif
+
+        var header = new Panel { Dock = DockStyle.Top, Height = HeaderHeight, BackColor = Color.White };
+        _lblTitle = new Label
+        {
+            AutoSize = true,
+            Location = new Point(16, 12),
+            Font = new Font("Segoe UI", 11f, FontStyle.Bold),
+            ForeColor = Color.FromArgb(0x0F, 0x17, 0x2A)
+        };
+        _btnClear = MakeButton("", BaseWidth - 16 - 80, 10, 80, 26);
+        _btnMute = MakeButton("", BaseWidth - 16 - 80 - 6 - 74, 10, 74, 26);
+        _btnAll = MakeButton("", 16, 44, 60, 24);
+        _btnUrgent = MakeButton("", 82, 44, 76, 24);
+        _btnClear.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        _btnMute.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        _btnClear.Click += (_, _) => { Close(); _onClearAll(); };
+        _btnMute.Click += (_, _) =>
+        {
+            NotificationAudio.SetMuted(!NotificationAudio.IsMuted);
+            ApplyHeaderText();
+        };
+        _btnAll.Click += (_, _) => SetFilter(false);
+        _btnUrgent.Click += (_, _) => SetFilter(true);
+        var divider = new Panel { Dock = DockStyle.Bottom, Height = 1, BackColor = Color.FromArgb(0xE2, 0xE8, 0xF0) };
+        header.Controls.AddRange(new Control[] { _lblTitle, _btnClear, _btnMute, _btnAll, _btnUrgent, divider });
+        Controls.Add(header);
+
+        ApplyHeaderText();
+        ResumeLayout(false);
+
+        Deactivate += (_, _) => { if (!IsDisposed && Visible) Close(); };
+        KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Escape) { e.Handled = true; Close(); }
+        };
+    }
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            var cp = base.CreateParams;
+            cp.ClassStyle |= CS_DROPSHADOW;
+            return cp;
+        }
+    }
+
+    protected override bool ShowWithoutActivation => false;
+
+    /// <summary>Shows the flyout right-aligned beneath <paramref name="anchor"/> (screen rectangle of the bell).</summary>
+    public void ShowAt(Rectangle anchorScreen, IWin32Window? owner)
+    {
+        _anchorScreen = anchorScreen;
+        if (owner != null) Show(owner); else Show();
+        Activate();
+    }
+
+    public void UpdateItems(NotificationSnapshot snapshot)
+    {
+        _snapshot = snapshot;
+        ApplyHeaderText();
+        if (_loaded && !IsDisposed) Rebuild(reposition: false);
+    }
+
+    protected override void OnLoad(EventArgs e)
+    {
+        base.OnLoad(e);
+        _loaded = true;
+        Rebuild(reposition: true);
+    }
+
+    private int S(int v) => (int)Math.Round(v * DeviceDpi / 96.0);
+
+    private Button MakeButton(string text, int x, int y, int w, int h)
+    {
+        var b = new Button
+        {
+            Text = text,
+            Location = new Point(x, y),
+            Size = new Size(w, h),
+            FlatStyle = FlatStyle.Flat,
+            BackColor = Color.White,
+            ForeColor = Color.FromArgb(0x33, 0x41, 0x55),
+            Cursor = Cursors.Hand,
+            TabStop = false,
+            UseVisualStyleBackColor = false,
+            Font = new Font("Segoe UI", 8.5f, FontStyle.Regular)
+        };
+        b.FlatAppearance.BorderColor = Color.FromArgb(0xE2, 0xE8, 0xF0);
+        b.FlatAppearance.MouseOverBackColor = HoverTint;
+        return b;
+    }
+
+    private void ApplyHeaderText()
+    {
+        _lblTitle.Text = Loc.T("notifications.title");
+        _btnAll.Text = Loc.T("notifications.filter.all");
+        _btnUrgent.Text = Loc.T("notifications.filter.urgent");
+        _btnClear.Text = Loc.T("notifications.clearAll");
+        _btnMute.Text = NotificationAudio.IsMuted ? Loc.T("notifications.unmute") : Loc.T("notifications.mute");
+        StylePill(_btnAll, !_urgentOnly);
+        StylePill(_btnUrgent, _urgentOnly);
+    }
+
+    private static void StylePill(Button b, bool active)
+    {
+        b.BackColor = active ? Indigo : Color.White;
+        b.ForeColor = active ? Color.White : Color.FromArgb(0x33, 0x41, 0x55);
+        b.FlatAppearance.BorderColor = active ? Indigo : Color.FromArgb(0xE2, 0xE8, 0xF0);
+        b.FlatAppearance.MouseOverBackColor = active ? Indigo : HoverTint;
+    }
+
+    private void SetFilter(bool urgentOnly)
+    {
+        if (_urgentOnly == urgentOnly) return;
+        _urgentOnly = urgentOnly;
+        ApplyHeaderText();
+        Rebuild(reposition: false);
+    }
+
+    // =========================================================================
+    // LIST RENDERING
+    // =========================================================================
+    private void Rebuild(bool reposition)
+    {
+        _list.SuspendLayout();
+        var old = _list.Controls.Cast<Control>().ToList();
+        _list.Controls.Clear();
+        foreach (var c in old) c.Dispose();
+
+        int scrollbar = SystemInformation.VerticalScrollBarWidth;
+        int cardWidth = Math.Max(S(200), _list.ClientSize.Width - S(12) - scrollbar);
+        var items = _snapshot.Items.Where(n => !_urgentOnly || n.IsUrgent).ToList();
+        int contentHeight = _list.Padding.Vertical;
+
+        if (items.Count == 0)
+        {
+            string msg = _snapshot.IsOffline && _snapshot.Items.Count == 0
+                ? Loc.T("notifications.offline")
+                : Loc.T("notifications.empty");
+            var lbl = new Label
+            {
+                Text = msg,
+                ForeColor = MutedText,
+                TextAlign = ContentAlignment.MiddleCenter,
+                Margin = new Padding(S(6), S(20), S(6), S(20)),
+                Size = new Size(cardWidth, S(60)),
+                BackColor = Color.White
+            };
+            _list.Controls.Add(lbl);
+            contentHeight += lbl.Height + lbl.Margin.Vertical;
+        }
+        else
+        {
+            foreach (var n in items)
+            {
+                var card = BuildCard(n, cardWidth);
+                _list.Controls.Add(card);
+                contentHeight += card.Height + card.Margin.Vertical;
+            }
+        }
+        _list.ResumeLayout(true);
+
+        int chrome = S(HeaderHeight);
+#if DEBUG
+        chrome += S(DebugFooterHeight);
+#endif
+        int target = Math.Clamp(chrome + contentHeight, S(200), S(500));
+        if (Height != target || reposition)
+        {
+            Height = target;
+            if (reposition) PositionNearAnchor();
+        }
+    }
+
+    private void PositionNearAnchor()
+    {
+        if (_anchorScreen.IsEmpty) return;
+        var wa = Screen.FromRectangle(_anchorScreen).WorkingArea;
+        int x = _anchorScreen.Right - Width;
+        int y = _anchorScreen.Bottom + S(6);
+        x = Math.Max(wa.Left, Math.Min(x, wa.Right - Width));
+        if (y + Height > wa.Bottom) y = Math.Max(wa.Top, _anchorScreen.Top - Height - S(6));
+        Location = new Point(x, y);
+    }
+
+    private Control BuildCard(UserNotification n, int width)
+    {
+        bool urgent = n.IsUrgent;
+        Color baseColor = urgent ? UrgentTint : Color.White;
+        var card = new Panel
+        {
+            Width = width,
+            BackColor = baseColor,
+            Margin = new Padding(S(6), S(3), S(6), S(3)),
+            Cursor = Cursors.Hand
+        };
+
+        int x0 = S(14);
+        var accent = new Panel { Dock = DockStyle.Left, Width = S(4), BackColor = urgent ? Red : Indigo, Cursor = Cursors.Hand };
+
+        var dismiss = new Label
+        {
+            Text = "✓",
+            Font = new Font("Segoe UI Symbol", 10f, FontStyle.Bold),
+            ForeColor = MutedText,
+            BackColor = Color.Transparent,
+            TextAlign = ContentAlignment.MiddleCenter,
+            Size = new Size(S(26), S(24)),
+            Location = new Point(width - S(8) - S(26), S(6)),
+            Cursor = Cursors.Hand
+        };
+        _toolTip.SetToolTip(dismiss, Loc.T("notifications.dismiss"));
+        dismiss.MouseEnter += (_, _) => dismiss.ForeColor = Color.FromArgb(0x16, 0xA3, 0x4A);
+        dismiss.MouseLeave += (_, _) => dismiss.ForeColor = MutedText;
+        dismiss.Click += (_, _) =>
+        {
+            RemoveLocally(n);
+            _onDismiss(n);
+            Rebuild(reposition: false);
+        };
+
+        int titleX = x0;
+        Label? pill = null;
+        if (urgent)
+        {
+            var pillFont = new Font("Segoe UI", 7f, FontStyle.Bold);
+            string pillText = Loc.T("notifications.badge.urgent");
+            int pw = TextRenderer.MeasureText(pillText, pillFont).Width + S(8);
+            pill = new Label
+            {
+                Text = pillText,
+                Font = pillFont,
+                ForeColor = Color.White,
+                BackColor = Red,
+                TextAlign = ContentAlignment.MiddleCenter,
+                Size = new Size(pw, S(16)),
+                Location = new Point(x0, S(10)),
+                Cursor = Cursors.Hand
+            };
+            titleX = x0 + pw + S(6);
+        }
+
+        var title = new Label
+        {
+            Text = n.Title,
+            Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+            ForeColor = Color.FromArgb(0x0F, 0x17, 0x2A),
+            BackColor = Color.Transparent,
+            AutoEllipsis = true,
+            Location = new Point(titleX, S(8)),
+            Size = new Size(Math.Max(S(40), dismiss.Left - titleX - S(4)), S(20)),
+            Cursor = Cursors.Hand
+        };
+
+        var bodyFont = new Font("Segoe UI", 9f, FontStyle.Regular);
+        int bodyWidth = width - x0 - S(12);
+        int lineH = TextRenderer.MeasureText("Ag", bodyFont).Height;
+        int bodyH = 0;
+        if (!string.IsNullOrWhiteSpace(n.Body))
+        {
+            int measured = TextRenderer.MeasureText(n.Body, bodyFont, new Size(bodyWidth, 0), TextFormatFlags.WordBreak).Height;
+            bodyH = Math.Min(measured, lineH * 4);
+        }
+        var body = new Label
+        {
+            Text = n.Body,
+            Font = bodyFont,
+            ForeColor = BodyText,
+            BackColor = Color.Transparent,
+            Location = new Point(x0, S(32)),
+            Size = new Size(bodyWidth, bodyH),
+            Cursor = Cursors.Hand
+        };
+
+        int footerY = S(32) + bodyH + S(4);
+        var time = new Label
+        {
+            Text = FormatRelative(n.UpdatedAt == default ? n.CreatedAt : n.UpdatedAt),
+            Font = new Font("Segoe UI", 8f, FontStyle.Regular),
+            ForeColor = MutedText,
+            BackColor = Color.Transparent,
+            Location = new Point(x0, footerY),
+            Size = new Size(S(90), S(16)),
+            Cursor = Cursors.Hand
+        };
+        Label? hint = null;
+        string? hintText = n.ActionType switch
+        {
+            NotificationActions.OpenManager => Loc.T("notifications.action.openManager"),
+            NotificationActions.OpenUpdater => Loc.T("notifications.action.updateApp"),
+            _ => null
+        };
+        if (hintText != null)
+        {
+            hint = new Label
+            {
+                Text = hintText,
+                Font = new Font("Segoe UI", 8f, FontStyle.Regular),
+                ForeColor = LinkBlue,
+                BackColor = Color.Transparent,
+                TextAlign = ContentAlignment.TopRight,
+                Location = new Point(x0 + S(90), footerY),
+                Size = new Size(Math.Max(S(40), width - x0 - S(90) - S(12)), S(16)),
+                Cursor = Cursors.Hand
+            };
+        }
+
+        card.Height = footerY + S(16) + S(10);
+        card.Controls.Add(accent);
+        if (pill != null) card.Controls.Add(pill);
+        card.Controls.AddRange(new Control[] { dismiss, title, body, time });
+        if (hint != null) card.Controls.Add(hint);
+
+        void UpdateHover()
+        {
+            bool inside = card.ClientRectangle.Contains(card.PointToClient(Cursor.Position));
+            card.BackColor = inside ? HoverTint : baseColor;
+        }
+        void Hook(Control c)
+        {
+            c.MouseEnter += (_, _) => UpdateHover();
+            c.MouseLeave += (_, _) => UpdateHover();
+        }
+        void Activate(object? s, EventArgs e)
+        {
+            Close();
+            _onActivate(n);
+        }
+        Hook(card);
+        foreach (Control c in card.Controls)
+        {
+            Hook(c);
+            if (c != dismiss) c.Click += Activate;
+        }
+        card.Click += Activate;
+        return card;
+    }
+
+    private void RemoveLocally(UserNotification n)
+    {
+        _snapshot.Items.Remove(n);
+        _snapshot.UnresolvedCount = Math.Max(0, _snapshot.UnresolvedCount - 1);
+        if (n.IsUrgent) _snapshot.UrgentCount = Math.Max(0, _snapshot.UrgentCount - 1);
+    }
+
+    private static string FormatRelative(DateTime when)
+    {
+        DateTime utcWhen = when.Kind == DateTimeKind.Local ? when.ToUniversalTime() : DateTime.SpecifyKind(when, DateTimeKind.Utc);
+        var span = DateTime.UtcNow - utcWhen;
+        if (span.TotalMinutes < 1) return "Just now";
+        if (span.TotalMinutes < 60) return $"{(int)span.TotalMinutes}m ago";
+        if (span.TotalHours < 24) return $"{(int)span.TotalHours}h ago";
+        return $"{(int)span.TotalDays}d ago";
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _toolTip.Dispose();
+        base.Dispose(disposing);
+    }
+}

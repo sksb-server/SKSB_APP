@@ -12,6 +12,8 @@ public static class AuthContext
     private const string ModuleKey = "SKSB_ACTIVE_MODULE_KEY";
     private const string InitKey = "SKSB_ACTIVE_AUTH_SESSION_INIT";
 
+    private const string SimulateReadOnlyKey = "SKSB_DEBUG_SIMULATE_READONLY";
+
     private static readonly object _lock = new();
     private static readonly JsonSerializerOptions _json = new() { PropertyNameCaseInsensitive = true };
 
@@ -73,8 +75,23 @@ public static class AuthContext
     {
         var s = CurrentSession;
         if (s == null || string.IsNullOrWhiteSpace(managerKey)) return ManagerAccessLevel.None;
-        return s.Permissions.TryGetValue(managerKey.Trim().ToLowerInvariant(), out var lvl) ? lvl : ManagerAccessLevel.None;
+        if (!s.Permissions.TryGetValue(managerKey.Trim().ToLowerInvariant(), out var lvl)) return ManagerAccessLevel.None;
+#if DEBUG
+        if (SimulateReadOnly && lvl == ManagerAccessLevel.Edit) return ManagerAccessLevel.ReadOnly;
+#endif
+        return lvl;
     }
+
+#if DEBUG
+    /// <summary>Debug-only: downgrades Edit access to Read-Only (shared across XLLs via AppDomain data).</summary>
+    public static bool SimulateReadOnly
+    {
+        get => string.Equals(AppDomain.CurrentDomain.GetData(SimulateReadOnlyKey) as string, "1", StringComparison.Ordinal);
+        set => AppDomain.CurrentDomain.SetData(SimulateReadOnlyKey, value ? "1" : null);
+    }
+#else
+    public static bool SimulateReadOnly => false;
+#endif
 
     public static bool CanEdit(string managerKey) => GetAccess(managerKey) == ManagerAccessLevel.Edit;
     public static bool IsReadOnly(string managerKey) => GetAccess(managerKey) == ManagerAccessLevel.ReadOnly;

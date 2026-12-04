@@ -11,9 +11,12 @@ using SKSB_App.Core.WorkbookSave.Entry;
 using SKSB_App.Core.WorkbookSave.Storage;
 using SKSB_App.Core.WorkbookSave.Validation;
 
+/// <summary>Outcome of <see cref="OfflineSave.HandleStartup{T}"/> so callers can run post-load UI after unfreezing.</summary>
+public readonly record struct StartupResult(bool LoadedData, bool ShowDraftIssues);
+
 public static class OfflineSave
 {
-    public static void HandleStartup<T>(SaveContract<T> contract)
+    public static StartupResult HandleStartup<T>(SaveContract<T> contract, bool deferPostLoadUi = false)
     {
         using var _ = AppLogger.Scope($"OfflineSave.HandleStartup<{typeof(T).Name}>({contract.ModuleName})");
         try
@@ -22,7 +25,7 @@ public static class OfflineSave
             {
                 AppLogger.Info("Design Mode / Master Template File detected: Auto-load bypassed.");
                 SheetOperations.ShowStatusConfirmation("Design Mode: Auto-load bypassed.");
-                return;
+                return new StartupResult(false, false);
             }
 
             using var progress = LoadingOverlay.BeginScope($"{contract.ModuleName} — Starting Up", "Checking PostgreSQL server connection...");
@@ -65,9 +68,12 @@ public static class OfflineSave
                     SheetOperations.ShowStatusConfirmation(
                         $"[LOCAL DRAFT] {contract.ModuleName} restored local draft ({draft.ErrorCount} error(s) to fix before saving to server).");
 
-                    progress.Dispose(); // end the overlay before the task pane opens
-                    SaveEntry.ShowDraftIssues(contract);
-                    return;
+                    if (!deferPostLoadUi)
+                    {
+                        progress.Dispose(); // end the overlay before the task pane opens
+                        SaveEntry.ShowDraftIssues(contract);
+                    }
+                    return new StartupResult(false, true);
                 }
             }
 
@@ -77,7 +83,7 @@ public static class OfflineSave
             // Offline Mode: never try to upload; the pending file stays queued until the server is reachable.
             if (ServerEnvironment.IsOffline)
             {
-                LoadOfflineSnapshotIntoWorkbook(contract, xlApp, activeSheetBefore, hasPending);
+                LoadOfflineSnapshotIntoWorkbook(contract, xlApp, activeSheetBefore, hasPending, deferPostLoadUi);
                 if (!online && ServerEnvironment.IsUpdateRequired)
                 {
                     ExcelAsyncUtil.QueueAsMacro(() =>
@@ -93,7 +99,7 @@ public static class OfflineSave
                         catch (Exception ex) { AppLogger.Warn($"Update-required dialog failed: {ex.Message}"); }
                     });
                 }
-                return;
+                return new StartupResult(true, false);
             }
 
             if (hasPending)
@@ -106,7 +112,7 @@ public static class OfflineSave
                 if (!isValid)
                 {
                     AppLogger.Warn("Found a corrupt or invalid offline pending file. Aborting upload.");
-                    using (LoadingOverlay.Suspend())
+                    using (SheetOperations.SuspendFreezeForModal((object)xlApp))
                     {
                         MessageBox.Show(
                             "Found a corrupt or invalid offline pending file. The upload has been aborted to protect the database.",
@@ -141,7 +147,7 @@ public static class OfflineSave
                             : $"  Your Offline Save: {localOfflineUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}\n  Current Server:     {serverLastUpdateUtc.Value.ToLocalTime():yyyy-MM-dd HH:mm:ss}\n";
 
                         DialogResult dialogChoice;
-                        using (LoadingOverlay.Suspend())
+                        using (SheetOperations.SuspendFreezeForModal((object)xlApp))
                         {
                             dialogChoice = MessageBox.Show(
                                 $"=== DATA VERSION CONFLICT DETECTED ===\n" +
@@ -179,17 +185,20 @@ public static class OfflineSave
                                 contract.PopulateWorksheet?.Invoke(authoritative ?? pendingData!);
                             });
 
-                            SaveNotificationDialog.ShowSuccess(
-                                contract.ModuleName,
-                                "Offline changes uploaded successfully!\n\n  Committed records to PostgreSQL server.\n  Local pending upload stash has been cleared."
-                            );
-                            RunAfterLoadHook(contract);
-                            return;
+                            using (SheetOperations.SuspendFreezeForModal((object)xlApp))
+                            {
+                                SaveNotificationDialog.ShowSuccess(
+                                    contract.ModuleName,
+                                    "Offline changes uploaded successfully!\n\n  Committed records to PostgreSQL server.\n  Local pending upload stash has been cleared."
+                                );
+                            }
+                            if (!deferPostLoadUi) RunAfterLoadHook(contract);
+                            return new StartupResult(true, false);
                         }
                         else
                         {
                             AppLogger.Error($"Could not commit offline file to database: {dbError}");
-                            using (LoadingOverlay.Suspend())
+                            using (SheetOperations.SuspendFreezeForModal((object)xlApp))
                             {
                                 MessageBox.Show(
                                     $"Could not commit offline file to database:\n\n{dbError}\n\nThe offline file has been retained.",
@@ -226,7 +235,8 @@ public static class OfflineSave
                         ? $"[OFFLINE MODE] {contract.ModuleName} loaded from local offline snapshot (server became unreachable)."
                         : $"{contract.ModuleName} records loaded from server.");
                     contract.UpdateWindowCaption();
-                    RunAfterLoadHook(contract);
+                    if (!deferPostLoadUi) RunAfterLoadHook(contract);
+                    return new StartupResult(true, false);
                 }
             }
         }
@@ -234,6 +244,7 @@ public static class OfflineSave
         {
             AppLogger.Error("OfflineSave.HandleStartup failed", ex);
         }
+        return new StartupResult(false, false);
     }
 
     /// <summary>
@@ -291,7 +302,7 @@ public static class OfflineSave
     }
 
     /// <summary>Offline Mode startup: loads the local snapshot (and auxiliary snapshots) into the workbook.</summary>
-    private static void LoadOfflineSnapshotIntoWorkbook<T>(SaveContract<T> contract, dynamic xlApp, dynamic? activeSheetBefore, bool hasPending)
+    private static void LoadOfflineSnapshotIntoWorkbook<T>(SaveContract<T> contract, dynamic xlApp, dynamic? activeSheetBefore, bool hasPending, bool deferPostLoadUi = false)
     {
         AppLogger.Info("OFFLINE MODE: loading local offline snapshot (no upload attempted).");
         LoadingOverlay.Report("Loading local offline snapshot...");
@@ -310,7 +321,7 @@ public static class OfflineSave
         SheetOperations.ShowStatusConfirmation(hasPending
             ? $"[OFFLINE MODE] {contract.ModuleName} loaded from local offline snapshot (pending upload queued)."
             : $"[OFFLINE MODE] {contract.ModuleName} loaded from local offline snapshot.");
-        RunAfterLoadHook(contract);
+        if (!deferPostLoadUi) RunAfterLoadHook(contract);
     }
 
     /// <summary>Runs a populate pass with Excel frozen, then restores the user's original active sheet.</summary>
@@ -330,7 +341,7 @@ public static class OfflineSave
     /// Runs <see cref="SaveContract{T}.OnAfterLoad"/> once population finished and Excel state was restored. The
     /// loading overlay is suspended so any modal dialog the hook shows sits cleanly above Excel.
     /// </summary>
-    private static void RunAfterLoadHook<T>(SaveContract<T> contract)
+    internal static void RunAfterLoadHook<T>(SaveContract<T> contract)
     {
         if (contract.OnAfterLoad == null) return;
         try

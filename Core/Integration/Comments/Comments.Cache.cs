@@ -9,8 +9,15 @@ public static class CommentsCache
     private static readonly object _ioLock = new();
     private static readonly JsonSerializerOptions _json = new() { PropertyNameCaseInsensitive = true };
 
-    private static string PathFor(string managerKey) =>
-        FolderRegistry.Data.GetFilePath($"comments_{(managerKey ?? string.Empty).Trim().ToLowerInvariant()}_cache.json");
+    private static string PathFor(string managerKey)
+    {
+        string key = (managerKey ?? string.Empty).Trim().ToLowerInvariant();
+#if DEBUG
+        return FolderRegistry.Data.GetFilePath($"comments_{key}_debug_cache.json");
+#else
+        return FolderRegistry.Data.GetFilePath($"comments_{key}_cache.json");
+#endif
+    }
 
     public static void Save(string managerKey, List<ManagerComment> comments)
     {

@@ -116,7 +116,8 @@ public static class CollectiveDictionaryRepository
         "offline", "total", "header", "date_filter", "multiselect", "autosync",
         "dropdown", "auto_defaults", "history", "currency", "readonly", "required",
         "daily_attendance", "attendance_entries", "schedule_board",
-        "staff_summary", "vehicle_summary", "project_summary"
+        "staff_summary", "vehicle_summary", "project_summary",
+        "claim_summary", "claim_types", "receipt_file", "project_file_vault"
     ];
     public const string CacheFileName = "collective_dict_cache.json";
     public const string AiHelperName = "AI Consistency Helper";

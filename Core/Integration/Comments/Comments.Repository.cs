@@ -7,10 +7,17 @@ using Dapper;
 using Npgsql;
 using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
+using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Notifications;
 
-/// <summary>PostgreSQL-backed comments repository (<c>app.*</c> schema). Rows are never hard-deleted (archive only).</summary>
+///<summary>PostgreSQL-backed comments repository (<c>debug.*</c> in Debug builds, <c>app.*</c> in Release builds). Rows are never hard-deleted (archive only).</summary>
 public static class CommentsRepository
 {
+#if DEBUG
+    private const string Schema = "debug";
+#else
+    private const string Schema = "app";
+#endif
     private const int MaxBodyLength = 2000;
     private static readonly object _schemaLock = new();
     private static bool _schemaEnsured;
@@ -38,17 +45,37 @@ public static class CommentsRepository
         return conn;
     }
 
+    internal static string LoadSchemaSql()
+    {
+        using Stream? stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("comments_schema.sql");
+        if (stream == null)
+            throw new InvalidOperationException("Embedded resource 'comments_schema.sql' not found.");
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        string sql = reader.ReadToEnd();
+#if DEBUG
+        sql = sql.Replace("CREATE SCHEMA IF NOT EXISTS app;", "CREATE SCHEMA IF NOT EXISTS debug;")
+                 .Replace("app.manager_comments", "debug.manager_comments")
+                 .Replace("app.manager_comment_reads", "debug.manager_comment_reads");
+#endif
+        return sql;
+    }
+
+    internal static void ResetSchemaCache()
+    {
+        lock (_schemaLock)
+        {
+            _schemaEnsured = false;
+            _counts.Clear();
+        }
+    }
+
     public static void EnsureSchema()
     {
         if (_schemaEnsured) return;
         lock (_schemaLock)
         {
             if (_schemaEnsured) return;
-            using Stream? stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("comments_schema.sql");
-            if (stream == null)
-                throw new InvalidOperationException("Embedded resource 'comments_schema.sql' not found.");
-            using var reader = new StreamReader(stream, Encoding.UTF8);
-            string sql = reader.ReadToEnd();
+            string sql = LoadSchemaSql();
 
             using var conn = OpenConnection();
             conn.Execute(sql);
@@ -71,11 +98,11 @@ public static class CommentsRepository
         _counts.TryGetValue(NormKey(managerKey), out var c) ? c : new CommentCounts();
 
     private const string OpenCountSql =
-        "SELECT COUNT(*) FROM app.manager_comments WHERE manager_key = @k AND parent_comment_id IS NULL AND status = 'open'";
+        $"SELECT COUNT(*) FROM {Schema}.manager_comments WHERE manager_key = @k AND parent_comment_id IS NULL AND status = 'open'";
 
-    private const string UnreadCountSql = @"SELECT COUNT(*) FROM app.manager_comments
+    private const string UnreadCountSql = $@"SELECT COUNT(*) FROM {Schema}.manager_comments
         WHERE manager_key = @k AND status <> 'archived' AND author_user_id <> @uid
-          AND created_at > COALESCE((SELECT last_read_at FROM app.manager_comment_reads WHERE user_id = @uid AND manager_key = @k), '-infinity'::timestamptz)";
+          AND created_at > COALESCE((SELECT last_read_at FROM {Schema}.manager_comment_reads WHERE user_id = @uid AND manager_key = @k), '-infinity'::timestamptz)";
 
     public static CommentCounts FetchCounts(string managerKey, int currentUserId)
     {
@@ -108,11 +135,11 @@ public static class CommentsRepository
     // =========================================================================
     // 3. FEED
     // =========================================================================
-    private const string SelectSql = @"SELECT c.*,
+    private const string SelectSql = $@"SELECT c.*,
             au.username AS author_username, au.display_name AS author_display_name,
             ru.username AS resolved_by_username, ru.display_name AS resolved_by_display_name,
             xu.username AS archived_by_username, xu.display_name AS archived_by_display_name
-        FROM app.manager_comments c
+        FROM {Schema}.manager_comments c
         JOIN app.users au ON au.user_id = c.author_user_id
         LEFT JOIN app.users ru ON ru.user_id = c.resolved_by_user_id
         LEFT JOIN app.users xu ON xu.user_id = c.archived_by_user_id";
@@ -172,18 +199,20 @@ public static class CommentsRepository
         string scope = anchor.ScopeType, sheet = anchor.SheetName, table = anchor.TableName, rkey = anchor.RecordKey,
                rlabel = anchor.RecordLabel, col = anchor.ColumnHeader, cell = anchor.CellAddress;
 
+        int? parentAuthorUserId = null;
         if (parentCommentId.HasValue)
         {
             var p = conn.QuerySingleOrDefault<ManagerComment>(
-                "SELECT * FROM app.manager_comments WHERE comment_id = @id", new { id = parentCommentId.Value });
+                $"SELECT * FROM {Schema}.manager_comments WHERE comment_id = @id", new { id = parentCommentId.Value });
             if (p == null || p.ManagerKey != k) throw new InvalidOperationException("Parent comment not found.");
             if (p.ParentCommentId.HasValue) throw new InvalidOperationException("Replies can only target a root comment.");
             if (p.Status != CommentStatuses.Open) throw new InvalidOperationException("Parent comment is not open.");
+            parentAuthorUserId = p.AuthorUserId;
             scope = p.ScopeType; sheet = p.SheetName; table = p.TableName; rkey = p.RecordKey;
             rlabel = p.RecordLabel; col = p.ColumnHeader; cell = p.CellAddress;
         }
 
-        long id = conn.ExecuteScalar<long>(@"INSERT INTO app.manager_comments
+        long id = conn.ExecuteScalar<long>($@"INSERT INTO {Schema}.manager_comments
             (manager_key, scope_type, sheet_name, table_name, record_key, record_label, column_header, cell_address,
              parent_comment_id, author_user_id, body)
             VALUES (@k, @scope, @sheet, @table, @rkey, @rlabel, @col, @cell, @parent, @author, @text)
@@ -191,6 +220,12 @@ public static class CommentsRepository
             new { k, scope, sheet, table, rkey, rlabel, col, cell, parent = parentCommentId, author = authorUserId, text });
 
         var created = conn.QuerySingle<ManagerComment>(SelectSql + " WHERE c.comment_id = @id", new { id });
+        string actorName = !string.IsNullOrWhiteSpace(created.AuthorDisplayName) ? created.AuthorDisplayName! : (!string.IsNullOrWhiteSpace(created.AuthorUsername) ? created.AuthorUsername! : "Someone");
+        _ = Task.Run(() =>
+        {
+            try { NotificationsRepository.NotifyManagerComment(created, authorUserId, actorName, parentAuthorUserId); }
+            catch (Exception ex) { AppLogger.Warn($"[Notifications] Failed to notify comment #{created.CommentId}: {ex.Message}"); }
+        });
         return created;
     }
 
@@ -202,7 +237,7 @@ public static class CommentsRepository
         if (text.Length > MaxBodyLength) throw new ArgumentException($"Comment exceeds {MaxBodyLength} characters.", nameof(newBody));
 
         using var conn = OpenEnsured();
-        int n = conn.Execute(@"UPDATE app.manager_comments
+        int n = conn.Execute($@"UPDATE {Schema}.manager_comments
             SET body = @text, edited_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
             WHERE comment_id = @commentId AND manager_key = @k AND author_user_id = @actorUserId AND status = 'open'",
             new { text, commentId, k, actorUserId });
@@ -216,15 +251,42 @@ public static class CommentsRepository
 
         using var conn = OpenEnsured();
         int n = resolved
-            ? conn.Execute(@"UPDATE app.manager_comments
+            ? conn.Execute($@"UPDATE {Schema}.manager_comments
                 SET status = 'resolved', resolved_by_user_id = @actorUserId, resolved_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
                 WHERE comment_id = @commentId AND manager_key = @k AND parent_comment_id IS NULL AND status = 'open'",
                 new { commentId, k, actorUserId })
-            : conn.Execute(@"UPDATE app.manager_comments
+            : conn.Execute($@"UPDATE {Schema}.manager_comments
                 SET status = 'open', resolved_by_user_id = NULL, resolved_at = NULL, updated_at = CURRENT_TIMESTAMP
                 WHERE comment_id = @commentId AND manager_key = @k AND parent_comment_id IS NULL AND status = 'resolved'",
                 new { commentId, k });
         if (n == 0) throw new InvalidOperationException("Comment not found or not in a state that allows this change.");
+
+        if (resolved)
+        {
+            var info = conn.QuerySingleOrDefault<(int AuthorUserId, string Body)>(
+                $"SELECT author_user_id AS AuthorUserId, body AS Body FROM {Schema}.manager_comments WHERE comment_id = @commentId",
+                new { commentId });
+            string? sessionName = AuthContext.CurrentSession?.DisplayName;
+            if (string.IsNullOrWhiteSpace(sessionName)) sessionName = AuthContext.CurrentSession?.Username;
+            string? actorName = sessionName;
+            if (string.IsNullOrWhiteSpace(actorName))
+                actorName = conn.ExecuteScalar<string?>(
+                    "SELECT COALESCE(NULLIF(TRIM(display_name), ''), username) FROM app.users WHERE user_id = @actorUserId",
+                    new { actorUserId });
+            if (string.IsNullOrWhiteSpace(actorName)) actorName = "Someone";
+            int authorUserId = info.AuthorUserId;
+            string bodyPreview = info.Body ?? string.Empty;
+            string name = actorName!;
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    NotificationsRepository.ResolveCommentNotifications(commentId);
+                    NotificationsRepository.NotifyCommentResolved(k, commentId, authorUserId, bodyPreview, actorUserId, name);
+                }
+                catch (Exception ex) { AppLogger.Warn($"[Notifications] Failed to notify resolve #{commentId}: {ex.Message}"); }
+            });
+        }
     }
 
     public static void SetArchived(string managerKey, long commentId, int actorUserId, bool archived)
@@ -237,7 +299,7 @@ public static class CommentsRepository
         int n;
         if (archived)
         {
-            n = conn.Execute(@"UPDATE app.manager_comments
+            n = conn.Execute($@"UPDATE {Schema}.manager_comments
                 SET status = 'archived', archived_by_user_id = @actorUserId, archived_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
                 WHERE comment_id = @commentId AND manager_key = @k AND status <> 'archived'
                   AND (@moderator OR (author_user_id = @actorUserId AND status = 'open'))",
@@ -245,12 +307,20 @@ public static class CommentsRepository
         }
         else
         {
-            n = conn.Execute(@"UPDATE app.manager_comments
+            n = conn.Execute($@"UPDATE {Schema}.manager_comments
                 SET status = 'open', archived_by_user_id = NULL, archived_at = NULL, updated_at = CURRENT_TIMESTAMP
                 WHERE comment_id = @commentId AND manager_key = @k AND status = 'archived'",
                 new { commentId, k });
         }
         if (n == 0) throw new InvalidOperationException("Comment not found or you are not allowed to change it.");
+        if (archived)
+        {
+            _ = Task.Run(() =>
+            {
+                try { NotificationsRepository.ResolveCommentNotifications(commentId); }
+                catch (Exception ex) { AppLogger.Warn($"[Notifications] Failed to clear notifications for #{commentId}: {ex.Message}"); }
+            });
+        }
     }
 
     public static void MarkRead(string managerKey, int userId)
@@ -264,7 +334,7 @@ public static class CommentsRepository
     }
 
     private static void UpsertRead(NpgsqlConnection conn, string k, int userId) =>
-        conn.Execute(@"INSERT INTO app.manager_comment_reads (user_id, manager_key, last_read_at)
+        conn.Execute($@"INSERT INTO {Schema}.manager_comment_reads (user_id, manager_key, last_read_at)
             VALUES (@userId, @k, CURRENT_TIMESTAMP)
             ON CONFLICT (user_id, manager_key) DO UPDATE SET last_read_at = CURRENT_TIMESTAMP",
             new { userId, k });

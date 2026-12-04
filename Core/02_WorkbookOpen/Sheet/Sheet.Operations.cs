@@ -153,6 +153,57 @@ public static class SheetOperations
         try { app.ScreenUpdating = true; } catch { }
     }
 
+    /// <summary>
+    /// Temporarily unfreezes Excel and hides the loading overlay for a modal dialog. Dispose restores the previous
+    /// EnableEvents/ScreenUpdating state first, then lets the overlay reappear over the re-frozen window.
+    /// </summary>
+    public static IDisposable SuspendFreezeForModal(object? xlApp = null)
+    {
+        dynamic? app = null;
+        try { app = xlApp ?? ExcelDnaUtil.Application; } catch { }
+
+        bool origUpdating = true;
+        bool origEvents = true;
+        if (app != null)
+        {
+            try { origUpdating = (bool)app.ScreenUpdating; } catch { }
+            try { origEvents = (bool)app.EnableEvents; } catch { }
+        }
+
+        UnfreezeForModal((object?)app);
+        IDisposable overlay = LoadingOverlay.Suspend();
+        return new ModalFreezeToken((object?)app, origUpdating, origEvents, overlay);
+    }
+
+    private sealed class ModalFreezeToken : IDisposable
+    {
+        private readonly dynamic? _app;
+        private readonly bool _origUpdating;
+        private readonly bool _origEvents;
+        private readonly IDisposable _overlay;
+        private bool _disposed;
+
+        public ModalFreezeToken(object? app, bool origUpdating, bool origEvents, IDisposable overlay)
+        {
+            _app = app;
+            _origUpdating = origUpdating;
+            _origEvents = origEvents;
+            _overlay = overlay;
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            if (_app != null)
+            {
+                try { _app.EnableEvents = _origEvents; } catch { }
+                try { _app.ScreenUpdating = _origUpdating; } catch { }
+            }
+            try { _overlay.Dispose(); } catch { }
+        }
+    }
+
     /// <summary>Shows an Excel-owned Yes/No warning prompt, restoring the frozen Excel state afterwards.</summary>
     public static bool ConfirmWarningYesNo(string message, string caption, MessageBoxDefaultButton defaultButton = MessageBoxDefaultButton.Button2)
     {
