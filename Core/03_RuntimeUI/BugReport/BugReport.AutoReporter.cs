@@ -3,8 +3,11 @@ namespace SKSB_App.Core.RuntimeUI.BugReport;
 #if !DEBUG
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using ExcelDna.Integration;
+using Npgsql;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Database;
 #endif
@@ -99,12 +102,69 @@ public static class AutoBugReporter
         try
         {
             if (ex == null) return;
+            if (ShouldIgnoreException(ex) || !TryMarkExceptionReported(ex)) return;
             var sb = new StringBuilder();
             if (!string.IsNullOrWhiteSpace(extraContext)) sb.AppendLine(extraContext).AppendLine();
             sb.AppendLine(ex.ToString());
             for (var inner = ex.InnerException; inner != null; inner = inner.InnerException)
                 sb.AppendLine().AppendLine($"--- Inner: {inner.GetType().FullName}: {inner.Message}");
             SubmitAutoReport(category, $"{ex.GetType().Name}: {ex.Message}", sb.ToString(), waitBriefly);
+        }
+        catch { }
+#endif
+    }
+
+    /// <summary>Forwards <c>AppLogger.Error</c> calls to the auto-reporter (Release only; never throws).</summary>
+    public static void ReportLoggedError(string message, Exception? ex, string member, string file, int line)
+    {
+#if !DEBUG
+        try
+        {
+            if (Volatile.Read(ref _isShuttingDown) || Environment.HasShutdownStarted || _isReporting || ServerEnvironment.IsOffline) return;
+
+            string shortFile = string.IsNullOrEmpty(file) ? string.Empty : Path.GetFileName(file);
+            if (shortFile.StartsWith("BugReport.", StringComparison.OrdinalIgnoreCase)) return;
+
+            if (ex != null)
+            {
+                if (ShouldIgnoreException(ex) || !TryMarkExceptionReported(ex)) return;
+
+                string category, summary, extra;
+                if (ex is PostgresException pgEx)
+                {
+                    category = "PostgreSQL";
+                    summary = $"{pgEx.SqlState}: {pgEx.MessageText}";
+                    extra = $"Location: {shortFile}:{line} {member}{Environment.NewLine}Table: {pgEx.TableName}{Environment.NewLine}Column: {pgEx.ColumnName}{Environment.NewLine}Constraint: {pgEx.ConstraintName}{Environment.NewLine}Message: {message}";
+                }
+                else if (ex is COMException comEx)
+                {
+                    category = "Excel-COM";
+                    summary = $"0x{comEx.HResult:X8}: {comEx.Message}";
+                    extra = $"Location: {shortFile}:{line} {member}{Environment.NewLine}Message: {message}";
+                }
+                else
+                {
+                    category = "RuntimeError";
+                    summary = $"{ex.GetType().Name}: {ex.Message}";
+                    extra = $"Location: {shortFile}:{line} {member}{Environment.NewLine}Message: {message}";
+                }
+
+                var sb = new StringBuilder();
+                sb.AppendLine(extra).AppendLine();
+                sb.AppendLine(ex.ToString());
+                for (var inner = ex.InnerException; inner != null; inner = inner.InnerException)
+                    sb.AppendLine().AppendLine($"--- Inner: {inner.GetType().FullName}: {inner.Message}");
+                SubmitAutoReport(category, summary, sb.ToString(), waitBriefly: false);
+            }
+            else
+            {
+                if (string.IsNullOrWhiteSpace(message) || message.Contains("[inner]:", StringComparison.Ordinal)) return;
+                string trimmed = message.Trim();
+                int nl = trimmed.IndexOfAny(new[] { '\r', '\n' });
+                string firstLine = nl >= 0 ? trimmed[..nl] : trimmed;
+                string details = $"Location: {shortFile}:{line} {member}{Environment.NewLine}{Environment.NewLine}{message}";
+                SubmitAutoReport("AppError", firstLine, details, waitBriefly: false);
+            }
         }
         catch { }
 #endif
@@ -126,6 +186,25 @@ public static class AutoBugReporter
     private static int _reportCount;
 
     [ThreadStatic] private static bool _isReporting;
+
+    private static readonly ConditionalWeakTable<Exception, object> _reportedExceptions = new();
+    private static readonly object _reportedExLock = new();
+
+    /// <summary>True the first time an exception instance is seen; false for repeats logged at other stack layers.</summary>
+    private static bool TryMarkExceptionReported(Exception ex)
+    {
+        lock (_reportedExLock)
+        {
+            if (_reportedExceptions.TryGetValue(ex, out _)) return false;
+            _reportedExceptions.Add(ex, new object());
+            return true;
+        }
+    }
+
+    private static bool ShouldIgnoreException(Exception ex) =>
+        ServerEnvironment.IsConnectionException(ex) ||
+        ex is OperationCanceledException ||
+        ex is ConcurrencyConflictException;
 
     private static string? _cachedVersion;
     private static string CachedVersion

@@ -1,12 +1,15 @@
 namespace SKSB_App.StaffManager;
 
 using System.Text;
+using System.Threading;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Ai;
 using SKSB_App.Core.Localization;
+using SKSB_App.Core.RuntimeUI.DropDown;
+using SKSB_App.Core.RuntimeUI.Progress;
 using SKSB_App.Core.ThumbprintSync;
 using SKSB_App.Core.Types;
 
@@ -88,12 +91,26 @@ internal static class TerminalSync
     // =========================================================================
     // 2. ENTRY POINT
     // =========================================================================
+    private static int _isRunning;
+
     public static void Run()
     {
+        if (Interlocked.Exchange(ref _isRunning, 1) != 0) return;
         string title = Loc.T("staff.pushTerminal.title");
 
         ExcelAsyncUtil.QueueAsMacro(() =>
         {
+            AppLogger.Info("[TerminalSync] Starting terminal sync...");
+            IntPtr excelHwnd = IntPtr.Zero;
+            try { excelHwnd = Arrow.GetExcelHwnd(ExcelDnaUtil.Application); } catch { }
+
+            IDisposable? overlay = null;
+            try
+            {
+                overlay = LoadingOverlay.BeginScope(title, "Reading users from thumbprint terminal...", DeviceSyncManager.DefaultIp, ownerHwnd: excelHwnd, recordTiming: false);
+            }
+            catch (Exception ex) { AppLogger.Warn($"[TerminalSync] Overlay failed: {ex.Message}"); }
+
             List<Staff> roster;
             try
             {
@@ -114,6 +131,8 @@ internal static class TerminalSync
             catch (Exception ex)
             {
                 AppLogger.Error("Failed to read staff records for terminal push", ex);
+                overlay?.Dispose(); overlay = null;
+                Interlocked.Exchange(ref _isRunning, 0);
                 MessageBox.Show(Loc.T("staff.pushTerminal.readFailed", ex.Message), title, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
@@ -123,34 +142,53 @@ internal static class TerminalSync
                 try
                 {
                     var terminalUsers = await DeviceSyncManager.FetchTerminalUsersAsync();
+                    LoadingOverlay.Report("Matching staff records...", $"{terminalUsers.Count} terminal user(s)");
                     var rows = Stage1(terminalUsers, roster);
+                    LoadingOverlay.Report("Running AI double-check...", $"{rows.Count(r => r.Kind != MatchKind.AlreadySynced)} user(s) to verify");
                     string aiStatus = await Stage2Async(rows, roster);
 
                     ExcelAsyncUtil.QueueAsMacro(() =>
                     {
+                        overlay?.Dispose(); overlay = null;
                         try
                         {
-                            var updates = ShowGrid(title, rows, roster, aiStatus);
-                            if (updates == null || updates.Count == 0) return;
+                            var updates = ShowGrid(title, rows, roster, aiStatus, excelHwnd);
+                            if (updates == null || updates.Count == 0)
+                            {
+                                Interlocked.Exchange(ref _isRunning, 0);
+                                return;
+                            }
+                            IDisposable? pushOverlay = null;
+                            try { pushOverlay = LoadingOverlay.BeginScope(title, "Pushing updates to thumbprint terminal...", $"{updates.Count} user(s)", ownerHwnd: excelHwnd, recordTiming: false); }
+                            catch (Exception oex) { AppLogger.Warn($"[TerminalSync] Push overlay failed: {oex.Message}"); }
                             Task.Run(async () =>
                             {
                                 try
                                 {
                                     int updated = await DeviceSyncManager.ApplyTerminalUsersAsync(updates);
-                                    ExcelAsyncUtil.QueueAsMacro(() => MessageBox.Show(
-                                        Loc.T("staff.pushTerminal.updated", updated), title, MessageBoxButtons.OK, MessageBoxIcon.Information));
+                                    ExcelAsyncUtil.QueueAsMacro(() =>
+                                    {
+                                        pushOverlay?.Dispose(); pushOverlay = null;
+                                        Interlocked.Exchange(ref _isRunning, 0);
+                                        MessageBox.Show(Loc.T("staff.pushTerminal.updated", updated), title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                                    });
                                 }
                                 catch (Exception ex)
                                 {
                                     AppLogger.Error("Terminal push failed", ex);
-                                    ExcelAsyncUtil.QueueAsMacro(() => MessageBox.Show(
-                                        Loc.T("staff.pushTerminal.pushFailed", ex.Message), title, MessageBoxButtons.OK, MessageBoxIcon.Error));
+                                    ExcelAsyncUtil.QueueAsMacro(() =>
+                                    {
+                                        pushOverlay?.Dispose(); pushOverlay = null;
+                                        Interlocked.Exchange(ref _isRunning, 0);
+                                        MessageBox.Show(Loc.T("staff.pushTerminal.pushFailed", ex.Message), title, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                                    });
                                 }
                             });
                         }
                         catch (Exception ex)
                         {
                             AppLogger.Error("Terminal sync grid failed", ex);
+                            Interlocked.Exchange(ref _isRunning, 0);
                             MessageBox.Show(Loc.T("staff.pushTerminal.pushFailed", ex.Message), title, MessageBoxButtons.OK, MessageBoxIcon.Error);
                         }
                     });
@@ -158,8 +196,12 @@ internal static class TerminalSync
                 catch (Exception ex)
                 {
                     AppLogger.Error("Terminal fetch failed", ex);
-                    ExcelAsyncUtil.QueueAsMacro(() => MessageBox.Show(
-                        Loc.T("staff.pushTerminal.fetchFailed", ex.Message), title, MessageBoxButtons.OK, MessageBoxIcon.Error));
+                    ExcelAsyncUtil.QueueAsMacro(() =>
+                    {
+                        overlay?.Dispose(); overlay = null;
+                        Interlocked.Exchange(ref _isRunning, 0);
+                        MessageBox.Show(Loc.T("staff.pushTerminal.fetchFailed", ex.Message), title, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    });
                 }
             });
         });
@@ -363,7 +405,7 @@ internal static class TerminalSync
     // =========================================================================
     // 5. STAGE 3 - HUMAN CONFIRMATION GRID
     // =========================================================================
-    private static List<TerminalUserUpdate>? ShowGrid(string title, List<RowModel> rows, List<Staff> roster, string aiStatus)
+    private static List<TerminalUserUpdate>? ShowGrid(string title, List<RowModel> rows, List<Staff> roster, string aiStatus, IntPtr excelHwnd)
     {
         var staffById = roster.GroupBy(s => s.Id).ToDictionary(g => g.Key, g => g.First());
         var options = new List<Option> { new(KeyNoChange, "(No Change)"), new(KeyPark, "(Park to 900xxx)") };
@@ -377,8 +419,8 @@ internal static class TerminalSync
         {
             Text = title,
             StartPosition = FormStartPosition.CenterScreen,
-            Size = new Size(1080, 600),
-            MinimumSize = new Size(900, 420),
+            Size = new Size(1260, 640),
+            MinimumSize = new Size(1020, 440),
             MinimizeBox = false,
             ShowIcon = false,
             Font = new Font("Segoe UI", 9f),
@@ -391,7 +433,7 @@ internal static class TerminalSync
         {
             Dock = DockStyle.Top,
             AutoSize = true,
-            MaximumSize = new Size(1040, 0),
+            MaximumSize = new Size(1220, 0),
             Padding = new Padding(0, 0, 0, 6),
             Text = $"Thumbprint Terminal: {DeviceSyncManager.DefaultIp}   |   Terminal users: {rows.Count}   |   Already synced: {syncedCount}   |   Need review: {rows.Count - syncedCount}\n{aiStatus}\n"
                    + "Fingerprint templates, cards, PINs and roles are preserved."
@@ -400,7 +442,7 @@ internal static class TerminalSync
         {
             Dock = DockStyle.Top,
             AutoSize = true,
-            MaximumSize = new Size(1040, 0),
+            MaximumSize = new Size(1220, 0),
             BackColor = amber,
             Padding = new Padding(6),
             Text = "⚠ Sync today's attendance first and run ID changes off-shift, so no open Check-In is split mid-day."
@@ -418,18 +460,34 @@ internal static class TerminalSync
             BackgroundColor = SystemColors.Window,
             EditMode = DataGridViewEditMode.EditOnEnter
         };
-        var colApply = new DataGridViewCheckBoxColumn { Name = "Apply", HeaderText = "Apply", Width = 50 };
-        var colUid = new DataGridViewTextBoxColumn { Name = "Uid", HeaderText = "Uid", Width = 50, ReadOnly = true };
-        var colRole = new DataGridViewTextBoxColumn { Name = "Role", HeaderText = "Role", Width = 60, ReadOnly = true };
-        var colCurId = new DataGridViewTextBoxColumn { Name = "CurId", HeaderText = "Current ID", Width = 75, ReadOnly = true };
-        var colCurName = new DataGridViewTextBoxColumn { Name = "CurName", HeaderText = "Current Name", Width = 150, ReadOnly = true };
+        using var headerFont = new Font("Segoe UI", 8.5f, FontStyle.Bold);
+        using var boldFont = new Font(grid.Font, FontStyle.Bold);
+        grid.EnableHeadersVisualStyles = false;
+        grid.ColumnHeadersHeight = 36;
+        grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
+        grid.ColumnHeadersDefaultCellStyle.WrapMode = DataGridViewTriState.True;
+        grid.ColumnHeadersDefaultCellStyle.Font = headerFont;
+        var grayHdr = Color.FromArgb(236, 239, 244);
+        var blueHdr = Color.FromArgb(224, 238, 255);
+        var greenHdr = Color.FromArgb(222, 244, 228);
+        var colApply = new DataGridViewCheckBoxColumn { Name = "Apply", HeaderText = "Apply", Width = 48 };
+        var colUid = new DataGridViewTextBoxColumn { Name = "Uid", HeaderText = "Slot\n(Uid)", Width = 54, ReadOnly = true };
+        colUid.DefaultCellStyle.ForeColor = Color.DimGray;
+        var colRole = new DataGridViewTextBoxColumn { Name = "Role", HeaderText = "Role", Width = 58, ReadOnly = true };
+        var colCurId = new DataGridViewTextBoxColumn { Name = "CurId", HeaderText = "Thumbprint ID\n(Now)", Width = 96, ReadOnly = true };
+        var colCurName = new DataGridViewTextBoxColumn { Name = "CurName", HeaderText = "Thumbprint Name\n(Now)", Width = 140, ReadOnly = true };
+        colCurId.HeaderCell.Style.BackColor = grayHdr;
+        colCurName.HeaderCell.Style.BackColor = grayHdr;
         var colAction = new DataGridViewComboBoxColumn
         {
-            Name = "Action", HeaderText = "Action / Target Staff", Width = 240, DataSource = options,
+            Name = "Action", HeaderText = "Staff Manager Match\n(Pick Target)", Width = 250, DataSource = options,
             ValueMember = nameof(Option.Key), DisplayMember = nameof(Option.Text), FlatStyle = FlatStyle.Flat, DisplayStyle = DataGridViewComboBoxDisplayStyle.ComboBox
         };
-        var colNewId = new DataGridViewTextBoxColumn { Name = "NewId", HeaderText = "New ID", Width = 75, ReadOnly = true };
-        var colNewName = new DataGridViewTextBoxColumn { Name = "NewName", HeaderText = "New Name", Width = 150, ReadOnly = true };
+        colAction.HeaderCell.Style.BackColor = blueHdr;
+        var colNewId = new DataGridViewTextBoxColumn { Name = "NewId", HeaderText = "→ Write ID\n(Controller)", Width = 135, ReadOnly = true };
+        var colNewName = new DataGridViewTextBoxColumn { Name = "NewName", HeaderText = "→ Write Name\n(Controller)", Width = 145, ReadOnly = true };
+        colNewId.HeaderCell.Style.BackColor = greenHdr;
+        colNewName.HeaderCell.Style.BackColor = greenHdr;
         var colNotes = new DataGridViewTextBoxColumn { Name = "Notes", HeaderText = "Check / Notes", AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill, ReadOnly = true };
         grid.Columns.AddRange(colApply, colUid, colRole, colCurId, colCurName, colAction, colNewId, colNewName, colNotes);
 
@@ -525,10 +583,40 @@ internal static class TerminalSync
                     gr.Cells["Apply"].Value = r.EffApply;
                     gr.Cells["Action"].Value = r.EffSel;
                     gr.Cells["Role"].Value = r.User.Role == 14 ? "ADMIN" : "User";
-                    gr.Cells["Role"].Style.Font = r.User.Role == 14 ? new Font(grid.Font, FontStyle.Bold) : null;
+                    gr.Cells["Role"].Style.Font = r.User.Role == 14 ? boldFont : null;
                     gr.Cells["Role"].Style.BackColor = r.User.Role == 14 ? amber : Color.Empty;
-                    gr.Cells["NewId"].Value = r.EffApply ? r.FinalId : "";
-                    gr.Cells["NewName"].Value = r.EffApply ? r.FinalName : "";
+
+                    var idCell = gr.Cells["NewId"];
+                    if (!r.EffApply)
+                    {
+                        idCell.Value = "—"; idCell.Style.ForeColor = Color.Gray; idCell.Style.Font = null;
+                    }
+                    else if (r.EffSel == KeyPark)
+                    {
+                        idCell.Value = $"{r.User.EnrollNumber} → {r.FinalId} (Park)"; idCell.Style.ForeColor = Color.FromArgb(15, 76, 156); idCell.Style.Font = boldFont;
+                    }
+                    else if (r.FinalId != r.User.EnrollNumber)
+                    {
+                        idCell.Value = $"{r.User.EnrollNumber} → {r.FinalId}"; idCell.Style.ForeColor = Color.FromArgb(14, 110, 48); idCell.Style.Font = boldFont;
+                    }
+                    else
+                    {
+                        idCell.Value = $"{r.FinalId} (same)"; idCell.Style.ForeColor = Color.DimGray; idCell.Style.Font = null;
+                    }
+
+                    var nameCell = gr.Cells["NewName"];
+                    if (!r.EffApply || r.EffSel == KeyPark)
+                    {
+                        nameCell.Value = "—"; nameCell.Style.ForeColor = Color.Gray; nameCell.Style.Font = null;
+                    }
+                    else if (!string.Equals(r.FinalName, (r.User.Name ?? "").Trim(), StringComparison.Ordinal))
+                    {
+                        nameCell.Value = r.FinalName; nameCell.Style.ForeColor = Color.FromArgb(14, 110, 48); nameCell.Style.Font = boldFont;
+                    }
+                    else
+                    {
+                        nameCell.Value = $"{r.FinalName} (same)"; nameCell.Style.ForeColor = Color.DimGray; nameCell.Style.Font = null;
+                    }
                     gr.Cells["Notes"].Value = BuildNote(r);
                     gr.DefaultCellStyle.BackColor = r.DupFinal ? red : r.AutoPark || (r.EffApply && r.EffSel == KeyPark) ? parkBlue : Color.Empty;
                     bool hide = r.Kind == MatchKind.AlreadySynced && !r.EffApply && !showSynced;
@@ -585,7 +673,20 @@ internal static class TerminalSync
         form.AcceptButton = null;
 
         form.Shown += (_, _) => Recompute();
-        if (form.ShowDialog() != DialogResult.OK) return null;
+        DialogResult dr;
+        if (excelHwnd != IntPtr.Zero)
+        {
+            var owner = new NativeWindow();
+            owner.AssignHandle(excelHwnd);
+            try { dr = form.ShowDialog(owner); }
+            finally { owner.ReleaseHandle(); }
+        }
+        else
+        {
+            form.TopMost = true;
+            dr = form.ShowDialog();
+        }
+        if (dr != DialogResult.OK) return null;
 
         var updates = new List<TerminalUserUpdate>();
         foreach (var r in rows.Where(x => x.EffApply))

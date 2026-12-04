@@ -98,8 +98,8 @@ CREATE TABLE IF NOT EXISTS vehicle_insurance_claims (
     settlement_date DATE NULL,
     vehicle_plate   VARCHAR(32) NOT NULL,
     vehicle_type    VARCHAR(64) DEFAULT '',
-    staff_id        BIGINT DEFAULT 0,
-    maintenance_id  BIGINT DEFAULT 0,
+    staff_id        BIGINT NULL,
+    maintenance_id  BIGINT NULL,
     workshop_name   VARCHAR(256) DEFAULT '',
     status          VARCHAR(32) NOT NULL DEFAULT 'Pending',
     claim_amount    NUMERIC(14,2) DEFAULT 0,
@@ -155,7 +155,13 @@ ALTER TABLE vehicle_odometers ADD COLUMN IF NOT EXISTS fuel_amount NUMERIC(12,4)
 ALTER TABLE vehicle_odometers ADD COLUMN IF NOT EXISTS source_file_id BIGINT NULL;
 ALTER TABLE vehicle_odometers ADD COLUMN IF NOT EXISTS source_file_name VARCHAR(255) NOT NULL DEFAULT '';
 ALTER TABLE vehicle_fuel_cards ADD COLUMN IF NOT EXISTS vehicle_plate VARCHAR(32) NOT NULL DEFAULT '';
-ALTER TABLE vehicle_fuel_cards ADD COLUMN IF NOT EXISTS password VARCHAR(64) NOT NULL DEFAULT '';", transaction: trans);
+ALTER TABLE vehicle_fuel_cards ADD COLUMN IF NOT EXISTS password VARCHAR(64) NOT NULL DEFAULT '';
+ALTER TABLE vehicle_odometers ALTER COLUMN staff_id DROP NOT NULL;
+ALTER TABLE vehicle_odometers ALTER COLUMN staff_id DROP DEFAULT;
+ALTER TABLE vehicle_insurance_claims ALTER COLUMN staff_id DROP NOT NULL;
+ALTER TABLE vehicle_insurance_claims ALTER COLUMN staff_id DROP DEFAULT;
+ALTER TABLE vehicle_insurance_claims ALTER COLUMN maintenance_id DROP NOT NULL;
+ALTER TABLE vehicle_insurance_claims ALTER COLUMN maintenance_id DROP DEFAULT;", transaction: trans);
 
         foreach (var table in VehicleConcurrencyTables)
             conn.Execute($"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP;", transaction: trans);

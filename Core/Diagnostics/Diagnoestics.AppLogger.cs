@@ -79,6 +79,7 @@ public static class AppLogger
             ? $"{message} | EX: {ex.GetType().Name}: {ex.Message}\n{ex.StackTrace}"
             : message;
         WriteEntry("ERROR", full, member, file, line);
+        try { SKSB_App.Core.RuntimeUI.BugReport.AutoBugReporter.ReportLoggedError(message, ex, member, file, line); } catch { }
     }
 
     public static IDisposable Scope(
