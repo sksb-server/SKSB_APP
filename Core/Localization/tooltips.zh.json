@@ -147,7 +147,7 @@
   "guide.spotlight.mgr.project.summary_view": "Project Summary 是项目成本与利润率的只读概览。请改在 General Projects 或 Internal Projects 工作表中编辑项目详情。",
   "guide.spotlight.mgr.staff.deactivate_staff": "请勿从 All Staff 中删除行 — 若要停用某位员工并保留历史记录，请填写其“Resign Date”或更新其“Contract Status”。",
   "guide.spotlight.mgr.staff.payroll_sync": "在员工管理中点击“Load”，会从 SQL Payroll 拉取最新的员工资料和薪资历史，并同时加载系统中的证照。",
-  "guide.spotlight.mgr.staff.terminal_push": "使用功能区上的“Push Staff to Terminal”，可将员工管理中的员工简称同步到指纹终端（在任何更改生效前会先显示预览）。",
+  "guide.spotlight.mgr.staff.terminal_push": "使用功能区上的“同步员工姓名到指纹考勤机”，可将员工管理中的员工简称同步到指纹终端（在任何更改生效前会先显示预览）。",
   "guide.spotlight.mgr.staff.license_history": "Vehicle Licences 和 Skill Licences 是历史记录表 — 证照续期时请新增一行，而不是覆盖旧的到期记录，以保证过往日期准确。",
   "guide.spotlight.mgr.staff.summary_view": "Staff Summary 是根据 All Staff 和证照计算的只读概览 — 可更改顶部栏的日期/范围筛选来查看不同时期，并请在源工作表中进行编辑。",
   "guide.spotlight.mgr.vehicle.retire_vehicle": "请勿从 All Vehicles 中删除行 — 若要停用车辆并保留过往维修和燃油记录，请填写其“Sold Date”（状态将变为“Decommissioned”）或将 Status 设为“Suspended”。",

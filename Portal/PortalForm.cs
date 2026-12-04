@@ -282,6 +282,7 @@ public class PortalForm : Form
         CollectiveDictionaryRepository.SyncFromServerInBackground();
         ApplySession(_initialAuth.Session, _initialAuth.IsOnline);
         StartNotificationPolling();
+        WindowsToastService.Initialize(OnWindowsToastActivated);
         if (_showEvent != null)
         {
             try
@@ -306,6 +307,52 @@ public class PortalForm : Form
 #if DEBUG
         _ = RefreshBugInboxCountAsync();
 #endif
+    }
+
+    private bool IsPortalFocused()
+    {
+        if (!Visible || WindowState == FormWindowState.Minimized) return false;
+        if (ContainsFocus) return true;
+        if (_notificationFlyout != null && !_notificationFlyout.IsDisposed && _notificationFlyout.Visible && _notificationFlyout.ContainsFocus)
+            return true;
+        return false;
+    }
+
+    private void OnWindowsToastActivated(ToastActivationInfo info)
+    {
+        try
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            BeginInvoke(new Action(() =>
+            {
+                if (IsDisposed) return;
+                var item = info.NotificationId != 0
+                    ? _notificationSnapshot.Items.FirstOrDefault(i => i.NotificationId == info.NotificationId)
+                    : null;
+                if (info.Action == "dismiss")
+                {
+                    if (item != null) DismissNotification(item);
+                    else if (info.NotificationId > 0 && AuthContext.CurrentSession is { } session)
+                    {
+                        int uid = session.UserId;
+                        long id = info.NotificationId;
+                        _ = Task.Run(() =>
+                        {
+                            try { NotificationsRepository.Dismiss(id, uid); } catch { }
+                            try { if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(() => { _lastNotificationRefreshUtc = DateTime.MinValue; RefreshNotificationsInBackground(); })); } catch { }
+                        });
+                    }
+                    return;
+                }
+                RestoreFromTray();
+                if (info.Action == "open_portal") return;
+                if ((info.Action == "activate" || info.Action == "open") && item != null && item.ActionType != NotificationActions.None)
+                    HandleNotificationActivate(item);
+                else
+                    ToggleNotificationFlyout(forceOpen: true);
+            }));
+        }
+        catch { }
     }
 
     private void OnShutdownSignal(object? state, bool timedOut)
@@ -352,8 +399,8 @@ public class PortalForm : Form
             {
                 prefs.TrayCloseTipShown = true;
                 UserPreferences.Save(prefs);
-                _trayNotifyIcon?.ShowBalloonTip(4000, Loc.T("portal.tray.stillRunningTitle"),
-                    Loc.T("portal.tray.stillRunningBody"), ToolTipIcon.Info);
+                WindowsToastService.ShowSimple(Loc.T("portal.tray.stillRunningTitle"), Loc.T("portal.tray.stillRunningBody"),
+                    isUrgent: false, silentAudio: true, tag: "tray_running", _trayNotifyIcon);
             }
         }
         catch { }
@@ -384,6 +431,7 @@ public class PortalForm : Form
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
+        WindowsToastService.Shutdown();
         _notificationPollTimer?.Stop();
         _notificationPollTimer?.Dispose();
         _notificationPollTimer = null;
@@ -1260,15 +1308,10 @@ public class PortalForm : Form
                 if (fresh.Count > 0)
                 {
                     NotificationAudio.Play(fresh.Any(i => i.IsUrgent));
-                    if ((!Visible || WindowState == FormWindowState.Minimized || !ContainsFocus) && _trayNotifyIcon != null)
+                    if (!IsPortalFocused())
                     {
                         var newest = fresh.OrderByDescending(i => i.UpdatedAt).First();
-                        try
-                        {
-                            _trayNotifyIcon.ShowBalloonTip(5000, newest.Title, newest.Body,
-                                newest.IsUrgent ? ToolTipIcon.Warning : ToolTipIcon.Info);
-                        }
-                        catch { }
+                        WindowsToastService.ShowNotification(newest, extraCount: fresh.Count - 1, _trayNotifyIcon);
                     }
                 }
             }
@@ -1346,7 +1389,8 @@ public class PortalForm : Form
 
     private void ShowDebugBalloon(string title, string body, ToolTipIcon icon)
     {
-        try { _trayNotifyIcon?.ShowBalloonTip(5000, title, body, icon); } catch { }
+        if (!IsPortalFocused())
+            WindowsToastService.ShowSimple(title, body, isUrgent: icon == ToolTipIcon.Warning, silentAudio: true, tag: null, _trayNotifyIcon);
     }
 
     private void ApplyDebugPollSnapshot(DebugPollResult p)
@@ -1555,6 +1599,8 @@ public class PortalForm : Form
 
     private void DismissNotification(UserNotification item)
     {
+        if (!item.IsLocalVirtual && item.NotificationId > 0)
+            WindowsToastService.RemoveNotification(item.NotificationId);
         bool handledDebugVirtual = false;
 #if DEBUG
         if (item.IsLocalVirtual)
@@ -1613,6 +1659,7 @@ public class PortalForm : Form
         var session = AuthContext.CurrentSession;
         if (session == null) return;
         int uid = session.UserId;
+        WindowsToastService.ClearAll();
         foreach (var v in _notificationSnapshot.Items.Where(i => i.IsLocalVirtual && !i.IsUrgent).ToList())
             DismissNotification(v);
         _notificationSnapshot = new NotificationSnapshot { Items = _notificationSnapshot.Items.Where(i => i.IsLocalVirtual).ToList() };

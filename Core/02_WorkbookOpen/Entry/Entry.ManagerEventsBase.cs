@@ -41,6 +41,10 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
     private static WorkbookBeforeCloseDelegate? _beforeCloseHandler;
     private static WorkbookBeforeSaveDelegate? _beforeSaveHandler;
 
+    // Updater save-and-close handshake (per-PID named events, see UpdateSaveCoordinator).
+    private static IDisposable? _updateSaveRegistration;
+    private static bool _isUpdateSaving;
+
     // =========================================================================
     // 1. MODULE CUSTOMIZATION HOOKS
     // =========================================================================
@@ -103,6 +107,7 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
         try { _coreEvents.AutoClose(); } catch { }
         _delayedAutoLoadRan = false;
         UnhookApplicationEvents();
+        DisposeUpdateSaveRegistration();
         try { XlCall.Excel(XlCall.xlcOnKey, "^s"); } catch { }
         try { XlCall.Excel(XlCall.xlcOnKey, "^+s"); } catch { }
         try { CommentsTaskPaneManager.CloseAll(); } catch { }
@@ -148,6 +153,9 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
 
             _beforeSaveHandler = new WorkbookBeforeSaveDelegate(OnWorkbookBeforeSave);
             _xlAppRoot.WorkbookBeforeSave += _beforeSaveHandler;
+
+            if (_updateSaveRegistration == null)
+                _updateSaveRegistration = UpdateSaveCoordinator.RegisterManager(OnUpdateSaveRequested);
         }
         catch (Exception ex)
         {
@@ -157,6 +165,7 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
 
     protected static void UnhookApplicationEvents()
     {
+        DisposeUpdateSaveRegistration();
         try
         {
             if (_xlAppRoot != null)
@@ -169,6 +178,102 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
             }
         }
         catch { }
+    }
+
+    private static void DisposeUpdateSaveRegistration()
+    {
+        try { _updateSaveRegistration?.Dispose(); } catch { }
+        _updateSaveRegistration = null;
+    }
+
+    // =========================================================================
+    // 4b. UPDATER SAVE-AND-CLOSE
+    // =========================================================================
+    /// <summary>Thread-pool callback from the updater's request event; marshals onto the Excel macro thread.</summary>
+    private static void OnUpdateSaveRequested(Action<UpdateSaveOutcome, string?> ack)
+    {
+        try
+        {
+            ExcelAsyncUtil.QueueAsMacro(() => ExecuteSaveAndCloseForUpdate(ack));
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[UpdateSave] Could not queue save-and-close macro: {ex.Message}");
+            ack(UpdateSaveOutcome.Blocked, "Excel could not accept the save request.");
+        }
+    }
+
+    private static void ExecuteSaveAndCloseForUpdate(Action<UpdateSaveOutcome, string?> ack)
+    {
+        if (_isExiting) { ack(UpdateSaveOutcome.Ok, null); return; }
+        if (_isUpdateSaving) return;
+        _isUpdateSaving = true;
+        try
+        {
+            var contract = _instance?.Contract;
+            if (contract == null) { ack(UpdateSaveOutcome.Ok, null); return; }
+
+            dynamic xlApp = ExcelDnaUtil.Application;
+            object? wbObj = null;
+            try
+            {
+                object? active = xlApp.ActiveWorkbook;
+                if (active != null && SheetOperations.IsModuleWorkbook(active, contract)) wbObj = active;
+            }
+            catch { }
+            if (wbObj == null)
+            {
+                try
+                {
+                    foreach (dynamic wb in xlApp.Workbooks)
+                    {
+                        if (SheetOperations.IsModuleWorkbook((object?)wb, contract)) { wbObj = (object)wb; break; }
+                    }
+                }
+                catch { }
+            }
+            if (wbObj == null) { ack(UpdateSaveOutcome.Ok, null); return; }
+
+            // Save/close helpers operate on ActiveWorkbook, so bring the module workbook forward first.
+            try { ((dynamic)wbObj).Activate(); } catch { }
+
+            if (SheetOperations.IsMasterTemplateFile() || SheetOperations.IsTemplateEditMode)
+            {
+                UpdateSaveCoordinator.FocusWindow(ExcelDnaUtil.WindowHandle);
+                ack(UpdateSaveOutcome.Blocked, $"{contract.ModuleName} is open in Template Edit mode. Please save and close it manually before updating.");
+                return;
+            }
+
+            if (AuthContext.IsCurrentWorkbookReadOnly)
+            {
+                ack(UpdateSaveOutcome.Ok, null);
+                ForceCloseWorkbook(wbObj);
+                return;
+            }
+
+            bool saved = SaveEntry.TrySaveForUpdate(contract);
+            if (saved)
+            {
+                AppLogger.Info($"[{contract.ModuleName}] Update shutdown: saved, closing workbook.");
+                ack(UpdateSaveOutcome.Ok, null);
+                ForceCloseWorkbook(wbObj);
+            }
+            else
+            {
+                UpdateSaveCoordinator.FocusWindow(ExcelDnaUtil.WindowHandle);
+                ack(UpdateSaveOutcome.Blocked, $"{contract.ModuleName} could not be saved automatically. Please review any validation errors, conflicts, or prompts in Excel.");
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("[UpdateSave] Save-and-close for update failed", ex);
+            try { UpdateSaveCoordinator.FocusWindow(ExcelDnaUtil.WindowHandle); } catch { }
+            ack(UpdateSaveOutcome.Blocked, $"{_instance?.Contract.ModuleName ?? "Manager"}: {ex.Message}");
+        }
+        finally
+        {
+            _isUpdateSaving = false;
+        }
     }
 
     private static void OnWorkbookBeforeClose(dynamic wb, ref bool cancel)
@@ -340,9 +445,6 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
 
         if (wbObj != null && !SheetOperations.IsTemplateEditMode)
         {
-            if (startupResult.ShowDraftIssues) SaveEntry.ShowDraftIssues(contract);
-            else if (startupResult.LoadedData) OfflineSave.RunAfterLoadHook(contract);
-
             if (AuthContext.IsCurrentWorkbookReadOnly)
             {
                 try
@@ -367,6 +469,34 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
             catch (Exception ex)
             {
                 AppLogger.Warn($"[{contract.ModuleName}] Auto-open Cell Guide failed: {ex.Message}");
+            }
+
+            if (startupResult.ShowDraftIssues) SaveEntry.ShowDraftIssues(contract);
+
+            var postLoadDialogs = startupResult.PostLoadDialogs;
+            bool hasDialogs = postLoadDialogs != null && postLoadDialogs.Count > 0;
+            bool runHook = !startupResult.ShowDraftIssues && startupResult.LoadedData;
+            if (hasDialogs || (runHook && contract.OnAfterLoad != null))
+            {
+                ExcelAsyncUtil.QueueAsMacro(() =>
+                {
+                    if (postLoadDialogs != null)
+                    {
+                        foreach (var show in postLoadDialogs)
+                        {
+                            try
+                            {
+                                SheetOperations.UnfreezeForModal();
+                                show();
+                            }
+                            catch (Exception ex)
+                            {
+                                AppLogger.Warn($"[{contract.ModuleName}] Post-load dialog failed: {ex.Message}");
+                            }
+                        }
+                    }
+                    if (runHook) OfflineSave.RunAfterLoadHook(contract);
+                });
             }
         }
     }

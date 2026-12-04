@@ -147,7 +147,7 @@
   "guide.spotlight.mgr.project.summary_view": "Project Summary ni overview view-only untuk kos dan margin projek. Edit detail projek kat sheet General Projects atau Internal Projects.",
   "guide.spotlight.mgr.staff.deactivate_staff": "Jangan delete row dari All Staff — nak deactivate staff sambil kekalkan rekod sejarah, isi 'Resign Date' atau update 'Contract Status' dia.",
   "guide.spotlight.mgr.staff.payroll_sync": "Klik 'Load' dalam Staff Manager akan tarik profil pekerja dan sejarah gaji terkini dari SQL Payroll, sekali dengan lesen dari sistem.",
-  "guide.spotlight.mgr.staff.terminal_push": "Guna 'Push Staff to Terminal' kat ribbon untuk sync short name staff dari Staff Manager ke terminal thumbprint (anda akan nampak preview dulu sebelum apa-apa berubah).",
+  "guide.spotlight.mgr.staff.terminal_push": "Guna 'Sync Nama Staff ke Thumbprint' kat ribbon untuk sync short name staff dari Staff Manager ke thumbprint terminal (anda akan nampak preview dulu sebelum apa-apa berubah).",
   "guide.spotlight.mgr.staff.license_history": "Vehicle Licences dan Skill Licences ni history log — bila lesen renew, tambah row baru jangan overwrite rekod expiry lama supaya tarikh lepas kekal tepat.",
   "guide.spotlight.mgr.staff.summary_view": "Staff Summary ni overview view-only yang dikira dari All Staff dan lesen — tukar filter date/range kat top bar untuk tengok tempoh lain, dan buat edit kat sheet sumber.",
   "guide.spotlight.mgr.vehicle.retire_vehicle": "Jangan delete row dari All Vehicles — nak retire kenderaan sambil kekalkan log maintenance dan fuel lepas, isi 'Sold Date' (Status jadi 'Decommissioned') atau set Status jadi 'Suspended'.",

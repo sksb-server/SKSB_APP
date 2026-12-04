@@ -166,6 +166,93 @@ public static class GeminiClient
         return StripCodeFences(json);
     }
 
+    /// <summary>Text-only JSON generation (no document); same endpoint, retry and parsing rules as document extraction.</summary>
+    public static async Task<string> GenerateJsonAsync(string apiKey, string model, string prompt, string? systemInstruction = null,
+        JsonObject? responseSchema = null, int maxOutputTokens = 8192, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(apiKey))
+            throw new InvalidOperationException("AI service is not configured.");
+
+        string modelName = string.IsNullOrWhiteSpace(model) ? AiSettingsRepository.DefaultGeminiModel : model.Trim();
+        string url = $"{BaseUrl}{Uri.EscapeDataString(modelName)}:generateContent";
+        bool hasSystem = !string.IsNullOrWhiteSpace(systemInstruction);
+
+        string BuildBody(bool withThinkingCfg)
+        {
+            var gen = new JsonObject
+            {
+                ["temperature"] = 0,
+                ["maxOutputTokens"] = maxOutputTokens,
+                ["responseMimeType"] = "application/json"
+            };
+            if (responseSchema != null) gen["responseSchema"] = responseSchema.DeepClone();
+            if (withThinkingCfg) gen["thinkingConfig"] = new JsonObject { ["thinkingBudget"] = 0 };
+
+            var body = new JsonObject
+            {
+                ["contents"] = new JsonArray
+                {
+                    new JsonObject
+                    {
+                        ["role"] = "user",
+                        ["parts"] = new JsonArray { new JsonObject { ["text"] = prompt ?? string.Empty } }
+                    }
+                },
+                ["generationConfig"] = gen
+            };
+            if (hasSystem)
+                body["systemInstruction"] = new JsonObject { ["parts"] = new JsonArray { new JsonObject { ["text"] = systemInstruction } } };
+            return body.ToJsonString();
+        }
+
+        async Task<(bool Ok, int Status, string Reason, string Text)> SendAsync(bool withThinkingCfg)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, url)
+            {
+                Content = new StringContent(BuildBody(withThinkingCfg), Encoding.UTF8, "application/json")
+            };
+            request.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey.Trim());
+            try
+            {
+                using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
+                string t = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                return (response.IsSuccessStatusCode, (int)response.StatusCode, response.ReasonPhrase ?? string.Empty, t);
+            }
+            catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+            {
+                throw new InvalidOperationException("The AI request timed out after 90 seconds. Please try again.");
+            }
+            catch (HttpRequestException ex)
+            {
+                throw new InvalidOperationException($"Could not reach the AI service: {ex.Message}");
+            }
+        }
+
+        bool useThinkingCfg = !_modelsWithoutThinkingBudget.ContainsKey(modelName);
+        var res = await SendAsync(useThinkingCfg).ConfigureAwait(false);
+        if (!res.Ok && res.Status == 400 && useThinkingCfg
+            && TryReadErrorMessage(res.Text).Contains("thinking", StringComparison.OrdinalIgnoreCase))
+        {
+            _modelsWithoutThinkingBudget[modelName] = true;
+            res = await SendAsync(false).ConfigureAwait(false);
+        }
+
+        if (!res.Ok)
+        {
+            string detail = TryReadErrorMessage(res.Text);
+            throw new InvalidOperationException(
+                $"AI request failed ({res.Status} {res.Reason})" + (detail.Length > 0 ? $": {detail}" : "."));
+        }
+
+        LogUsage(modelName, res.Text);
+
+        string? json = TryReadCandidateText(res.Text);
+        if (string.IsNullOrWhiteSpace(json))
+            throw new InvalidOperationException("The AI service returned an empty response.");
+
+        return StripCodeFences(json);
+    }
+
     /// <summary>
     /// Downscales oversized JPEG/PNG to a 1600px longest edge. Affects only the in-memory copy sent to Gemini
     /// (box_2d is normalized 0..1000, so it maps identically to the original). Falls back to the original on any failure.

@@ -12,7 +12,7 @@ using SKSB_App.Core.WorkbookSave.Storage;
 using SKSB_App.Core.WorkbookSave.Validation;
 
 /// <summary>Outcome of <see cref="OfflineSave.HandleStartup{T}"/> so callers can run post-load UI after unfreezing.</summary>
-public readonly record struct StartupResult(bool LoadedData, bool ShowDraftIssues);
+public readonly record struct StartupResult(bool LoadedData, bool ShowDraftIssues, IReadOnlyList<Action>? PostLoadDialogs = null);
 
 public static class OfflineSave
 {
@@ -31,6 +31,12 @@ public static class OfflineSave
             using var progress = LoadingOverlay.BeginScope($"{contract.ModuleName} — Starting Up", "Checking PostgreSQL server connection...");
 
             dynamic xlApp = ExcelDnaUtil.Application;
+            List<Action>? deferredDialogs = deferPostLoadUi ? new List<Action>() : null;
+            void ShowOrDeferModal(Action showAction)
+            {
+                if (deferredDialogs != null) { deferredDialogs.Add(showAction); return; }
+                using (SheetOperations.SuspendFreezeForModal((object)xlApp)) { showAction(); }
+            }
             dynamic? wb = xlApp.ActiveWorkbook;
             dynamic? activeSheetBefore = null;
             try { activeSheetBefore = xlApp.ActiveSheet; } catch { }
@@ -99,7 +105,7 @@ public static class OfflineSave
                         catch (Exception ex) { AppLogger.Warn($"Update-required dialog failed: {ex.Message}"); }
                     });
                 }
-                return new StartupResult(true, false);
+                return new StartupResult(true, false, deferredDialogs);
             }
 
             if (hasPending)
@@ -112,15 +118,13 @@ public static class OfflineSave
                 if (!isValid)
                 {
                     AppLogger.Warn("Found a corrupt or invalid offline pending file. Aborting upload.");
-                    using (SheetOperations.SuspendFreezeForModal((object)xlApp))
+                    ShowOrDeferModal(() =>
                     {
-                        MessageBox.Show(
-                            "Found a corrupt or invalid offline pending file. The upload has been aborted to protect the database.",
-                            "Upload Rejected",
-                            MessageBoxButtons.OK,
-                            MessageBoxIcon.Warning
-                        );
-                    }
+                        const string msg = "Found a corrupt or invalid offline pending file. The upload has been aborted to protect the database.";
+                        IWin32Window? owner = ExcelOwnerWindow.TryCreate();
+                        if (owner != null) MessageBox.Show(owner, msg, "Upload Rejected", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        else MessageBox.Show(msg, "Upload Rejected", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    });
                     OfflineSnapshot.ClearPendingSnapshot<T>();
                 }
                 else
@@ -185,28 +189,24 @@ public static class OfflineSave
                                 contract.PopulateWorksheet?.Invoke(authoritative ?? pendingData!);
                             });
 
-                            using (SheetOperations.SuspendFreezeForModal((object)xlApp))
-                            {
+                            ShowOrDeferModal(() =>
                                 SaveNotificationDialog.ShowSuccess(
                                     contract.ModuleName,
                                     "Offline changes uploaded successfully!\n\n  Committed records to PostgreSQL server.\n  Local pending upload stash has been cleared."
-                                );
-                            }
+                                ));
                             if (!deferPostLoadUi) RunAfterLoadHook(contract);
-                            return new StartupResult(true, false);
+                            return new StartupResult(true, false, deferredDialogs);
                         }
                         else
                         {
                             AppLogger.Error($"Could not commit offline file to database: {dbError}");
-                            using (SheetOperations.SuspendFreezeForModal((object)xlApp))
+                            ShowOrDeferModal(() =>
                             {
-                                MessageBox.Show(
-                                    $"Could not commit offline file to database:\n\n{dbError}\n\nThe offline file has been retained.",
-                                    "Server Upload Failed",
-                                    MessageBoxButtons.OK,
-                                    MessageBoxIcon.Error
-                                );
-                            }
+                                string msg = $"Could not commit offline file to database:\n\n{dbError}\n\nThe offline file has been retained.";
+                                IWin32Window? owner = ExcelOwnerWindow.TryCreate();
+                                if (owner != null) MessageBox.Show(owner, msg, "Server Upload Failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                                else MessageBox.Show(msg, "Server Upload Failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                            });
                         }
                     }
                 }
@@ -236,9 +236,11 @@ public static class OfflineSave
                         : $"{contract.ModuleName} records loaded from server.");
                     contract.UpdateWindowCaption();
                     if (!deferPostLoadUi) RunAfterLoadHook(contract);
-                    return new StartupResult(true, false);
+                    return new StartupResult(true, false, deferredDialogs);
                 }
             }
+
+            return new StartupResult(false, false, deferredDialogs);
         }
         catch (Exception ex)
         {
@@ -283,7 +285,6 @@ public static class OfflineSave
                         loaded = true;
                     });
                 }
-                return;
             }
         }
         catch (Exception ex)
@@ -298,7 +299,7 @@ public static class OfflineSave
             : ServerEnvironment.IsOffline
                 ? $"[OFFLINE MODE] {contract.ModuleName}: local draft discarded, reloaded from local offline snapshot."
                 : $"{contract.ModuleName}: local draft discarded, records reloaded from server.");
-        if (loaded) RunAfterLoadHook(contract);
+        if (loaded) ExcelAsyncUtil.QueueAsMacro(() => RunAfterLoadHook(contract));
     }
 
     /// <summary>Offline Mode startup: loads the local snapshot (and auxiliary snapshots) into the workbook.</summary>

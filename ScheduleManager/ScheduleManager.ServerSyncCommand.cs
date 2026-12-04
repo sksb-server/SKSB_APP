@@ -588,7 +588,10 @@ internal static class ServerSyncCommands
             // Modal dialog exception (CLAUDE.md Rule 5.2): Excel must repaint & respond while the dialog is open.
             SheetOperations.UnfreezeForModal();
 
-            MessageBox.Show(advisory, Loc.T("schedule.calendar.advisoryTitle", Loc.ModuleDisplayName(Module)), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            string advisoryTitle = Loc.T("schedule.calendar.advisoryTitle", Loc.ModuleDisplayName(Module));
+            IWin32Window? owner = ExcelOwnerWindow.TryCreate();
+            if (owner != null) MessageBox.Show(owner, advisory, advisoryTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            else MessageBox.Show(advisory, advisoryTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         catch (Exception ex)
         {

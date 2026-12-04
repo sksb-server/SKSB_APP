@@ -319,7 +319,8 @@ public static class ServerSyncCommands
             SheetOperations.UnfreezeForModal();
 
             using var dialog = new ImportResultDialog(report, "SQL Payroll (PAY-0003.FDB) + Thumbprint Controller");
-            dialog.ShowDialog();
+            IWin32Window? owner = ExcelOwnerWindow.TryCreate();
+            if (owner != null) dialog.ShowDialog(owner); else dialog.ShowDialog();
         }
         catch (Exception ex)
         {

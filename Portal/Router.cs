@@ -387,12 +387,15 @@ public static class PortalRouter
 
     private static readonly (string Display, string Needle)[] ManagerWindowNames =
     [
-        ("Schedule Manager", Path.GetFileNameWithoutExtension(ModuleRegistry.ScheduleManager.Template())),
-        ("Project Manager", Path.GetFileNameWithoutExtension(ModuleRegistry.ProjectManager.Template())),
-        ("Staff Manager", Path.GetFileNameWithoutExtension(ModuleRegistry.StaffManager.Template())),
-        ("Vehicle Manager", Path.GetFileNameWithoutExtension(ModuleRegistry.VehicleManager.Template())),
-        ("Claim Manager", Path.GetFileNameWithoutExtension(ModuleRegistry.ClaimManager.Template())),
+        ("Schedule Manager", StripTemplateSuffix(Path.GetFileNameWithoutExtension(ModuleRegistry.ScheduleManager.Template()))),
+        ("Project Manager", StripTemplateSuffix(Path.GetFileNameWithoutExtension(ModuleRegistry.ProjectManager.Template()))),
+        ("Staff Manager", StripTemplateSuffix(Path.GetFileNameWithoutExtension(ModuleRegistry.StaffManager.Template()))),
+        ("Vehicle Manager", StripTemplateSuffix(Path.GetFileNameWithoutExtension(ModuleRegistry.VehicleManager.Template()))),
+        ("Claim Manager", StripTemplateSuffix(Path.GetFileNameWithoutExtension(ModuleRegistry.ClaimManager.Template()))),
     ];
+
+    private static string StripTemplateSuffix(string name) =>
+        name.EndsWith("_Template", StringComparison.OrdinalIgnoreCase) ? name[..^"_Template".Length] : name;
 
     private static string? MatchManager(string title)
     {
@@ -468,6 +471,12 @@ public static class PortalRouter
 
     private static bool TryFocusExistingWorkbook(string targetWorkbookName, bool editTemplate)
     {
+        string captionStem = StripTemplateSuffix(targetWorkbookName);
+        bool Matches(string name) =>
+            IsTemplateWindowName(name) == editTemplate
+            && (name.IndexOf(targetWorkbookName, StringComparison.OrdinalIgnoreCase) >= 0
+                || (!editTemplate && name.IndexOf(captionStem, StringComparison.OrdinalIgnoreCase) >= 0));
+
         try
         {
             object? xlAppObj = GetActiveObjectHelper("Excel.Application");
@@ -477,8 +486,7 @@ public static class PortalRouter
                 foreach (dynamic wb in xlApp.Workbooks)
                 {
                     string wbName = wb.Name?.ToString() ?? string.Empty;
-                    if (wbName.IndexOf(targetWorkbookName, StringComparison.OrdinalIgnoreCase) >= 0
-                        && IsTemplateWindowName(wbName) == editTemplate)
+                    if (Matches(wbName))
                     {
                         wb.Activate();
                         xlApp.Visible = true;
@@ -505,8 +513,7 @@ public static class PortalRouter
                 GetWindowText(hWnd, sb, sb.Capacity);
                 string title = sb.ToString();
 
-                if (title.IndexOf(targetWorkbookName, StringComparison.OrdinalIgnoreCase) >= 0
-                    && IsTemplateWindowName(title) == editTemplate)
+                if (Matches(title))
                 {
                     bool isExcel = false;
                     try

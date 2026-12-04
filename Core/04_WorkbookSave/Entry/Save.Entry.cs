@@ -60,6 +60,14 @@ public static class SaveEntry
         bool forceOverwrite = false)
         => TrySaveCore(contract, showSuccessNotification, repopulateAfterSave, bypassWarnings, forceOverwrite, showIssuesOverride: null);
 
+    /// <summary>
+    /// Silent save requested by the updater before it closes Excel. A required update saves offline without the
+    /// breaking-update dialog or relaunching the updater (it is already running). Macro thread only.
+    /// </summary>
+    public static bool TrySaveForUpdate<T>(SaveContract<T> contract)
+        => TrySaveCore(contract, showSuccessNotification: false, repopulateAfterSave: false, bypassWarnings: false,
+            forceOverwrite: false, showIssuesOverride: null, showConflictsOverride: null, isUpdateShutdown: true);
+
     /// <param name="showIssuesOverride">
     /// Replaces the default task-pane presentation when validation blocks the save (used by the close flow so the
     /// pane stays in "closing" mode).
@@ -75,7 +83,8 @@ public static class SaveEntry
         bool bypassWarnings,
         bool forceOverwrite,
         Action<List<ValidationIssue>, List<ValidationIssue>>? showIssuesOverride,
-        Action<IReadOnlyList<ConcurrencyConflict>>? showConflictsOverride = null)
+        Action<IReadOnlyList<ConcurrencyConflict>>? showConflictsOverride = null,
+        bool isUpdateShutdown = false)
     {
         if (SheetOperations.IsMasterTemplateFile() || SheetOperations.IsTemplateEditMode) return false;
         if (AuthContext.IsCurrentWorkbookReadOnly)
@@ -209,7 +218,22 @@ public static class SaveEntry
 #endif
 
                 string? routineUpdateVersion = null;
-                if (ServerEnvironment.IsOnline)
+                if (isUpdateShutdown)
+                {
+                    // Updater already running: a required update means save offline silently, no dialog/relaunch.
+                    bool updateRequired = ServerEnvironment.IsUpdateRequired
+                        || (ServerEnvironment.IsOnline && ClientVersionGuard.CheckBeforeMidEditCommit().Status == VersionGateStatus.UpdateRequired);
+                    if (updateRequired)
+                    {
+                        AppLogger.Info($"[{contract.ModuleName}] Update shutdown: required update pending, saving offline.");
+                        LoadingOverlay.Report(Loc.T("save.overlay.savingOffline"));
+                        contract.SaveOffline(data);
+                        WorkbookDraft.Clear<T>();
+                        try { ((dynamic)ExcelDnaUtil.Application).ActiveWorkbook.Saved = true; } catch { }
+                        return true;
+                    }
+                }
+                else if (ServerEnvironment.IsOnline)
                 {
                     var midCheck = ClientVersionGuard.CheckBeforeMidEditCommit();
                     if (midCheck.Status == VersionGateStatus.UpdateRequired)

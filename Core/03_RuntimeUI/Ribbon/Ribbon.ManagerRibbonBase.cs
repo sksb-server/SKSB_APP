@@ -768,8 +768,11 @@ public abstract class ManagerRibbonBase : ExcelRibbon
                     try { _ = CommentsTaskPaneManager.RefreshBadgeCountsAsync(ResolveManagerKey()); } catch { }
 
                     // Overlay scope has ended and Excel state is restored: safe to show advisory dialogs.
-                    try { Contract.NotifyAfterLoad(); }
-                    catch (Exception hookEx) { AppLogger.Warn($"[{Contract.ModuleName}] OnAfterLoad hook failed: {hookEx.Message}"); }
+                    ExcelAsyncUtil.QueueAsMacro(() =>
+                    {
+                        try { Contract.NotifyAfterLoad(); }
+                        catch (Exception hookEx) { AppLogger.Warn($"[{Contract.ModuleName}] OnAfterLoad hook failed: {hookEx.Message}"); }
+                    });
                 }
                 catch (Exception ex)
                 {

@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Win32;
 using SKSB_App.Core.Bootstrap.Storage;
+using SKSB_App.Core.WorkbookSave.Entry;
 
 public class LauncherPackageManifest
 {
@@ -237,6 +238,21 @@ static class Program
             if (remoteVersion != null && localVersion != null && IsNewerVersion(remoteVersion.Version, localVersion.Version))
             {
                 form.AppendLog($"Update available: v{localVer} -> v{remoteVersion.Version}");
+
+                // Save + close every open SKSB manager first so no unsaved work is lost when Excel is killed.
+                var saveResult = await UpdateSaveCoordinator.SaveAndCloseAllManagersAsync(
+                    status => form.UpdateStatus(status, log: false),
+                    msg => Log(form, msg));
+                if (saveResult.SavedCount > 0)
+                    Log(form, $"Saved and closed {saveResult.SavedCount} SKSB manager(s).");
+                if (!saveResult.AllSucceeded)
+                {
+                    Log(form, $"Update paused: {saveResult.FailureMessage}");
+                    MessageBox.Show(form,
+                        $"The update to v{remoteVersion.Version} was paused so no unsaved work is lost.\n\n{saveResult.FailureMessage}\n\nPlease resolve the issue in Excel, then run the update again.",
+                        "System Update - Save Required", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    throw new OperationCanceledException();
+                }
 
                 if (Process.GetProcessesByName("excel").Length > 0)
                 {

@@ -1,6 +1,16 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.3.1",
+        "date":  "2026-12-04",
+        "notes":  [
+                      "Auto-save and close open Excel managers before app updates so no work is lost",
+                      "Native Windows desktop notifications for Portal alerts with click-to-open",
+                      "Upgraded Thumbprint Terminal staff push with AI matching, review grid, and safe ID swaps",
+                      "Improved Portal window switching and kept Excel popup dialogs visible in front"
+                  ]
+    },
+    {
         "version":  "1.3.0",
         "date":  "2026-12-04",
         "notes":  [

@@ -26,7 +26,7 @@ public static class Program
                 }
                 if (args[3] == "applyusers" && args.Length == 4)
                 {
-                    var updates = JsonSerializer.Deserialize<List<UserUpdate>>(Console.In.ReadToEnd(), new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
+                    var updates = JsonSerializer.Deserialize<List<UserUpdate>>((Console.In.ReadToEnd() ?? string.Empty).TrimStart('﻿'),new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
                                   ?? throw new IOException("No updates supplied on stdin.");
                     int count = new Client(args[0], p2, k2).ApplyUsers(updates);
                     Console.Out.Write(JsonSerializer.Serialize(new { Ok = true, Updated = count }));
@@ -181,6 +181,41 @@ public static class Program
                 }
                 var dup = final.GroupBy(kv => kv.Value).FirstOrDefault(g => g.Count() > 1);
                 if (dup != null) throw new IOException($"Resulting EnrollNumber '{dup.Key}' would be duplicated (Uids {string.Join(", ", dup.Select(k => k.Key))}).");
+                var currentByUid = users.ToDictionary(u => u.Uid, u => u.EnrollNumber);
+                var usedNow = new HashSet<string>(users.Select(u => u.EnrollNumber), StringComparer.Ordinal);
+                var targetedEnrolls = new HashSet<string>(
+                    updates.Where(u => u.EnrollNumber != currentByUid[u.Uid]).Select(u => u.EnrollNumber), StringComparer.Ordinal);
+                var collidingUids = new HashSet<int>();
+                foreach (var up in updates)
+                {
+                    string cur = currentByUid[up.Uid];
+                    // Target currently held by another user on the device.
+                    if (up.EnrollNumber != cur && usedNow.Contains(up.EnrollNumber)) collidingUids.Add(up.Uid);
+                    // Current ID is wanted by another update (swap/chain).
+                    if (up.EnrollNumber != cur && targetedEnrolls.Contains(cur)) collidingUids.Add(up.Uid);
+                }
+                // Holders of a targeted ID that are themselves being updated must also vacate it first.
+                foreach (var up in updates)
+                    if (targetedEnrolls.Contains(currentByUid[up.Uid]) && up.EnrollNumber != currentByUid[up.Uid]) collidingUids.Add(up.Uid);
+
+                if (collidingUids.Count > 0)
+                {
+                    // Pass 1: move every colliding user onto a guaranteed-unused temporary ID.
+                    foreach (int uid in collidingUids.OrderBy(x => x))
+                    {
+                        var existing = users.First(u => u.Uid == uid);
+                        long n = 900000L + uid;
+                        while (usedNow.Contains(n.ToString()) || final.Values.Contains(n.ToString())) n++;
+                        string tempId = n.ToString();
+                        var tempRec = (byte[])existing.Raw.Clone();
+                        WriteEnroll(tempRec, recSize, tempId);
+                        WriteUser(tempRec);
+                        usedNow.Add(tempId);
+                    }
+                    Refresh();
+                }
+
+                // Pass 2: write final state.
                 foreach (var rec in recs) WriteUser(rec);
                 Refresh();
                 return recs.Count;

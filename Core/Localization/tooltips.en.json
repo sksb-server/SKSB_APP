@@ -137,7 +137,7 @@
   "guide.spotlight.mgr.project.summary_view": "Project Summary is a view-only overview of project costs and margins. Edit project details on the General Projects or Internal Projects sheets instead.",
   "guide.spotlight.mgr.staff.deactivate_staff": "Don't delete rows from All Staff — to deactivate a staff member while keeping historical records intact, fill in their 'Resign Date' or update their 'Contract Status' instead.",
   "guide.spotlight.mgr.staff.payroll_sync": "Clicking 'Load' in Staff Manager pulls the latest employee profiles and salary history from SQL Payroll alongside licences from the system.",
-  "guide.spotlight.mgr.staff.terminal_push": "Use 'Push Staff to Terminal' on the ribbon to sync staff short names from Staff Manager to the thumbprint terminal (you'll see a preview before anything changes).",
+  "guide.spotlight.mgr.staff.terminal_push": "Use 'Sync Staff Names to Thumbprint' on the ribbon to sync staff short names from Staff Manager to the thumbprint terminal (you'll see a preview before anything changes).",
   "guide.spotlight.mgr.staff.license_history": "Vehicle Licences and Skill Licences are history logs — when a licence is renewed, add a new row instead of overwriting the old expiry record so past dates stay accurate.",
   "guide.spotlight.mgr.staff.summary_view": "Staff Summary is a view-only overview calculated from All Staff and licences — change the top-bar date/range filters to inspect different periods, and make edits on the source sheets instead.",
   "guide.spotlight.mgr.vehicle.retire_vehicle": "Don't delete rows from All Vehicles — to retire a vehicle while keeping past maintenance and fuel logs valid, fill in its 'Sold Date' (Status becomes 'Decommissioned') or set Status to 'Suspended'.",
