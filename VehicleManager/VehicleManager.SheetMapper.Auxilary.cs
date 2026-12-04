@@ -90,7 +90,9 @@ internal static partial class SheetMapper
         if (wsOdo != null)
         {
             var fuelCards = ServerSyncCommands.FetchFuelCards();
+            FuelCardPasswordMask.PrepareForPopulate(wsOdo);
             TableMapper.PopulateTableSafe<FuelCardRecord>((object)wsOdo, "FuelCardsTable", fuelCards);
+            FuelCardPasswordMask.ApplyMaskToTable(wsOdo);
 
             var fuelCompanies = ServerSyncCommands.FetchFuelCompanies();
             SheetMapperHelper.SyncReferenceTable((object)wb, "FuelCompanyNamesTable", "", fuelCompanies);

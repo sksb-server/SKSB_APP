@@ -10,6 +10,14 @@ using SKSB_App.Core.Bootstrap.Storage;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Database;
 
+public sealed record OpenBugAlertSummary(
+    int OpenCount,
+    long LatestBugId,
+    string LatestTitle,
+    string LatestModule,
+    string LatestReporter,
+    DateTime LatestCreatedAt);
+
 /// <summary>
 /// Persistence for bug reports. Always targets the <c>public</c> schema through
 /// <see cref="PostgreSqlService.ReleaseConnectionString"/> so Release submissions and the
@@ -137,6 +145,36 @@ VALUES (@BugId, @FileName, @ContentType, @FileSize, @FileData);";
     // =========================================================================
     // 3. INBOX QUERIES & TRIAGE
     // =========================================================================
+    public static OpenBugAlertSummary GetOpenBugAlertSummary()
+    {
+        var empty = new OpenBugAlertSummary(0, 0, "", "", "", DateTime.MinValue);
+        try
+        {
+            EnsureSchema();
+            using var conn = OpenConnection();
+            var args = new { Open = BugReportStatus.Open, InProgress = BugReportStatus.InProgress };
+            int count = conn.ExecuteScalar<int>(
+                "SELECT COUNT(*)::int FROM public.bug_reports WHERE status IN (@Open, @InProgress);", args);
+            if (count <= 0) return empty;
+            var row = conn.QueryFirstOrDefault(
+                "SELECT bug_id, title, source_module, reported_by, created_at FROM public.bug_reports " +
+                "WHERE status IN (@Open, @InProgress) ORDER BY bug_id DESC LIMIT 1;", args);
+            if (row == null) return empty;
+            return new OpenBugAlertSummary(
+                count,
+                (long)row.bug_id,
+                (string?)row.title ?? "",
+                (string?)row.source_module ?? "",
+                (string?)row.reported_by ?? "",
+                (DateTime)row.created_at);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[BugReport] GetOpenBugAlertSummary failed: {ex.Message}");
+            return empty;
+        }
+    }
+
     public static int GetOpenBugCount()
     {
         try

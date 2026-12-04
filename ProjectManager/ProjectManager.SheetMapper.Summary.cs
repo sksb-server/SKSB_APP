@@ -2,7 +2,9 @@ namespace SKSB_App.ProjectManager;
 
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Files;
 using SKSB_App.Core.RuntimeUI.DropDown;
+using SKSB_App.Core.RuntimeUI.FileButton;
 using SKSB_App.Core.RuntimeUI.RuleEngine;
 using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Sheet;
@@ -18,6 +20,18 @@ internal static partial class SheetMapper
     private const string SummaryProjectCodeCell = "A2";
     private const string SummaryCategoryCell = "B2";
     private const string SummaryCompanyCell = "C2";
+
+    // Second top bar: labels on row 4, file-button cells on row 5.
+    internal const int SummaryFileBarRow = 5;
+    private const string SummaryLetterFileCell = "A5";
+    private const string SummaryReportFileCell = "B5";
+    private const string SummaryOtherFileCell = "C5";
+    private static readonly (int Col, string Cell, string Category)[] SummaryFileCells =
+    {
+        (1, SummaryLetterFileCell, ProjectFileCategory.Letter),
+        (2, SummaryReportFileCell, ProjectFileCategory.Report),
+        (3, SummaryOtherFileCell, ProjectFileCategory.Other)
+    };
 
     private static List<ProjectRecord> _summaryProjectCache = new();
 
@@ -197,6 +211,90 @@ internal static partial class SheetMapper
         try { ws.Range[SummaryProjectCodeCell].Value2 = project.ProjectCode; } catch { }
         try { ws.Range[SummaryCategoryCell].Value2 = project.Category == ProjectCategory.None ? string.Empty : project.Category.ToString(); } catch { }
         try { ws.Range[SummaryCompanyCell].Value2 = CompanyOf(project); } catch { }
+        WriteSummaryFileBar(ws, project.ProjectCode);
+    }
+
+    // =========================================================================
+    // 6. FILE BAR (row 4 labels, row 5 buttons)
+    // =========================================================================
+    internal static bool IsSummarySheet(string? sheetName)
+    {
+        string n = sheetName?.Trim() ?? string.Empty;
+        return SummarySheetAliases.Any(a => a.Equals(n, StringComparison.OrdinalIgnoreCase));
+    }
+
+    internal static bool TryGetSummaryFileCategory(int row, int col, out string category)
+    {
+        category = string.Empty;
+        if (row != SummaryFileBarRow) return false;
+        foreach (var (c, _, cat) in SummaryFileCells)
+        {
+            if (c == col) { category = cat; return true; }
+        }
+        return false;
+    }
+
+    internal static string GetSummarySelectedProjectCode(dynamic ws)
+    {
+        try
+        {
+            string text = ToText(ws.Range[SummaryProjectCodeCell].Value2);
+            int sep = text.IndexOf(" — ", StringComparison.Ordinal);
+            if (sep >= 0) text = text[..sep];
+            return text.Trim().ToUpperInvariant();
+        }
+        catch { return string.Empty; }
+    }
+
+    internal static void WriteSummaryFileBar(dynamic ws, string projectCode)
+    {
+        foreach (var (_, cellAddr, category) in SummaryFileCells)
+        {
+            try
+            {
+                dynamic cell = ws.Range[cellAddr];
+                if (string.IsNullOrWhiteSpace(projectCode))
+                {
+                    cell.ClearContents();
+                    FileButtonCellStyler.StyleSingleCell(cell, FileButtonState.Empty);
+                }
+                else
+                {
+                    string label = ProjectFilesCoordinator.FormatCellLabel(projectCode, category);
+                    cell.Value2 = label;
+                    FileButtonCellStyler.StyleSingleCell(cell, ProjectFilesCoordinator.ClassifyCellLabel(label));
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn($"[ProjectManager] Summary file bar write failed ({cellAddr}): {ex.Message}");
+            }
+        }
+    }
+
+    internal static void RefreshSummaryFileCellIfShowing(object wbObj, string projectCode, string category)
+    {
+        try
+        {
+            dynamic? ws = SheetMapperHelper.ResolveSheetSafely(wbObj, SummarySheetAliases, "Project Summary");
+            if (ws == null) return;
+            if (!GetSummarySelectedProjectCode(ws).Equals(projectCode.Trim(), StringComparison.OrdinalIgnoreCase)) return;
+
+            foreach (var (_, cellAddr, cat) in SummaryFileCells)
+            {
+                if (cat != category) continue;
+                using var _ = SheetOperations.Freeze();
+                dynamic cell = ws.Range[cellAddr];
+                string label = ProjectFilesCoordinator.FormatCellLabel(projectCode, category);
+                cell.Value2 = label;
+                FileButtonCellStyler.StyleSingleCell(cell, ProjectFilesCoordinator.ClassifyCellLabel(label));
+                break;
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ProjectManager] Summary file cell refresh failed: {ex.Message}");
+        }
     }
 
     private static void ClearSummary(dynamic ws, bool clearCode, bool clearCategory, bool clearCompany)
@@ -204,6 +302,7 @@ internal static partial class SheetMapper
         if (clearCode) { try { ws.Range[SummaryProjectCodeCell].ClearContents(); } catch { } }
         if (clearCategory) { try { ws.Range[SummaryCategoryCell].ClearContents(); } catch { } }
         if (clearCompany) { try { ws.Range[SummaryCompanyCell].ClearContents(); } catch { } }
+        WriteSummaryFileBar(ws, string.Empty);
         TableMapper.PopulateTableSafe<ProjectSummaryRow>((object)ws, new List<ProjectSummaryRow>(), SummaryTableFallbackNames);
     }
 }

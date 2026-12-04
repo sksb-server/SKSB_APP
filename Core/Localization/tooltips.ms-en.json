@@ -262,7 +262,7 @@
   "note.roundDown": "Round down ke {0} terdekat",
   "note.transform.upper": "Auto-format: HURUF BESAR",
   "note.transform.trim": "Auto-trim space",
-  "note.transform.shortFirstLast": "Auto-format: Nama depan + belakang",
+  "note.transform.shortFirstLast": "Auto-format: 2 nama depan + belakang",
   "note.optionalText": "Text optional",
   "note.default.nextId": "Auto-default: ID seterusnya",
   "note.default.today": "Auto-default: Hari ni",

@@ -1,5 +1,6 @@
 namespace SKSB_App.Core.RuntimeUI.Notifications;
 
+using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Notifications;
 using SKSB_App.Core.Localization;
 
@@ -7,13 +8,15 @@ using SKSB_App.Core.Localization;
 public sealed class NotificationFlyoutForm : Form
 {
     private const int CS_DROPSHADOW = 0x00020000;
-    private const int BaseWidth = 390;
-    private const int BaseHeight = 460;
+    private const int BaseWidth = 410;
+    private const int BaseHeight = 480;
     private const int HeaderHeight = 76;
     private const int DebugFooterHeight = 36;
 
     private static readonly Color Indigo = Color.FromArgb(0x4F, 0x46, 0xE5);
     private static readonly Color Red = Color.FromArgb(0xDC, 0x26, 0x26);
+    private static readonly Color Amber = Color.FromArgb(0xD9, 0x77, 0x06);
+    private static readonly Color AmberTint = Color.FromArgb(0xFF, 0xFB, 0xEB);
     private static readonly Color UrgentTint = Color.FromArgb(0xFE, 0xF2, 0xF2);
     private static readonly Color HoverTint = Color.FromArgb(0xF1, 0xF5, 0xF9);
     private static readonly Color BodyText = Color.FromArgb(0x47, 0x55, 0x69);
@@ -28,12 +31,14 @@ public sealed class NotificationFlyoutForm : Form
     private readonly Label _lblTitle;
     private readonly Button _btnAll;
     private readonly Button _btnUrgent;
+    private readonly Button _btnExpiries;
     private readonly Button _btnMute;
     private readonly Button _btnClear;
     private readonly FlowLayoutPanel _list;
     private Rectangle _anchorScreen;
     private NotificationSnapshot _snapshot;
-    private bool _urgentOnly;
+    private enum FilterMode { All, Urgent, Expiries }
+    private FilterMode _filter = FilterMode.All;
     private bool _loaded;
 
     public NotificationFlyoutForm(NotificationSnapshot snapshot, Action<UserNotification> onActivate,
@@ -98,10 +103,12 @@ public sealed class NotificationFlyoutForm : Form
             NotificationAudio.SetMuted(!NotificationAudio.IsMuted);
             ApplyHeaderText();
         };
-        _btnAll.Click += (_, _) => SetFilter(false);
-        _btnUrgent.Click += (_, _) => SetFilter(true);
+        _btnExpiries = MakeButton("", 164, 44, 80, 24);
+        _btnAll.Click += (_, _) => SetFilter(FilterMode.All);
+        _btnUrgent.Click += (_, _) => SetFilter(FilterMode.Urgent);
+        _btnExpiries.Click += (_, _) => SetFilter(FilterMode.Expiries);
         var divider = new Panel { Dock = DockStyle.Bottom, Height = 1, BackColor = Color.FromArgb(0xE2, 0xE8, 0xF0) };
-        header.Controls.AddRange(new Control[] { _lblTitle, _btnClear, _btnMute, _btnAll, _btnUrgent, divider });
+        header.Controls.AddRange(new Control[] { _lblTitle, _btnClear, _btnMute, _btnAll, _btnUrgent, _btnExpiries, divider });
         Controls.Add(header);
 
         ApplyHeaderText();
@@ -145,6 +152,7 @@ public sealed class NotificationFlyoutForm : Form
     {
         base.OnLoad(e);
         _loaded = true;
+        ApplyHeaderText();
         Rebuild(reposition: true);
     }
 
@@ -177,8 +185,19 @@ public sealed class NotificationFlyoutForm : Form
         _btnUrgent.Text = Loc.T("notifications.filter.urgent");
         _btnClear.Text = Loc.T("notifications.clearAll");
         _btnMute.Text = NotificationAudio.IsMuted ? Loc.T("notifications.unmute") : Loc.T("notifications.mute");
-        StylePill(_btnAll, !_urgentOnly);
-        StylePill(_btnUrgent, _urgentOnly);
+        _btnExpiries.Text = Loc.T("notifications.filter.expiries");
+        StylePill(_btnAll, _filter == FilterMode.All);
+        StylePill(_btnUrgent, _filter == FilterMode.Urgent);
+        StylePill(_btnExpiries, _filter == FilterMode.Expiries);
+
+        // Position pills by measured text width so localized labels never clip or overlap.
+        int x = S(16), gap = S(6);
+        foreach (var b in new[] { _btnAll, _btnUrgent, _btnExpiries })
+        {
+            int w = TextRenderer.MeasureText(b.Text, b.Font).Width + S(24);
+            b.SetBounds(x, S(44), w, S(24));
+            x += w + gap;
+        }
     }
 
     private static void StylePill(Button b, bool active)
@@ -189,10 +208,10 @@ public sealed class NotificationFlyoutForm : Form
         b.FlatAppearance.MouseOverBackColor = active ? Indigo : HoverTint;
     }
 
-    private void SetFilter(bool urgentOnly)
+    private void SetFilter(FilterMode mode)
     {
-        if (_urgentOnly == urgentOnly) return;
-        _urgentOnly = urgentOnly;
+        if (_filter == mode) return;
+        _filter = mode;
         ApplyHeaderText();
         Rebuild(reposition: false);
     }
@@ -209,14 +228,24 @@ public sealed class NotificationFlyoutForm : Form
 
         int scrollbar = SystemInformation.VerticalScrollBarWidth;
         int cardWidth = Math.Max(S(200), _list.ClientSize.Width - S(12) - scrollbar);
-        var items = _snapshot.Items.Where(n => !_urgentOnly || n.IsUrgent).ToList();
+        var items = _snapshot.Items.Where(n => _filter switch
+        {
+            FilterMode.Urgent => n.IsUrgent,
+            FilterMode.Expiries => n.IsExpiry,
+            _ => true
+        }).ToList();
         int contentHeight = _list.Padding.Vertical;
 
         if (items.Count == 0)
         {
             string msg = _snapshot.IsOffline && _snapshot.Items.Count == 0
                 ? Loc.T("notifications.offline")
-                : Loc.T("notifications.empty");
+                : _filter switch
+                {
+                    FilterMode.Urgent => Loc.T("notifications.empty.urgent"),
+                    FilterMode.Expiries => Loc.T("notifications.empty.expiries"),
+                    _ => Loc.T("notifications.empty")
+                };
             var lbl = new Label
             {
                 Text = msg,
@@ -266,7 +295,9 @@ public sealed class NotificationFlyoutForm : Form
     private Control BuildCard(UserNotification n, int width)
     {
         bool urgent = n.IsUrgent;
-        Color baseColor = urgent ? UrgentTint : Color.White;
+        bool expiryNormal = !urgent && n.IsExpiry;
+        Color baseColor = urgent ? UrgentTint : expiryNormal ? AmberTint : Color.White;
+        Color accentColor = urgent ? Red : expiryNormal ? Amber : Indigo;
         var card = new Panel
         {
             Width = width,
@@ -276,7 +307,7 @@ public sealed class NotificationFlyoutForm : Form
         };
 
         int x0 = S(14);
-        var accent = new Panel { Dock = DockStyle.Left, Width = S(4), BackColor = urgent ? Red : Indigo, Cursor = Cursors.Hand };
+        var accent = new Panel { Dock = DockStyle.Left, Width = S(4), BackColor = accentColor, Cursor = Cursors.Hand };
 
         var dismiss = new Label
         {
@@ -301,17 +332,17 @@ public sealed class NotificationFlyoutForm : Form
 
         int titleX = x0;
         Label? pill = null;
-        if (urgent)
+        if (urgent || expiryNormal)
         {
             var pillFont = new Font("Segoe UI", 7f, FontStyle.Bold);
-            string pillText = Loc.T("notifications.badge.urgent");
+            string pillText = urgent ? Loc.T("notifications.badge.urgent") : Loc.T("notifications.badge.expiring");
             int pw = TextRenderer.MeasureText(pillText, pillFont).Width + S(8);
             pill = new Label
             {
                 Text = pillText,
                 Font = pillFont,
                 ForeColor = Color.White,
-                BackColor = Red,
+                BackColor = accentColor,
                 TextAlign = ContentAlignment.MiddleCenter,
                 Size = new Size(pw, S(16)),
                 Location = new Point(x0, S(10)),
@@ -339,7 +370,7 @@ public sealed class NotificationFlyoutForm : Form
         if (!string.IsNullOrWhiteSpace(n.Body))
         {
             int measured = TextRenderer.MeasureText(n.Body, bodyFont, new Size(bodyWidth, 0), TextFormatFlags.WordBreak).Height;
-            bodyH = Math.Min(measured, lineH * 4);
+            bodyH = Math.Min(measured, lineH * (n.IsExpiry ? 6 : 4));
         }
         var body = new Label
         {
@@ -353,14 +384,19 @@ public sealed class NotificationFlyoutForm : Form
         };
 
         int footerY = S(32) + bodyH + S(4);
+        string timeText = FormatRelative(n.UpdatedAt == default ? n.CreatedAt : n.UpdatedAt);
+        if (!string.IsNullOrWhiteSpace(n.ManagerKey))
+            timeText += $" · {ManagerKeys.DisplayName(n.ManagerKey)}";
+        int timeW = S(170);
         var time = new Label
         {
-            Text = FormatRelative(n.UpdatedAt == default ? n.CreatedAt : n.UpdatedAt),
+            Text = timeText,
+            AutoEllipsis = true,
             Font = new Font("Segoe UI", 8f, FontStyle.Regular),
             ForeColor = MutedText,
             BackColor = Color.Transparent,
             Location = new Point(x0, footerY),
-            Size = new Size(S(90), S(16)),
+            Size = new Size(timeW, S(16)),
             Cursor = Cursors.Hand
         };
         Label? hint = null;
@@ -368,6 +404,9 @@ public sealed class NotificationFlyoutForm : Form
         {
             NotificationActions.OpenManager => Loc.T("notifications.action.openManager"),
             NotificationActions.OpenUpdater => Loc.T("notifications.action.updateApp"),
+            NotificationActions.OpenBugInbox => "Open Bug Inbox →",
+            NotificationActions.OpenOfficeManager => "Open Office Manager →",
+            NotificationActions.OpenDictionary => "Open Dictionary →",
             _ => null
         };
         if (hintText != null)
@@ -379,8 +418,8 @@ public sealed class NotificationFlyoutForm : Form
                 ForeColor = LinkBlue,
                 BackColor = Color.Transparent,
                 TextAlign = ContentAlignment.TopRight,
-                Location = new Point(x0 + S(90), footerY),
-                Size = new Size(Math.Max(S(40), width - x0 - S(90) - S(12)), S(16)),
+                Location = new Point(x0 + timeW, footerY),
+                Size = new Size(Math.Max(S(40), width - x0 - timeW - S(12)), S(16)),
                 Cursor = Cursors.Hand
             };
         }

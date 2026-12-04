@@ -81,6 +81,12 @@ internal static partial class SheetMapper
         {
             PopulateAuxiliaryTables((object)wb);
             InitializeVehicleSummaryContext((object)wb, masters);
+            try
+            {
+                dynamic? wsOdo = SheetMapperHelper.ResolveSheetSafely((object)wb, OdometerAliases, "Odometers");
+                if (wsOdo != null) OdometerFilesCoordinator.StyleSourceFileColumn(wsOdo, "OdometersTable");
+            }
+            catch (Exception ex) { SKSB_App.Core.Diagnostics.AppLogger.Warn($"[OdometerFiles] Source File styling skipped: {ex.Message}"); }
         },
 
         ApplyMasterCalculations = ApplyVehicleCalculations,
@@ -151,5 +157,13 @@ internal static partial class SheetMapper
         => WorkbookMapper.ExtractMasterAndChildrenWithDiagnostics(Mapping);
 
     internal static void PopulateWorksheet(List<VehicleRecord> records)
-        => WorkbookMapper.PopulateMasterAndChildren(Mapping, records);
+    {
+        foreach (var v in records ?? new List<VehicleRecord>())
+            foreach (var o in v.OdometerLogs ?? new List<OdometerLog>())
+            {
+                OdometerFilesCoordinator.RestoreServerFields(o);
+                o.SourceFileDisplay = OdometerFilesCoordinator.DisplayFor(o);
+            }
+        WorkbookMapper.PopulateMasterAndChildren(Mapping, records);
+    }
 }

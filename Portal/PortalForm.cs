@@ -37,6 +37,8 @@ public class PortalForm : Form
     private Label _lblFooter = null!;
     private readonly List<ModuleCardBinding> _moduleCards = new();
     private bool _editTemplateMode;
+    private readonly HashSet<string> _launchingManagerKeys = new(StringComparer.OrdinalIgnoreCase);
+    private int _activeLaunchCount;
     private bool _suppressLanguageEvent;
     private bool _languageRefreshPending;
 
@@ -59,6 +61,7 @@ public class PortalForm : Form
     private int _notificationPollTick;
     private int _notificationRefreshBusy;
     private DateTime _lastNotificationRefreshUtc = DateTime.MinValue;
+    private DateTime _lastExpirySyncUtc = DateTime.MinValue;
     private bool _initialNotificationSyncDone;
     private long _lastMaxNotificationId;
     private DateTime _lastMaxUpdatedAtUtc = DateTime.MinValue;
@@ -123,8 +126,44 @@ public class PortalForm : Form
     /// <summary>Result of the pre-Portal login gate (see <see cref="ResolveInitialSession"/>).</summary>
     public sealed record PortalInitialAuth(AuthSessionSnapshot Session, bool IsOnline, string? DefaultBoundUsername);
 
-    public PortalForm(PortalInitialAuth initialAuth)
+    private readonly bool _startInBackground;
+    private readonly EventWaitHandle? _showEvent;
+    private bool _hasShownOnce;
+    private bool _allowExit;
+    private bool _servicesInitialized;
+    private RegisteredWaitHandle? _showEventRegistration;
+    private readonly EventWaitHandle? _shutdownEvent;
+    private RegisteredWaitHandle? _shutdownEventRegistration;
+#if DEBUG
+    private bool _initialDebugPollDone;
+    private OpenBugAlertSummary _debugBugSummary = new(0, 0, "", "", "", DateTime.MinValue);
+    private long _lastAlertedBugId;
+    private long _dismissedBugId;
+    private int _debugPendingDictCount;
+    private long _lastAlertedDictMaxId;
+    private long _dismissedDictMaxId;
+    private List<string> _debugOutdatedPcs = new();
+    private string? _debugLatestReleaseVersion;
+    private HashSet<string> _knownClientMachines = new(StringComparer.OrdinalIgnoreCase);
+    private string _dismissedOutdatedKey = "";
+
+    private sealed record DebugPollResult(
+        OpenBugAlertSummary Bug, bool HasSlowData, int DictCount, long DictMaxId,
+        List<(string Machine, string User, string Version)> Devices,
+        List<string> OutdatedPcs, string? LatestVersion);
+#endif
+    private ContextMenuStrip? _trayContextMenu;
+    private Icon? _trayBadgeIcon;
+    private (bool HasUnread, bool HasUrgent)? _lastTrayBadgeState;
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
+    private static extern bool DestroyIcon(IntPtr hIcon);
+
+    public PortalForm(PortalInitialAuth initialAuth, bool startInBackground = false, EventWaitHandle? showEvent = null, EventWaitHandle? shutdownEvent = null)
     {
+        _startInBackground = startInBackground;
+        _showEvent = showEvent;
+        _shutdownEvent = shutdownEvent;
         _initialAuth = initialAuth;
         _defaultBoundUsername = initialAuth.DefaultBoundUsername;
         SuspendLayout();
@@ -219,15 +258,116 @@ public class PortalForm : Form
         EnsureModuleButtonWidths();
         FitClientSizeToLayout();
         CenterToScreen();
+        EnsureServicesInitialized();
+    }
+
+    protected override void SetVisibleCore(bool value)
+    {
+        if (_startInBackground && !_hasShownOnce)
+        {
+            _hasShownOnce = true;
+            if (!IsHandleCreated) CreateHandle();
+            ShowInTaskbar = false;
+            EnsureServicesInitialized();
+            base.SetVisibleCore(false);
+            return;
+        }
+        base.SetVisibleCore(value);
+    }
+
+    private void EnsureServicesInitialized()
+    {
+        if (_servicesInitialized) return;
+        _servicesInitialized = true;
         CollectiveDictionaryRepository.SyncFromServerInBackground();
         ApplySession(_initialAuth.Session, _initialAuth.IsOnline);
         StartNotificationPolling();
+        if (_showEvent != null)
+        {
+            try
+            {
+                _showEventRegistration = ThreadPool.RegisterWaitForSingleObject(
+                    _showEvent, OnWakeSignal, null, Timeout.Infinite, executeOnlyOnce: false);
+            }
+            catch { }
+        }
+        if (_shutdownEvent != null)
+        {
+            try
+            {
+                _shutdownEventRegistration = ThreadPool.RegisterWaitForSingleObject(
+                    _shutdownEvent, OnShutdownSignal, null, Timeout.Infinite, executeOnlyOnce: false);
+            }
+            catch { }
+        }
 #if !DEBUG
         LoadingTimeEstimator.ReportClientDeviceSafe("Portal");
 #endif
 #if DEBUG
         _ = RefreshBugInboxCountAsync();
 #endif
+    }
+
+    private void OnShutdownSignal(object? state, bool timedOut)
+    {
+        try
+        {
+            if (!IsDisposed && IsHandleCreated)
+                BeginInvoke(new Action(() => { _allowExit = true; Close(); }));
+        }
+        catch { }
+    }
+
+    private void OnWakeSignal(object? state, bool timedOut)
+    {
+        try
+        {
+            if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(RestoreFromTray));
+        }
+        catch { }
+    }
+
+    private void RestoreFromTray()
+    {
+        if (IsDisposed) return;
+        ShowInTaskbar = true;
+        if (!Visible) Show();
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        EnsureModuleButtonWidths();
+        FitClientSizeToLayout();
+        Activate();
+        PortalRouter.FocusWindow(Handle);
+    }
+
+    private void MinimizeToTray(bool showFirstTimeTip)
+    {
+        try { _notificationFlyout?.Close(); } catch { }
+        Hide();
+        ShowInTaskbar = false;
+        if (!showFirstTimeTip) return;
+        try
+        {
+            var prefs = UserPreferences.Load();
+            if (!prefs.TrayCloseTipShown)
+            {
+                prefs.TrayCloseTipShown = true;
+                UserPreferences.Save(prefs);
+                _trayNotifyIcon?.ShowBalloonTip(4000, Loc.T("portal.tray.stillRunningTitle"),
+                    Loc.T("portal.tray.stillRunningBody"), ToolTipIcon.Info);
+            }
+        }
+        catch { }
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        if (!_allowExit && e.CloseReason == CloseReason.UserClosing)
+        {
+            e.Cancel = true;
+            MinimizeToTray(showFirstTimeTip: true);
+            return;
+        }
+        base.OnFormClosing(e);
     }
 
     protected override void OnActivated(EventArgs e)
@@ -250,12 +390,21 @@ public class PortalForm : Form
         DisposeNotificationListener();
         try { _notificationFlyout?.Close(); _notificationFlyout?.Dispose(); } catch { }
         _notificationFlyout = null;
+        try { _showEventRegistration?.Unregister(null); } catch { }
+        _showEventRegistration = null;
+        try { _shutdownEventRegistration?.Unregister(null); } catch { }
+        _shutdownEventRegistration = null;
         if (_trayNotifyIcon != null)
         {
             _trayNotifyIcon.Visible = false;
-            _trayNotifyIcon.Dispose();
-            _trayNotifyIcon = null;
+            _trayNotifyIcon.ContextMenuStrip = null;
         }
+        _trayContextMenu?.Dispose();
+        _trayContextMenu = null;
+        _trayNotifyIcon?.Dispose();
+        _trayNotifyIcon = null;
+        _trayBadgeIcon?.Dispose();
+        _trayBadgeIcon = null;
         _bellToolTip.Dispose();
         if (_languageChangedHandler != null)
         {
@@ -461,14 +610,19 @@ public class PortalForm : Form
         _btnNotifications.MouseLeave += (s, e) => { _bellHovered = false; _btnNotifications.Invalidate(); };
         _btnNotifications.Click += (s, e) => ToggleNotificationFlyout();
         _trayNotifyIcon = new NotifyIcon { Icon = _windowIcon ?? SystemIcons.Application, Text = "SKSB App", Visible = true };
+        _trayNotifyIcon.MouseClick += (s, e) =>
+        {
+            if (e.Button == MouseButtons.Left) RestoreFromTray();
+        };
         _trayNotifyIcon.BalloonTipClicked += (s, e) =>
         {
             if (IsDisposed) return;
-            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
-            Show();
-            Activate();
+            RestoreFromTray();
             ToggleNotificationFlyout(forceOpen: true);
         };
+        _trayContextMenu = new ContextMenuStrip();
+        _trayContextMenu.Opening += (s, e) => RebuildTrayMenu();
+        _trayNotifyIcon.ContextMenuStrip = _trayContextMenu;
         _userPanel.Controls.Add(_btnNotifications);
         _userPanel.Controls.Add(_btnProfileAvatar);
         headerRow.Controls.Add(_userPanel, 1, 0);
@@ -503,31 +657,31 @@ public class PortalForm : Form
             () => Loc.T("module.schedule.name"),
             () => Loc.T("module.schedule.desc"),
             Color.FromArgb(0xF3, 0xA4, 0x47), // Paper Accent 2 - Warm Amber
-            () => LaunchModule(ModuleRegistry.ScheduleManager), ManagerKeys.Schedule);
+            () => LaunchModule(ModuleRegistry.ScheduleManager, ManagerKeys.Schedule), ManagerKeys.Schedule);
 
         var btnProject = CreateModuleButton(
             () => Loc.T("module.project.name"),
             () => Loc.T("module.project.desc"),
             Color.FromArgb(0xA5, 0xB5, 0x92), // Paper Accent 1 - Sage Green
-            () => LaunchModule(ModuleRegistry.ProjectManager), ManagerKeys.Project);
+            () => LaunchModule(ModuleRegistry.ProjectManager, ManagerKeys.Project), ManagerKeys.Project);
 
         var btnStaff = CreateModuleButton(
             () => Loc.T("module.staff.name"),
             () => Loc.T("module.staff.desc"),
             Color.FromArgb(0x80, 0x9E, 0xC2), // Paper Accent 6 - Steel Blue
-            () => LaunchModule(ModuleRegistry.StaffManager), ManagerKeys.Staff);
+            () => LaunchModule(ModuleRegistry.StaffManager, ManagerKeys.Staff), ManagerKeys.Staff);
 
         var btnVehicle = CreateModuleButton(
             () => Loc.T("module.vehicle.name"),
             () => Loc.T("module.vehicle.desc"),
             Color.FromArgb(0xE7, 0xBC, 0x29), // Paper Accent 3 - Mustard Gold
-            () => LaunchModule(ModuleRegistry.VehicleManager), ManagerKeys.Vehicle);
+            () => LaunchModule(ModuleRegistry.VehicleManager, ManagerKeys.Vehicle), ManagerKeys.Vehicle);
 
         var btnClaim = CreateModuleButton(
             () => Loc.T("module.claim.name"),
             () => Loc.T("module.claim.desc"),
             Color.FromArgb(156, 133, 192), // Paper Accent 5 - Muted Lavender (#9C85C0)
-            () => LaunchModule(ModuleRegistry.ClaimManager), ManagerKeys.Claim);
+            () => LaunchModule(ModuleRegistry.ClaimManager, ManagerKeys.Claim), ManagerKeys.Claim);
 
         // Utility action row: bug reporting (+ Debug-only inbox)
         var actionRow = new FlowLayoutPanel
@@ -754,11 +908,10 @@ public class PortalForm : Form
                 float subW = g.MeasureString(card.GetSubtitle(), subFont).Width;
                 float badgeW = 0f;
                 string? badge = GetCardBadgeText(card.ManagerKey, AuthContext.GetAccess(card.ManagerKey));
-                if (badge != null)
-                {
-                    using var badgeFont = new Font("Segoe UI", 7.5f, FontStyle.Bold);
-                    badgeW = g.MeasureString(badge, badgeFont).Width + (32f * scale);
-                }
+                string launchBadge = Loc.T("portal.launchingBadge");
+                using var badgeFont = new Font("Segoe UI", 7.5f, FontStyle.Bold);
+                if (badge != null) badgeW = g.MeasureString(badge, badgeFont).Width + (32f * scale);
+                badgeW = Math.Max(badgeW, g.MeasureString(launchBadge, badgeFont).Width + (32f * scale));
                 int needed = (int)Math.Ceiling(textX + Math.Max(titleW, subW) + (16f * scale) + badgeW);
                 required = Math.Max(required, needed);
             }
@@ -778,11 +931,39 @@ public class PortalForm : Form
     /// Pre-Portal login gate: resolves an accepted session (auto-login, offline cache, or login dialog) BEFORE
     /// <see cref="PortalForm"/> is created/shown. Returns null when Portal must exit without appearing.
     /// </summary>
-    public static PortalInitialAuth? ResolveInitialSession()
+    public static PortalInitialAuth? ResolveInitialSession(bool isBackground = false)
     {
         Loc.ReloadFromPreferences();
         AuthSessionSnapshot? session = null;
         bool online = ServerEnvironment.PingServer(out _);
+        if (isBackground)
+        {
+            // Silent startup: never show dialogs; exit quietly when no usable session exists.
+            string bgMachine = MachineIdentity.GetMachineGuid();
+            if (online)
+            {
+                try
+                {
+                    session = AuthRepository.TryAutoLoginForCurrentMachine();
+                    if (session == null || AuthRepository.NeedsPasswordChange(session.UserId)) return null;
+                    string? bgBound = null;
+                    try
+                    {
+                        var binding = AuthRepository.GetDeviceBinding(bgMachine);
+                        if (binding != null) bgBound = AuthRepository.GetUserById(binding.DefaultUserId)?.Username;
+                    }
+                    catch { }
+                    return new PortalInitialAuth(session, true, bgBound);
+                }
+                catch (Exception ex) when (ServerEnvironment.IsConnectionException(ex))
+                {
+                    online = false;
+                    session = null;
+                }
+            }
+            session = AuthSessionStore.LoadOfflineCache(bgMachine);
+            return session == null ? null : new PortalInitialAuth(session, false, null);
+        }
         if (!online && ServerEnvironment.IsUpdateRequired)
         {
             bool launched = ClientVersionGuard.ShowUpdateRequiredDialog(
@@ -928,6 +1109,7 @@ public class PortalForm : Form
             DisposeNotificationListener();
             _notificationUserId = uid;
             _initialNotificationSyncDone = false;
+            _lastExpirySyncUtc = DateTime.MinValue;
             _lastMaxNotificationId = 0;
             _lastMaxUpdatedAtUtc = DateTime.MinValue;
             _notificationSnapshot = new NotificationSnapshot();
@@ -984,14 +1166,49 @@ public class PortalForm : Form
         _lastNotificationRefreshUtc = DateTime.UtcNow;
         int uid = session.UserId;
         bool online = _isOnlineSession;
+        bool syncExpiries = online && (DateTime.UtcNow - _lastExpirySyncUtc).TotalMinutes >= 30;
 #if !DEBUG
         bool checkVersion = online && (_versionCheckResult == null || _notificationPollTick % 6 == 0);
+#else
+        bool slowDebugPoll = !_initialDebugPollDone || _notificationPollTick % 4 == 0;
 #endif
         _ = Task.Run(() =>
         {
             NotificationSnapshot snap;
+            if (!online)
+            {
+                // Booted offline: try to reconnect and upgrade to an online session.
+                try
+                {
+                    if (ServerEnvironment.PingServer(out _))
+                    {
+                        var reconnected = AuthRepository.TryAutoLoginForCurrentMachine();
+                        if (reconnected != null && !AuthRepository.NeedsPasswordChange(reconnected.UserId))
+                        {
+                            try
+                            {
+                                if (!IsDisposed && IsHandleCreated)
+                                {
+                                    BeginInvoke(new Action(() =>
+                                    {
+                                        Interlocked.Exchange(ref _notificationRefreshBusy, 0);
+                                        if (!IsDisposed) ApplySession(reconnected, isOnline: true);
+                                    }));
+                                    return;
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+                }
+                catch { }
+            }
             try
             {
+                if (syncExpiries)
+                {
+                    try { NotificationsRepository.SyncAllExpiryNotifications(); _lastExpirySyncUtc = DateTime.UtcNow; } catch { }
+                }
                 snap = online ? NotificationsRepository.FetchUnresolved(uid) : new NotificationSnapshot { IsOffline = true };
             }
             catch (Exception ex)
@@ -1004,12 +1221,18 @@ public class PortalForm : Form
                 try { _versionCheckResult = ClientVersionGuard.CheckForOnlineTransition(); } catch { }
             }
 #endif
+#if DEBUG
+            DebugPollResult? debugPoll = online ? FetchDebugPoll(slowDebugPoll) : null;
+#endif
             try
             {
                 if (!IsDisposed && IsHandleCreated)
                     BeginInvoke(new Action(() =>
                     {
                         Interlocked.Exchange(ref _notificationRefreshBusy, 0);
+#if DEBUG
+                        if (debugPoll != null && !IsDisposed) ApplyDebugPollSnapshot(debugPoll);
+#endif
                         ApplyNotificationSnapshot(uid, snap);
                     }));
                 else Interlocked.Exchange(ref _notificationRefreshBusy, 0);
@@ -1037,7 +1260,7 @@ public class PortalForm : Form
                 if (fresh.Count > 0)
                 {
                     NotificationAudio.Play(fresh.Any(i => i.IsUrgent));
-                    if ((WindowState == FormWindowState.Minimized || !ContainsFocus) && _trayNotifyIcon != null)
+                    if ((!Visible || WindowState == FormWindowState.Minimized || !ContainsFocus) && _trayNotifyIcon != null)
                     {
                         var newest = fresh.OrderByDescending(i => i.UpdatedAt).First();
                         try
@@ -1054,10 +1277,205 @@ public class PortalForm : Form
         }
 
         MergeLocalUpdateNotification(snap);
+#if DEBUG
+        if (!snap.IsOffline) MergeDebugVirtualNotifications(snap);
+#endif
         _notificationSnapshot = snap;
         UpdateBellVisuals();
         _notificationFlyout?.UpdateItems(snap);
     }
+
+#if DEBUG
+    private static DebugPollResult FetchDebugPoll(bool slow)
+    {
+        var bug = new OpenBugAlertSummary(0, 0, "", "", "", DateTime.MinValue);
+        try { bug = BugReportRepository.GetOpenBugAlertSummary(); } catch { }
+        if (!slow) return new DebugPollResult(bug, false, 0, 0, new(), new(), null);
+
+        int dictCount = 0;
+        long dictMax = 0;
+        try
+        {
+            var pending = CollectiveDictionaryRepository.GetPendingSuggestions();
+            dictCount = pending.Count;
+            dictMax = pending.Count == 0 ? 0 : pending.Max(p => p.SuggestionId);
+        }
+        catch { }
+
+        var devices = new List<(string, string, string)>();
+        var outdated = new List<string>();
+        string? latest = null;
+        try
+        {
+            var csb = new Npgsql.NpgsqlConnectionStringBuilder(PostgreSqlService.ReleaseConnectionString)
+            {
+                Timeout = 3,
+                CommandTimeout = 3
+            };
+            var rows = new List<(string Machine, string User, string Version, DateTime Seen)>();
+            using (var conn = new Npgsql.NpgsqlConnection(csb.ConnectionString))
+            {
+                conn.Open();
+                using var cmd = new Npgsql.NpgsqlCommand(
+                    "SELECT machine_name, windows_user, app_version, last_seen_at FROM app.client_devices", conn)
+                { CommandTimeout = 3 };
+                using var rd = cmd.ExecuteReader();
+                while (rd.Read())
+                {
+                    rows.Add((
+                        rd.IsDBNull(0) ? "" : rd.GetString(0),
+                        rd.IsDBNull(1) ? "" : rd.GetString(1),
+                        rd.IsDBNull(2) ? "" : rd.GetString(2),
+                        rd.IsDBNull(3) ? DateTime.MinValue : rd.GetDateTime(3)));
+                }
+            }
+            latest = ClientVersionGuard.FetchRemoteLatestVersion();
+            foreach (var r in rows)
+            {
+                if (string.IsNullOrWhiteSpace(r.Machine)) continue;
+                devices.Add((r.Machine, r.User, r.Version));
+                if (!string.IsNullOrWhiteSpace(latest) && !string.IsNullOrWhiteSpace(r.Version)
+                    && (DateTime.Now - r.Seen).TotalDays <= 7
+                    && ClientVersionGuard.IsNewerVersion(latest, r.Version))
+                    outdated.Add(r.Machine);
+            }
+        }
+        catch { }
+        return new DebugPollResult(bug, true, dictCount, dictMax, devices, outdated, latest);
+    }
+
+    private void ShowDebugBalloon(string title, string body, ToolTipIcon icon)
+    {
+        try { _trayNotifyIcon?.ShowBalloonTip(5000, title, body, icon); } catch { }
+    }
+
+    private void ApplyDebugPollSnapshot(DebugPollResult p)
+    {
+        var bug = p.Bug;
+        _debugBugSummary = bug;
+        _openBugCount = bug.OpenCount;
+        UpdateBugInboxText();
+
+        bool first = !_initialDebugPollDone;
+        if (p.HasSlowData)
+        {
+            _debugPendingDictCount = p.DictCount;
+            _debugOutdatedPcs = p.OutdatedPcs;
+            _debugLatestReleaseVersion = p.LatestVersion;
+        }
+
+        if (first)
+        {
+            _initialDebugPollDone = true;
+            _lastAlertedBugId = bug.LatestBugId;
+            _lastAlertedDictMaxId = p.DictMaxId;
+            foreach (var d in p.Devices) _knownClientMachines.Add(d.Machine);
+            return;
+        }
+
+        if (bug.LatestBugId > _lastAlertedBugId)
+        {
+            _lastAlertedBugId = bug.LatestBugId;
+            NotificationAudio.Play(isUrgent: true);
+            ShowDebugBalloon($"New Bug Report #{bug.LatestBugId}",
+                $"{bug.LatestTitle} ({bug.LatestModule} · {bug.LatestReporter})", ToolTipIcon.Warning);
+        }
+        if (!p.HasSlowData) return;
+        if (p.DictMaxId > _lastAlertedDictMaxId && p.DictCount > 0)
+        {
+            _lastAlertedDictMaxId = p.DictMaxId;
+            NotificationAudio.Play(isUrgent: false);
+            ShowDebugBalloon("New Dictionary Suggestion",
+                $"{p.DictCount} pending suggestion(s) awaiting review.", ToolTipIcon.Info);
+        }
+        foreach (var d in p.Devices)
+        {
+            if (_knownClientMachines.Add(d.Machine))
+                ShowDebugBalloon("Office Manager: New PC Connected",
+                    $"{d.Machine} ({d.User} · v{d.Version})", ToolTipIcon.Info);
+        }
+    }
+
+    private void MergeDebugVirtualNotifications(NotificationSnapshot snap)
+    {
+        int uid = AuthContext.CurrentSession?.UserId ?? 0;
+        if (_debugBugSummary.OpenCount > 0 && _debugBugSummary.LatestBugId != _dismissedBugId)
+        {
+            snap.Items.Insert(0, new UserNotification
+            {
+                NotificationId = -100,
+                UserId = uid,
+                IsLocalVirtual = true,
+                Category = NotificationCategories.DebugBugInbox,
+                Priority = NotificationPriority.Urgent,
+                Title = $"Bug Inbox: {_debugBugSummary.OpenCount} open bug(s)",
+                Body = $"Latest #{_debugBugSummary.LatestBugId}: {_debugBugSummary.LatestTitle} ({_debugBugSummary.LatestModule})",
+                ActionType = NotificationActions.OpenBugInbox,
+                ActionPayload = _debugBugSummary.LatestBugId.ToString(),
+                CreatedAt = _debugBugSummary.LatestCreatedAt,
+                UpdatedAt = _debugBugSummary.LatestCreatedAt
+            });
+            snap.UnresolvedCount++;
+            snap.UrgentCount++;
+        }
+        if (_debugOutdatedPcs.Count > 0)
+        {
+            string outdatedKey = string.Join(",", _debugOutdatedPcs.OrderBy(x => x));
+            if (outdatedKey != _dismissedOutdatedKey)
+            {
+                snap.Items.Insert(0, new UserNotification
+                {
+                    NotificationId = -101,
+                    UserId = uid,
+                    IsLocalVirtual = true,
+                    Category = NotificationCategories.DebugOfficeManager,
+                    Priority = NotificationPriority.Normal,
+                    Title = $"Office Manager: {_debugOutdatedPcs.Count} outdated PC(s)",
+                    Body = $"Older than v{_debugLatestReleaseVersion}: {string.Join(", ", _debugOutdatedPcs.Take(5))}",
+                    ActionType = NotificationActions.OpenOfficeManager,
+                    ActionPayload = outdatedKey,
+                    CreatedAt = DateTime.Now,
+                    UpdatedAt = DateTime.Now
+                });
+                snap.UnresolvedCount++;
+            }
+        }
+        if (_debugPendingDictCount > 0 && _lastAlertedDictMaxId != _dismissedDictMaxId)
+        {
+            snap.Items.Insert(0, new UserNotification
+            {
+                NotificationId = -102,
+                UserId = uid,
+                IsLocalVirtual = true,
+                Category = NotificationCategories.DebugDictionary,
+                Priority = NotificationPriority.Normal,
+                Title = $"Dictionary: {_debugPendingDictCount} pending suggestion(s)",
+                Body = "Community translation suggestions awaiting review.",
+                ActionType = NotificationActions.OpenDictionary,
+                ActionPayload = _lastAlertedDictMaxId.ToString(),
+                CreatedAt = DateTime.Now,
+                UpdatedAt = DateTime.Now
+            });
+            snap.UnresolvedCount++;
+        }
+    }
+
+    private async Task OpenBugInboxFromPortalAsync()
+    {
+        RestoreFromTray();
+        if (!EnsureDebugAdmin()) return;
+        using (var inbox = new BugReportInboxDialog()) inbox.ShowDialog(this);
+        await RefreshBugInboxCountAsync();
+    }
+
+    private void OpenOfficeManagerFromPortal()
+    {
+        RestoreFromTray();
+        if (!EnsureDebugAdmin()) return;
+        using var dlg = new OfficeManagerDialog();
+        dlg.ShowDialog(this);
+    }
+#endif
 
     private void MergeLocalUpdateNotification(NotificationSnapshot snap)
     {
@@ -1137,7 +1555,25 @@ public class PortalForm : Form
 
     private void DismissNotification(UserNotification item)
     {
+        bool handledDebugVirtual = false;
+#if DEBUG
         if (item.IsLocalVirtual)
+        {
+            switch (item.Category)
+            {
+                case NotificationCategories.DebugBugInbox:
+                    _dismissedBugId = _debugBugSummary.LatestBugId; handledDebugVirtual = true; break;
+                case NotificationCategories.DebugOfficeManager:
+                    _dismissedOutdatedKey = item.ActionPayload ?? ""; handledDebugVirtual = true; break;
+                case NotificationCategories.DebugDictionary:
+                    _dismissedDictMaxId = _lastAlertedDictMaxId; handledDebugVirtual = true; break;
+            }
+        }
+#endif
+        if (handledDebugVirtual)
+        {
+        }
+        else if (item.IsLocalVirtual)
         {
             if (!item.IsUrgent)
             {
@@ -1195,22 +1631,37 @@ public class PortalForm : Form
         DismissNotification(item);
         if (item.ActionType == NotificationActions.OpenManager)
         {
-            TemplateAddInPair? pair = (item.ActionPayload ?? string.Empty).Trim().ToLowerInvariant() switch
+            (TemplateAddInPair Pair, string Key)? target = (item.ActionPayload ?? string.Empty).Trim().ToLowerInvariant() switch
             {
-                "schedule" => ModuleRegistry.ScheduleManager,
-                "project" => ModuleRegistry.ProjectManager,
-                "staff" => ModuleRegistry.StaffManager,
-                "vehicle" => ModuleRegistry.VehicleManager,
-                "claim" => ModuleRegistry.ClaimManager,
+                "schedule" => (ModuleRegistry.ScheduleManager, ManagerKeys.Schedule),
+                "project" => (ModuleRegistry.ProjectManager, ManagerKeys.Project),
+                "staff" => (ModuleRegistry.StaffManager, ManagerKeys.Staff),
+                "vehicle" => (ModuleRegistry.VehicleManager, ManagerKeys.Vehicle),
+                "claim" => (ModuleRegistry.ClaimManager, ManagerKeys.Claim),
                 _ => null
             };
-            if (pair != null) LaunchModule(pair);
+            if (target != null) LaunchModule(target.Value.Pair, target.Value.Key);
         }
         else if (item.ActionType == NotificationActions.OpenUpdater)
         {
             if (!ClientVersionGuard.TryLaunchUpdater(out _))
                 MessageBox.Show(this, Loc.T("update.err.launcherNotFound"), Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
+#if DEBUG
+        else if (item.ActionType == NotificationActions.OpenBugInbox)
+        {
+            _ = OpenBugInboxFromPortalAsync();
+        }
+        else if (item.ActionType == NotificationActions.OpenOfficeManager)
+        {
+            OpenOfficeManagerFromPortal();
+        }
+        else if (item.ActionType == NotificationActions.OpenDictionary)
+        {
+            RestoreFromTray();
+            OpenCollectiveDictionaryDialog();
+        }
+#endif
     }
 
     private void UpdateBellVisuals()
@@ -1223,6 +1674,183 @@ public class PortalForm : Form
             : Loc.T("notifications.tooltip.count", n);
         _bellToolTip.SetToolTip(_btnNotifications, tip);
         _btnNotifications.Invalidate();
+        UpdateTrayVisuals();
+    }
+
+    private void UpdateTrayVisuals()
+    {
+        if (_trayNotifyIcon == null || IsDisposed) return;
+        int n = _notificationSnapshot.UnresolvedCount;
+        int u = _notificationSnapshot.UrgentCount;
+        try
+        {
+            string text = n <= 0 ? Loc.T("portal.tray.tooltipNone")
+                : u > 0 ? Loc.T("portal.tray.tooltipUrgent", n, u)
+                : Loc.T("portal.tray.tooltipCount", n);
+#if DEBUG
+            text = n <= 0 ? "SKSB App (Debug)"
+                : u > 0 ? $"SKSB App (Debug) - {n} unread ({u} urgent)"
+                : $"SKSB App (Debug) - {n} unread";
+#endif
+            if (text.Length > 63) text = text[..63];
+            _trayNotifyIcon.Text = text;
+        }
+        catch { }
+
+        var state = (HasUnread: n > 0, HasUrgent: u > 0);
+        if (_lastTrayBadgeState == state) return;
+        try
+        {
+            Icon baseIcon = _windowIcon ?? SystemIcons.Application;
+            if (!state.HasUnread)
+            {
+                _trayNotifyIcon.Icon = baseIcon;
+                _trayBadgeIcon?.Dispose();
+                _trayBadgeIcon = null;
+            }
+            else
+            {
+                Icon? newIcon = null;
+                using (var bmp = new Bitmap(32, 32))
+                {
+                    using (var g = Graphics.FromImage(bmp))
+                    {
+                        g.SmoothingMode = SmoothingMode.AntiAlias;
+                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        g.DrawIcon(baseIcon, new Rectangle(0, 0, 32, 32));
+                        var dot = new Rectangle(19, 1, 12, 12);
+                        using var fill = new SolidBrush(state.HasUrgent ? ColorTranslator.FromHtml("#DC2626") : ColorTranslator.FromHtml("#4F46E5"));
+                        using var outline = new Pen(Color.White, 1.5f);
+                        g.FillEllipse(fill, dot);
+                        g.DrawEllipse(outline, dot);
+                    }
+                    IntPtr hIcon = bmp.GetHicon();
+                    try
+                    {
+                        using var temp = Icon.FromHandle(hIcon);
+                        newIcon = (Icon)temp.Clone();
+                    }
+                    finally { DestroyIcon(hIcon); }
+                }
+                _trayNotifyIcon.Icon = newIcon;
+                _trayBadgeIcon?.Dispose();
+                _trayBadgeIcon = newIcon;
+            }
+            _lastTrayBadgeState = state;
+        }
+        catch { }
+    }
+
+    private void RebuildTrayMenu()
+    {
+        if (_trayContextMenu == null) return;
+        try
+        {
+            foreach (ToolStripItem old in _trayContextMenu.Items.Cast<ToolStripItem>().ToList()) old.Dispose();
+            _trayContextMenu.Items.Clear();
+
+            int n = _notificationSnapshot.UnresolvedCount;
+            var open = new ToolStripMenuItem(Loc.T("portal.tray.open"));
+            open.Font = new Font(open.Font, FontStyle.Bold);
+            open.Click += (s, e) => RestoreFromTray();
+            _trayContextMenu.Items.Add(open);
+
+            var notif = new ToolStripMenuItem(n > 0 ? Loc.T("portal.tray.notificationsCount", n) : Loc.T("portal.tray.notifications"));
+            notif.Click += (s, e) => { RestoreFromTray(); ToggleNotificationFlyout(forceOpen: true); };
+            _trayContextMenu.Items.Add(notif);
+
+            var managers = new (string Key, TemplateAddInPair Pair)[]
+            {
+                (ManagerKeys.Schedule, ModuleRegistry.ScheduleManager),
+                (ManagerKeys.Project, ModuleRegistry.ProjectManager),
+                (ManagerKeys.Staff, ModuleRegistry.StaffManager),
+                (ManagerKeys.Vehicle, ModuleRegistry.VehicleManager),
+                (ManagerKeys.Claim, ModuleRegistry.ClaimManager)
+            };
+            var quick = new ToolStripMenuItem(Loc.T("portal.tray.quickLaunch"));
+            foreach (var (key, pair) in managers)
+            {
+                if (AuthContext.GetAccess(key) == ManagerAccessLevel.None) continue;
+                var item = new ToolStripMenuItem(Loc.T($"module.{ModuleKeyToLocId(key)}.name"));
+                var p = pair; var k = key;
+                item.Click += (s, e) => LaunchModule(p, k);
+                quick.DropDownItems.Add(item);
+            }
+            if (quick.DropDownItems.Count > 0) _trayContextMenu.Items.Add(quick);
+            else quick.Dispose();
+
+            var bug = new ToolStripMenuItem(Loc.T("portal.reportBug"));
+            bug.Click += (s, e) => { RestoreFromTray(); OpenBugReportDialog(); };
+            _trayContextMenu.Items.Add(bug);
+#if DEBUG
+            var bugInbox = new ToolStripMenuItem(_openBugCount > 0 ? Loc.T("portal.bugInboxCount", _openBugCount) : Loc.T("portal.bugInbox"));
+            bugInbox.Click += (s, e) => { _ = OpenBugInboxFromPortalAsync(); };
+            _trayContextMenu.Items.Add(bugInbox);
+            var officeMgr = new ToolStripMenuItem("Office Manager");
+            officeMgr.Click += (s, e) => OpenOfficeManagerFromPortal();
+            _trayContextMenu.Items.Add(officeMgr);
+#endif
+
+            _trayContextMenu.Items.Add(new ToolStripSeparator());
+
+            var mute = new ToolStripMenuItem(Loc.T("portal.tray.muteNotifications")) { Checked = NotificationAudio.IsMuted };
+            mute.Click += (s, e) => NotificationAudio.SetMuted(!NotificationAudio.IsMuted);
+            _trayContextMenu.Items.Add(mute);
+
+            var update = new ToolStripMenuItem(Loc.T("portal.tray.checkUpdates"));
+            update.Click += (s, e) => CheckForUpdatesFromTrayAsync();
+            _trayContextMenu.Items.Add(update);
+
+            _trayContextMenu.Items.Add(new ToolStripSeparator());
+
+            var quit = new ToolStripMenuItem(Loc.T("portal.tray.quit"));
+            quit.Click += (s, e) => { _allowExit = true; Close(); };
+            _trayContextMenu.Items.Add(quit);
+        }
+        catch { }
+    }
+
+    private async void CheckForUpdatesFromTrayAsync()
+    {
+#if DEBUG
+        try
+        {
+            _trayNotifyIcon?.ShowBalloonTip(4000, Loc.T("portal.tray.upToDateTitle"),
+                Loc.T("portal.tray.upToDateBody", _currentVersion), ToolTipIcon.Info);
+        }
+        catch { }
+        await Task.CompletedTask;
+#else
+        try
+        {
+            var res = await Task.Run(() => ClientVersionGuard.CheckForOnlineTransition());
+            if (IsDisposed) return;
+            _versionCheckResult = res;
+            RefreshNotificationsInBackground();
+            if (res.Status == VersionGateStatus.UpToDate)
+            {
+                _trayNotifyIcon?.ShowBalloonTip(4000, Loc.T("portal.tray.upToDateTitle"),
+                    Loc.T("portal.tray.upToDateBody", _currentVersion), ToolTipIcon.Info);
+            }
+            else
+            {
+                string latest = res.LatestVersion ?? res.MinCompatibleVersion ?? "latest";
+                RestoreFromTray();
+                var answer = MessageBox.Show(this, Loc.T("portal.tray.updateFoundBody", latest),
+                    Loc.T("portal.tray.updateFoundTitle", latest), MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+                if (answer == DialogResult.Yes) ClientVersionGuard.TryLaunchUpdater(out _);
+            }
+        }
+        catch
+        {
+            try
+            {
+                _trayNotifyIcon?.ShowBalloonTip(4000, Loc.T("portal.tray.checkUpdates"),
+                    Loc.T("portal.tray.updateCheckFailed"), ToolTipIcon.Warning);
+            }
+            catch { }
+        }
+#endif
     }
 
     private void OnBellPaint(object? sender, PaintEventArgs e)
@@ -1420,6 +2048,7 @@ public class PortalForm : Form
             initialUsername: previousUsername ?? AuthSessionStore.LoadLastUsername());
         if (session == null || (mustChange && !ShowForcedPasswordChange(session.UserId)))
         {
+            _allowExit = true;
             Close();
             return;
         }
@@ -1539,14 +2168,103 @@ public class PortalForm : Form
     // =========================================================================
     // ACTIONS
     // =========================================================================
-    private void LaunchModule(TemplateAddInPair pair)
+    private void LaunchModule(TemplateAddInPair pair, string managerKey)
     {
+        var card = _moduleCards.Find(c => string.Equals(c.ManagerKey, managerKey, StringComparison.OrdinalIgnoreCase));
+        if (card != null) LaunchModuleAsync(pair, card.Button, managerKey);
+        else PortalRouter.Launch(pair, editTemplate: _editTemplateMode);
+    }
+
+    private async void LaunchModuleAsync(TemplateAddInPair pair, Button btn, string managerKey)
+    {
+        if (_launchingManagerKeys.Contains(managerKey)) return;
+
+        _launchingManagerKeys.Add(managerKey);
+        _activeLaunchCount++;
+        btn.Enabled = false;
+        btn.Cursor = Cursors.AppStarting;
+        Cursor = Cursors.AppStarting;
+        btn.Invalidate();
+
         bool edit = _editTemplateMode;
-        PortalRouter.Launch(pair, editTemplate: edit);
+        string handoffEventName = $"Local\\SKSB_OverlayHandoff_{Guid.NewGuid():N}";
+        try
+        {
+            using var handoffEvent = new EventWaitHandle(false, EventResetMode.ManualReset, handoffEventName);
+            string title = edit
+                ? Loc.T("startup.overlay.templateInitTitle")
+                : Loc.T("startup.overlay.title", Loc.T($"module.{ModuleKeyToLocId(managerKey)}.name"));
+
+            using var overlay = LoadingOverlay.BeginScope(
+                title,
+                Loc.T("startup.overlay.startingExcel"),
+                Loc.T("startup.overlay.startingExcelDetail"),
+                ownerHwnd: (Visible && IsHandleCreated) ? Handle : IntPtr.Zero,
+                recordTiming: false);
+
+            var result = await Task.Run(() => PortalRouter.LaunchWithTracking(pair, editTemplate: edit, handoffEventName: handoffEventName));
+            if (result.Outcome == PortalRouter.LaunchOutcome.Started && result.Process != null)
+            {
+                await Task.Run(() => WaitForExcelHandoff(result.Process, handoffEvent));
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[Portal] Launch failed for {managerKey}: {ex.Message}");
+        }
+        finally
+        {
+            _launchingManagerKeys.Remove(managerKey);
+            _activeLaunchCount = Math.Max(0, _activeLaunchCount - 1);
+            if (!IsDisposed)
+            {
+                if (_activeLaunchCount == 0) Cursor = Cursors.Default;
+                if (!btn.IsDisposed)
+                {
+                    btn.Enabled = true;
+                    btn.Cursor = Cursors.Hand;
+                    btn.Invalidate();
+                }
 #if !DEBUG
-        if (edit && _btnResetTemplates != null)
-            _btnResetTemplates.Enabled = PortalRouter.HasAnyCustomTemplates();
+                if (edit && _btnResetTemplates != null)
+                    _btnResetTemplates.Enabled = PortalRouter.HasAnyCustomTemplates();
 #endif
+            }
+        }
+    }
+
+    private static string ModuleKeyToLocId(string managerKey)
+    {
+        if (string.Equals(managerKey, ManagerKeys.Schedule, StringComparison.OrdinalIgnoreCase)) return "schedule";
+        if (string.Equals(managerKey, ManagerKeys.Project, StringComparison.OrdinalIgnoreCase)) return "project";
+        if (string.Equals(managerKey, ManagerKeys.Staff, StringComparison.OrdinalIgnoreCase)) return "staff";
+        if (string.Equals(managerKey, ManagerKeys.Vehicle, StringComparison.OrdinalIgnoreCase)) return "vehicle";
+        return "claim";
+    }
+
+    /// <summary>Background poll: ends when Excel's own overlay signals, Excel exits, or 25 s elapse. Touches no COM.</summary>
+    private static void WaitForExcelHandoff(System.Diagnostics.Process process, EventWaitHandle handoffEvent)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(25);
+        bool retargeted = false;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (handoffEvent.WaitOne(80)) break;
+            try { if (process.HasExited) break; } catch { break; }
+            if (retargeted) continue;
+            try
+            {
+                process.Refresh();
+                IntPtr hwnd = process.MainWindowHandle;
+                if (hwnd != IntPtr.Zero)
+                {
+                    retargeted = true;
+                    LoadingOverlay.UpdateTargetHwnd(hwnd);
+                    LoadingOverlay.Report(Loc.T("startup.overlay.loadingAddIns"));
+                }
+            }
+            catch { }
+        }
     }
 
     private void UpdateEditTemplateVisuals()
@@ -1726,15 +2444,16 @@ public class PortalForm : Form
                 using var dash = new Pen(Color.FromArgb(203, 213, 225)) { DashStyle = DashStyle.Dash };
                 e.Graphics.DrawRectangle(dash, barWidth + 3, 3, Math.Max(0, btn.ClientSize.Width - barWidth - 7), Math.Max(0, btn.ClientSize.Height - 7));
             }
-            string? badge = GetCardBadgeText(binding.ManagerKey, access);
+            bool launching = _launchingManagerKeys.Contains(binding.ManagerKey);
+            string? badge = launching ? Loc.T("portal.launchingBadge") : GetCardBadgeText(binding.ManagerKey, access);
             if (badge != null)
             {
                 using var badgeFont = new Font("Segoe UI", 7.5f, FontStyle.Bold);
                 SizeF ts = e.Graphics.MeasureString(badge, badgeFont);
                 float bw = ts.Width + (12f * scale), bh = ts.Height + (2f * scale);
                 float bx = btn.ClientSize.Width - bw - (10f * scale), by = (btn.ClientSize.Height - bh) / 2f;
-                Color fill = readOnly ? Color.FromArgb(226, 232, 240) : Color.FromArgb(209, 250, 229);
-                Color fore = readOnly ? Color.FromArgb(71, 85, 105) : Color.FromArgb(4, 120, 87);
+                Color fill = launching ? Color.FromArgb(224, 242, 254) : readOnly ? Color.FromArgb(226, 232, 240) : Color.FromArgb(209, 250, 229);
+                Color fore = launching ? Color.FromArgb(3, 105, 161) : readOnly ? Color.FromArgb(71, 85, 105) : Color.FromArgb(4, 120, 87);
                 using var path = RoundedRect(new RectangleF(bx, by, bw, bh), bh / 2f);
                 using var fillBrush = new SolidBrush(fill);
                 using var textBrush = new SolidBrush(fore);
@@ -1764,17 +2483,6 @@ public class PortalForm : Form
         btn.Click += (s, e) =>
         {
             if (!btn.Enabled) return;
-            btn.Enabled = false;
-
-            var reenableTimer = new System.Windows.Forms.Timer { Interval = 1500 };
-            reenableTimer.Tick += (ts, te) =>
-            {
-                reenableTimer.Stop();
-                reenableTimer.Dispose();
-                if (!btn.IsDisposed) btn.Enabled = true;
-            };
-            reenableTimer.Start();
-
             onClick();
         };
         return btn;

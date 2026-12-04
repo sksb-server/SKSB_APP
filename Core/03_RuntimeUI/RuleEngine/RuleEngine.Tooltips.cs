@@ -46,8 +46,22 @@ public static partial class RuleRegistry
         // ---- Output / Calculated / Read-only fields (never mention RoundDownStep) ----
         if (rule.IsStrictlyCalculated || rule.IsReadOnly)
         {
-            string? source = Loc.ResolveColumnSource(rule.TableName, rule.HeaderName);
-            if (string.IsNullOrWhiteSpace(source) && rule.IsStrictlyCalculated) source = rule.DisplayFormula;
+            string? overrideExpr = rule.CalculateRule != null ? RuleCalculator.GetColumnExpressionOverride(rule.TableName, rule.HeaderName) : null;
+            string? source;
+            if (!string.IsNullOrWhiteSpace(overrideExpr))
+            {
+                source = $"= {overrideExpr}";
+            }
+            else
+            {
+                source = Loc.ResolveColumnSource(rule.TableName, rule.HeaderName);
+                if (string.IsNullOrWhiteSpace(source) && rule.IsStrictlyCalculated)
+                    source = rule.DisplayFormula;
+                else if (!string.IsNullOrWhiteSpace(source) && rule.IsStrictlyCalculated && rule.CalculateRule != null
+                    && !string.IsNullOrWhiteSpace(rule.DisplayFormula)
+                    && !source.Contains(rule.CalculateRule.Expression, StringComparison.OrdinalIgnoreCase))
+                    source = $"{source}\n{rule.DisplayFormula}";
+            }
             string body = string.IsNullOrWhiteSpace(source)
                 ? Loc.Tip("note.readonly.body")
                 : $"{source}\n{Loc.Tip("note.readonly.body")}";
@@ -312,7 +326,7 @@ public static partial class RuleRegistry
     /// Replaces the header cell's Note with the generated tooltip (hidden until hover), styled like a
     /// clean native Excel tooltip using the Office "Paper" colour scheme. Stale notes are always cleared.
     /// </summary>
-    internal static void ApplyColumnHeaderNote(dynamic headerCell, PropertyRuleDescriptor rule, string? legacyFormula = null)
+    public static void ApplyColumnHeaderNote(dynamic headerCell, PropertyRuleDescriptor rule, string? legacyFormula = null)
     {
         if (headerCell == null || rule == null) return;
 

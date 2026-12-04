@@ -1229,64 +1229,11 @@ public static class RuleEvaluator
         rowValues[targetRel] = countText;
     }
 
-    private static readonly HashSet<string> ChineseSurnames = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "ANG", "AW", "BEH", "BOH", "BOO", "BOON", "CHAI", "CHAM", "CHAN", "CHANG", "CHAU", "CHEA",
-        "CHEAH", "CHEE", "CHEN", "CHENG", "CHEONG", "CHEW", "CHIA", "CHIAH", "CHIAM", "CHIANG", "CHIEW", "CHIN",
-        "CHING", "CHIONG", "CHNG", "CHO", "CHOA", "CHOH", "CHOK", "CHONG", "CHOO", "CHOOI", "CHOW", "CHOY",
-        "CHU", "CHUA", "CHUAH", "CHUNG", "EE", "ENG", "EOW", "EU", "FAN", "FANG", "FOH", "FOK",
-        "FONG", "FOO", "FOONG", "FU", "FUNG", "GAN", "GEE", "GOH", "GUAN", "GUI", "HAN", "HAU",
-        "HEE", "HENG", "HEW", "HIA", "HII", "HING", "HO", "HOH", "HON", "HONG", "HOO", "HOOI",
-        "HOR", "HOU", "HOW", "HSU", "HU", "HUA", "HUANG", "HUI", "HUNG", "HWANG", "JIN", "KAM",
-        "KANG", "KAO", "KEE", "KEK", "KEONG", "KEW", "KHAW", "KHOO", "KHOR", "KIEW", "KIU", "KO",
-        "KOAY", "KOH", "KOK", "KONG", "KOO", "KOON", "KOR", "KOW", "KU", "KUA", "KUAH", "KUAN",
-        "KUANG", "KUEK", "KUNG", "KUO", "KUOK", "KWA", "KWAN", "KWOK", "KWONG", "LAI", "LAM", "LAU",
-        "LAW", "LEE", "LEI", "LENG", "LEO", "LEONG", "LEOW", "LEW", "LI", "LIAN", "LIANG", "LIAO",
-        "LIAU", "LIAW", "LIEW", "LIM", "LIN", "LING", "LIOW", "LIU", "LO", "LOH", "LOI", "LOK",
-        "LOKE", "LONG", "LOO", "LOOI", "LOONG", "LOU", "LOW", "LOY", "LU", "LUI", "LUK", "LUM",
-        "LUNG", "LYE", "MA", "MAH", "MAK", "MOK", "MOO", "MUI", "NEO", "NG", "NGAI", "NGAN",
-        "NGEOW", "NGO", "NGOH", "NGOI", "NGUI", "NI", "OOI", "ONG", "OW", "PAH", "PAN", "PANG",
-        "PAU", "PEE", "PEH", "PEI", "PENG", "PHAN", "PHANG", "PHEE", "PHENG", "PHUA", "PHUAH", "PNG",
-        "POH", "PONG", "POO", "POON", "PUA", "PUAH", "PUN", "QUAH", "QUEK", "QUOK", "SAW", "SEAH",
-        "SEE", "SEET", "SENG", "SEOW", "SHAM", "SHAO", "SHEN", "SHEW", "SHIA", "SHIH", "SHIM", "SHIU",
-        "SHUM", "SIA", "SIAH", "SIEW", "SII", "SIM", "SIN", "SING", "SIO", "SIOW", "SIT", "SIU",
-        "SO", "SOH", "SONG", "SOO", "SOON", "SOONG", "SU", "SUEN", "SUM", "SUN", "SUNG", "SZE",
-        "TAI", "TAM", "TAN", "TANG", "TAO", "TAY", "TEE", "TEH", "TENG", "TEO", "TEOH", "TEOW",
-        "TEW", "THAM", "THEAN", "THENG", "THIAN", "THIEN", "THIO", "THNG", "THO", "THONG", "THOO", "THUM",
-        "TIAN", "TIEW", "TIN", "TING", "TIONG", "TOH", "TONG", "TOO", "TSAI", "TSANG", "TSE", "TSEN",
-        "TSENG", "TSOI", "TU", "TUNG", "UNG", "VOO", "VOON", "WAI", "WAN", "WANG", "WEE", "WEI",
-        "WEN", "WONG", "WOO", "WOON", "WU", "XIE", "XU", "YAN", "YANG", "YAO", "YAP", "YAU",
-        "YEE", "YEO", "YEOH", "YEOW", "YEW", "YI", "YIM", "YIN", "YING", "YIP", "YONG", "YOO",
-        "YOON", "YOONG", "YOU", "YOW", "YU", "YUAN", "YUE", "YUEN", "YUNG", "ZENG", "ZHANG", "ZHAO",
-        "ZHENG", "ZHOU", "ZHU"
-    };
-
-    private static readonly HashSet<string> PatronymicConnectors = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "BIN", "BINTI", "BT", "BT.", "B", "B.", "ANAK", "AK", "A/L", "A/P", "S/O", "D/O"
-    };
-
-    private static readonly HashSet<string> MalayGivenPrefixes = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "MOHD", "MOHD.", "MOHAMAD", "MOHAMMAD", "MUHAMAD", "MUHAMMAD", "ABDUL", "ABD", "ABD.", "NUR", "NOR", "SITI", "AHMAD"
-    };
-
-    /// <summary>True for 3-word Malaysian Chinese names (surname + 2-part given name) that should keep all words.</summary>
-    private static bool IsChineseThreeWordName(string[] parts)
-    {
-        if (parts.Length != 3 || !ChineseSurnames.Contains(parts[0])) return false;
-        if (parts.Any(p => PatronymicConnectors.Contains(p))) return false;
-        if (parts[1].StartsWith("B.", StringComparison.OrdinalIgnoreCase) ||
-            parts[1].StartsWith("BT.", StringComparison.OrdinalIgnoreCase)) return false;
-        return !MalayGivenPrefixes.Contains(parts[1]);
-    }
-
     private static string FormatShortName(string fullName)
     {
         var parts = fullName.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length <= 2) return string.Join(" ", parts);
-        if (IsChineseThreeWordName(parts)) return string.Join(" ", parts);
-        return $"{parts[0]} {parts[^1]}";
+        if (parts.Length <= 3) return string.Join(" ", parts);
+        return $"{parts[0]} {parts[1]} {parts[^1]}";
     }
 
     /// <summary>The text written for a null value in a dash-capable column (colour scales / icon sets ignore text).</summary>

@@ -160,6 +160,7 @@ internal static partial class SheetMapper
 
         WriteTopBar(ws, vehicle);
         var rows = ServerSyncCommands.BuildVehicleSummaryRows(vehicle);
+        DynamicCostToggle.ApplySummaryOverride(rows);
         TableMapper.PopulateTableSafe<VehicleSummaryRow>((object)ws, rows, SummaryTableFallbackNames);
         ApplyOdometerUsedFormat(ws, vehicle);
     }

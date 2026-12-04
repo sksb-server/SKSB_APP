@@ -18,6 +18,9 @@ public sealed class UserPreferencesData
     /// <summary>When true, notification sounds are muted on this PC.</summary>
     public bool NotificationsMuted { get; set; }
 
+    /// <summary>When true, the one-time "minimized to tray" balloon tip has already been shown on this PC.</summary>
+    public bool TrayCloseTipShown { get; set; }
+
     /// <summary>App version whose update notification the user dismissed locally.</summary>
     public string? DismissedUpdateVersion { get; set; }
 

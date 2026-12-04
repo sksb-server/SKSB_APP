@@ -145,7 +145,7 @@ public static partial class SheetMapper
     public static (List<StaffRecord>? Data, List<ValidationIssue> Errors, List<ValidationIssue> Warnings) ExtractStaffRecordsWithDiagnostics()
     {
         var result = WorkbookMapper.ExtractMasterAndChildrenWithDiagnostics(Mapping);
-        if (result.Data != null) ServerSyncCommands.DeriveShortNames(result.Data); // blank Short Name -> first + last word of Staff Name
+        if (result.Data != null) ServerSyncCommands.DeriveShortNames(result.Data); // blank Short Name -> first 2 + last word of Staff Name
         return result;
     }
 

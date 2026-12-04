@@ -1,6 +1,17 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.3.0",
+        "date":  "2026-12-04",
+        "notes":  [
+                      "Portal now stays in the system tray for background alerts, quick launch, and update checks",
+                      "Added Expiries tab \u0026 alerts for upcoming Staff, Vehicle, and Project expiries (30d / 7d)",
+                      "Vehicle Manager: attach fuel statements to odometer logs, toggle Total Cost items, and mask Fuel Card passwords",
+                      "Project Summary now includes a quick file bar to view and upload project files directly",
+                      "Staff sync now maps Department from SQL Payroll HR Group, with smoother workbook startup loading"
+                  ]
+    },
+    {
         "version":  "1.2.8",
         "date":  "2026-12-04",
         "notes":  [

@@ -9,7 +9,7 @@ using SKSB_App.Core.Integration.Comments;
 using SKSB_App.Core.Integration.Database;
 
 /// <summary>PostgreSQL-backed per-user notifications (<c>debug.*</c> in Debug, <c>app.*</c> in Release) with LISTEN/NOTIFY push.</summary>
-public static class NotificationsRepository
+public static partial class NotificationsRepository
 {
 #if DEBUG
     private const string Schema = "debug";
@@ -93,6 +93,10 @@ public static class NotificationsRepository
     // =========================================================================
     /// <summary>Active non-admin users with effective Edit access (direct permission or active delegation) to the manager.</summary>
     public static List<int> GetEditableManagerRecipients(NpgsqlConnection conn, string managerKey, int excludeUserId)
+        => GetManagerRecipients(conn, managerKey, excludeUserId, includeReadOnly: false);
+
+    /// <summary>Active non-admin users with Edit (or Edit/Read-Only when <paramref name="includeReadOnly"/>) access via permission or active delegation.</summary>
+    public static List<int> GetManagerRecipients(NpgsqlConnection conn, string managerKey, int excludeUserId, bool includeReadOnly, NpgsqlTransaction? trans = null)
     {
         const string sql = @"
 SELECT DISTINCT u.user_id
@@ -100,14 +104,30 @@ FROM app.users u
 WHERE u.is_active = TRUE AND u.is_admin = FALSE AND u.user_id <> @excludeUserId
   AND (
     EXISTS (SELECT 1 FROM app.user_permissions p
-            WHERE p.user_id = u.user_id AND p.manager_key = @k AND p.access_level = 'edit')
+            WHERE p.user_id = u.user_id AND p.manager_key = @k
+              AND (p.access_level = 'edit' OR (@ro AND p.access_level = 'read_only')))
     OR EXISTS (SELECT 1 FROM app.access_delegations d
                WHERE d.to_user_id = u.user_id AND (d.manager_key = @k OR d.manager_key IS NULL)
-                 AND d.granted_level = 'edit' AND d.revoked_at IS NULL
+                 AND (d.granted_level = 'edit' OR (@ro AND d.granted_level = 'read_only'))
+                 AND d.revoked_at IS NULL
                  AND CURRENT_DATE BETWEEN d.starts_on AND d.ends_on)
   )";
         string k = (managerKey ?? string.Empty).Trim().ToLowerInvariant();
-        return conn.Query<int>(sql, new { k, excludeUserId }).ToList();
+        return conn.Query<int>(sql, new { k, excludeUserId, ro = includeReadOnly }, transaction: trans).ToList();
+    }
+
+    public static void CreateManagerNotification(string managerKey, string category, string priority, string title, string body,
+        int actorUserId = 0, string? actorDisplayName = null, string? sourceType = null, string? sourceId = null,
+        string actionType = NotificationActions.OpenManager, string? actionPayload = null)
+    {
+        using var conn = OpenEnsured();
+        bool urgent = string.Equals(priority, NotificationPriority.Urgent, StringComparison.OrdinalIgnoreCase);
+        var recipients = GetManagerRecipients(conn, managerKey, actorUserId, includeReadOnly: urgent).Distinct().ToList();
+        if (recipients.Count == 0) return;
+        foreach (int uid in recipients)
+            Insert(conn, uid, category, priority, title, body, managerKey, sourceType, sourceId,
+                actorUserId > 0 ? actorUserId : null, actorDisplayName, actionType, actionPayload ?? managerKey);
+        EmitNotify(conn, recipients);
     }
 
     public static void EmitNotify(NpgsqlConnection conn, IEnumerable<int> userIds)
@@ -133,7 +153,7 @@ VALUES
 
     private static void Insert(NpgsqlConnection conn, int userId, string category, string priority, string title, string body,
         string? managerKey, string? sourceType, string? sourceId, int? actorUserId, string? actorDisplayName,
-        string actionType, string actionPayload)
+        string actionType, string actionPayload, NpgsqlTransaction? trans = null)
     {
         conn.Execute(InsertSql, new
         {
@@ -149,7 +169,7 @@ VALUES
             ActorDisplayName = Truncate(actorDisplayName, 120),
             ActionType = actionType,
             ActionPayload = actionPayload ?? string.Empty
-        });
+        }, transaction: trans);
     }
 
     // =========================================================================

@@ -262,7 +262,7 @@
   "note.roundDown": "向下取整至最接近的 {0}",
   "note.transform.upper": "自动格式：大写字母",
   "note.transform.trim": "自动去除首尾空格",
-  "note.transform.shortFirstLast": "自动格式：首词 + 末词简称",
+  "note.transform.shortFirstLast": "自动格式：前两词 + 末词简称",
   "note.optionalText": "选填文本",
   "note.default.nextId": "自动默认：下一个编号",
   "note.default.today": "自动默认：今天",

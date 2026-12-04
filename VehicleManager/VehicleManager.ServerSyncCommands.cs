@@ -142,7 +142,8 @@ internal static class ServerSyncCommands
 
     /// <summary>Card Owner Name is derived from Card Owner ID (two-way sync), so it is not fingerprinted.</summary>
     private static string FuelCardFingerprint(FuelCardRecord c) => RowDelta.JoinFields(
-        RowDelta.Norm(c.FuelCardNumber), RowDelta.Norm(c.FuelCompanyName), RowDelta.Norm(c.CardOwnerID));
+        RowDelta.Norm(c.FuelCardNumber), RowDelta.Norm(c.FuelCompanyName), RowDelta.Norm(c.CardOwnerID),
+        RowDelta.NormUpperKey(c.VehiclePlate), RowDelta.Norm(c.Password));
 
     private static void CaptureVehicleBaselines(List<VehicleRecord> serverList, ISet<string> failedChildTables)
     {
@@ -414,12 +415,14 @@ internal static class ServerSyncCommands
 
             // Only reached when the server answered (offline-cache rows must never become a baseline).
             CaptureVehicleBaselines(serverVehicles, failedChildTables);
+            OdometerFilesCoordinator.RememberServerRows(serverVehicles);
             return serverVehicles;
         }
 
         // The server answered successfully but holds no vehicles: the (empty) result is an authoritative baseline.
         var empty = new List<VehicleRecord>();
         CaptureVehicleBaselines(empty, failedChildTables);
+        OdometerFilesCoordinator.RememberServerRows(empty);
         return empty;
     }
 
@@ -588,8 +591,21 @@ internal static class ServerSyncCommands
             FuelAmount = Dec(o, "fuel_amount"),
             Amount = Dec(o, "amount"),
             Remarks = Txt(o, "remarks"),
+            SourceFileId = ServerSyncHelper.Col(o, "source_file_id") != null && Lng(o, "source_file_id") is > 0 and var sfid ? sfid : null,
+            SourceFileName = Txt(o, "source_file_name"),
             ServerUpdatedAt = RowDelta.ReadUpdatedAt(o)
         };
+    }
+
+    /// <summary>Links an uploaded source file to a saved odometer row and re-baselines it. False when the row no longer exists.</summary>
+    internal static bool AttachSourceFileToSavedOdometer(long odometerId, long fileId, string fileName)
+    {
+        var raw = ServerDispatcher.UpdateOdometerSourceFile(odometerId, fileId, fileName);
+        if (raw == null) return false;
+        var mapped = MapOdometerRow(raw, ServerSyncHelper.ColumnText(raw, "vehicle_plate"));
+        OdometerFilesCoordinator.RememberSingleRow(mapped.OdometerID, mapped.SourceFileId, mapped.SourceFileName);
+        OdometerBaseline.UpsertEntry(mapped.OdometerID, OdometerFingerprint(mapped), mapped.ServerUpdatedAt);
+        return true;
     }
 
     private static InsuranceClaim MapInsuranceClaimRow(object c, string plate) => new()
@@ -888,6 +904,8 @@ internal static class ServerSyncCommands
             fuel_company_name AS FuelCompanyName,
             card_owner_id AS CardOwnerID,
             card_owner_name AS CardOwnerName,
+            vehicle_plate AS VehiclePlate,
+            password AS Password,
             updated_at AS ServerUpdatedAt
         FROM vehicle_fuel_cards";
 

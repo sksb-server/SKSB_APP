@@ -262,7 +262,7 @@
   "note.roundDown": "Rounds down to nearest {0}",
   "note.transform.upper": "Auto-format: UPPERCASE",
   "note.transform.trim": "Auto-trimmed",
-  "note.transform.shortFirstLast": "Auto-format: First + Last name",
+  "note.transform.shortFirstLast": "Auto-format: First 2 + Last name",
   "note.optionalText": "Optional text",
   "note.default.nextId": "Auto-default: next ID",
   "note.default.today": "Auto-default: Today",

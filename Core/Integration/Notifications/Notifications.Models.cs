@@ -14,6 +14,10 @@ public static class NotificationCategories
     public const string ManagerEdited = "manager_edited";
     public const string AppUpdate = "app_update";
     public const string General = "general";
+    public const string ExpirySummary = "expiry_summary";
+    public const string DebugBugInbox = "debug_bug_inbox";
+    public const string DebugOfficeManager = "debug_office_manager";
+    public const string DebugDictionary = "debug_dictionary";
 }
 
 public static class NotificationActions
@@ -21,6 +25,9 @@ public static class NotificationActions
     public const string None = "none";
     public const string OpenManager = "open_manager";
     public const string OpenUpdater = "open_updater";
+    public const string OpenBugInbox = "open_bug_inbox";
+    public const string OpenOfficeManager = "open_office_manager";
+    public const string OpenDictionary = "open_dictionary";
 }
 
 public sealed class UserNotification
@@ -46,6 +53,8 @@ public sealed class UserNotification
     public DateTime UpdatedAt { get; set; }
 
     public bool IsUrgent => string.Equals(Priority, NotificationPriority.Urgent, StringComparison.OrdinalIgnoreCase);
+
+    public bool IsExpiry => string.Equals(Category, NotificationCategories.ExpirySummary, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>True for local-only entries (e.g. app update) that are not stored in the database.</summary>
     public bool IsLocalVirtual { get; set; }

@@ -6,6 +6,7 @@ using SKSB_App.Core.Integration.Files;
 using SKSB_App.Core.RuntimeUI.FileButton;
 using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Sheet;
+using SKSB_App.Core.WorkbookSave.SheetMapper;
 
 // =========================================================================
 // PROJECT FILE VAULT COORDINATOR (column <-> category map, count cache, pending PDF-import uploads)
@@ -277,6 +278,18 @@ internal static class ProjectFilesCoordinator
         {
             AppLogger.Warn($"[ProjectFiles] Cell label update failed for '{projectCode}': {ex.Message}");
         }
+    }
+
+    /// <summary>Refreshes one file cell on every project sheet plus Project Summary (Excel macro thread).</summary>
+    internal static void UpdateFileCellLabelsAcrossWorkbook(object? wbObj, string projectCode, string category)
+    {
+        if (wbObj == null || string.IsNullOrWhiteSpace(projectCode)) return;
+        foreach (var sheet in SheetMapper.ProjectSheets)
+        {
+            dynamic? ws = SheetMapperHelper.ResolveSheetSafely(wbObj, sheet.Aliases, sheet.DefaultSheetName);
+            if (ws != null) UpdateSingleRowCellLabel(ws, sheet.TableName, projectCode, category);
+        }
+        SheetMapper.RefreshSummaryFileCellIfShowing(wbObj, projectCode, category);
     }
 
     // =========================================================================

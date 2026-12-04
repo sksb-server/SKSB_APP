@@ -31,6 +31,11 @@ public static class SaveEntry
         {
             try { NotificationsRepository.NotifyManagerEdited(managerKey, actorUserId, actorName); }
             catch (Exception ex) { AppLogger.Warn($"[Notifications] Failed to notify manager edit ({managerKey}): {ex.Message}"); }
+            if (managerKey is ManagerKeys.Staff or ManagerKeys.Vehicle or ManagerKeys.Project)
+            {
+                try { NotificationsRepository.SyncManagerExpiryNotifications(managerKey); }
+                catch (Exception ex) { AppLogger.Warn($"[Notifications] Failed to sync expiries ({managerKey}): {ex.Message}"); }
+            }
         });
     }
 

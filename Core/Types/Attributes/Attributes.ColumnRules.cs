@@ -38,7 +38,7 @@ public enum TransformKind
     None,
     Trim,
     UpperCase,
-    ShortNameFirstLast  // First word + Last word
+    ShortNameFirstLast  // First 2 words + Last word (keeps all if <= 3 words)
 }
 
 /// <summary>

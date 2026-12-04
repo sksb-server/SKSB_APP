@@ -26,14 +26,17 @@ public static class StaffImportConfig
     public const string HrGroupOfficeStaff = "OFFICE STAFF";
     public const string HrGroupSiteWorker = "SITE WORKER";
 
-    private static readonly string[] AllowedDepartments = { "Worker", "Admin", "Office" };
-
-    /// <summary>Exact 1:1 mapping (case-insensitive) of SQL Payroll Department to Worker / Admin / Office; null otherwise.</summary>
-    public static string? MapDepartment(string? rawDepartment)
+    /// <summary>Maps SQL Payroll HR Group (case-insensitive) to Worker / Office / Admin; null when unrecognised.</summary>
+    public static string? MapHrGroup(string? rawHrGroup)
     {
-        if (string.IsNullOrWhiteSpace(rawDepartment)) return null;
-        string clean = rawDepartment.Trim();
-        return AllowedDepartments.FirstOrDefault(d => d.Equals(clean, StringComparison.OrdinalIgnoreCase));
+        if (string.IsNullOrWhiteSpace(rawHrGroup)) return null;
+        return rawHrGroup.Trim().ToUpperInvariant() switch
+        {
+            "SITE WORKER" or "WORKER" => "Worker",
+            "OFFICE STAFF" or "OFFICE" => "Office",
+            "ADMIN" or "ADMIN STAFF" => "Admin",
+            _ => null
+        };
     }
 
     /// <summary>Parses SQL Payroll WAGESTYPE into a <see cref="SalaryBasis"/>. Returns null when the type is not recognised.</summary>
@@ -121,7 +124,7 @@ public static class Importer
 
     private const string CatStatus = "Status";
     private const string CatJoinDate = "Join Date";
-    private const string CatDepartment = "Department";
+    private const string CatHrGroup = "HR Group";
     private const string CatSalaries = "Salaries";
     private const string CatProfile = "Profile";
     private const string CatLeaves = "Leaves";
@@ -228,34 +231,16 @@ public static class Importer
                 joinDate = emp.ResignDate.Value;
             }
 
-            // 3c. Department (exact Worker / Admin / Office)
-            string? mappedDept = StaffImportConfig.MapDepartment(emp.Department);
+            // 3c. Department (mapped from SQL Payroll HR Group)
+            string? mappedDept = StaffImportConfig.MapHrGroup(emp.HrGroup);
             string department = mappedDept ?? StaffImportConfig.DefaultDepartment;
-            string rawDept = string.IsNullOrWhiteSpace(emp.Department) ? "(blank)" : emp.Department.Trim();
-            string hrGroup = (emp.HrGroup ?? string.Empty).Trim();
+            string rawHrGroup = string.IsNullOrWhiteSpace(emp.HrGroup) ? "(blank)" : emp.HrGroup.Trim();
 
             if (mappedDept == null)
             {
-                Advise(result, CatDepartment, "dept.unrecognised", "Unrecognised Department in SQL Payroll",
-                    "SKSB_App expects Department to be Worker, Admin, or Office (unrecognised values default to Worker). Update the Department in SQL Payroll.",
-                    code, name, $"Department '{rawDept}'.");
-            }
-
-            bool deptIsWorkerLike = string.Equals(mappedDept, "Worker", StringComparison.OrdinalIgnoreCase) ||
-                                    rawDept.Equals("PROJECT", StringComparison.OrdinalIgnoreCase);
-            bool deptIsOfficeLike = string.Equals(mappedDept, "Office", StringComparison.OrdinalIgnoreCase) ||
-                                    string.Equals(mappedDept, "Admin", StringComparison.OrdinalIgnoreCase);
-            if (deptIsWorkerLike && hrGroup.Equals(StaffImportConfig.HrGroupOfficeStaff, StringComparison.OrdinalIgnoreCase))
-            {
-                Advise(result, CatDepartment, "dept.conflictOfficeGroup", "Department conflicts with HR Group 'OFFICE STAFF'",
-                    "Set Department to Office/Admin, or correct the HR Group in SQL Payroll.",
-                    code, name, $"Department '{rawDept}' vs HR Group '{hrGroup}'.");
-            }
-            else if (deptIsOfficeLike && hrGroup.Equals(StaffImportConfig.HrGroupSiteWorker, StringComparison.OrdinalIgnoreCase))
-            {
-                Advise(result, CatDepartment, "dept.conflictWorkerGroup", "Department conflicts with HR Group 'SITE WORKER'",
-                    "Set Department to Worker, or correct the HR Group in SQL Payroll.",
-                    code, name, $"Department '{rawDept}' vs HR Group '{hrGroup}'.");
+                Advise(result, CatHrGroup, "hrgroup.unrecognised", "Unrecognised HR Group in SQL Payroll",
+                    "SKSB_App maps SQL Payroll HR Group (SITE WORKER / OFFICE STAFF / ADMIN) to Worker, Office, or Admin (unrecognised values default to Worker). Update the HR Group in SQL Payroll.",
+                    code, name, $"HR Group '{rawHrGroup}'.");
             }
 
             // 3d. Contact & identity

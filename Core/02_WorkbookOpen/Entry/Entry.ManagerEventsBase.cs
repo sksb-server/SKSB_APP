@@ -32,6 +32,7 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
     private static dynamic? _xlAppRoot;
     private static bool _isExiting = false;
     private static bool _isInternalSaving = false;
+    private static bool _delayedAutoLoadRan;
     private static ManagerEventsBase<T>? _instance;
 
     private static readonly EventsAutoOpen _coreEvents = new();
@@ -75,11 +76,18 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
 
                 HookApplicationEvents();
 
-                double nowSerial = Convert.ToDouble(XlCall.Excel(XlCall.xlfNow));
-                XlCall.Excel(XlCall.xlcOnTime, nowSerial + (1.0 / 86400.0), DelayedAutoLoadMacroName);
-
                 XlCall.Excel(XlCall.xlcOnKey, "^s", HotKeySaveMacroName);
                 XlCall.Excel(XlCall.xlcOnKey, "^+s", HotKeySaveMacroName);
+
+                if (SheetOperations.IsModuleWorkbook(null, Contract))
+                {
+                    ExcelAsyncUtil.QueueAsMacro(ExecuteDelayedAutoLoad);
+                }
+                else
+                {
+                    double nowSerial = Convert.ToDouble(XlCall.Excel(XlCall.xlfNow));
+                    XlCall.Excel(XlCall.xlcOnTime, nowSerial + (1.0 / 86400.0), DelayedAutoLoadMacroName);
+                }
             }
             catch (Exception ex)
             {
@@ -93,6 +101,7 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
         // Runs synchronously: SynchronizationManager is torn down right after AutoClose returns,
         // so queuing a macro here would fire SyncMacro against a closing host.
         try { _coreEvents.AutoClose(); } catch { }
+        _delayedAutoLoadRan = false;
         UnhookApplicationEvents();
         try { XlCall.Excel(XlCall.xlcOnKey, "^s"); } catch { }
         try { XlCall.Excel(XlCall.xlcOnKey, "^+s"); } catch { }
@@ -252,12 +261,16 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
         if (contract == null) return;
         if (!SheetOperations.IsModuleWorkbook(null, contract)) return;
 
-        dynamic xlApp = ExcelDnaUtil.Application;
+        if (_delayedAutoLoadRan) return;
+        _delayedAutoLoadRan = true;
 
+        dynamic xlApp = ExcelDnaUtil.Application;
         string managerKey = ManagerKeys.FromModuleName(contract.ModuleName);
-        AuthContext.ActiveModuleKey = managerKey;
-        if (AuthContext.CurrentSession == null)
+
+        void ResolveSession()
         {
+            AuthContext.ActiveModuleKey = managerKey;
+            if (AuthContext.CurrentSession != null) return;
             AuthSessionSnapshot? resolved = null;
             try { resolved = AuthRepository.TryAutoLoginForCurrentMachine(); }
             catch (Exception ex) { AppLogger.Warn($"[{contract.ModuleName}] Auto-login failed: {ex.Message}"); }
@@ -268,55 +281,61 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
             if (resolved != null) AuthContext.SetCurrentSession(resolved, persistToDisk: false);
         }
 
-        if (!SheetOperations.IsMasterTemplateFile() && !SheetOperations.IsTemplateEditMode)
+        bool isTemplateMode = SheetOperations.IsMasterTemplateFile() || SheetOperations.IsTemplateEditMode;
+        if (isTemplateMode)
         {
-            var access = AuthContext.GetAccess(managerKey);
-            if (access == ManagerAccessLevel.None)
-            {
-                MessageBox.Show(
-                    "You do not have access to " + contract.ModuleName + ". Please sign in through Portal or contact an administrator.",
-                    "Access Denied", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                ForceCloseWorkbook((object)xlApp.ActiveWorkbook);
-                return;
-            }
-        }
-
-        try
-        {
-            if (xlApp.ActiveWorkbook != null &&
-                !SheetOperations.IsMasterTemplateFile() &&
-                !string.IsNullOrWhiteSpace(contract.WindowCaption))
-            {
-                contract.UpdateWindowCaption();
-            }
-        }
-        catch { }
-
-        if (SheetOperations.IsMasterTemplateFile() || SheetOperations.IsTemplateEditMode)
-        {
+            ResolveSession();
             OfflineSave.HandleStartup(contract);
+            EventsAutoOpen.DelayedTemplateCheckMacro();
+            LoadingOverlay.SignalExternalHandoff(); // safety net if no overlay signalled
             return;
         }
 
-        object? wbObj;
-        StartupResult startupResult;
+        object? wbObj = null;
+        StartupResult startupResult = default!;
+        bool accessDenied = false;
         // Freeze is the outermost scope: it is disposed (state restored) only after the overlay is hidden.
         using (var freeze = SheetOperations.Freeze((object)xlApp))
         using (var progress = LoadingOverlay.BeginScope(
             Loc.T("startup.overlay.title", Loc.ModuleDisplayName(contract.ModuleName)),
-            Loc.T("startup.overlay.checkingConnection"),
+            Loc.T("startup.overlay.verifyingSession"),
             operationKey: $"{contract.ModuleName} — Starting Up"))
         using (var syncScope = SyncHelper.BeginSynchronousScope())
         {
-            startupResult = OfflineSave.HandleStartup(contract, deferPostLoadUi: true);
+            ResolveSession();
+            if (AuthContext.GetAccess(managerKey) == ManagerAccessLevel.None)
+            {
+                accessDenied = true;
+            }
+            else
+            {
+                try
+                {
+                    if (xlApp.ActiveWorkbook != null && !string.IsNullOrWhiteSpace(contract.WindowCaption))
+                        contract.UpdateWindowCaption();
+                }
+                catch { }
 
-            wbObj = xlApp.ActiveWorkbook;
-            if (wbObj == null || SheetOperations.IsTemplateEditMode) return;
+                LoadingOverlay.Report(Loc.T("startup.overlay.checkingConnection"));
+                startupResult = OfflineSave.HandleStartup(contract, deferPostLoadUi: true);
 
-            LoadingOverlay.Report(Loc.T("startup.overlay.applyingRules"));
-            EventsAutoOpen.DelayedTemplateCheckMacro();
+                wbObj = xlApp.ActiveWorkbook;
+                if (wbObj == null || SheetOperations.IsTemplateEditMode) return;
 
-            SheetOperations.SetAuxiliarySheetsVisibility(visible: false, synchronous: true);
+                LoadingOverlay.Report(Loc.T("startup.overlay.applyingRules"));
+                EventsAutoOpen.DelayedTemplateCheckMacro();
+
+                SheetOperations.SetAuxiliarySheetsVisibility(visible: false, synchronous: true);
+            }
+        }
+
+        if (accessDenied)
+        {
+            MessageBox.Show(
+                "You do not have access to " + contract.ModuleName + ". Please sign in through Portal or contact an administrator.",
+                "Access Denied", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            ForceCloseWorkbook((object)xlApp.ActiveWorkbook);
+            return;
         }
 
         if (wbObj != null && !SheetOperations.IsTemplateEditMode)

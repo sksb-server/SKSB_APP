@@ -24,6 +24,11 @@ public static class LoadingOverlay
     private static int _scopeDepth;
     private static int _suspendDepth;
     private static IntPtr _excelHwnd = IntPtr.Zero;
+    private static bool _recordTiming = true;
+    private static bool _isExternalOwner;
+
+    /// <summary>Env var carrying the name of the cross-process handoff event set by the launching Portal.</summary>
+    public const string LaunchHandoffEnvVar = "SKSB_LAUNCH_HANDOFF_EVENT";
 
     private static string _title = string.Empty;
     private static string _step = string.Empty;
@@ -61,13 +66,18 @@ public static class LoadingOverlay
     // =========================================================================
     // 2. PUBLIC API
     // =========================================================================
-    public static IDisposable BeginScope(string title, string? initialStep = null, string? detail = null, string? operationKey = null)
+    public static IDisposable BeginScope(string title, string? initialStep = null, string? detail = null, string? operationKey = null,
+        IntPtr? ownerHwnd = null, bool recordTiming = true)
     {
         bool initialStepWasNull = initialStep == null;
         initialStep ??= Loc.T("loading.processing");
 
         IntPtr hwnd = IntPtr.Zero;
-        try { hwnd = Arrow.GetExcelHwnd(ExcelDnaUtil.Application); } catch { }
+        if (ownerHwnd.HasValue) hwnd = ownerHwnd.Value;
+        else
+        {
+            try { hwnd = Arrow.GetExcelHwnd(ExcelDnaUtil.Application); } catch { }
+        }
 
         bool showNow = false;
         lock (_gate)
@@ -77,9 +87,11 @@ public static class LoadingOverlay
             {
                 _parents.Clear();
                 _excelHwnd = hwnd;
+                _recordTiming = recordTiming;
+                _isExternalOwner = ownerHwnd.HasValue;
                 showNow = _suspendDepth == 0;
-                _rootOperationKey = LoadingTimeEstimator.NormalizeKey(title, operationKey);
-                _rootEstimate = LoadingTimeEstimator.GetEstimate(_rootOperationKey);
+                _rootOperationKey = _recordTiming ? LoadingTimeEstimator.NormalizeKey(title, operationKey) : string.Empty;
+                _rootEstimate = _recordTiming ? LoadingTimeEstimator.GetEstimate(_rootOperationKey) : default;
                 _rootStopwatch.Restart();
                 if (_suspendDepth > 0) _rootStopwatch.Stop(); // started while suspended: don't count modal wait time
 
@@ -102,6 +114,33 @@ public static class LoadingOverlay
         if (showNow) ShowForm(restartClock: true);
         else RequestRepaint();
         return new Scope();
+    }
+
+    /// <summary>Re-targets the overlay to another window (e.g. Excel's window once it appears). Safe from any thread.</summary>
+    public static void UpdateTargetHwnd(IntPtr hwnd)
+    {
+        lock (_gate) _excelHwnd = hwnd;
+        try
+        {
+            var form = _form;
+            if (form == null || form.IsDisposed || !form.IsHandleCreated || !form.Visible) return;
+            form.BeginInvoke(new Action(() => form.MoveToHwnd(hwnd)));
+        }
+        catch { }
+    }
+
+    /// <summary>Signals the launching Portal (if any) that this process' overlay is on screen. One-shot.</summary>
+    public static void SignalExternalHandoff()
+    {
+        try
+        {
+            string? name = Environment.GetEnvironmentVariable(LaunchHandoffEnvVar);
+            if (string.IsNullOrEmpty(name)) return;
+            Environment.SetEnvironmentVariable(LaunchHandoffEnvVar, null);
+            using var ev = EventWaitHandle.OpenExisting(name);
+            ev.Set();
+        }
+        catch { }
     }
 
     public static void Report(string step, string? detail = null)
@@ -302,8 +341,10 @@ public static class LoadingOverlay
             var form = EnsureForm();
             if (form == null || form.IsDisposed) return;
             IntPtr hwnd;
-            lock (_gate) hwnd = _excelHwnd;
+            bool isExternalOwner;
+            lock (_gate) { hwnd = _excelHwnd; isExternalOwner = _isExternalOwner; }
             form.Invoke(new Action(() => form.ShowOverlay(hwnd, restartClock))); // synchronous: visible before heavy work begins
+            if (!isExternalOwner) SignalExternalHandoff();
         }
         catch { }
     }
@@ -368,6 +409,7 @@ public static class LoadingOverlay
             StartPosition = FormStartPosition.Manual;
             DoubleBuffered = true;
             BackColor = Color.White;
+            Cursor = Cursors.AppStarting;
             ApplyDpiScale((uint)(DeviceDpi > 0 ? DeviceDpi : 96));
 
             _timer = new System.Windows.Forms.Timer { Interval = 30 };
@@ -420,6 +462,19 @@ public static class LoadingOverlay
             _timer.Start();
             Invalidate();
             Update(); // paint now so the window is fully rendered before the caller starts heavy work
+        }
+
+        public void MoveToHwnd(IntPtr hwnd)
+        {
+            uint dpi = 0;
+            if (hwnd != IntPtr.Zero)
+            {
+                try { dpi = GetDpiForWindow(hwnd); } catch { }
+            }
+            if (dpi == 0) dpi = (uint)(DeviceDpi > 0 ? DeviceDpi : 96);
+            ApplyDpiScale(dpi);
+            Location = ComputeLocation(hwnd);
+            Invalidate();
         }
 
         private void ApplyDpiScale(uint dpi)

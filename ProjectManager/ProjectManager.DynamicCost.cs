@@ -248,6 +248,7 @@ internal static class DynamicCostToggle
             table.ListColumns[costCol].DataBodyRange.Value2 = costOut;
             if (profitOut != null)
                 table.ListColumns[profitCol].DataBodyRange.Value2 = profitOut;
+            try { RuleRegistry.ApplyColumnHeaderNote(table.HeaderRowRange.Cells[1, costCol], costRule); } catch { }
         }
         catch (Exception ex)
         {

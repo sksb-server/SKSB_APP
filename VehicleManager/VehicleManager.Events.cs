@@ -59,6 +59,8 @@ public class Events : ManagerEventsBase<List<VehicleRecord>>
         RefreshAfterSave = savedList =>
         {
             var fresh = ServerSyncCommands.FetchVehicleRecords();
+            if (fresh != null && OdometerFilesCoordinator.FlushPendingUploads(fresh) > 0)
+                fresh = ServerSyncCommands.FetchVehicleRecords();
             SheetMapper.PopulateWorksheet(fresh ?? savedList);
         },
         FetchFromServer = () => ServerSyncCommands.FetchVehicleRecords(),
@@ -83,12 +85,17 @@ public class Events : ManagerEventsBase<List<VehicleRecord>>
         base.AutoOpen();
         SheetMapper.RegisterRollupHooks();
         SheetMapper.RegisterSummaryHooks();
+        DynamicCostToggle.Register();
+        FuelCardPasswordMask.Register();
+        OdometerFileActionOverlay.Register();
     }
 
     public override void AutoClose()
     {
         SheetMapper.UnregisterRollupHooks();
         SheetMapper.UnregisterSummaryHooks();
+        DynamicCostToggle.Unregister();
+        OdometerFileActionOverlay.Unregister();
         CustomDropdowns.Clear();
         base.AutoClose();
     }

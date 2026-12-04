@@ -128,11 +128,25 @@ internal static class ProjectFileActionOverlay
         table = code = category = sheetName = string.Empty;
         if ((int)target.Cells.Count != 1) return false;
 
-        dynamic lo;
-        try { lo = target.ListObject; } catch { return false; }
-        if (lo == null) return false;
-        string name = (string)lo.Name;
-        if (!FileTables.Contains(name, StringComparer.OrdinalIgnoreCase)) return false;
+        dynamic? lo;
+        try { lo = target.ListObject; } catch { lo = null; }
+        string name = lo == null ? string.Empty : (string)lo.Name;
+        if (lo == null || !FileTables.Contains(name, StringComparer.OrdinalIgnoreCase))
+        {
+            // Project Summary file bar (A5:C5).
+            try
+            {
+                string wsName = (string)target.Worksheet.Name;
+                if (!SheetMapper.IsSummarySheet(wsName)) return false;
+                if (!SheetMapper.TryGetSummaryFileCategory((int)target.Row, (int)target.Column, out category)) return false;
+                code = SheetMapper.GetSummarySelectedProjectCode(target.Worksheet);
+                if (code.Length == 0) return false;
+                table = string.Empty;
+                sheetName = wsName;
+                return true;
+            }
+            catch { return false; }
+        }
 
         dynamic? body = lo.DataBodyRange;
         if (body == null) return false;
@@ -301,9 +315,14 @@ internal static class ProjectFileActionOverlay
 
     private static void SyncCount(string code, string category, string table, string sheetName, int count)
     {
-        var ws = ResolveSheet(sheetName);
         ProjectFilesCoordinator.SetCount(code, category, count);
-        if (ws != null) ProjectFilesCoordinator.UpdateSingleRowCellLabel(ws, table, code, category);
+        ProjectFilesCoordinator.UpdateFileCellLabelsAcrossWorkbook(ResolveActiveWorkbook(), code, category);
+    }
+
+    private static object? ResolveActiveWorkbook()
+    {
+        try { dynamic xlApp = ExcelDnaUtil.Application; return (object?)xlApp.ActiveWorkbook; }
+        catch { return null; }
     }
 
     private static void RunDirectUpload(string code, string category, string table, string sheetName)
@@ -354,9 +373,8 @@ internal static class ProjectFileActionOverlay
 
         if (ok > 0)
         {
-            var ws = ResolveSheet(sheetName);
             ProjectFilesCoordinator.IncrementLocalCount(code, category, ok);
-            if (ws != null) ProjectFilesCoordinator.UpdateSingleRowCellLabel(ws, table, code, category);
+            ProjectFilesCoordinator.UpdateFileCellLabelsAcrossWorkbook(ResolveActiveWorkbook(), code, category);
         }
         if (errors.Count > 0)
         {

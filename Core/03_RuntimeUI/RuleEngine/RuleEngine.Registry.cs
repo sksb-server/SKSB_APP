@@ -51,7 +51,7 @@ public sealed class PropertyRuleDescriptor
     public bool HasCSharpFormula => CalculateRule != null || RollupRules.Count > 0;
 
     public string? DisplayFormula =>
-        CalculateRule != null ? $"= {CalculateRule.Expression}" :
+        CalculateRule != null ? $"= {RuleCalculator.GetColumnExpressionOverride(TableName, HeaderName) ?? CalculateRule.Expression}" :
         RollupRules.Count > 0 ? "= " + string.Join(" + ", RollupRules.Select(r =>
             $"{r.Kind.ToString().ToUpperInvariant()}({r.CollectionOrTable}[{string.Join("+", r.SourceProperties)}])")) :
         null;
@@ -373,9 +373,9 @@ public static partial class RuleRegistry
                                 }
                                 ApplyColumnNumberFormat(table, c, archCell, rule);
                                 ApplyCalculatedColumnLock(calcRange, rule);
-                                ApplyColumnHeaderNote(headerCell, rule);
                             }
                             catch { }
+                            try { ApplyColumnHeaderNote(headerCell, rule); } catch { }
                             continue;
                         }
 
@@ -386,9 +386,9 @@ public static partial class RuleRegistry
                                 dynamic lockRange = (bodyRange != null) ? table.ListColumns[c].DataBodyRange : archCell;
                                 ApplyColumnNumberFormat(table, c, archCell, rule);
                                 ApplyCalculatedColumnLock(lockRange, rule);
-                                ApplyColumnHeaderNote(headerCell, rule);
                             }
                             catch { }
+                            try { ApplyColumnHeaderNote(headerCell, rule); } catch { }
                             continue;
                         }
 

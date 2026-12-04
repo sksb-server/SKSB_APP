@@ -23,7 +23,7 @@ internal static partial class SheetMapper
     /// Duplicate-detection key. Deliberately excludes CurrentOdometer and any plate reassigned by odometer matching,
     /// so re-importing a statement after "Sort &amp; Match Odometers" is still recognised as a duplicate.
     /// </summary>
-    private static string BuildFuelSignature(OdometerLog log)
+    internal static string BuildFuelSignature(OdometerLog log)
     {
         string card = (log.FuelCardNumber ?? string.Empty).Trim();
         string id = string.IsNullOrWhiteSpace(card) ? VehiclePlateHelper.NormalizePlate(log.VehiclePlate) : card;
@@ -107,10 +107,13 @@ internal static partial class SheetMapper
             string plate = VehiclePlateHelper.FormatPlate(raw.VehiclePlate);
 
             if ((string.IsNullOrWhiteSpace(plate) || plate.Equals("SPARE", StringComparison.OrdinalIgnoreCase)) &&
-                matchedCard != null && !string.IsNullOrWhiteSpace(matchedCard.CardOwnerID) &&
-                !long.TryParse(matchedCard.CardOwnerID.Trim(), out _))
+                matchedCard != null)
             {
-                plate = VehiclePlateHelper.FormatPlate(matchedCard.CardOwnerID);
+                if (!string.IsNullOrWhiteSpace(matchedCard.VehiclePlate))
+                    plate = VehiclePlateHelper.FormatPlate(matchedCard.VehiclePlate);
+                else if (!string.IsNullOrWhiteSpace(matchedCard.CardOwnerID) &&
+                         !long.TryParse(matchedCard.CardOwnerID.Trim(), out _))
+                    plate = VehiclePlateHelper.FormatPlate(matchedCard.CardOwnerID);
             }
 
             vehicleTypeMap.TryGetValue(VehiclePlateHelper.NormalizePlate(plate), out string? vType);
@@ -200,6 +203,10 @@ internal static partial class SheetMapper
             // Normalise hour-meters, resolve wrong/unrecognised plates, zero dummy readings, sort and chain OdometerBefore.
             var reconcile = ReconcileAndSortOdometerLogs(combined, masterVehicles, cardMap);
             AppLogger.Info($"[FuelImport] Reconcile: matched={reconcile.VehiclesMatched}, hours={reconcile.HoursNormalized}, invalid={reconcile.InvalidZeroed}, flagged={reconcile.FlaggedPlates}");
+
+            // One source statement shared by every imported row (uploaded once after 'Save to System').
+            foreach (var log in cleanTransactions)
+                OdometerFilesCoordinator.QueueForNewOdometer(log, filePath, OdometerFilesCoordinator.SourceFuelImport);
 
             WriteBackOdometers(xlApp, wsOdo, wsMaster, combined, masterVehicles);
         }
@@ -403,8 +410,12 @@ internal static partial class SheetMapper
                 if (w.PlateLocked || IsKnownPlate(w.Log.VehiclePlate)) continue;
                 if (!PlaceholderPlates.Contains(VehiclePlateHelper.NormalizePlate(w.Log.VehiclePlate))) continue;
                 if (!cardMap.TryGetValue(SanitizeCardToken(w.Log.FuelCardNumber), out var card)) continue;
-                string owner = (card.CardOwnerID ?? string.Empty).Trim();
-                if (owner.Length == 0 || long.TryParse(owner, out _)) continue;
+                string owner = (card.VehiclePlate ?? string.Empty).Trim();
+                if (owner.Length == 0)
+                {
+                    owner = (card.CardOwnerID ?? string.Empty).Trim();
+                    if (owner.Length == 0 || long.TryParse(owner, out _)) continue;
+                }
                 if (known.TryGetValue(VehiclePlateHelper.NormalizePlate(owner), out var ownerVehicle))
                     w.Log.VehiclePlate = ownerVehicle.VehiclePlate;
             }
@@ -879,6 +890,11 @@ internal static partial class SheetMapper
     /// <summary>Writes the reconciled list into OdometersTable, then refreshes each vehicle's Current Odometer.</summary>
     private static void WriteBackOdometers(dynamic xlApp, dynamic wsOdo, dynamic? wsMaster, List<OdometerLog> logs, IList<VehicleRecord> masters)
     {
+        foreach (var o in logs)
+        {
+            OdometerFilesCoordinator.RestoreServerFields(o);
+            o.SourceFileDisplay = OdometerFilesCoordinator.DisplayFor(o);
+        }
         TableMapper.PopulateTableSafe<OdometerLog>((object)wsOdo, logs, "OdometersTable");
         try { xlApp.Calculate(); } catch { }
 
@@ -889,6 +905,8 @@ internal static partial class SheetMapper
             SKSB_App.Core.WorkbookSave.Validation.StackedEntryGuard.CaptureTableSnapshot(wsOdo, table);
         }
         catch { }
+        try { OdometerFilesCoordinator.StyleSourceFileColumn(wsOdo, "OdometersTable"); }
+        catch (Exception ex) { AppLogger.Warn($"[Odometers] Source File styling skipped: {ex.Message}"); }
 
         if (wsMaster == null) return;
         try { SyncMasterCurrentOdometers(xlApp, wsMaster, logs, masters); }

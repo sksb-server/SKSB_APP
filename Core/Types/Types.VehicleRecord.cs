@@ -238,7 +238,7 @@ public record VehicleDetail
     public decimal? InsuranceClaimAmount { get; set; }
 
     [JsonIgnore]
-    [ColumnCalculate("[Fuel Cost] + [Service Cost] + [Maintenance Cost] + [Insurance Cost] + [Permit Cost] + [Road Tax and Inspection Cost] - IF([Insurance Claim] > 0, [Insurance Claim], 0)")]
+    [ColumnCalculate("[Fuel Cost] + [Service Cost] + [Maintenance Cost] + [Insurance Cost] + [Permit Cost] + [Road Tax and Inspection Cost] + IF([Insurance Claim] > 0, -[Insurance Claim], null)")]
     [ExcelColumn("Total Cost")]
     public decimal? TotalCost { get; set; }
 }
@@ -780,6 +780,17 @@ public record OdometerLog : VehicleChildRecord
 
     [ExcelColumn("Remarks")]
     public string Remarks { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    [ExcelColumn("Source File")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string SourceFileDisplay { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    public long? SourceFileId { get; set; }
+
+    [JsonIgnore]
+    public string SourceFileName { get; set; } = string.Empty;
 }
 
 [ExcelTable("FuelCardsTable")]
@@ -793,19 +804,24 @@ public record FuelCardRecord
     [ColumnRule("FuelCompanyNamesTable[Fuel Company Names]", IsRequired = true)]
     public string FuelCompanyName { get; set; } = string.Empty;
 
-    [ExcelColumn("Card Owner ID", isRequired: true)]
-    [ColumnRule("AllVehiclesTable[Vehicle Plate]", "StaffIDList", IsRequired = true)]
-    [ColumnSync("Card Owner Name", "AllVehiclesTable[Vehicle Plate]", "AllVehiclesTable[Brand] + ' ' + AllVehiclesTable[Model]")]
+    [ExcelColumn("Card Owner ID")]
+    [ColumnRule("StaffIDList", IsRequired = false, IsWarningOnly = true)]
     [ColumnSync("Card Owner Name", "StaffIDList", "StaffShortNameList")]
     public string CardOwnerID { get; set; } = string.Empty;
 
     [JsonIgnore]
     [ExcelColumn("Card Owner Name")]
-    [ColumnRule("AllVehiclesTable[Brand] + ' ' + AllVehiclesTable[Model]", "StaffShortNameList", IsRequired = false, IsWarningOnly = true)]
-    // Two-way sync: Picking the name looks up the ID/Plate and fills Card Owner ID
-    [ColumnSync("Card Owner ID", "AllVehiclesTable[Brand] + ' ' + AllVehiclesTable[Model]", "AllVehiclesTable[Vehicle Plate]")]
+    [ColumnRule("StaffShortNameList", IsRequired = false, IsWarningOnly = true)]
     [ColumnSync("Card Owner ID", "StaffShortNameList", "StaffIDList")]
     public string CardOwnerName { get; set; } = string.Empty;
+
+    [ExcelColumn("Vehicle Plate")]
+    [ColumnRule("AllVehiclesTable[Vehicle Plate]", IsRequired = false, IsWarningOnly = true, Transform = TransformKind.UpperCase)]
+    public string VehiclePlate { get; set; } = string.Empty;
+
+    [ExcelColumn("Password")]
+    [ColumnRule(IsRequired = false)]
+    public string Password { get; set; } = string.Empty;
 
     [JsonIgnore]
     public DateTime? ServerUpdatedAt { get; set; }
@@ -882,6 +898,7 @@ public record VehicleSummaryRow
     [ColumnFormat(ColumnFormatKind.Currency)]
     public decimal? InsuranceClaimAmount { get; set; }
 
+    [ColumnCalculate("[Fuel Cost] + [Service Cost] + [Maintenance Cost] + [Insurance Cost] + [Permit Cost] + [Road Tax and Inspection Cost] + IF([Insurance Claim] > 0, -[Insurance Claim], null)")]
     [ExcelColumn("Total Cost")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
     [ColumnFormat(ColumnFormatKind.Currency)]

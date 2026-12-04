@@ -151,7 +151,11 @@ ALTER TABLE vehicle_maintenance ADD COLUMN IF NOT EXISTS workshop_address TEXT D
 ALTER TABLE vehicle_odometers ADD COLUMN IF NOT EXISTS time VARCHAR(16) DEFAULT '';
 ALTER TABLE vehicle_odometers ADD COLUMN IF NOT EXISTS fuel_type VARCHAR(64) DEFAULT '';
 ALTER TABLE vehicle_odometers ADD COLUMN IF NOT EXISTS price_at_fueling NUMERIC(12,4) DEFAULT 0;
-ALTER TABLE vehicle_odometers ADD COLUMN IF NOT EXISTS fuel_amount NUMERIC(12,4) DEFAULT 0;", transaction: trans);
+ALTER TABLE vehicle_odometers ADD COLUMN IF NOT EXISTS fuel_amount NUMERIC(12,4) DEFAULT 0;
+ALTER TABLE vehicle_odometers ADD COLUMN IF NOT EXISTS source_file_id BIGINT NULL;
+ALTER TABLE vehicle_odometers ADD COLUMN IF NOT EXISTS source_file_name VARCHAR(255) NOT NULL DEFAULT '';
+ALTER TABLE vehicle_fuel_cards ADD COLUMN IF NOT EXISTS vehicle_plate VARCHAR(32) NOT NULL DEFAULT '';
+ALTER TABLE vehicle_fuel_cards ADD COLUMN IF NOT EXISTS password VARCHAR(64) NOT NULL DEFAULT '';", transaction: trans);
 
         foreach (var table in VehicleConcurrencyTables)
             conn.Execute($"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP;", transaction: trans);
@@ -364,6 +368,8 @@ ALTER TABLE vehicle_odometers ADD COLUMN IF NOT EXISTS fuel_amount NUMERIC(12,4)
         FuelCompanyName = c.FuelCompanyName ?? string.Empty,
         CardOwnerId = c.CardOwnerID ?? string.Empty,
         CardOwnerName = c.CardOwnerName ?? string.Empty,
+        VehiclePlate = (c.VehiclePlate ?? string.Empty).Trim(),
+        Password = (c.Password ?? string.Empty).Trim(),
         ExpectedUpdatedAt = ToConcurrencyToken(expectedUpdatedAt)
     };
 
@@ -501,7 +507,7 @@ WHERE vehicle_plate = @VehiclePlate
 
     private static readonly VehicleTableSql FuelCardSql = BuildVehicleTableSql(
         "vehicle_fuel_cards", "fuel_card_number", null,
-        "fuel_company_name", "card_owner_id", "card_owner_name");
+        "fuel_company_name", "card_owner_id", "card_owner_name", "vehicle_plate", "password");
 
     // -------------------------------------------------------------------------
     // 2d. TABLE SPECS (SQL + Excel locator + conflict diff per vehicle table)
@@ -778,6 +784,56 @@ WHERE vehicle_plate = @VehiclePlate
             Stats("workshops", delta.Workshops),
             Stats("insurers", delta.InsuranceCompanies),
             Stats("fuel cards", delta.FuelCards)) + $"; fuel companies {fuelCompanies.Length}.");
+    }
+
+    // -------------------------------------------------------------------------
+    // 2g. ODOMETER SOURCE FILE LINKS (File Vault, category Fuel_Statement; never written by sheet saves)
+    // -------------------------------------------------------------------------
+    /// <summary>Links one uploaded source file to many odometer rows in a single batch. Returns rows affected.</summary>
+    public static int UpdateOdometerSourceFiles(IEnumerable<long> odometerIds, long fileId, string fileName)
+    {
+        long[] ids = (odometerIds ?? Enumerable.Empty<long>()).Where(id => id > 0).Distinct().ToArray();
+        if (ids.Length == 0 || fileId <= 0) return 0;
+        string name = (fileName ?? string.Empty).Trim();
+        if (name.Length > 255) name = name[..255];
+
+        int updated = 0;
+        Db.ExecuteInTransaction((conn, trans) =>
+        {
+            EnsureVehicleSchemaAndSequences(conn, trans);
+            updated = conn.Execute(@"
+UPDATE vehicle_odometers SET
+    source_file_id   = @FileId,
+    source_file_name = @FileName,
+    updated_at       = GREATEST(CURRENT_TIMESTAMP, updated_at + INTERVAL '1 millisecond')
+WHERE odometer_id = ANY(@Ids);", new { FileId = fileId, FileName = name, Ids = ids }, trans);
+        });
+        AppLogger.Info($"[ServerDispatcher] {updated} odometer row(s) linked to source file {fileId} ('{name}').");
+        return updated;
+    }
+
+    /// <summary>Links a source file to one odometer row; returns the refreshed raw row (for re-baselining) or null if not found.</summary>
+    public static object? UpdateOdometerSourceFile(long odometerId, long fileId, string fileName)
+    {
+        if (odometerId <= 0 || fileId <= 0) return null;
+        string name = (fileName ?? string.Empty).Trim();
+        if (name.Length > 255) name = name[..255];
+
+        object? fresh = null;
+        Db.ExecuteInTransaction((conn, trans) =>
+        {
+            EnsureVehicleSchemaAndSequences(conn, trans);
+            int n = conn.Execute(@"
+UPDATE vehicle_odometers SET
+    source_file_id   = @FileId,
+    source_file_name = @FileName,
+    updated_at       = GREATEST(CURRENT_TIMESTAMP, updated_at + INTERVAL '1 millisecond')
+WHERE odometer_id = @Id;", new { FileId = fileId, FileName = name, Id = odometerId }, trans);
+            if (n == 0) return;
+            fresh = conn.QueryFirstOrDefault("SELECT * FROM vehicle_odometers WHERE odometer_id = @Id;", new { Id = odometerId }, trans);
+        });
+        AppLogger.Info($"[ServerDispatcher] Odometer {odometerId} source file set to {fileId} ('{name}').");
+        return fresh;
     }
 
     // =========================================================================
@@ -1828,6 +1884,8 @@ WHERE vehicle_plate = @VehiclePlate
 
             AddText(diffs, "Fuel Company Names", Text(row, "fuel_company_name"), local.FuelCompanyName);
             AddText(diffs, "Card Owner ID", Text(row, "card_owner_id"), local.CardOwnerID);
+            AddText(diffs, "Vehicle Plate", Text(row, "vehicle_plate"), NormalizePlate(local.VehiclePlate));
+            AddText(diffs, "Password", Text(row, "password"), local.Password);
             return diffs;
         }
 

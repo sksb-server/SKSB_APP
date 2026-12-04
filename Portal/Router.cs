@@ -8,6 +8,7 @@ using SKSB_App.Core.Bootstrap.Environment;
 using SKSB_App.Core.Bootstrap.Storage;
 using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
+using SKSB_App.Core.RuntimeUI.Progress;
 
 public static class PortalRouter
 {
@@ -60,14 +61,20 @@ public static class PortalRouter
     private static readonly Dictionary<string, (Process Process, DateTime LaunchedAtUtc)> _activeLaunches
         = new(StringComparer.OrdinalIgnoreCase);
 
-    public static void Launch(TemplateAddInPair pair, bool editTemplate = false)
+    public enum LaunchOutcome { Started, FocusedExisting, AlreadyLaunching, Failed }
+
+    public readonly record struct LaunchResult(LaunchOutcome Outcome, Process? Process);
+
+    public static void Launch(TemplateAddInPair pair, bool editTemplate = false) => _ = LaunchWithTracking(pair, editTemplate);
+
+    public static LaunchResult LaunchWithTracking(TemplateAddInPair pair, bool editTemplate = false, string? handoffEventName = null)
     {
         string excelPath = ExcelRegistry.ExcelPath;
         if (string.IsNullOrEmpty(excelPath) || !File.Exists(excelPath))
         {
             MessageBox.Show("Excel installation could not be detected on this workstation.",
                             "Missing Excel", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            return;
+            return new LaunchResult(LaunchOutcome.Failed, null);
         }
 
         try
@@ -82,7 +89,7 @@ public static class PortalRouter
             // 1. Check if an Excel window with this specific workbook is already open
             if (TryFocusExistingWorkbook(templateBaseName, editTemplate))
             {
-                return; // Module already active and brought to front
+                return new LaunchResult(LaunchOutcome.FocusedExisting, null); // already active, brought to front
             }
 
             // 1b. Guard against a launch still booting (workbook window not yet visible)
@@ -101,7 +108,7 @@ public static class PortalRouter
                             FocusWindow(entry.Process.MainWindowHandle);
                     }
                     catch { }
-                    return;
+                    return new LaunchResult(LaunchOutcome.AlreadyLaunching, null);
                 }
 
                 try { entry.Process.Dispose(); } catch { }
@@ -136,23 +143,28 @@ public static class PortalRouter
                 Arguments = editTemplate
                     ? $"/x \"{templatePath}\" \"{coreAddInPath}\" \"{addInPath}\""
                     : $"/x /t \"{templatePath}\" \"{coreAddInPath}\" \"{addInPath}\"",
-                UseShellExecute = true
+                UseShellExecute = false
             };
+            if (!string.IsNullOrEmpty(handoffEventName))
+                startInfo.Environment[LoadingOverlay.LaunchHandoffEnvVar] = handoffEventName;
 
             Process? started = Process.Start(startInfo);
-            if (started != null)
-                _activeLaunches[launchKey] = (started, DateTime.UtcNow);
+            if (started == null) return new LaunchResult(LaunchOutcome.Failed, null);
+            _activeLaunches[launchKey] = (started, DateTime.UtcNow);
+            return new LaunchResult(LaunchOutcome.Started, started);
             }
         }
         catch (FileNotFoundException fnf)
         {
             MessageBox.Show($"File missing:\n{fnf.FileName}",
                             "Launch Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return new LaunchResult(LaunchOutcome.Failed, null);
         }
         catch (Exception ex)
         {
             MessageBox.Show($"Failed to dispatch module:\n{ex.Message}",
                             "Execution Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return new LaunchResult(LaunchOutcome.Failed, null);
         }
     }
 

@@ -399,8 +399,9 @@ public class EventsAutoOpen : IExcelAddIn
 
         if (DropDownCommands.IsDropdownCell(singleCell))
         {
-            // Read-Only: keep arrows on top-bar parameter cells only, never on table data cells.
-            if (!IsReadOnlyEnforced || tblName == null)
+            // Read-Only: arrows on top-bar parameter cells and view-only custom dropdowns only.
+            if (!IsReadOnlyEnforced || tblName == null
+                || (CustomDropdowns.TryMatch(singleCell, out bool allowOnLocked) && allowOnLocked))
             {
                 Arrow.ShowArrowForCell(singleCell);
                 return;

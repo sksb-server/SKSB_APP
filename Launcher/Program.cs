@@ -139,6 +139,7 @@ static class Program
     {
         Log(form, "Initializing SKSB environment...");
         EnsureDirectoryHierarchy();
+        EnsureWindowsStartupRegistration();
         EnsureExcelTrustedLocation();
         RemoveLegacyPhotoReportAddInRegistration();
         Log(form, "Environment ready (folders, Excel trusted location, legacy cleanup).");
@@ -452,6 +453,27 @@ static class Program
         FolderRegistry.Templates.EnsureExists();
         FolderRegistry.AddIns.EnsureExists();
         FolderRegistry.Data.EnsureExists();
+    }
+
+    /// <summary>Registers Portal to start in the background at Windows logon (Release only). Never throws.</summary>
+    private static void EnsureWindowsStartupRegistration()
+    {
+#if !DEBUG
+        try
+        {
+            using var key = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
+            if (key == null)
+            {
+                LogLauncher("[Startup] Could not open HKCU Run key.");
+                return;
+            }
+            key.SetValue("SKSB_App", $"\"{PortalExePath}\" --background", RegistryValueKind.String);
+        }
+        catch (Exception ex)
+        {
+            LogLauncher($"[Startup] Run registration failed: {ex.Message}");
+        }
+#endif
     }
 
     /// <summary>

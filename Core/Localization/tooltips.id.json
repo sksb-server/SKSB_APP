@@ -262,7 +262,7 @@
   "note.roundDown": "Dibulatkan ke bawah ke kelipatan {0}",
   "note.transform.upper": "Format otomatis: HURUF BESAR",
   "note.transform.trim": "Spasi dipangkas otomatis",
-  "note.transform.shortFirstLast": "Format otomatis: Nama depan + belakang",
+  "note.transform.shortFirstLast": "Format otomatis: 2 nama depan + belakang",
   "note.optionalText": "Teks opsional",
   "note.default.nextId": "Bawaan otomatis: ID berikutnya",
   "note.default.today": "Bawaan otomatis: Hari ini",

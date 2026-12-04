@@ -18,7 +18,7 @@ using SKSB_App.Core.WorkbookSave.Storage;
 public static class ServerSyncCommands
 {
     /// <summary>
-    /// Fills a blank <see cref="StaffDetails.StaffShortName"/> from the staff name (first + last word), so saving never
+    /// Fills a blank <see cref="StaffDetails.StaffShortName"/> from the staff name (first 2 + last word), so saving never
     /// overwrites staff_master.short_name with an empty string when the sheet has no Short Name value.
     /// </summary>
     internal static void DeriveShortNames(IEnumerable<StaffRecord>? staffList)
