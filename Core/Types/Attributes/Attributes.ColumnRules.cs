@@ -67,6 +67,12 @@ public sealed class ColumnRuleAttribute : Attribute
     /// </summary>
     public bool IsReadOnly { get; set; } = false;
 
+    /// <summary>When true, duplicate values in this column are rejected (edit is undone) in Excel.</summary>
+    public bool IsUnique { get; set; } = false;
+
+    /// <summary>Optional sibling table names in the same workbook that share this column's unique key space.</summary>
+    public string[]? UniqueAcrossTables { get; set; }
+
     /// <summary>
     /// Multi-select only: header of an integer column that receives the count of distinct selected tokens
     /// whenever this column is edited (e.g. Workers -> Worker Presence).

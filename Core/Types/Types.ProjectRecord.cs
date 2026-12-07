@@ -125,7 +125,7 @@ public record ProjectRecord
 {
     [DataList("ProjectIDList")]
     [ExcelColumn("Project Code", isRequired: true)]
-    [ColumnRule(IsRequired = true, Transform = TransformKind.UpperCase)]
+    [ColumnRule(IsRequired = true, IsUnique = true, UniqueAcrossTables = new[] { "GeneralProjectsTable", "InternalProjectsTable" }, Transform = TransformKind.UpperCase)]
     public string ProjectCode { get; set; } = string.Empty;
 
     /// <summary>'Category' column on GeneralProjectsTable; forced to Internal for InternalProjectsTable rows (no column there).</summary>
@@ -180,8 +180,8 @@ public record ProjectDetails
     [ColumnSync("Company ID", "CompaniesTable[Short Company Name]", "CompaniesTable[Company ID]")]
     public string CompanyName { get; set; } = string.Empty;
 
-    [ExcelColumn("SQL Account Project")]
-    [ColumnRule("SqlAccountProjectList", IsRequired = false)]
+    [ExcelColumn("SQL Account Project", isRequired: false)]
+    [ColumnRule("SqlAccountProjectList", IsRequired = true)]
     public string SqlAccountProjectCode { get; set; } = string.Empty;
 
     [ExcelColumn("Staff ID")]
@@ -402,4 +402,14 @@ public record ProjectSummaryRow
     [ExcelColumn("Rejected Claims")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
     public string RejectedClaims { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    [ExcelColumn("Claim Files")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string ClaimFiles { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    [ExcelColumn("Daily Reports")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string DailyReports { get; set; } = string.Empty;
 }

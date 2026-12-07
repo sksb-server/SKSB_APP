@@ -60,7 +60,9 @@ public static class CommentAnchorResolver
         ["CompaniesTable"] = P(new[] { "Company ID" }, new[] { "Company ID", "Company Name" }, "Company #"),
         ["AllCompaniesTable"] = P(new[] { "Company ID" }, new[] { "Company ID", "Company Name" }, "Company #"),
         // Claim
-        ["ClaimsTable"] = P(new[] { "Claim ID" }, new[] { "Claim ID", "Project ID", "Amount (Ex-Tax)" }, "Claim #"),
+        ["ClaimsOutTable"] = P(new[] { "Claim ID" }, new[] { "Claim ID", "Project ID", "Amount (Ex-Tax)" }, "Claim #"),
+        ["ClaimsInTable"] = P(new[] { "Claim ID" }, new[] { "Claim ID", "Vendor / Merchant", "Amount (Ex-Tax)" }, "Claim #"),
+        ["ClaimsTable"] = P(new[] { "Claim ID" }, new[] { "Claim ID", "Project ID", "Amount (Ex-Tax)" }, "Claim #"), // legacy single-sheet workbooks
         ["ClaimTypesTable"] = P(new[] { "GL Code" }, new[] { "GL Code", "Description" }),
         // Schedule
         ["DailyAttendanceTable"] = new(None, new[] { "Date", "Staff ID" }, new[] { "Staff ID", "Staff Name" }),

@@ -66,7 +66,7 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
 
     private static readonly HashSet<string> ClaimTables = new(StringComparer.OrdinalIgnoreCase)
     {
-        "ClaimsTable", "ClaimSummaryTable", "ClaimTypesTable"
+        "ClaimsOutTable", "ClaimsInTable", "ClaimsTable", "ClaimSummaryTable", "ClaimTypesTable"
     };
 
     private static readonly HashSet<string> ClaimSheets = new(StringComparer.OrdinalIgnoreCase)
@@ -507,6 +507,16 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
             AddRow(MakeLabel(Loc.Tip("guide.banner.multi", s.SelectedCellCount, s.CellAddress), width, TextMuted, italic: true));
 
         int inner = CardInner(width);
+
+        // ---- Row workflow guidance (module-provided, e.g. Claim Manager Money Flow) ----
+        if (s.Zone == CellZone.Data && !string.IsNullOrWhiteSpace(s.WorkflowGuidanceBody))
+        {
+            var wf = NewCard(width);
+            if (!string.IsNullOrWhiteSpace(s.WorkflowGuidanceTitle))
+                wf.Controls.Add(MakeLabel(s.WorkflowGuidanceTitle!, inner, TextPrimary, size: 11.5F, bold: true));
+            wf.Controls.Add(MakeLabel(s.WorkflowGuidanceBody!, inner, TextPrimary));
+            AddRow(wf);
+        }
         var (displayName, description) = Loc.ResolveColumnGuide(s.TableName, s.ColumnHeader);
         string header = string.IsNullOrWhiteSpace(s.ColumnHeader) ? Loc.Tip("guide.label.unnamedColumn") : s.ColumnHeader!;
         string title = displayName ?? header;
@@ -1085,8 +1095,10 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
                 {
                     return ("guide.spotlight.ctx.dynamic_cost", true);
                 }
-                else if (string.Equals(_snapshot.TableName, "ClaimsTable", StringComparison.OrdinalIgnoreCase)
-                    && string.Equals(_snapshot.ColumnHeader, "Receipt File", StringComparison.OrdinalIgnoreCase))
+                else if ((string.Equals(_snapshot.TableName, "ClaimsOutTable", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(_snapshot.TableName, "ClaimsInTable", StringComparison.OrdinalIgnoreCase))
+                    && (string.Equals(_snapshot.ColumnHeader, "Claim Files", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(_snapshot.ColumnHeader, "Receipt File", StringComparison.OrdinalIgnoreCase)))
                 {
                     trigger = "receipt_file";
                     builtInKey = "guide.spotlight.ctx.receipt_file";

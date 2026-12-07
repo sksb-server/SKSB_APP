@@ -52,11 +52,33 @@ public static partial class NotificationsRepository
         using var reader = new StreamReader(stream, Encoding.UTF8);
         string sql = reader.ReadToEnd();
 #if DEBUG
+        // Only notification-owned objects move to debug; shared app.users / app.user_permissions /
+        // app.access_delegations / app.localization_suggestions / app.client_devices / public.bug_reports stay put.
+        foreach (string obj in DebugRewrittenObjects)
+            sql = sql.Replace("app." + obj, "debug." + obj);
         sql = sql.Replace("CREATE SCHEMA IF NOT EXISTS app;", "CREATE SCHEMA IF NOT EXISTS debug;")
-                 .Replace("app.user_notifications", "debug.user_notifications");
+                 .Replace("sksb_notify_app", "sksb_notify_debug")
+                 .Replace("sksb_notif_eval_app_", "sksb_notif_eval_debug_")
+                 .Replace("sksb_expiry_app_", "sksb_expiry_debug_");
 #endif
         return sql;
     }
+
+#if DEBUG
+    private static readonly string[] DebugRewrittenObjects =
+    {
+        "user_notifications",
+        "notification_eval_state",
+        "compare_semver",
+        "apply_condition_notification",
+        "resolve_condition_notification",
+        "evaluate_manager_expiry",
+        "evaluate_debug_notifications",
+        "evaluate_notifications",
+        "fetch_user_notifications",
+        "mark_notifications_pushed"
+    };
+#endif
 
     internal static void ResetSchemaCache()
     {
@@ -71,7 +93,13 @@ public static partial class NotificationsRepository
             if (_schemaEnsured) return;
             string sql = LoadSchemaSql();
             using var conn = OpenConnection();
-            conn.Execute(sql);
+            // Serialize concurrent client startups so CREATE OR REPLACE FUNCTION / ALTER TABLE never race.
+            using (var trans = conn.BeginTransaction())
+            {
+                conn.Execute("SELECT pg_advisory_xact_lock(hashtext(@k))", new { k = $"sksb_notif_schema_{Schema}" }, trans);
+                conn.Execute(sql, transaction: trans);
+                trans.Commit();
+            }
             _schemaEnsured = true;
         }
     }
@@ -118,7 +146,7 @@ WHERE u.is_active = TRUE AND u.is_admin = FALSE AND u.user_id <> @excludeUserId
 
     public static void CreateManagerNotification(string managerKey, string category, string priority, string title, string body,
         int actorUserId = 0, string? actorDisplayName = null, string? sourceType = null, string? sourceId = null,
-        string actionType = NotificationActions.OpenManager, string? actionPayload = null)
+        string actionType = NotificationActions.OpenManager, string? actionPayload = null, string? cadence = null)
     {
         using var conn = OpenEnsured();
         bool urgent = string.Equals(priority, NotificationPriority.Urgent, StringComparison.OrdinalIgnoreCase);
@@ -126,9 +154,31 @@ WHERE u.is_active = TRUE AND u.is_admin = FALSE AND u.user_id <> @excludeUserId
         if (recipients.Count == 0) return;
         foreach (int uid in recipients)
             Insert(conn, uid, category, priority, title, body, managerKey, sourceType, sourceId,
-                actorUserId > 0 ? actorUserId : null, actorDisplayName, actionType, actionPayload ?? managerKey);
+                actorUserId > 0 ? actorUserId : null, actorDisplayName, actionType, actionPayload ?? managerKey, cadence: cadence);
         EmitNotify(conn, recipients);
     }
+
+    /// <summary>Runs the server-side PL/pgSQL evaluator (expiry + optional Debug admin sources). Throttled server-wide per scope unless <paramref name="force"/>; returns true when an evaluation actually ran.</summary>
+    public static bool EvaluateServerNotifications(string scope = "all", bool force = false, int minIntervalSeconds = 900,
+        bool includeDebug = false, string? latestReleaseVersion = null)
+    {
+        using var conn = OpenEnsured();
+        return conn.ExecuteScalar<bool>(
+            $"SELECT {Schema}.evaluate_notifications(@scope, @force, @minIntervalSeconds, @includeDebug, @latestReleaseVersion)",
+            new
+            {
+                scope = string.IsNullOrWhiteSpace(scope) ? "all" : scope.Trim().ToLowerInvariant(),
+                force,
+                minIntervalSeconds,
+                includeDebug,
+                latestReleaseVersion = string.IsNullOrWhiteSpace(latestReleaseVersion) ? null : latestReleaseVersion.Trim()
+            });
+    }
+
+    private static string DefaultCadence(string priority)
+        => string.Equals(priority, NotificationPriority.Urgent, StringComparison.OrdinalIgnoreCase)
+            ? NotificationCadence.StickyUrgent
+            : NotificationCadence.Event;
 
     public static void EmitNotify(NpgsqlConnection conn, IEnumerable<int> userIds)
     {
@@ -145,21 +195,22 @@ WHERE u.is_active = TRUE AND u.is_admin = FALSE AND u.user_id <> @excludeUserId
 
     private const string InsertSql = @"
 INSERT INTO " + Table + @"
- (user_id, category, priority, title, body, manager_key, source_type, source_id,
+ (user_id, category, priority, cadence, title, body, manager_key, source_type, source_id,
   actor_user_id, actor_display_name, action_type, action_payload)
 VALUES
- (@UserId, @Category, @Priority, @Title, @Body, @ManagerKey, @SourceType, @SourceId,
+ (@UserId, @Category, @Priority, @Cadence, @Title, @Body, @ManagerKey, @SourceType, @SourceId,
   @ActorUserId, @ActorDisplayName, @ActionType, @ActionPayload)";
 
     private static void Insert(NpgsqlConnection conn, int userId, string category, string priority, string title, string body,
         string? managerKey, string? sourceType, string? sourceId, int? actorUserId, string? actorDisplayName,
-        string actionType, string actionPayload, NpgsqlTransaction? trans = null)
+        string actionType, string actionPayload, NpgsqlTransaction? trans = null, string? cadence = null)
     {
         conn.Execute(InsertSql, new
         {
             UserId = userId,
             Category = category,
             Priority = priority,
+            Cadence = string.IsNullOrWhiteSpace(cadence) ? DefaultCadence(priority) : cadence,
             Title = Truncate(title, 180),
             Body = body ?? string.Empty,
             ManagerKey = managerKey,
@@ -178,12 +229,12 @@ VALUES
     public static void CreateNotification(int userId, string category, string priority, string title, string body,
         string? managerKey = null, string? sourceType = null, string? sourceId = null,
         int? actorUserId = null, string? actorDisplayName = null,
-        string actionType = NotificationActions.None, string actionPayload = "")
+        string actionType = NotificationActions.None, string actionPayload = "", string? cadence = null)
     {
         if (userId <= 0) return;
         using var conn = OpenEnsured();
         Insert(conn, userId, category, priority, title, body, managerKey, sourceType, sourceId,
-            actorUserId, actorDisplayName, actionType, actionPayload);
+            actorUserId, actorDisplayName, actionType, actionPayload, cadence: cadence);
         EmitNotify(conn, new[] { userId });
     }
 
@@ -290,11 +341,8 @@ WHERE user_id = @userId AND category = @category AND LOWER(manager_key) = @mk AN
         try
         {
             using var conn = OpenEnsured();
-            snap.Items = conn.Query<UserNotification>($@"
-SELECT * FROM {Table}
-WHERE user_id = @userId AND NOT is_resolved
-ORDER BY CASE WHEN priority = 'urgent' THEN 0 ELSE 1 END, updated_at DESC
-LIMIT @limit", new { userId, limit }).ToList();
+            snap.Items = conn.Query<UserNotification>(
+                $"SELECT * FROM {Schema}.fetch_user_notifications(@userId, @limit)", new { userId, limit }).ToList();
             var counts = conn.QuerySingle<(long total, long urgent)>($@"
 SELECT COUNT(*), COUNT(*) FILTER (WHERE priority = 'urgent')
 FROM {Table} WHERE user_id = @userId AND NOT is_resolved", new { userId });
@@ -309,6 +357,16 @@ FROM {Table} WHERE user_id = @userId AND NOT is_resolved", new { userId });
         return snap;
     }
 
+    /// <summary>Records that the given rows were pushed (sound/toast) so restarts never re-push them today.</summary>
+    public static void MarkPushed(int userId, IEnumerable<long> notificationIds)
+    {
+        long[] ids = (notificationIds ?? Enumerable.Empty<long>()).Where(id => id > 0).Distinct().ToArray();
+        if (userId <= 0 || ids.Length == 0) return;
+        using var conn = OpenEnsured();
+        conn.Execute($"SELECT {Schema}.mark_notifications_pushed(@userId, @ids)", new { userId, ids });
+    }
+
+    /// <summary>Dismisses a notification; sticky-urgent rows are ignored (they stay until resolved at the source).</summary>
     public static void Dismiss(long notificationId, int userId)
     {
         using var conn = OpenEnsured();
@@ -316,7 +374,8 @@ FROM {Table} WHERE user_id = @userId AND NOT is_resolved", new { userId });
 UPDATE {Table}
 SET is_read = TRUE, read_at = COALESCE(read_at, CURRENT_TIMESTAMP),
     is_resolved = TRUE, resolved_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-WHERE notification_id = @notificationId AND user_id = @userId", new { notificationId, userId });
+WHERE notification_id = @notificationId AND user_id = @userId AND cadence <> @sticky",
+            new { notificationId, userId, sticky = NotificationCadence.StickyUrgent });
     }
 
     public static void MarkAllResolved(int userId)
@@ -326,6 +385,7 @@ WHERE notification_id = @notificationId AND user_id = @userId", new { notificati
 UPDATE {Table}
 SET is_read = TRUE, read_at = COALESCE(read_at, CURRENT_TIMESTAMP),
     is_resolved = TRUE, resolved_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
-WHERE user_id = @userId AND NOT is_resolved", new { userId });
+WHERE user_id = @userId AND NOT is_resolved AND cadence <> @sticky",
+            new { userId, sticky = NotificationCadence.StickyUrgent });
     }
 }

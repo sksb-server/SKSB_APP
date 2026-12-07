@@ -115,6 +115,18 @@ public static class RulesExtractor
         IReadOnlyDictionary<string, Func<DateOnly, TimeOnly?, bool>>? warningDateFilters,
         IReadOnlySet<string>? skipHealAndDedupeTables,
         params string[] excludeTableNames)
+        => ValidateAllWorkbookTables(wbObj, warningDateFilters, skipHealAndDedupeTables, skipRow: null, excludeTableNames);
+
+    /// <param name="skipRow">
+    /// Optional per-row filter (table name, 1-based headers, 1-based row values): returning true skips validation of
+    /// that row (e.g. historical rows mirrored read-only from an external system).
+    /// </param>
+    public static (List<ValidationIssue> Errors, List<ValidationIssue> Warnings) ValidateAllWorkbookTables(
+        object wbObj,
+        IReadOnlyDictionary<string, Func<DateOnly, TimeOnly?, bool>>? warningDateFilters,
+        IReadOnlySet<string>? skipHealAndDedupeTables,
+        Func<string, string[], object?[], bool>? skipRow,
+        params string[] excludeTableNames)
     {
         using var _ = AppLogger.Scope("ValidateAllWorkbookTables");
         var errors = new List<ValidationIssue>();
@@ -165,7 +177,8 @@ public static class RulesExtractor
                     columnSpan: colSpan,
                     sharedSourceCache: sharedSourceCache,
                     rowWarningFilter: warningDateFilters != null && warningDateFilters.TryGetValue(tableName, out var filter) ? filter : null,
-                    skipHealAndDedupe: skipHealAndDedupeTables != null && skipHealAndDedupeTables.Contains(tableName)
+                    skipHealAndDedupe: skipHealAndDedupeTables != null && skipHealAndDedupeTables.Contains(tableName),
+                    skipRow: skipRow
                 );
 
                 errors.AddRange(tblErrors);
@@ -186,7 +199,8 @@ public static class RulesExtractor
         int columnSpan,
         Dictionary<string, List<string>> sharedSourceCache,
         Func<DateOnly, TimeOnly?, bool>? rowWarningFilter = null,
-        bool skipHealAndDedupe = false)
+        bool skipHealAndDedupe = false,
+        Func<string, string[], object?[], bool>? skipRow = null)
     {
         var errors = new List<ValidationIssue>();
         var warnings = new List<ValidationIssue>();
@@ -341,7 +355,7 @@ public static class RulesExtractor
             }
 
             if (!hasMeaningfulData) continue;
-
+            if (skipRow != null && skipRow(tableName, colHeadersOneBased, rowObjectsOneBased)) continue;
 
             for (int c = 0; c < columnSpan; c++)
             {

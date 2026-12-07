@@ -24,7 +24,7 @@ internal static class ProjectFilesCoordinator
 
     private static readonly object _sync = new();
     private static Dictionary<string, Dictionary<string, int>> _counts = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly Dictionary<string, List<string>> _pendingPdfUploads = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, List<PendingProjectFile>> _pendingPdfUploads = new(StringComparer.OrdinalIgnoreCase);
 
     // =========================================================================
     // 1. HEADER <-> CATEGORY
@@ -97,30 +97,120 @@ internal static class ProjectFilesCoordinator
         => SetCount(projectCode, category, GetCount(projectCode, category) + delta);
 
     // =========================================================================
-    // 3. PENDING PDF-IMPORT UPLOADS
+    // 2b. DAILY COUNT CACHE (ProjectSummaryTable Claim Files / Daily Reports)
     // =========================================================================
+    private static readonly Dictionary<string, Dictionary<DateOnly, int>> _dateCounts = new(StringComparer.OrdinalIgnoreCase);
+
+    private static string NormalizeDateKey(string categoryKey)
+        => categoryKey is ProjectFileCategory.Claim or ProjectFileCategory.ClaimReceipt ? ProjectFileCategory.CombinedClaimsQuery : categoryKey;
+
+    private static string DateCacheKey(string projectCode, string categoryKey) => $"{Key(projectCode)}|{NormalizeDateKey(categoryKey)}";
+
+    private static Dictionary<DateOnly, int> ParseDateCounts(Dictionary<string, int> raw)
+    {
+        var map = new Dictionary<DateOnly, int>();
+        foreach (var (k, n) in raw)
+        {
+            string s = (k ?? string.Empty).Trim();
+            if (s.Length > 10) s = s[..10];
+            if (DateOnly.TryParse(s, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var d))
+                map[d] = map.TryGetValue(d, out int e) ? e + n : n;
+        }
+        return map;
+    }
+
+    internal static void RefreshDateCountsForProject(string projectCode)
+    {
+        if (ServerEnvironment.IsOffline || string.IsNullOrWhiteSpace(projectCode)) return;
+        try
+        {
+            var claims = Task.Run(() => ProjectFileClient.GetFileCountsByDateAsync(projectCode, ProjectFileCategory.CombinedClaimsQuery)).GetAwaiter().GetResult();
+            var daily = Task.Run(() => ProjectFileClient.GetFileCountsByDateAsync(projectCode, ProjectFileCategory.DailyReport)).GetAwaiter().GetResult();
+            lock (_sync)
+            {
+                _dateCounts[DateCacheKey(projectCode, ProjectFileCategory.CombinedClaimsQuery)] = ParseDateCounts(claims);
+                _dateCounts[DateCacheKey(projectCode, ProjectFileCategory.DailyReport)] = ParseDateCounts(daily);
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ProjectFiles] Daily count refresh failed for '{projectCode}': {ex.Message}");
+        }
+    }
+
+    internal static int GetDateCount(string projectCode, string categoryKey, DateOnly date)
+    {
+        lock (_sync)
+            return _dateCounts.TryGetValue(DateCacheKey(projectCode, categoryKey), out var m) && m.TryGetValue(date, out int n) ? n : 0;
+    }
+
+    internal static void SetDateCount(string projectCode, string categoryKey, DateOnly date, int count)
+    {
+        lock (_sync)
+        {
+            string key = DateCacheKey(projectCode, categoryKey);
+            if (!_dateCounts.TryGetValue(key, out var m)) _dateCounts[key] = m = new Dictionary<DateOnly, int>();
+            m[date] = Math.Max(0, count);
+        }
+    }
+
+    internal static void IncrementLocalDateCount(string projectCode, string categoryKey, DateOnly date, int delta = 1)
+        => SetDateCount(projectCode, categoryKey, date, GetDateCount(projectCode, categoryKey, date) + delta);
+
+    private static bool HasDateCache(string projectCode, string categoryKey)
+    {
+        lock (_sync) return _dateCounts.ContainsKey(DateCacheKey(projectCode, categoryKey));
+    }
+
+    internal static string FormatDateCellLabel(string projectCode, string categoryKey, DateOnly date)
+    {
+        int count = GetDateCount(projectCode, categoryKey, date);
+        if (ServerEnvironment.IsOffline && !HasDateCache(projectCode, categoryKey)) return "—";
+        if (count <= 0) return "↑ Upload";
+        return count == 1 ? "▸ Preview" : $"▸ Preview ({count})";
+    }
+
+    // =========================================================================
+    // 3. PENDING UPLOADS (AI import / manual queue; uploaded on 'Save to System')
+    // =========================================================================
+    internal sealed record PendingProjectFile(string LocalPath, string Category, string Source);
+
     internal static void QueuePdfImportUpload(string projectCode, string pdfFilePath)
+        => QueuePendingUpload(projectCode, pdfFilePath, ProjectFileCategory.Letter, "ProjectImport");
+
+    internal static void QueuePendingUpload(string projectCode, string localPath, string category, string source = "ProjectImport")
     {
         string key = Key(projectCode);
-        if (key.Length == 0 || string.IsNullOrWhiteSpace(pdfFilePath)) return;
+        if (key.Length == 0 || string.IsNullOrWhiteSpace(localPath)) return;
         lock (_sync)
         {
             if (!_pendingPdfUploads.TryGetValue(key, out var list))
-                _pendingPdfUploads[key] = list = new List<string>();
-            if (!list.Contains(pdfFilePath, StringComparer.OrdinalIgnoreCase)) list.Add(pdfFilePath);
+                _pendingPdfUploads[key] = list = new List<PendingProjectFile>();
+            int idx = list.FindIndex(p => string.Equals(p.LocalPath, localPath, StringComparison.OrdinalIgnoreCase));
+            var item = new PendingProjectFile(localPath, category, source);
+            if (idx >= 0) list[idx] = item; else list.Add(item);
+        }
+    }
+
+    internal static int GetPendingCount(string projectCode, string category, bool aggregateOther = false)
+    {
+        bool aggregate = aggregateOther && category == ProjectFileCategory.Other;
+        lock (_sync)
+        {
+            if (!_pendingPdfUploads.TryGetValue(Key(projectCode), out var list)) return 0;
+            return list.Count(p => aggregate
+                ? p.Category is ProjectFileCategory.Other or ProjectFileCategory.TechnicalHse
+                : string.Equals(p.Category, category, StringComparison.OrdinalIgnoreCase));
         }
     }
 
     internal static bool HasPendingUpload(string projectCode, string category)
-    {
-        if (category != ProjectFileCategory.Letter) return false;
-        lock (_sync) return _pendingPdfUploads.TryGetValue(Key(projectCode), out var list) && list.Count > 0;
-    }
+        => GetPendingCount(projectCode, category) > 0;
 
-    /// <summary>Uploads queued PDFs for projects that were just committed. Never throws.</summary>
+    /// <summary>Uploads queued files for projects that were just committed. Never throws.</summary>
     internal static void FlushPendingUploads(IEnumerable<ProjectRecord> savedProjects)
     {
-        List<(string Code, List<string> Paths)> work;
+        List<(string Code, List<PendingProjectFile> Items)> work;
         lock (_sync)
         {
             if (_pendingPdfUploads.Count == 0) return;
@@ -129,7 +219,7 @@ internal static class ProjectFilesCoordinator
                 StringComparer.OrdinalIgnoreCase);
             work = _pendingPdfUploads
                 .Where(kv => saved.Contains(kv.Key) || ServerSyncCommands.IsSavedProjectCode(kv.Key))
-                .Select(kv => (kv.Key, new List<string>(kv.Value)))
+                .Select(kv => (kv.Key, new List<PendingProjectFile>(kv.Value)))
                 .ToList();
         }
         if (work.Count == 0 || ServerEnvironment.IsOffline) return;
@@ -137,10 +227,11 @@ internal static class ProjectFilesCoordinator
         var uploadedFiles = new List<(string Code, ProjectFileRecord Rec)>();
         var failures = new List<string>();
 
-        foreach (var (code, paths) in work)
+        foreach (var (code, items) in work)
         {
-            foreach (string path in paths)
+            foreach (var item in items)
             {
+                string path = item.LocalPath;
                 try
                 {
                     if (!File.Exists(path))
@@ -148,11 +239,11 @@ internal static class ProjectFilesCoordinator
                         RemovePending(code, path);
                         continue;
                     }
-                    var rec = Task.Run(() => ProjectFileClient.UploadFileAsync(code, ProjectFileCategory.Letter, path, source: "PdfImport"))
+                    var rec = Task.Run(() => ProjectFileClient.UploadFileAsync(code, item.Category, path, source: item.Source))
                         .GetAwaiter().GetResult();
                     uploadedFiles.Add((code, rec));
                     RemovePending(code, path);
-                    IncrementLocalCount(code, ProjectFileCategory.Letter);
+                    IncrementLocalCount(code, item.Category);
                 }
                 catch (Exception ex)
                 {
@@ -195,7 +286,7 @@ internal static class ProjectFilesCoordinator
         lock (_sync)
         {
             if (!_pendingPdfUploads.TryGetValue(code, out var list)) return;
-            list.RemoveAll(p => string.Equals(p, path, StringComparison.OrdinalIgnoreCase));
+            list.RemoveAll(p => string.Equals(p.LocalPath, path, StringComparison.OrdinalIgnoreCase));
             if (list.Count == 0) _pendingPdfUploads.Remove(code);
         }
     }
@@ -203,14 +294,23 @@ internal static class ProjectFilesCoordinator
     // =========================================================================
     // 4. CELL LABELS
     // =========================================================================
-    internal static string FormatCellLabel(string projectCode, string category)
+    internal static int GetOtherBucketTotalCount(string projectCode)
+        => GetCount(projectCode, ProjectFileCategory.TechnicalHse) + GetCount(projectCode, ProjectFileCategory.Other);
+
+    internal static string FormatCellLabel(string projectCode, string category, bool aggregateOther = false)
     {
-        int count = GetCount(projectCode, category);
-        bool pending = HasPendingUpload(projectCode, category);
-        if (ServerEnvironment.IsOffline && !HasCachedCount(projectCode, category) && !pending) return "—";
-        if (pending && count == 0) return "◷ Pending";
+        bool aggregate = aggregateOther && category == ProjectFileCategory.Other;
+        int count = aggregate ? GetOtherBucketTotalCount(projectCode) : GetCount(projectCode, category);
+        int pendingCount = GetPendingCount(projectCode, category, aggregateOther);
+        bool pending = pendingCount > 0;
+        bool cached = aggregate
+            ? HasCachedCount(projectCode, ProjectFileCategory.Other) || HasCachedCount(projectCode, ProjectFileCategory.TechnicalHse)
+            : HasCachedCount(projectCode, category);
+        if (ServerEnvironment.IsOffline && !cached && !pending) return "—";
+        if (count <= 0 && pending) return pendingCount > 1 ? $"◷ Pending ({pendingCount})" : "◷ Pending";
         if (count <= 0) return "↑ Upload";
-        return count == 1 ? "▸ Preview" : $"▸ Preview ({count})";
+        string preview = count == 1 ? "▸ Preview" : $"▸ Preview ({count})";
+        return pending ? $"{preview} (+{pendingCount} pending)" : preview;
     }
 
     internal static void ApplyFileLabels(IEnumerable<ProjectRecord> records)
@@ -227,7 +327,7 @@ internal static class ProjectFilesCoordinator
             }
             d.ProjectLetterFile = FormatCellLabel(code, ProjectFileCategory.Letter);
             d.ProjectReportFile = FormatCellLabel(code, ProjectFileCategory.Report);
-            d.OtherFilesFile = FormatCellLabel(code, ProjectFileCategory.Other);
+            d.OtherFilesFile = FormatCellLabel(code, ProjectFileCategory.Other, aggregateOther: true);
         }
     }
 
@@ -244,7 +344,7 @@ internal static class ProjectFilesCoordinator
             if (headerRaw is not object[,] headers) return;
             int lo = headers.GetLowerBound(1), hi = headers.GetUpperBound(1);
             int codeIdx = -1, fileIdx = -1;
-            string fileHeader = GetHeader(category);
+            string fileHeader = category == ProjectFileCategory.TechnicalHse ? "Other Files" : GetHeader(category);
             for (int c = lo; c <= hi; c++)
             {
                 string h = Convert.ToString(headers[headers.GetLowerBound(0), c])?.Trim() ?? string.Empty;
@@ -270,7 +370,8 @@ internal static class ProjectFilesCoordinator
 
             using var _ = SheetOperations.Freeze();
             dynamic cell = body.Cells[rowIdx, fileIdx];
-            string label = FormatCellLabel(projectCode, category);
+            bool other = category is ProjectFileCategory.TechnicalHse or ProjectFileCategory.Other;
+            string label = FormatCellLabel(projectCode, other ? ProjectFileCategory.Other : category, aggregateOther: other);
             cell.Value2 = label;
             FileButtonCellStyler.StyleSingleCell(cell, ClassifyCellLabel(label));
         }

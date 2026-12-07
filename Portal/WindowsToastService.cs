@@ -116,7 +116,7 @@ internal static class WindowsToastService
                 b.AddButton(new ToastButton().SetContent(btnLabel)
                     .AddArgument("action", "activate").AddArgument("id", item.NotificationId));
             }
-            if (item.NotificationId > 0)
+            if (item.NotificationId > 0 && !item.IsUrgent && !item.IsSticky)
             {
                 b.AddButton(new ToastButton().SetContent(Loc.T("notifications.dismiss"))
                     .AddArgument("action", "dismiss").AddArgument("id", item.NotificationId));

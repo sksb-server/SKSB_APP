@@ -372,3 +372,4 @@ SKSB_Release_Package.zip
 /*.runtimeconfig.json
 /ui.*.json
 /tooltips.*.json
+SqlAccBridge/appsettings.json

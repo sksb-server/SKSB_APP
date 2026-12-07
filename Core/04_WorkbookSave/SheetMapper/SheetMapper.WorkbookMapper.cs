@@ -72,6 +72,18 @@ public sealed class ChildTableBinding<TMaster, TChild, TKey> : IChildTableBindin
             List<TChild> children = TableMapper.ExtractFromTable<TChild>((object)ws, TableName);
             var seenIds = new HashSet<long>();
 
+            bool reportMissingFk = ValidateForeignKeyExists;
+            if (reportMissingFk)
+            {
+                RuleRegistry.EnsureInitialized();
+                var fkRule = RuleRegistry.GetRule(TableName, masterKeyLabel);
+                if (fkRule != null && !fkRule.IsWarningOnly &&
+                    fkRule.Sources.Any(s => !string.IsNullOrWhiteSpace(s) && s.Contains('[')))
+                {
+                    reportMissingFk = false;
+                }
+            }
+
             foreach (var child in children)
             {
                 TKey fk = ForeignKeySelector(child);
@@ -91,7 +103,7 @@ public sealed class ChildTableBinding<TMaster, TChild, TKey> : IChildTableBindin
                     BackfillFromParent?.Invoke(parent, child);
                     ParentCollectionSelector(parent).Add(child);
                 }
-                else if (ValidateForeignKeyExists)
+                else if (reportMissingFk)
                 {
                     errors.Add($"  [{DefaultSheetName}]: {masterKeyLabel} '{fk}' does not exist in '{masterSheetName}'.");
                 }
@@ -210,6 +222,12 @@ public sealed class WorkbookMapping<TMaster, TKey>
     /// <summary>Derived/view-only tables skipped by <see cref="RulesExtractor.ValidateAllWorkbookTables(object, string[])"/> during save.</summary>
     public string[] ExcludeValidationTables { get; set; } = Array.Empty<string>();
 
+    /// <summary>
+    /// Optional per-row validation filter (table name, 1-based headers, 1-based row values): returning true skips the
+    /// workbook-wide rule validation for that row (e.g. read-only historical rows mirrored from an ERP).
+    /// </summary>
+    public Func<string, string[], object?[], bool>? SkipValidationRow { get; set; }
+
     // ---- DEBUG populate audit ----
     public string AuditTitle { get; set; } = "Populate Audit";
     public string MasterLabel { get; set; } = "Records";
@@ -249,6 +267,8 @@ public static class WorkbookMapper
             object wbObj = wb;
 
             var customErrors = new List<string>();
+            // Tables already healed + deduplicated by TableMapper.ExtractFromTable this pass (validated only below).
+            var alreadyHealedTables = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             List<TMaster> masters;
             LoadingOverlay.Report("Reading master records...");
             if (map.CustomMasterExtractor != null)
@@ -267,6 +287,7 @@ public static class WorkbookMapper
 
                 // 1. Extract master records (runs EvaluateAndHealTable automatically inside TableMapper)
                 masters = TableMapper.ExtractFromTable<TMaster>((object)masterWs, map.MasterTableName);
+                alreadyHealedTables.Add(map.MasterTableName);
             }
 
             // 2. Normalise master records
@@ -291,6 +312,7 @@ public static class WorkbookMapper
             {
                 LoadingOverlay.Report($"Reading child table: {child.TableName}...");
                 child.ExtractInto(wbObj, masterMap, isValidKey, map.MasterSheetName, map.MasterKeyLabel, hookErrors);
+                alreadyHealedTables.Add(child.TableName);
             }
 
             // 3b. Child collections are attached: evaluate declarative rollups / calculations on each master
@@ -301,7 +323,12 @@ public static class WorkbookMapper
 
             // 4. Validate all tables across all sheets
             LoadingOverlay.Report("Validating workbook rules...");
-            var (errors, warnings) = RulesExtractor.ValidateAllWorkbookTables(wbObj, map.ExcludeValidationTables);
+            var (errors, warnings) = RulesExtractor.ValidateAllWorkbookTables(
+                wbObj,
+                warningDateFilters: null,
+                skipHealAndDedupeTables: alreadyHealedTables,
+                skipRow: map.SkipValidationRow,
+                excludeTableNames: map.ExcludeValidationTables);
             errors.AddRange(ToIssues(ValidationSeverity.Error, hookErrors));
             warnings.AddRange(ToIssues(ValidationSeverity.Warning, hookWarnings));
 

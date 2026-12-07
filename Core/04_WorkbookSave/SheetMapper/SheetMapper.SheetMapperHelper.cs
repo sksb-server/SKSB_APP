@@ -310,11 +310,17 @@ public static class SheetMapperHelper
 #endif
     }
 
+    private static readonly HashSet<string> ExcelErrorLiterals = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "#N/A", "#VALUE!", "#REF!", "#DIV/0!", "#NUM!", "#NAME?", "#NULL!", "#SPILL!", "#CALC!",
+        "#GETTING_DATA", "#BLOCKED!", "#UNKNOWN!", "#FIELD!", "#CONNECT!", "#BUSY!", "#EXTERNAL!"
+    };
+
     internal static bool IsComError(object? val) =>
         val == null ||
         (val is int i && i < -2000000000) ||
         (val is long l && l < -2000000000) ||
-        val.ToString()?.StartsWith("#") == true;
+        (val.ToString() is string s && ExcelErrorLiterals.Contains(s.Trim()));
 
     /// <summary>
     /// Reads the archetype (first data) row's formulas in ONE COM call. Returns a 1-based array (index 0 unused) of
@@ -346,7 +352,7 @@ public static class SheetMapperHelper
     public static string CleanCellText(object? val) => CleanString(val, treatDashAsEmpty: true);
 
     /// <summary>
-    /// Single cell-text normaliser: COM errors / "#..." / "System.__ComObject" become empty, whole doubles lose the
+    /// Single cell-text normaliser: COM errors / Excel error literals (#N/A, #REF!, ...) / "System.__ComObject" become empty, whole doubles lose the
     /// ".0", the rest is trimmed. <paramref name="treatDashAsEmpty"/> also maps the em-dash null placeholder to empty.
     /// </summary>
     public static string CleanString(object? val, bool treatDashAsEmpty = false)

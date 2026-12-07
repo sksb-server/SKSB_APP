@@ -346,10 +346,6 @@ internal static partial class SheetMapper
             }
         }
 
-        foreach (var p in record.Preferences.Where(p => p.StaffID > 0 && Roster.FindStaff(p.StaffID) == null))
-            errors.Add($"  [Preference]: Staff ID '{p.StaffID}' is not a known field worker.");
-        foreach (var t in record.Teams.Where(t => !string.IsNullOrWhiteSpace(t.TeamLeader) && Roster.FindStaff(t.TeamLeader) == null))
-            errors.Add($"  [Team]: Team leader '{t.TeamLeader}' is not a known field worker.");
         ServerSyncCommands.EnsureLicensesLoaded();
         foreach (var p in record.Preferences)
         {
@@ -1290,7 +1286,8 @@ internal static partial class SheetMapper
                 }
 
                 // Project Start / End typed or cleared: commit the manual time (blank = auto fallback), then re-render.
-                if ((int)target.Cells.Count == 1 && ScheduleBoardMapper.IsProjectTimeCell((object)sheet, row, col, out _))
+                long cellCount = Convert.ToInt64((object)target.CountLarge);
+                if (cellCount == 1 && ScheduleBoardMapper.IsProjectTimeCell((object)sheet, row, col, out _))
                 {
                     object timeObj = sheet; int timeRow = row, timeCol = col;
                     ExcelAsyncUtil.QueueAsMacro(() =>
@@ -1301,7 +1298,7 @@ internal static partial class SheetMapper
                     return;
                 }
 
-                if ((int)target.Cells.Count == 1 && ScheduleBoardMapper.IsPremixCell((object)sheet, row, col))
+                if (cellCount == 1 && ScheduleBoardMapper.IsPremixCell((object)sheet, row, col))
                 {
                     object premixObj = sheet; int premixRow = row, premixCol = col;
                     ExcelAsyncUtil.QueueAsMacro(() =>
@@ -1313,7 +1310,7 @@ internal static partial class SheetMapper
                     return;
                 }
 
-                if (ScheduleBoardMapper.IsBoardArea(row, col) || target.Cells.Count > 1) QueueRefresh(reloadContext: false, rollup: true);
+                if (ScheduleBoardMapper.IsBoardArea(row, col) || cellCount > 1) QueueRefresh(reloadContext: false, rollup: true);
                 return;
             }
 

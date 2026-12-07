@@ -59,7 +59,8 @@ public static class SheetTooltipCatalog
         Add("Preference", SheetMode.Input, "sheet.preference.desc", Schedule);
 
         // ClaimManager
-        Add("Claims", SheetMode.Input, "sheet.claims.desc", Claim);
+        Add("Claims Out", SheetMode.Input, "sheet.claimsout.desc", Claim);
+        Add("Claims In", SheetMode.Input, "sheet.claimsin.desc", Claim);
         Add("Claim Summary", SheetMode.ReadOnly, "sheet.claimsummary.desc", Claim);
         Add("Claim Types", SheetMode.ReadOnly, "sheet.claimtypes.desc", Claim);
 

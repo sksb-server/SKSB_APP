@@ -1,4 +1,4 @@
-namespace SKSB_App.ClaimManager;
+﻿namespace SKSB_App.ClaimManager;
 
 using SKSB_App.Core.RuntimeUI.DropDown;
 using SKSB_App.Core.Types;
@@ -18,7 +18,7 @@ public class Events : ManagerEventsBase<List<ClaimRecord>>
         WindowCaption = "Claim_Manager",
         MasterSheetAliases = SheetMapper.MasterSheetAliases,
         MasterTableName = SheetMapper.MasterTableName,
-        EnumsToSync = new[] { typeof(ClaimStatus) },
+        EnumsToSync = Array.Empty<Type>(),
         ExtractAndValidate = () => SheetMapper.ExtractClaimRecordsWithDiagnostics(),
         IsDatasetEmpty = list => list == null || list.Count == 0,
         // Claim types and the summary sheet must populate even before the first claim exists.
@@ -33,16 +33,40 @@ public class Events : ManagerEventsBase<List<ClaimRecord>>
         OnAcceptServerValues = ServerSyncCommands.AcceptServerConflictBaselines,
         SaveToOffline = list => ServerSyncCommands.SaveClaimsOffline(list),
         PopulateWorksheet = list => SheetMapper.PopulateWorksheet(list),
-        // The delta save already returned the authoritative list (server ids, other users' rows): no second fetch.
-        // Queued receipts upload once their claims have server ids; linking bumps updated_at, so re-fetch then.
+        // The delta save already returned what changed: when nobody else touched the server only the saved rows are patched
+        // in place; otherwise the authoritative full list repopulates the sheet (no second fetch).
+        // Queued receipts upload once their claims have server ids; the fresh linked rows are merged in.
         RefreshAfterSave = savedList =>
         {
-            var fresh = ServerSyncCommands.TakeLastSavedServerList();
-            if (ClaimFilesCoordinator.FlushPendingUploads(savedList) > 0) fresh = ServerSyncCommands.FetchClaimRecords();
-            SheetMapper.PopulateWorksheet(fresh ?? ServerSyncCommands.FetchClaimRecords());
+            var outcome = ServerSyncCommands.TakeLastSaveOutcome();
+            var fileUpdated = ClaimFilesCoordinator.FlushPendingUploadsAndReturnUpdated(savedList);
+
+            if (outcome.HasRemoteChanges || outcome.FullList != null)
+            {
+                var full = outcome.FullList;
+                if (full != null && fileUpdated.Count > 0)
+                {
+                    var byId = fileUpdated.Where(c => c.ClaimId > 0).GroupBy(c => c.ClaimId).ToDictionary(g => g.Key, g => g.Last());
+                    for (int i = 0; i < full.Count; i++)
+                        if (byId.TryGetValue(full[i].ClaimId, out var f)) full[i] = f;
+                }
+                SheetMapper.PopulateWorksheet(full ?? ServerSyncCommands.FetchClaimRecords());
+                ServerSyncCommands.ShowPendingErpSyncWarningIfAny();
+                return;
+            }
+
+            // Surgical fast path: touched rows + file-linked rows (latest wins by Claim ID).
+            var merged = new Dictionary<long, ClaimRecord>();
+            foreach (var c in outcome.TouchedRows) if (c.ClaimId > 0) merged[c.ClaimId] = c;
+            foreach (var c in fileUpdated) if (c.ClaimId > 0) merged[c.ClaimId] = c;
+            var mergedTouched = merged.Values.ToList();
+            ServerSyncCommands.EnrichClaims(mergedTouched);
+            if (!SheetMapper.PatchSavedClaimsInSheet(mergedTouched))
+                SheetMapper.PopulateWorksheet(ServerSyncCommands.FetchClaimRecords());
+            ServerSyncCommands.ShowPendingErpSyncWarningIfAny();
         },
         FetchFromServer = () => ServerSyncCommands.FetchClaimRecords(),
-        ValidateOfflinePayload = list => list.Count > 0 && list.TrueForAll(c => c.StaffId > 0 && !string.IsNullOrWhiteSpace(c.ProjectId)),
+        ValidateOfflinePayload = list => list.Count > 0 && list.TrueForAll(c => c.IsFromSqlAccounting || c.IsSupplierPayment || string.Equals(c.Direction, ClaimDirections.In, StringComparison.OrdinalIgnoreCase) || (c.StaffId > 0 && !string.IsNullOrWhiteSpace(c.ProjectId))),
         FormatConflictSummary = (local, server) =>
             $"  Local Offline : {local.Count} claim(s)\n" +
             $"  Server Copy   : {server.Count} claim(s)"
@@ -61,13 +85,19 @@ public class Events : ManagerEventsBase<List<ClaimRecord>>
         base.AutoOpen();
         ParameterCells.RegisterChangeObserver(SheetObserver);
         SheetMapper.RegisterSummaryHooks();
+        SheetMapper.RegisterClaimDropdowns();
         ClaimFileActionOverlay.Register();
+        SKSB_App.Core.RuntimeUI.Guide.CellContextInspector.RegisterWorkflowGuideProvider(SheetMapper.OutTableName, SheetMapper.BuildRowWorkflowGuide);
+        SKSB_App.Core.RuntimeUI.Guide.CellContextInspector.RegisterWorkflowGuideProvider(SheetMapper.InTableName, SheetMapper.BuildRowWorkflowGuide);
     }
 
     public override void AutoClose()
     {
         ClaimFileActionOverlay.Unregister();
+        SKSB_App.Core.RuntimeUI.Guide.CellContextInspector.UnregisterWorkflowGuideProvider(SheetMapper.OutTableName);
+        SKSB_App.Core.RuntimeUI.Guide.CellContextInspector.UnregisterWorkflowGuideProvider(SheetMapper.InTableName);
         SheetMapper.UnregisterSummaryHooks();
+        SKSB_App.Core.RuntimeUI.DropDown.CustomDropdowns.Clear();
         ParameterCells.UnregisterChangeObserver(SheetObserver);
         base.AutoClose();
     }

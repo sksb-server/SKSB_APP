@@ -498,7 +498,7 @@ public static class PhotoManager
         try
         {
             if (!SafeExists(filePath)) return false;
-            try { if ((long)targetArea.Cells.Count == 1) targetArea = targetArea.MergeArea; } catch { }
+            try { if (Convert.ToInt64((object)targetArea.CountLarge) == 1) targetArea = targetArea.MergeArea; } catch { }
             dynamic ws = targetArea.Parent;
 
             double aL = (double)targetArea.Left, aT = (double)targetArea.Top;
@@ -594,7 +594,7 @@ public static class PhotoManager
             for (int a = 1; a <= areaCount && budget > 0; a++)
             {
                 dynamic area = rng.Areas.Item(a);
-                long n = (long)area.Cells.Count;
+                long n = Convert.ToInt64((object)area.CountLarge);
                 for (long c = 1; c <= n && budget > 0; c++, budget--)
                 {
                     dynamic merge = area.Cells.Item((int)c).MergeArea;
@@ -629,7 +629,7 @@ public static class PhotoManager
             for (int a = 1; a <= areaCount; a++)
             {
                 dynamic area = rng.Areas.Item(a);
-                try { if ((long)area.Cells.Count == 1) area = area.MergeArea; } catch { }
+                try { if (Convert.ToInt64((object)area.CountLarge) == 1) area = area.MergeArea; } catch { }
                 double l = (double)area.Left, t = (double)area.Top;
                 rects.Add((l, t, l + (double)area.Width, t + (double)area.Height));
             }

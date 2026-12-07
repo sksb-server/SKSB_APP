@@ -33,6 +33,10 @@ Fast feature, Excel table, C# record, and PostgreSQL table crosswalk for transla
 - `WorkerPreferencesTable` / `TeamTable` <-> `WorkerPreference` / `TeamRecord` <-> `worker_preferences` / `teams_master`
 - `SkillsTable` / `ProjectRequirementsTable` <-> `ScheduleSkillRecord` / `ProjectSkillRequirement` <-> `lookup_schedule_skills` / `project_skill_requirements` *(legacy `ProjectTypeRequirement` staged in `Types.ScheduleRecord.cs`)*
 
+### ClaimManager (`ClaimManager/ClaimManager.*.cs`, `Core/Types/Types.ClaimRecord.cs`)
+- `ClaimsTable` (`Claims`) <-> `ClaimRecord` <-> `claims_master`, `claim_files`, `lookup_sql_claim_types`, `lookup_sql_vehicle_gl_accounts`, `lookup_sql_payment_accounts`
+- `ClaimSummaryTable` (`ClaimManager.SheetMapper.Summary.cs`), receipt AI import (`ClaimManager.ReceiptImport*.cs`), files dialog (`ClaimManager.Files.*.cs`), ERP PV posting (`SqlAccBridge/`, `Core/Integration/Erp/Erp.SqlAccBridgeClient.cs`)
+
 ### ReportGenerator (`ReportGenerator/*.cs`, `Core/Integration/ReportGenerator/ReportGenerator.Launcher.cs`, `Templates/iJob_Report_Template.xltx`)
 - On-demand photo/markup add-in (no `SaveContract<T>`, no DB table); launched via `ReportGeneratorLauncher`; ribbon labels `report.ribbon.*` in `ui.*.json`; `ReportSessionContext` holds session/version.
 - Shape-name invariants: `PHOTO_IMG_*` (photos), `PHOTO_BTN_*` (+ insert buttons), `ANN_OVL_*` (annotation overlays); `Application.Caller` names are limited to 30 chars.
@@ -53,8 +57,9 @@ Fast feature, Excel table, C# record, and PostgreSQL table crosswalk for transla
 - **2D Array Table Mappers & Lookups**: `Core/04_WorkbookSave/SheetMapper/SheetMapper.{TableMapper,SheetMapperHelper,WorkbookMapper,StaffLookupHelper,VehiclePlateHelper}.cs`
 - **Save Validation & Task Pane**: `Core/04_WorkbookSave/Validation/Validation.{RulesExtractor,SummaryDialog,PastRecordGuard,StackedEntryGuard,TaskPaneManager,TaskPaneControl,Issue}.cs`
 - **Auth, Roles, Delegation & Manager Comments**: `Core/Integration/Auth/Auth.{Repository,Models,Session}.cs`, `Core/03_RuntimeUI/Auth/Auth.{UsersAdminPanel,LoginDialog}.cs`, `Core/03_RuntimeUI/Comments/*`
-- **PostgreSQL, Row-Delta Concurrency, Version Gate & Schemas**: `Core/Integration/Database/Database.{PostgreSqlService,RowDelta,ServerDispatcher,ServerDispatcher.Schedule,ServerSyncHelper,ServerEnvironment,ClientVersionGuard}.cs`, `Schema/{schedule_schema,app_settings_schema}.sql`
-- **ERP Firebird (SQL Accounting / Payroll), Export & Fuel Import**: `Core/Integration/Erp/Erp.{FirebirdAccountingService,FirebirdPayrollService,Exporter,Helper,ImportResultDialog}.cs`, `StaffManager/StaffManager.Importer.cs`, `VehicleManager/VehicleManager.SheetMapper.FuelImport.cs`
+- **PostgreSQL, Row-Delta Concurrency, Version Gate & Schemas**: `Core/Integration/Database/Database.{PostgreSqlService,RowDelta,ServerDispatcher,ServerDispatcher.Schedule,ServerDispatcher.Claim,ServerSyncHelper,ServerEnvironment,ClientVersionGuard}.cs`, `Schema/{schedule_schema,app_settings_schema,claim_manager_migration,notifications_schema}.sql`
+- **ERP Firebird (SQL Accounting / Payroll), Bridge, Export & Fuel Import**: `Core/Integration/Erp/Erp.{FirebirdAccountingService,FirebirdPayrollService,SqlAccBridgeClient,Exporter,Helper,ImportResultDialog}.cs`, `SqlAccBridge/`, `StaffManager/StaffManager.Importer.cs`, `VehicleManager/VehicleManager.SheetMapper.FuelImport.cs`
+- **Notifications, Files & AI Import**: `Core/Integration/Notifications/Notifications.{Repository,Models,ExpirySync,ClaimSync}.cs`, `Core/03_RuntimeUI/Notifications/Notifications.FlyoutForm.cs`, `Core/Integration/Files/Files.{ProjectFileClient,ProjectFileModels}.cs`, `Core/Integration/Ai/Ai.ImportFilePicker.cs`
 - **Declarative Attributes & Logging**: `Core/Types/Attributes/Attributes.{ColumnRules,DataAttributes,ExcelColumn}.cs`, `Core/Diagnostics/Diagnoestics.AppLogger.cs`
 
 ## 3. Core Domain Invariants

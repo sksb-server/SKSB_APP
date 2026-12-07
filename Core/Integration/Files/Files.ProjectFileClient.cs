@@ -45,6 +45,8 @@ public static class ProjectFileClient
         ".xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         ".xlsm" => "application/vnd.ms-excel.sheet.macroEnabled.12",
         ".xls" => "application/vnd.ms-excel",
+        ".docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ".doc" => "application/msword",
         ".jpg" or ".jpeg" => "image/jpeg",
         ".png" => "image/png",
         ".webp" => "image/webp",
@@ -104,15 +106,16 @@ public static class ProjectFileClient
         return result;
     }
 
-    public static async Task<ProjectFolderLinkResult?> GetFolderLinkAsync(string projectCode, string category, CancellationToken ct = default)
+    public static async Task<ProjectFolderLinkResult?> GetFolderLinkAsync(string projectCode, string? category = null, CancellationToken ct = default)
     {
         if (ServerEnvironment.IsOffline) return null;
         try
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(TimeSpan.FromSeconds(10));
-            using var req = NewRequest(HttpMethod.Get,
-                $"{BaseUrl}/folder-link?projectCode={Uri.EscapeDataString(projectCode)}&category={Uri.EscapeDataString(category)}");
+            var url = $"{BaseUrl}/folder-link?projectCode={Uri.EscapeDataString(projectCode)}";
+            if (!string.IsNullOrWhiteSpace(category)) url += $"&category={Uri.EscapeDataString(category)}";
+            using var req = NewRequest(HttpMethod.Get, url);
             using var resp = await _http.SendAsync(req, cts.Token).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {

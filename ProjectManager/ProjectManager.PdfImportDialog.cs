@@ -1,644 +1,732 @@
 namespace SKSB_App.ProjectManager;
 
+using System.Diagnostics;
 using System.Globalization;
+using SKSB_App.Core.Integration.Files;
 using SKSB_App.Core.Types;
 
-/// <summary>Read-only preview of an AI-extracted project; OK = insert, Cancel = discard.</summary>
+/// <summary>
+/// Review / edit one grouped project bundle (N of M) before it is inserted into General / Internal Projects.
+/// OK = accept, Ignore = skip this project, Cancel = cancel the remaining projects.
+/// A duplicate conflict (existing project or earlier accepted project of this session) blocks Accept.
+/// </summary>
 internal sealed class ProjectPdfImportDialog : Form
 {
     private static readonly Color Slate900 = Color.FromArgb(30, 41, 59);
     private static readonly Color Slate600 = Color.FromArgb(71, 85, 105);
     private static readonly Color Slate500 = Color.FromArgb(100, 116, 139);
-    private static readonly Color Border = Color.FromArgb(226, 232, 240);
     private static readonly Color AmberText = Color.FromArgb(146, 64, 14);
     private static readonly Color AmberBack = Color.FromArgb(254, 243, 199);
+    private static readonly Color RedText = Color.FromArgb(153, 27, 27);
+    private static readonly Color RedBack = Color.FromArgb(254, 226, 226);
 
-    private const int ContentWidth = 560;
+    private const int ContentWidth = 660;
+    private const int LabelWidth = 150;
 
-    public ProjectPdfImportDialog(ProjectPdfImportResult result)
+    private static readonly ProjectCategory[] Categories =
+        { ProjectCategory.iJob, ProjectCategory.MWO, ProjectCategory.PVT, ProjectCategory.Other, ProjectCategory.Internal };
+
+    private static readonly FolderItem[] Folders =
     {
+        new("Award / PO", ProjectFileCategory.Letter),
+        new("Project Report", ProjectFileCategory.Report),
+        new("Technical & HSE", ProjectFileCategory.TechnicalHse),
+        new("Other Files", ProjectFileCategory.Other)
+    };
+
+    private readonly ProjectPdfImportResult _result;
+    private readonly WorkbookImportContext _ctx;
+    private readonly IReadOnlyList<ProjectRecord> _batchAccepted;
+    private readonly Action<ProjectImportFileItem>? _onSplitFile;
+
+    private readonly Label _subtitle;
+    private readonly ComboBox _category;
+    private readonly TextBox _code;
+    private readonly TextBox _name;
+    private readonly TextBox _reference;
+    private readonly CheckedListBox _types;
+    private readonly ComboBox _priority;
+    private readonly ComboBox _status;
+    private readonly ComboBox _company;
+    private readonly ComboBox _sqlProject;
+    private readonly ComboBox _pic;
+    private readonly ComboBox _district;
+    private readonly TextBox _address;
+    private readonly DateTimePicker _start;
+    private readonly DateTimePicker _end;
+    private readonly TextBox _promised;
+    private readonly TextBox _estimated;
+    private readonly TextBox _remarks;
+
+    private readonly ListView _files;
+    private readonly ComboBox _fileFolder;
+    private readonly Button _btnPreview;
+    private readonly Button _btnRemove;
+    private readonly Button _btnSplit;
+    private readonly Button _btnOk;
+
+    private readonly Panel _conflictPanel;
+    private readonly Label _conflictHeader;
+    private readonly TableLayoutPanel _conflictGrid;
+    private readonly Label _conflictHint;
+
+    private bool _hasConflict;
+    private bool _loading = true;
+    private bool _settingCode;
+    private bool _codeManual;
+    private string _autoCode;
+    private readonly HashSet<string> _checkedTypes = new(StringComparer.OrdinalIgnoreCase);
+
+    public ProjectPdfImportDialog(ProjectPdfImportResult result, WorkbookImportContext ctx,
+        IReadOnlyList<ProjectRecord> batchAccepted, int index, int totalCount, Action<ProjectImportFileItem>? onSplitFile = null)
+    {
+        _result = result;
+        _ctx = ctx;
+        _batchAccepted = batchAccepted;
+        _onSplitFile = onSplitFile;
+        var rec = result.Record;
+        var d = rec.ProjectDetails;
+        _autoCode = (rec.ProjectCode ?? string.Empty).Trim();
+
         SuspendLayout();
-        Text = "Import Project (PDF)";
+        AutoScaleDimensions = new SizeF(96F, 96F);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        Text = totalCount > 1 ? $"Import Project Files ({index} of {totalCount})" : "Import Project Files";
         StartPosition = FormStartPosition.CenterScreen;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
         ShowInTaskbar = false;
-        AutoSize = true;
-        AutoSizeMode = AutoSizeMode.GrowAndShrink;
-        Padding = new Padding(24, 20, 24, 20);
         BackColor = Color.White;
+        Font = new Font("Segoe UI", 9f);
+        ClientSize = new Size(ContentWidth + 70, 860);
 
-        var record = result.Record;
-        var d = record.ProjectDetails;
-        bool isInternal = result.IsInternal;
-        string targetSheet = result.TargetSheetName;
-
+        // ---- Scrollable body + fixed bottom button bar ----
+        var body = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(20, 16, 20, 8) };
         var stack = new FlowLayoutPanel
         {
-            Dock = DockStyle.Fill,
             FlowDirection = FlowDirection.TopDown,
             WrapContents = false,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Location = new Point(20, 16),
             Margin = Padding.Empty
         };
+        body.Controls.Add(stack);
 
-        // ---- Title / subtitle ----
+        var bar = new Panel { Dock = DockStyle.Bottom, Height = 56, Padding = new Padding(20, 10, 20, 10), BackColor = Color.FromArgb(248, 250, 252) };
+        var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false };
+        _btnOk = new Button { Text = index >= totalCount ? "Accept & Finish" : "Accept & Next", AutoSize = true, MinimumSize = new Size(120, 30) };
+        var btnSkip = new Button { Text = "Skip", AutoSize = true, MinimumSize = new Size(90, 30), DialogResult = DialogResult.Ignore };
+        buttons.Controls.Add(_btnOk);
+        buttons.Controls.Add(btnSkip);
+        if (totalCount > 1)
+            buttons.Controls.Add(new Button { Text = "Cancel Remaining", AutoSize = true, MinimumSize = new Size(120, 30), DialogResult = DialogResult.Cancel });
+        bar.Controls.Add(buttons);
+
+        // ---- Header ----
         stack.Controls.Add(new Label
         {
-            Text = "Confirm Imported Project",
+            Text = totalCount > 1 ? $"Review Project {index} of {totalCount}" : "Review Project",
             Font = new Font("Segoe UI", 11.5f, FontStyle.Bold),
             ForeColor = Slate900,
             AutoSize = true,
             Margin = new Padding(0, 0, 0, 4)
         });
+        _subtitle = new Label { ForeColor = Slate500, AutoSize = true, MaximumSize = new Size(ContentWidth, 0), Margin = new Padding(0, 0, 0, 12) };
+        stack.Controls.Add(_subtitle);
 
-        string docType = string.IsNullOrWhiteSpace(result.DocumentType) ? "Unknown document" : result.DocumentType;
-        stack.Controls.Add(new Label
+        if (result.GroupingNotes.Count > 0)
         {
-            Text = $"{result.FileName}  •  {docType}  •  Target: {targetSheet}",
-            Font = new Font("Segoe UI", 9f),
-            ForeColor = Slate500,
-            AutoSize = true,
-            MaximumSize = new Size(ContentWidth, 0),
-            Margin = new Padding(0, 0, 0, 12)
-        });
-
-        // ---- Warnings ----
+            stack.Controls.Add(MakeBanner("Grouped automatically:\n" + string.Join("\n", result.GroupingNotes.Select(w => "•  " + w)),
+                Slate600, Color.FromArgb(241, 245, 249)));
+        }
         if (result.Warnings.Count > 0)
         {
-            stack.Controls.Add(new Label
-            {
-                Text = "Please review:\n" + string.Join("\n", result.Warnings.Select(w => "•  " + w)),
-                Font = new Font("Segoe UI", 9f),
-                ForeColor = AmberText,
-                BackColor = AmberBack,
-                BorderStyle = BorderStyle.FixedSingle,
-                AutoSize = true,
-                MinimumSize = new Size(ContentWidth, 0),
-                MaximumSize = new Size(ContentWidth, 0),
-                Padding = new Padding(10, 8, 10, 8),
-                Margin = new Padding(0, 0, 0, 12)
-            });
+            stack.Controls.Add(MakeBanner("Please review:\n" + string.Join("\n", result.Warnings.Select(w => "•  " + w)), AmberText, AmberBack));
         }
 
-        // ---- Key/value summary ----
-        var rows = new List<(string Label, string Value)>
-        {
-            ("Project Code", record.ProjectCode),
-            ("Category", record.Category.ToString()),
-            ("Project Name", d.ProjectName),
-            ("Reference No", d.ReferenceNo),
-            ("Type", string.Join(", ", d.ProjectType)),
-            ("Priority", d.Priority.ToString()),
-            ("Status", d.Status.ToString())
-        };
-        if (!isInternal)
-        {
-            rows.Add(("Company", d.CompanyID > 0 ? $"{d.CompanyName} (ID {d.CompanyID})" : string.Empty));
-            rows.Add(("SQL Account Project", d.SqlAccountProjectCode));
-        }
-        rows.Add(("PIC", d.StaffID is > 0 ? $"{d.PIC} (ID {d.StaffID})" : d.PIC));
-        rows.Add(("District", d.District == ProjectDistrict.None ? string.Empty : d.District.ToString()));
-        rows.Add(("Address", d.Address));
-        rows.Add(("Start Date", d.StartDate.ToString("dd MMM yyyy", CultureInfo.InvariantCulture)));
-        rows.Add(("Target End Date", d.TargetEndDate.ToString("dd MMM yyyy", CultureInfo.InvariantCulture)));
-        if (!isInternal) rows.Add(("Promised Return", Money(d.PromisedReturn)));
-        rows.Add(("Estimated Cost", Money(d.EstimatedCost)));
-        rows.Add(("Remarks", d.Remarks));
-
-        var grid = new TableLayoutPanel
-        {
-            ColumnCount = 2,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Margin = new Padding(0, 0, 0, 12),
-            Padding = new Padding(1),
-            BackColor = Color.White,
-            CellBorderStyle = TableLayoutPanelCellBorderStyle.Single
-        };
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 160f));
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, ContentWidth - 166f));
-
-        for (int i = 0; i < rows.Count; i++)
-        {
-            var (label, value) = rows[i];
-            bool empty = string.IsNullOrWhiteSpace(value);
-            grid.Controls.Add(new Label
-            {
-                Text = label,
-                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
-                ForeColor = Slate600,
-                BackColor = Color.FromArgb(248, 250, 252),
-                AutoSize = true,
-                Dock = DockStyle.Fill,
-                Padding = new Padding(8, 5, 8, 5),
-                Margin = Padding.Empty
-            }, 0, i);
-            grid.Controls.Add(new Label
-            {
-                Text = empty ? "—" : value,
-                Font = new Font("Segoe UI", 9f),
-                ForeColor = empty ? Slate500 : Slate900,
-                AutoSize = true,
-                MaximumSize = new Size(ContentWidth - 170, 0),
-                Dock = DockStyle.Fill,
-                Padding = new Padding(8, 5, 8, 5),
-                Margin = Padding.Empty
-            }, 1, i);
-        }
-        stack.Controls.Add(grid);
-
-        // ---- Footer hint ----
+        // ---- Attached files ----
         stack.Controls.Add(new Label
         {
-            Text = $"Click 'Insert Project' to add this row to '{targetSheet}'. You can edit any cell directly in Excel after insertion.",
-            Font = new Font("Segoe UI", 9f),
-            ForeColor = Slate600,
-            AutoSize = true,
-            MaximumSize = new Size(ContentWidth, 0),
-            Margin = new Padding(0, 0, 0, 16)
-        });
-
-        // ---- Buttons ----
-        var buttons = new FlowLayoutPanel
-        {
-            FlowDirection = FlowDirection.RightToLeft,
-            AutoSize = true,
-            MinimumSize = new Size(ContentWidth, 0),
-            Margin = Padding.Empty
-        };
-
-        var btnCancel = new Button
-        {
-            Text = "Cancel",
-            Font = new Font("Segoe UI", 9f),
-            AutoSize = true,
-            Padding = new Padding(16, 6, 16, 6),
-            BackColor = Color.FromArgb(241, 245, 249),
-            FlatStyle = FlatStyle.Flat,
-            DialogResult = DialogResult.Cancel
-        };
-        btnCancel.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
-
-        var btnInsert = new Button
-        {
-            Text = "Insert Project",
+            Text = "Attached Files",
             Font = new Font("Segoe UI", 9f, FontStyle.Bold),
-            AutoSize = true,
-            Padding = new Padding(16, 6, 16, 6),
-            ForeColor = Color.White,
-            BackColor = Color.FromArgb(16, 149, 193),
-            FlatStyle = FlatStyle.Flat,
-            DialogResult = DialogResult.OK,
-            Margin = new Padding(8, 3, 0, 3)
-        };
-        btnInsert.FlatAppearance.BorderColor = Color.FromArgb(3, 105, 161);
-
-        buttons.Controls.Add(btnCancel);
-        buttons.Controls.Add(btnInsert);
-        stack.Controls.Add(buttons);
-
-        AcceptButton = btnInsert;
-        CancelButton = btnCancel;
-
-        Controls.Add(stack);
-        AutoScaleDimensions = new SizeF(96f, 96f);
-        AutoScaleMode = AutoScaleMode.Dpi;
-        ResumeLayout(false);
-        PerformLayout();
-    }
-
-    private static string Money(decimal value) =>
-        value == 0m ? string.Empty : "RM " + value.ToString("N2", CultureInfo.InvariantCulture);
-}
-
-/// <summary>Review grid for a multi-PDF batch; OK = insert the checked (succeeded) rows, Cancel = discard all.</summary>
-internal sealed class ProjectPdfBulkImportDialog : Form
-{
-    private static readonly Color Slate900 = Color.FromArgb(30, 41, 59);
-    private static readonly Color Slate600 = Color.FromArgb(71, 85, 105);
-    private static readonly Color Slate500 = Color.FromArgb(100, 116, 139);
-    private static readonly Color GreenText = Color.FromArgb(21, 128, 61);
-    private static readonly Color AmberText = Color.FromArgb(180, 83, 9);
-    private static readonly Color RedText = Color.FromArgb(185, 28, 28);
-    private static readonly Color RowAlt = Color.FromArgb(248, 250, 252);
-    private static readonly Color FailedBack = Color.FromArgb(254, 242, 242);
-
-    private const string ColImport = "colImport";
-
-    private readonly IReadOnlyList<ProjectPdfBatchItem> _items;
-    private readonly DataGridView _grid;
-    private readonly TextBox _details;
-    private readonly Button _btnInsert;
-
-    public ProjectPdfBulkImportDialog(IReadOnlyList<ProjectPdfBatchItem> items)
-    {
-        _items = items;
-
-        SuspendLayout();
-        Text = "Bulk Import Projects (PDF)";
-        StartPosition = FormStartPosition.CenterScreen;
-        FormBorderStyle = FormBorderStyle.Sizable;
-        MaximizeBox = true;
-        MinimizeBox = false;
-        ShowInTaskbar = false;
-        BackColor = Color.White;
-        Font = new Font("Segoe UI", 9f);
-        AutoScaleDimensions = new SizeF(96f, 96f);
-        AutoScaleMode = AutoScaleMode.Dpi;
-        MinimumSize = new Size(860, 560);
-        Size = new Size(960, 640);
-        Padding = new Padding(16, 12, 16, 12);
-
-        int okCount = items.Count(i => i.Succeeded);
-        int failCount = items.Count - okCount;
-
-        // ---- Header ----
-        var header = new TableLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            ColumnCount = 2,
-            RowCount = 2,
-            Margin = Padding.Empty,
-            Padding = new Padding(0, 0, 0, 8)
-        };
-        header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-
-        header.Controls.Add(new Label
-        {
-            Text = "Review Imported Projects",
-            Font = new Font("Segoe UI", 11.5f, FontStyle.Bold),
             ForeColor = Slate900,
             AutoSize = true,
-            Margin = new Padding(0, 0, 0, 2)
-        }, 0, 0);
-
-        string summary = $"{items.Count} project(s) extracted — {okCount} ready to insert";
-        if (failCount > 0) summary += $", {failCount} failed";
-        header.Controls.Add(new Label
+            Margin = new Padding(0, 0, 0, 4)
+        });
+        _files = new ListView
         {
-            Text = summary,
-            ForeColor = failCount > 0 ? AmberText : Slate500,
-            AutoSize = true,
-            Margin = new Padding(0, 0, 0, 0)
-        }, 0, 1);
+            View = View.Details,
+            FullRowSelect = true,
+            MultiSelect = false,
+            HideSelection = false,
+            Width = ContentWidth,
+            Height = 96,
+            Margin = new Padding(0, 0, 0, 6)
+        };
+        _files.Columns.Add("File Name", 250);
+        _files.Columns.Add("Folder", 120);
+        _files.Columns.Add("Note", ContentWidth - 250 - 120 - 24);
+        stack.Controls.Add(_files);
 
-        var toggles = new FlowLayoutPanel
+        var fileButtons = new FlowLayoutPanel
         {
             FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            WrapContents = false,
-            Anchor = AnchorStyles.Right | AnchorStyles.Bottom,
-            Margin = Padding.Empty
+            MaximumSize = new Size(ContentWidth, 0),
+            Margin = new Padding(0, 0, 0, 12)
         };
-        var btnSelectAll = MakeSecondaryButton("Select All");
-        var btnDeselectAll = MakeSecondaryButton("Deselect All");
-        btnSelectAll.Enabled = btnDeselectAll.Enabled = okCount > 0;
-        btnSelectAll.Click += (_, _) => SetAllChecked(true);
-        btnDeselectAll.Click += (_, _) => SetAllChecked(false);
-        toggles.Controls.Add(btnSelectAll);
-        toggles.Controls.Add(btnDeselectAll);
-        header.Controls.Add(toggles, 1, 0);
-        header.SetRowSpan(toggles, 2);
+        _btnPreview = MakeButton("Preview");
+        var btnAdd = MakeButton("+ Add File…");
+        _btnRemove = MakeButton("Remove");
+        _btnSplit = MakeButton("Split to New Project");
+        _fileFolder = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 130, Margin = new Padding(8, 3, 0, 0) };
+        _fileFolder.Items.AddRange(Folders.Cast<object>().ToArray());
+        fileButtons.Controls.AddRange(new Control[] { _btnPreview, btnAdd, _btnRemove, _btnSplit, _fileFolder });
+        stack.Controls.Add(fileButtons);
 
-        // ---- Grid ----
-        _grid = new DataGridView
+        // ---- Conflict panel (hidden until a duplicate is found) ----
+        _conflictPanel = new Panel
         {
-            Dock = DockStyle.Fill,
-            AllowUserToAddRows = false,
-            AllowUserToDeleteRows = false,
-            AllowUserToResizeRows = false,
-            RowHeadersVisible = false,
-            SelectionMode = DataGridViewSelectionMode.FullRowSelect,
-            MultiSelect = false,
-            AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
-            BackgroundColor = Color.White,
+            Width = ContentWidth,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = RedBack,
             BorderStyle = BorderStyle.FixedSingle,
-            CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal,
-            EnableHeadersVisualStyles = false,
-            ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize,
-            EditMode = DataGridViewEditMode.EditOnEnter
+            Padding = new Padding(10, 8, 10, 8),
+            Margin = new Padding(0, 0, 0, 12),
+            Visible = false
         };
-        _grid.ColumnHeadersDefaultCellStyle.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
-        _grid.ColumnHeadersDefaultCellStyle.ForeColor = Slate600;
-        _grid.ColumnHeadersDefaultCellStyle.BackColor = RowAlt;
-        _grid.DefaultCellStyle.SelectionBackColor = Color.FromArgb(224, 242, 254);
-        _grid.DefaultCellStyle.SelectionForeColor = Slate900;
-        _grid.AlternatingRowsDefaultCellStyle.BackColor = RowAlt;
-
-        _grid.Columns.Add(new DataGridViewCheckBoxColumn { Name = ColImport, HeaderText = "Import", FillWeight = 45, MinimumWidth = 50 });
-        AddTextColumn("colFile", "File", 140);
-        AddTextColumn("colCode", "Project Code", 85);
-        AddTextColumn("colCategory", "Category", 65);
-        AddTextColumn("colName", "Project Name", 200);
-        AddTextColumn("colRef", "Reference No", 100);
-        AddTextColumn("colCompany", "Company", 100);
-        AddTextColumn("colStatus", "Status", 95);
-
-        foreach (var item in items)
+        _conflictGrid = new TableLayoutPanel { ColumnCount = 3, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Top };
+        _conflictGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
+        _conflictGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 240));
+        _conflictGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 240));
+        _conflictHeader = new Label
         {
-            var r = item.Result;
-            var d = r?.Record.ProjectDetails;
-            int rowIndex = _grid.Rows.Add(
-                item.Succeeded,
-                item.FileName,
-                r?.Record.ProjectCode ?? string.Empty,
-                r?.Record.Category.ToString() ?? string.Empty,
-                d?.ProjectName ?? string.Empty,
-                d?.ReferenceNo ?? string.Empty,
-                d == null || r!.IsInternal ? string.Empty : d.CompanyName,
-                StatusText(item));
-
-            var row = _grid.Rows[rowIndex];
-            var statusCell = row.Cells["colStatus"];
-            statusCell.Style.ForeColor = !item.Succeeded ? RedText : r!.Warnings.Count > 0 ? AmberText : GreenText;
-            statusCell.Style.SelectionForeColor = statusCell.Style.ForeColor;
-            statusCell.Style.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
-
-            if (!item.Succeeded)
-            {
-                row.Cells[ColImport].ReadOnly = true;
-                row.DefaultCellStyle.BackColor = FailedBack;
-                row.DefaultCellStyle.ForeColor = Slate500;
-            }
-        }
-
-        _grid.CurrentCellDirtyStateChanged += (_, _) =>
-        {
-            // Commit checkbox toggles immediately so the Insert count updates without leaving the cell.
-            if (_grid.IsCurrentCellDirty && _grid.CurrentCell is DataGridViewCheckBoxCell)
-                _grid.CommitEdit(DataGridViewDataErrorContexts.Commit);
-        };
-        _grid.CellValueChanged += (_, e) =>
-        {
-            if (e.RowIndex >= 0 && e.ColumnIndex == _grid.Columns[ColImport].Index) UpdateInsertButton();
-        };
-        _grid.SelectionChanged += (_, _) => UpdateDetails();
-
-        // ---- Details ----
-        _details = new TextBox
-        {
-            Dock = DockStyle.Fill,
-            Multiline = true,
-            ReadOnly = true,
-            ScrollBars = ScrollBars.Vertical,
-            WordWrap = true,
-            BackColor = RowAlt,
-            ForeColor = Slate900,
-            BorderStyle = BorderStyle.FixedSingle,
-            Font = new Font("Consolas", 9f)
-        };
-
-        var split = new SplitContainer
-        {
-            Dock = DockStyle.Fill,
-            Orientation = Orientation.Horizontal,
-            BackColor = Color.White,
-            SplitterWidth = 6
-        };
-        split.Panel1.Controls.Add(_grid);
-        split.Panel2.Controls.Add(_details);
-
-        // ---- Footer ----
-        var footer = new TableLayoutPanel
-        {
-            Dock = DockStyle.Bottom,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            ColumnCount = 2,
-            Padding = new Padding(0, 10, 0, 0)
-        };
-        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-
-        footer.Controls.Add(new Label
-        {
-            Text = "Checked projects will be inserted into General Projects / Internal Projects. " +
-                   "You can edit any cell directly in Excel afterward.",
-            ForeColor = Slate600,
-            AutoSize = true,
-            Anchor = AnchorStyles.Left,
-            Margin = new Padding(0, 6, 12, 0)
-        }, 0, 0);
-
-        var buttons = new FlowLayoutPanel
-        {
-            FlowDirection = FlowDirection.RightToLeft,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            WrapContents = false,
-            Margin = Padding.Empty
-        };
-        var btnCancel = MakeSecondaryButton("Cancel");
-        btnCancel.DialogResult = DialogResult.Cancel;
-
-        _btnInsert = new Button
-        {
+            ForeColor = RedText,
             Font = new Font("Segoe UI", 9f, FontStyle.Bold),
             AutoSize = true,
-            Padding = new Padding(16, 6, 16, 6),
-            ForeColor = Color.White,
-            BackColor = Color.FromArgb(16, 149, 193),
-            FlatStyle = FlatStyle.Flat,
-            DialogResult = DialogResult.OK,
-            Margin = new Padding(8, 3, 0, 3)
+            MaximumSize = new Size(ContentWidth - 30, 0),
+            Dock = DockStyle.Top,
+            Padding = new Padding(0, 0, 0, 6)
         };
-        _btnInsert.FlatAppearance.BorderColor = Color.FromArgb(3, 105, 161);
-        _btnInsert.EnabledChanged += (_, _) =>
-            _btnInsert.BackColor = _btnInsert.Enabled ? Color.FromArgb(16, 149, 193) : Color.FromArgb(148, 163, 184);
+        _conflictPanel.Controls.Add(_conflictGrid);
+        _conflictPanel.Controls.Add(_conflictHeader);
+        stack.Controls.Add(_conflictPanel);
 
-        buttons.Controls.Add(btnCancel);
-        buttons.Controls.Add(_btnInsert);
-        footer.Controls.Add(buttons, 1, 0);
+        // ---- Editable fields ----
+        var grid = new TableLayoutPanel { ColumnCount = 2, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Margin = new Padding(0, 0, 0, 12) };
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, LabelWidth));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, ContentWidth - LabelWidth));
+        const int fieldWidth = ContentWidth - LabelWidth - 10;
 
-        AcceptButton = _btnInsert;
-        CancelButton = btnCancel;
+        void AddRow(string label, Control field)
+        {
+            grid.Controls.Add(new Label { Text = label, ForeColor = Slate600, AutoSize = true, Anchor = AnchorStyles.Left | AnchorStyles.Top, Margin = new Padding(0, 9, 8, 6) });
+            field.Width = fieldWidth;
+            field.Margin = new Padding(0, 3, 0, 3);
+            grid.Controls.Add(field);
+        }
+        static ComboBox EnumCombo<TEnum>(TEnum selected, bool blankForNone = false) where TEnum : struct, Enum
+        {
+            var cb = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+            if (blankForNone) cb.Items.Add(string.Empty);
+            foreach (string n in Enum.GetNames<TEnum>().Where(n => n != "None")) cb.Items.Add(n);
+            string sel = selected.ToString();
+            cb.SelectedItem = cb.Items.Cast<string>().FirstOrDefault(i => i == sel) ?? (blankForNone ? string.Empty : null);
+            if (cb.SelectedIndex < 0 && cb.Items.Count > 0) cb.SelectedIndex = 0;
+            return cb;
+        }
 
-        // Dock order: Fill first, then edges (last-added docks first).
-        Controls.Add(split);
-        Controls.Add(footer);
-        Controls.Add(header);
+        _category = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+        foreach (var c in Categories) _category.Items.Add(c.ToString());
+        _category.SelectedItem = Categories.Contains(rec.Category) ? rec.Category.ToString() : ProjectCategory.Other.ToString();
+        AddRow("Category *", _category);
 
-        ResumeLayout(false);
-        PerformLayout();
+        _code = new TextBox { Text = _autoCode };
+        AddRow("Project Code *", _code);
+        _name = new TextBox { Text = d.ProjectName };
+        AddRow("Project Name *", _name);
+        _reference = new TextBox { Text = d.ReferenceNo };
+        AddRow("Reference No", _reference);
+
+        _types = new CheckedListBox { CheckOnClick = true, IntegralHeight = false, Height = 116, MultiColumn = false };
+        foreach (var t in d.ProjectType) _checkedTypes.Add(t.ToString());
+        AddRow("Project Type *", _types);
+
+        _priority = EnumCombo(d.Priority);
+        AddRow("Priority", _priority);
+        _status = EnumCombo(d.Status);
+        AddRow("Status", _status);
+
+        _company = new ComboBox { DropDownStyle = ComboBoxStyle.DropDown, AutoCompleteMode = AutoCompleteMode.SuggestAppend, AutoCompleteSource = AutoCompleteSource.ListItems };
+        foreach (var c in ctx.Companies.Where(c => c.CompanyID > 0).OrderBy(c => c.CompanyID))
+            _company.Items.Add(new CompanyItem(c.CompanyID, string.IsNullOrWhiteSpace(c.ShortCompanyName) ? c.LegalCompanyName : c.ShortCompanyName, c.DefaultSqlAccountProject ?? string.Empty));
+        var companyItem = _company.Items.Cast<CompanyItem>().FirstOrDefault(c => c.Id == d.CompanyID);
+        if (companyItem != null) _company.SelectedItem = companyItem; else _company.Text = d.CompanyName;
+        AddRow("Company", _company);
+
+        _sqlProject = new ComboBox { DropDownStyle = ComboBoxStyle.DropDown, AutoCompleteMode = AutoCompleteMode.SuggestAppend, AutoCompleteSource = AutoCompleteSource.ListItems };
+        _sqlProject.Items.AddRange(ctx.SqlAccountProjectCodes.Cast<object>().ToArray());
+        _sqlProject.Text = d.SqlAccountProjectCode;
+        AddRow("SQL Account Project", _sqlProject);
+
+        _pic = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
+        _pic.Items.Add(new StaffItem(0, string.Empty));
+        foreach (var s in ctx.Staff.Where(s => s.StaffID > 0).OrderBy(s => s.StaffID))
+            _pic.Items.Add(new StaffItem(s.StaffID, s.StaffDetails.StaffShortName));
+        _pic.SelectedItem = _pic.Items.Cast<StaffItem>().FirstOrDefault(s => s.Id == (d.StaffID ?? 0)) ?? _pic.Items[0];
+        AddRow("PIC", _pic);
+
+        _district = EnumCombo(d.District, blankForNone: true);
+        AddRow("District", _district);
+        _address = new TextBox { Text = d.Address };
+        AddRow("Address", _address);
+
+        _start = MakePicker(d.StartDate);
+        AddRow("Start Date *", _start);
+        _end = MakePicker(d.TargetEndDate);
+        AddRow("Target End Date *", _end);
+
+        _promised = new TextBox { Text = Money(d.PromisedReturn), TextAlign = HorizontalAlignment.Right };
+        AddRow("Promised Return", _promised);
+        _estimated = new TextBox { Text = Money(d.EstimatedCost), TextAlign = HorizontalAlignment.Right };
+        AddRow("Estimated Cost", _estimated);
+        _remarks = new TextBox { Text = d.Remarks };
+        AddRow("Remarks", _remarks);
+        stack.Controls.Add(grid);
+
+        _conflictHint = new Label
+        {
+            Text = "Resolve the conflict (edit conflicting fields) or click Skip to continue.",
+            ForeColor = RedText,
+            AutoSize = true,
+            MaximumSize = new Size(ContentWidth, 0),
+            Margin = new Padding(0, 0, 0, 8),
+            Visible = false
+        };
+        stack.Controls.Add(_conflictHint);
+
+        // Dock order: Fill first, then the bottom bar.
+        Controls.Add(body);
+        Controls.Add(bar);
+        AcceptButton = _btnOk;
+        CancelButton = btnSkip;
+        _btnOk.Click += (_, _) => OnOk();
+
+        // ---- Wiring ----
+        RefreshFiles();
+        _files.SelectedIndexChanged += (_, _) => UpdateFileButtons();
+        _files.DoubleClick += (_, _) => PreviewSelected();
+        _btnPreview.Click += (_, _) => PreviewSelected();
+        btnAdd.Click += (_, _) => AddFiles();
+        _btnRemove.Click += (_, _) => RemoveSelected();
+        _btnSplit.Click += (_, _) => SplitSelected();
+        _fileFolder.SelectionChangeCommitted += (_, _) =>
+        {
+            if (SelectedFile() is { } f && _fileFolder.SelectedItem is FolderItem fi)
+            {
+                f.FileCategory = fi.Value;
+                RefreshFiles(_result.Files.IndexOf(f));
+            }
+        };
+
+        _code.TextChanged += (_, _) => { if (!_settingCode) _codeManual = true; CheckConflict(); };
+        _name.TextChanged += (_, _) => CheckConflict();
+        _reference.TextChanged += (_, _) => CheckConflict();
+        _start.ValueChanged += (_, _) => CheckConflict();
+        _category.SelectedIndexChanged += (_, _) => OnCategoryChanged();
+        _company.SelectedIndexChanged += (_, _) => OnCompanyChanged();
+        _company.TextChanged += (_, _) => CheckConflict();
+        _types.ItemCheck += (_, e) =>
+        {
+            if (_loading || e.Index < 0 || e.Index >= _types.Items.Count) return;
+            string n = (string)_types.Items[e.Index];
+            if (e.NewValue == CheckState.Checked) _checkedTypes.Add(n); else _checkedTypes.Remove(n);
+        };
+
+        RefreshTypeList();
+        ApplyCategoryState(initial: true);
+        _loading = false;
+        CheckConflict();
 
         Load += (_, _) =>
         {
-            try { split.SplitterDistance = (int)(split.Height * 0.55); } catch (InvalidOperationException) { }
-            if (_grid.Rows.Count > 0)
-            {
-                int first = items.ToList().FindIndex(i => i.Succeeded);
-                _grid.CurrentCell = _grid.Rows[Math.Max(first, 0)].Cells["colFile"];
-            }
-            UpdateDetails();
+            // Never clip on small screens: cap the height to the working area; the body panel scrolls.
+            var wa = Screen.FromControl(this).WorkingArea;
+            if (Height > wa.Height - 20) Height = wa.Height - 20;
+            if (Width > wa.Width - 20) Width = wa.Width - 20;
+            CenterToScreen();
         };
 
-        UpdateInsertButton();
+        ResumeLayout(true);
     }
 
-    /// <summary>Records for all checked, succeeded rows in display order.</summary>
-    public List<ProjectPdfBatchItem> SelectedItems
+    internal sealed record FolderItem(string Label, string Value)
     {
-        get
-        {
-            var list = new List<ProjectPdfBatchItem>();
-            for (int i = 0; i < _items.Count && i < _grid.Rows.Count; i++)
-            {
-                if (_items[i].Succeeded && IsChecked(_grid.Rows[i])) list.Add(_items[i]);
-            }
-            return list;
-        }
+        public override string ToString() => Label;
     }
 
-    public List<ProjectRecord> SelectedRecords
+    internal sealed record CompanyItem(long Id, string Name, string DefaultSql)
     {
-        get
-        {
-            var list = new List<ProjectRecord>();
-            for (int i = 0; i < _items.Count && i < _grid.Rows.Count; i++)
-            {
-                if (_items[i].Succeeded && IsChecked(_grid.Rows[i])) list.Add(_items[i].Result!.Record);
-            }
-            return list;
-        }
+        public override string ToString() => $"{Id} - {Name}";
+    }
+
+    internal sealed record StaffItem(long Id, string Name)
+    {
+        public override string ToString() => Id > 0 ? $"{Id} - {Name}" : string.Empty;
     }
 
     // -------------------------------------------------------------------------
-    // Helpers
+    // Small helpers
     // -------------------------------------------------------------------------
-    private void AddTextColumn(string name, string header, float fillWeight)
+    private static Label MakeBanner(string text, Color fore, Color back) => new()
     {
-        _grid.Columns.Add(new DataGridViewTextBoxColumn
-        {
-            Name = name,
-            HeaderText = header,
-            ReadOnly = true,
-            FillWeight = fillWeight,
-            SortMode = DataGridViewColumnSortMode.NotSortable
-        });
+        Text = text,
+        ForeColor = fore,
+        BackColor = back,
+        BorderStyle = BorderStyle.FixedSingle,
+        AutoSize = true,
+        MinimumSize = new Size(ContentWidth, 0),
+        MaximumSize = new Size(ContentWidth, 0),
+        Padding = new Padding(10, 8, 10, 8),
+        Margin = new Padding(0, 0, 0, 12)
+    };
+
+    private static Button MakeButton(string text) =>
+        new() { Text = text, AutoSize = true, MinimumSize = new Size(80, 28), Margin = new Padding(0, 0, 8, 4) };
+
+    private static DateTimePicker MakePicker(DateOnly value)
+    {
+        var p = new DateTimePicker { Format = DateTimePickerFormat.Custom, CustomFormat = "dd MMM yyyy" };
+        var dt = value.ToDateTime(TimeOnly.MinValue);
+        if (dt >= p.MinDate && dt <= p.MaxDate) p.Value = dt;
+        return p;
     }
 
-    private static Button MakeSecondaryButton(string text)
+    private static string Money(decimal v) => v.ToString("0.00", CultureInfo.InvariantCulture);
+
+    private static bool TryMoney(string text, out decimal value)
     {
-        var b = new Button
-        {
-            Text = text,
-            Font = new Font("Segoe UI", 9f),
-            AutoSize = true,
-            Padding = new Padding(12, 4, 12, 4),
-            BackColor = Color.FromArgb(241, 245, 249),
-            FlatStyle = FlatStyle.Flat,
-            Margin = new Padding(6, 3, 0, 3)
-        };
-        b.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
-        return b;
+        string s = (text ?? string.Empty).Replace(",", string.Empty).Replace("RM", string.Empty, StringComparison.OrdinalIgnoreCase).Trim();
+        if (s.Length == 0) { value = 0m; return true; }
+        return decimal.TryParse(s, NumberStyles.Number, CultureInfo.InvariantCulture, out value);
     }
 
-    private static string StatusText(ProjectPdfBatchItem item)
+    private ProjectCategory SelectedCategory =>
+        Enum.TryParse<ProjectCategory>(_category.SelectedItem as string, ignoreCase: true, out var c) ? c : ProjectCategory.Other;
+
+    private bool IsInternal => SelectedCategory == ProjectCategory.Internal;
+
+    private CompanyItem? ResolveCompany()
     {
-        if (!item.Succeeded) return "✕ Failed";
-        int n = item.Result!.Warnings.Count;
-        return n == 0 ? "Ready" : $"⚠ {n} warning{(n == 1 ? string.Empty : "s")}";
+        string text = _company.Text.Trim();
+        if (text.Length == 0) return null;
+        var items = _company.Items.Cast<CompanyItem>().ToList();
+        return items.FirstOrDefault(c => string.Equals(c.ToString(), text, StringComparison.OrdinalIgnoreCase))
+            ?? items.FirstOrDefault(c => string.Equals(c.Name, text, StringComparison.OrdinalIgnoreCase))
+            ?? (long.TryParse(text, out long id) ? items.FirstOrDefault(c => c.Id == id) : null);
     }
 
-    private static bool IsChecked(DataGridViewRow row) => row.Cells[ColImport].Value is true;
-
-    private void SetAllChecked(bool value)
+    // -------------------------------------------------------------------------
+    // Category / company behaviour
+    // -------------------------------------------------------------------------
+    private void RefreshTypeList()
     {
-        _grid.EndEdit();
-        for (int i = 0; i < _items.Count && i < _grid.Rows.Count; i++)
+        var names = IsInternal
+            ? Enum.GetNames<InternalProjectType>()
+            : Enum.GetNames<GeneralProjectType>();
+        bool wasLoading = _loading;
+        _loading = true;
+        _types.BeginUpdate();
+        _types.Items.Clear();
+        foreach (string n in names.Where(n => n != "None"))
+            _types.Items.Add(n, _checkedTypes.Contains(n));
+        _types.EndUpdate();
+        _loading = wasLoading;
+    }
+
+    private void OnCategoryChanged()
+    {
+        if (_loading) return;
+        ApplyCategoryState(initial: false);
+        CheckConflict();
+    }
+
+    private void ApplyCategoryState(bool initial)
+    {
+        var cat = SelectedCategory;
+        bool internalCat = cat == ProjectCategory.Internal;
+
+        _subtitle.Text = $"Target: {(internalCat ? SheetMapper.InternalSheet.DefaultSheetName : SheetMapper.GeneralSheet.DefaultSheetName)}"
+                         + $"  •  {(string.IsNullOrWhiteSpace(_result.DocumentType) ? "Unknown document" : _result.DocumentType)}";
+
+        if (!initial)
         {
-            if (_items[i].Succeeded) _grid.Rows[i].Cells[ColImport].Value = value;
+            RefreshTypeList();
+
+            // Regenerate the auto Project Code unless the user typed a custom one.
+            if (!_codeManual)
+            {
+                _ctx.KnownProjectCodes.Remove(_autoCode.ToUpperInvariant());
+                string next = SheetMapper.NextProjectCodeFor(cat, _ctx.KnownProjectCodes, _name.Text.Trim(), DateOnly.FromDateTime(_start.Value.Date));
+                _ctx.KnownProjectCodes.Add(next.ToUpperInvariant());
+                _autoCode = next;
+                _settingCode = true;
+                _code.Text = next;
+                _settingCode = false;
+            }
         }
-        _grid.RefreshEdit();
-        UpdateInsertButton();
-    }
 
-    private void UpdateInsertButton()
-    {
-        int n = SelectedRecords.Count;
-        _btnInsert.Text = $"Insert {n} Project{(n == 1 ? string.Empty : "s")}";
-        _btnInsert.Enabled = n > 0;
-    }
-
-    private void UpdateDetails()
-    {
-        var row = _grid.CurrentRow;
-        if (row == null || row.Index < 0 || row.Index >= _items.Count)
+        _company.Enabled = !internalCat;
+        _promised.Enabled = !internalCat;
+        _sqlProject.Enabled = !internalCat;
+        if (internalCat)
         {
-            _details.Text = string.Empty;
+            _company.SelectedIndex = -1;
+            _company.Text = string.Empty;
+            _promised.Text = Money(0m);
+        }
+        if (!initial) UpdateDefaultSql();
+        else if (internalCat) _sqlProject.Text = "----";
+    }
+
+    private void OnCompanyChanged()
+    {
+        if (_loading) return;
+        if (SelectedCategory == ProjectCategory.iJob) UpdateDefaultSql();
+        CheckConflict();
+    }
+
+    private void UpdateDefaultSql()
+    {
+        var company = ResolveCompany();
+        var probe = company == null ? null : new CompanyRecord { CompanyID = company.Id, DefaultSqlAccountProject = company.DefaultSql };
+        string sql = SheetMapper.DefaultSqlAccountProjectFor(SelectedCategory, probe);
+        if (sql.Length > 0 || SelectedCategory != ProjectCategory.iJob) _sqlProject.Text = sql;
+    }
+
+    // -------------------------------------------------------------------------
+    // Attached files
+    // -------------------------------------------------------------------------
+    private ProjectImportFileItem? SelectedFile() =>
+        _files.SelectedIndices.Count == 1 && _files.SelectedIndices[0] < _result.Files.Count ? _result.Files[_files.SelectedIndices[0]] : null;
+
+    private static string FolderLabel(string category) =>
+        Folders.FirstOrDefault(f => f.Value == category)?.Label ?? "Other Files";
+
+    private void RefreshFiles(int select = -1)
+    {
+        _files.BeginUpdate();
+        _files.Items.Clear();
+        for (int i = 0; i < _result.Files.Count; i++)
+        {
+            var f = _result.Files[i];
+            string note = i == 0 ? "Primary (supplies project fields)" : f.GroupReason;
+            _files.Items.Add(new ListViewItem(new[] { f.FileName, FolderLabel(f.FileCategory), note }));
+        }
+        _files.EndUpdate();
+        if (select >= 0 && select < _files.Items.Count) _files.Items[select].Selected = true;
+        UpdateFileButtons();
+    }
+
+    private void UpdateFileButtons()
+    {
+        var f = SelectedFile();
+        _btnPreview.Enabled = f != null;
+        _btnRemove.Enabled = f != null && _result.Files.Count > 1;
+        _btnSplit.Enabled = f != null && _result.Files.Count > 1 && _onSplitFile != null;
+        _fileFolder.Enabled = f != null;
+        _fileFolder.SelectedItem = f == null ? null : Folders.FirstOrDefault(x => x.Value == f.FileCategory);
+    }
+
+    private void PreviewSelected()
+    {
+        var f = SelectedFile();
+        if (f == null) return;
+        try { Process.Start(new ProcessStartInfo(f.FilePath) { UseShellExecute = true }); }
+        catch (Exception ex) { MessageBox.Show(this, $"Could not open '{f.FileName}'.\n\n{ex.Message}", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+    }
+
+    private void AddFiles()
+    {
+        using var dlg = new OpenFileDialog
+        {
+            Title = "Add Project File(s)",
+            Filter = ProjectPdfImporter.FileFilter,
+            Multiselect = true,
+            CheckFileExists = true,
+            RestoreDirectory = true
+        };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        foreach (string path in dlg.FileNames)
+        {
+            if (_result.Files.Any(x => string.Equals(x.FilePath, path, StringComparison.OrdinalIgnoreCase))) continue;
+            _result.Files.Add(new ProjectImportFileItem
+            {
+                FilePath = path,
+                FileName = Path.GetFileName(path),
+                FileCategory = ProjectFileCategory.Other,
+                IsPrimary = false,
+                GroupReason = "Added manually"
+            });
+        }
+        RefreshFiles(_result.Files.Count - 1);
+    }
+
+    private void RemoveSelected()
+    {
+        var f = SelectedFile();
+        if (f == null || _result.Files.Count <= 1) return;
+        if (MessageBox.Show(this, $"Remove '{f.FileName}' from this project?\n\nThe file will not be uploaded.", Text,
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+        _result.Files.Remove(f);
+        RefreshFiles();
+    }
+
+    private void SplitSelected()
+    {
+        var f = SelectedFile();
+        if (f == null || _result.Files.Count <= 1 || _onSplitFile == null) return;
+        _result.Files.Remove(f);
+        _onSplitFile(f);
+        RefreshFiles();
+    }
+
+    // -------------------------------------------------------------------------
+    // Duplicate conflict gate
+    // -------------------------------------------------------------------------
+    private ProjectRecord BuildProbe()
+    {
+        var company = ResolveCompany();
+        return new ProjectRecord
+        {
+            ProjectCode = _code.Text.Trim().ToUpperInvariant(),
+            Category = SelectedCategory,
+            ProjectDetails =
+            {
+                ProjectName = _name.Text.Trim(),
+                ReferenceNo = _reference.Text.Trim(),
+                CompanyID = IsInternal ? 0 : company?.Id ?? 0,
+                CompanyName = IsInternal ? string.Empty : company?.Name ?? string.Empty,
+                StartDate = DateOnly.FromDateTime(_start.Value.Date)
+            }
+        };
+    }
+
+    private void CheckConflict()
+    {
+        if (_loading) return;
+        var probe = BuildProbe();
+        var (match, reason) = ProjectPdfImporter.FindDuplicateConflict(probe, _ctx.ExistingProjects, _batchAccepted);
+        _hasConflict = match != null;
+        _btnOk.Enabled = !_hasConflict;
+        _conflictHint.Visible = _hasConflict;
+        _conflictPanel.Visible = _hasConflict;
+        if (match == null) return;
+
+        _conflictHeader.Text = $"⚠ Conflict: This project already exists ({reason})";
+        _conflictGrid.SuspendLayout();
+        _conflictGrid.Controls.Clear();
+        _conflictGrid.RowStyles.Clear();
+        _conflictGrid.RowCount = 0;
+        void Row(string label, string existing, string incoming, bool bold = false)
+        {
+            var font = new Font("Segoe UI", 9f, bold ? FontStyle.Bold : FontStyle.Regular);
+            _conflictGrid.Controls.Add(new Label { Text = label, ForeColor = RedText, Font = font, AutoSize = true, Margin = new Padding(0, 2, 6, 2) });
+            _conflictGrid.Controls.Add(new Label { Text = existing, ForeColor = Slate900, Font = font, AutoSize = true, MaximumSize = new Size(230, 0), Margin = new Padding(0, 2, 6, 2) });
+            _conflictGrid.Controls.Add(new Label { Text = incoming, ForeColor = Slate900, Font = font, AutoSize = true, MaximumSize = new Size(230, 0), Margin = new Padding(0, 2, 0, 2) });
+        }
+        static string D(DateOnly d) => d.ToString("dd MMM yyyy", CultureInfo.InvariantCulture);
+        static string Dash(string? s) => string.IsNullOrWhiteSpace(s) ? "—" : s;
+
+        var md = match.ProjectDetails;
+        var pd = probe.ProjectDetails;
+        Row(string.Empty, "Existing Project", "New Imported Project", bold: true);
+        Row("Project Code", Dash(match.ProjectCode), Dash(probe.ProjectCode));
+        Row("Category", match.Category.ToString(), probe.Category.ToString());
+        Row("Project Name", Dash(md.ProjectName), Dash(pd.ProjectName));
+        Row("Reference No", Dash(md.ReferenceNo), Dash(pd.ReferenceNo));
+        Row("Company", Dash(md.CompanyName), Dash(pd.CompanyName));
+        Row("Start Date", D(md.StartDate), D(pd.StartDate));
+        Row("Status", md.Status.ToString(), "New (unsaved)");
+        _conflictGrid.ResumeLayout(true);
+    }
+
+    // -------------------------------------------------------------------------
+    // Accept
+    // -------------------------------------------------------------------------
+    private void OnOk()
+    {
+        if (_hasConflict) return;
+
+        var errors = new List<string>();
+        string code = _code.Text.Trim().ToUpperInvariant();
+        string name = _name.Text.Trim();
+        var checkedTypes = _types.CheckedItems.Cast<string>().ToList();
+        var company = IsInternal ? null : ResolveCompany();
+
+        if (_result.Files.Count == 0) errors.Add("At least one file must be attached.");
+        if (code.Length == 0) errors.Add("Project Code is required.");
+        if (name.Length == 0) errors.Add("Project Name is required.");
+        if (checkedTypes.Count == 0) errors.Add("Select at least one Project Type.");
+        var start = DateOnly.FromDateTime(_start.Value.Date);
+        var end = DateOnly.FromDateTime(_end.Value.Date);
+        if (end <= start) errors.Add("Target End Date must be after the Start Date.");
+        if (!IsInternal && _company.Text.Trim().Length > 0 && company == null)
+            errors.Add($"Company '{_company.Text.Trim()}' is not in the Companies list.");
+        if (!TryMoney(_promised.Text, out decimal promised) || promised < 0m) errors.Add("Promised Return is not a valid amount.");
+        if (!TryMoney(_estimated.Text, out decimal estimated) || estimated < 0m) errors.Add("Estimated Cost is not a valid amount.");
+
+        if (errors.Count > 0)
+        {
+            MessageBox.Show(this, string.Join("\n", errors.Select(e => "•  " + e)), "Please complete the project",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
-        _details.Text = BuildDetailsText(_items[row.Index]);
-        _details.SelectionStart = 0;
-        _details.ScrollToCaret();
-    }
 
-    private static string BuildDetailsText(ProjectPdfBatchItem item)
-    {
-        var nl = Environment.NewLine;
-        if (!item.Succeeded)
-        {
-            return $"File:  {item.FileName}{nl}{nl}" +
-                   $"EXTRACTION FAILED{nl}{nl}{item.ErrorMessage ?? "Unknown error."}";
-        }
-
-        var r = item.Result!;
-        var rec = r.Record;
+        var rec = _result.Record;
         var d = rec.ProjectDetails;
-        bool isInternal = r.IsInternal;
+        rec.Category = SelectedCategory;
+        rec.ProjectCode = code;
+        d.ProjectName = name;
+        d.ReferenceNo = _reference.Text.Trim();
+        d.ProjectType = checkedTypes
+            .Select(t => Enum.TryParse<ProjectType>(t, ignoreCase: true, out var pt) ? pt : ProjectType.Other)
+            .Distinct().ToList();
+        d.Priority = Enum.TryParse<ProjectPriority>(_priority.SelectedItem as string, ignoreCase: true, out var pr) ? pr : ProjectPriority.Standard;
+        d.Status = Enum.TryParse<ProjectStatus>(_status.SelectedItem as string, ignoreCase: true, out var st) ? st : ProjectStatus.Active;
 
-        var lines = new List<(string Label, string Value)>
+        if (IsInternal)
         {
-            ("File", r.FileName),
-            ("Document Type", string.IsNullOrWhiteSpace(r.DocumentType) ? "Unknown document" : r.DocumentType),
-            ("Target Sheet", r.TargetSheetName),
-            ("Project Code", rec.ProjectCode),
-            ("Category", rec.Category.ToString()),
-            ("Project Name", d.ProjectName),
-            ("Reference No", d.ReferenceNo),
-            ("Type", string.Join(", ", d.ProjectType)),
-            ("Priority", d.Priority.ToString()),
-            ("Status", d.Status.ToString())
-        };
-        if (!isInternal)
-        {
-            lines.Add(("Company", d.CompanyID > 0 ? $"{d.CompanyName} (ID {d.CompanyID})" : string.Empty));
-            lines.Add(("SQL Account Project", d.SqlAccountProjectCode));
-        }
-        lines.Add(("PIC", d.StaffID is > 0 ? $"{d.PIC} (ID {d.StaffID})" : d.PIC));
-        lines.Add(("District", d.District == ProjectDistrict.None ? string.Empty : d.District.ToString()));
-        lines.Add(("Address", d.Address));
-        lines.Add(("Start Date", d.StartDate.ToString("dd MMM yyyy", CultureInfo.InvariantCulture)));
-        lines.Add(("Target End Date", d.TargetEndDate.ToString("dd MMM yyyy", CultureInfo.InvariantCulture)));
-        if (!isInternal) lines.Add(("Promised Return", Money(d.PromisedReturn)));
-        lines.Add(("Estimated Cost", Money(d.EstimatedCost)));
-        lines.Add(("Remarks", d.Remarks));
-
-        int pad = lines.Max(l => l.Label.Length) + 2;
-        var sb = new System.Text.StringBuilder();
-        foreach (var (label, value) in lines)
-            sb.Append((label + ":").PadRight(pad)).Append(string.IsNullOrWhiteSpace(value) ? "—" : value).Append(nl);
-
-        sb.Append(nl);
-        if (r.Warnings.Count == 0)
-        {
-            sb.Append("No warnings.");
+            d.CompanyID = 0;
+            d.CompanyName = string.Empty;
+            d.SqlAccountProjectCode = "----";
+            d.PromisedReturn = 0m;
         }
         else
         {
-            sb.Append($"PLEASE REVIEW ({r.Warnings.Count}):").Append(nl);
-            foreach (string w in r.Warnings) sb.Append("  •  ").Append(w).Append(nl);
+            d.CompanyID = company?.Id ?? 0;
+            d.CompanyName = company?.Name ?? string.Empty;
+            d.SqlAccountProjectCode = _sqlProject.Text.Trim();
+            d.PromisedReturn = Math.Round(promised, 2);
         }
-        return sb.ToString();
-    }
 
-    private static string Money(decimal value) =>
-        value == 0m ? string.Empty : "RM " + value.ToString("N2", CultureInfo.InvariantCulture);
+        if (_pic.SelectedItem is StaffItem { Id: > 0 } staff) { d.StaffID = staff.Id; d.PIC = staff.Name; }
+        else { d.StaffID = null; d.PIC = string.Empty; }
+
+        d.District = Enum.TryParse<ProjectDistrict>(_district.SelectedItem as string, ignoreCase: true, out var dist) ? dist : ProjectDistrict.None;
+        d.Address = _address.Text.Trim();
+        d.StartDate = start;
+        d.TargetEndDate = end;
+        d.EstimatedCost = Math.Round(estimated, 2);
+        d.Remarks = _remarks.Text.Trim();
+
+        _ctx.KnownProjectCodes.Add(code);
+        DialogResult = DialogResult.OK;
+        Close();
+    }
 }

@@ -6,12 +6,18 @@ public static class ProjectFileCategory
     public const string ClaimReceipt = "Claim_Receipt";
     public const string Report = "Report";
     public const string Other = "Other";
+    public const string TechnicalHse = "Technical_HSE";
+    public const string Claim = "Claim";
+    public const string DailyReport = "Daily_Report";
+    public const string CombinedClaimsQuery = "Claim,Claim_Receipt";
 
     public static string GetDisplayLabel(string category) => category switch
     {
-        Letter => "Project Letter",
-        ClaimReceipt => "Claim Receipts",
+        Letter => "Award / PO",
+        TechnicalHse => "Technical & HSE",
         Report => "Project Report",
+        Claim or ClaimReceipt or CombinedClaimsQuery => "Claim Files",
+        DailyReport => "Daily Reports",
         _ => "Other Files"
     };
 }
@@ -64,6 +70,13 @@ public sealed class ProjectFileRecord
 
     public static bool IsPdfFile(string? fileName)
         => Path.GetExtension(fileName ?? string.Empty).Equals(".pdf", StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsWordFile(string? fileName)
+    {
+        var ext = Path.GetExtension(fileName ?? string.Empty);
+        return ext.Equals(".docx", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".doc", StringComparison.OrdinalIgnoreCase);
+    }
 
     public static string FormatFileSize(long bytes)
     {

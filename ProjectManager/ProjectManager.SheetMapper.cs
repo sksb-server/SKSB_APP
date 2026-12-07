@@ -8,6 +8,7 @@ using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
 using SKSB_App.Core.WorkbookSave.Validation;
 using System.Globalization;
+using System.Text.RegularExpressions;
 
 internal static partial class SheetMapper
 {
@@ -56,7 +57,6 @@ internal static partial class SheetMapper
         CustomMasterPopulator = PopulateAllMasterTables,
 
         PreValidationHook = (wb, masters, errors, warnings) => ExtractCompaniesForValidation((object)wb, errors),
-        CustomValidator = (wb, masters, errors, warnings) => ValidateProjects(masters, errors, warnings),
 
         OnPopulateAuxiliaryTables = (wb, masters) => { PopulateCompanies((object)wb); InitializeProjectSummaryContext((object)wb, masters); },
 
@@ -117,12 +117,6 @@ internal static partial class SheetMapper
                         // Non-operational: never billed to a client SQL Account project.
                         record.Category = ProjectCategory.Internal;
                         record.ProjectDetails.SqlAccountProjectCode = "----";
-                    }
-                    else if (record.Category == ProjectCategory.Internal)
-                    {
-                        // The row's own 'Category' column is authoritative on General Projects, but Internal belongs elsewhere.
-                        errors.Add($"  [{sheet.DefaultSheetName}]: Project '{record.ProjectCode}' has Category 'Internal'; " +
-                                   $"move it to the '{InternalSheet.DefaultSheetName}' sheet.");
                     }
 
                     RuleCalculator.ApplyRecordCalculations(record); // Actual Project Cost, Profit / Margin
@@ -186,40 +180,15 @@ internal static partial class SheetMapper
     };
 
     // =========================================================================
-    // 6. DOMAIN VALIDATION
-    // =========================================================================
-    private static void ValidateProjects(List<ProjectRecord> masters, List<string> errors, List<string> warnings)
-    {
-        var companyIds = _extractedCompanies != null && _extractedCompanies.Count > 0
-            ? new HashSet<long>(_extractedCompanies.Select(c => c.CompanyID))
-            : null;
-
-        foreach (var p in masters)
-        {
-            // Internal Projects: no Category / company requirement.
-            if (p.Category == ProjectCategory.Internal) continue;
-
-            string where = $"  [{GeneralSheet.DefaultSheetName}]: Project '{p.ProjectCode}'";
-
-            if (p.Category is not (ProjectCategory.iJob or ProjectCategory.MWO or ProjectCategory.PVT or ProjectCategory.Other))
-                errors.Add($"{where} must have a Category of iJob, MWO, PVT or Other.");
-
-            long id = p.ProjectDetails.CompanyID;
-            if (id <= 0)
-                errors.Add($"{where} requires a Company ID.");
-            else if (companyIds != null && !companyIds.Contains(id))
-                errors.Add($"{where} references Company ID '{id}' which does not exist in 'CompaniesTable'.");
-        }
-    }
-
-    // =========================================================================
-    // 7. SHEET-CHANGE OBSERVER (auto Project Code + category-aware SQL Account Project)
+    // 6. SHEET-CHANGE OBSERVER (auto Project Code + category-aware SQL Account Project)
     // =========================================================================
     private const string HdrProjectCode = "Project Code";
     private const string HdrCategory = "Category";
     private const string HdrSqlAccount = "SQL Account Project";
     private const string HdrCompanyId = "Company ID";
     private const string HdrCompanyName = "Company Name";
+    private const string HdrProjectName = "Project Name";
+    private const string HdrStartDate = "Start Date";
     private const string InternalPrefix = "INT-";
 
     /// <summary>Category-generated SQL Account Project values; a cell holding one of these may be re-defaulted.</summary>
@@ -326,7 +295,7 @@ internal static partial class SheetMapper
             if (tableName == GeneralTableName)
                 AutoFillGeneralRows((object)ws.Parent, grid, changedRows, changedHeaders, codes);
             else
-                AutoFillInternalRows(grid, changedRows, codes);
+                AutoFillInternalRows(grid, changedRows, codes, changedHeaders);
         }
         catch (Exception ex)
         {
@@ -347,9 +316,12 @@ internal static partial class SheetMapper
         int nameCol = grid.Col(HdrCompanyName);
         if (catCol < 1) return;
 
+        int projNameCol = grid.Col(HdrProjectName);
+        int startCol = grid.Col(HdrStartDate);
         bool categoryChanged = changedHeaders.Contains(HdrCategory);
         bool companyChanged = changedHeaders.Contains(HdrCompanyId) || changedHeaders.Contains(HdrCompanyName);
-        if (!categoryChanged && !companyChanged) return;
+        bool nameChanged = changedHeaders.Contains(HdrProjectName) || changedHeaders.Contains(HdrStartDate);
+        if (!categoryChanged && !companyChanged && !nameChanged) return;
 
         CompanySqlLookup? companies = null;
         CompanySqlLookup Companies() => companies ??= CompanySqlLookup.Load(wbObj);
@@ -366,22 +338,31 @@ internal static partial class SheetMapper
 
             string sqlCurrent = sqlCol > 0 ? grid.Text(r, sqlCol) : string.Empty;
 
-            if (categoryChanged)
+            // a. Project Code: saved codes are permanent; unsaved rows follow their category / project name.
             {
-                // a. Project Code: saved codes are permanent; unsaved rows follow their category.
                 string prefix = CategoryPrefix(category);
                 string current = grid.Text(r, codeCol).Trim().ToUpperInvariant();
-                bool keep = current.Length > 0
-                    && (ServerSyncCommands.IsSavedProjectCode(current) || current.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
-                if (!keep)
+                string projName = projNameCol > 0 ? grid.Text(r, projNameCol) : string.Empty;
+                DateOnly? start = startCol > 0 ? ParseStartDate(grid.Text(r, startCol)) : null;
+                bool saved = current.Length > 0 && ServerSyncCommands.IsSavedProjectCode(current);
+                bool regenerate = false;
+                if (!saved)
+                {
+                    if (categoryChanged && !current.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) regenerate = true;
+                    else if (nameChanged && IsUpgradableCode(current, prefix) && ExtractProjectTag(projName).Length > 0) regenerate = true;
+                }
+                if (regenerate)
                 {
                     codes.Remove(current);
-                    string next = NextCode(prefix, codes);
+                    string next = NextCode(prefix, codes, projName, start);
                     codes.Add(next);
                     grid.Set(r, codeCol, next);
                     codeDirty = true;
                 }
+            }
 
+            if (categoryChanged)
+            {
                 // b. SQL Account Project: only replace blanks / values a category or company produced earlier.
                 if (sqlCol > 0)
                 {
@@ -424,17 +405,29 @@ internal static partial class SheetMapper
         if (sqlDirty) grid.WriteColumn(sqlCol);
     }
 
-    private static void AutoFillInternalRows(TableGrid grid, SortedSet<int> rows, HashSet<string> codes)
+    private static void AutoFillInternalRows(TableGrid grid, SortedSet<int> rows, HashSet<string> codes, HashSet<string> changedHeaders)
     {
         int codeCol = grid.Col(HdrProjectCode);
+        int nameCol = grid.Col(HdrProjectName);
+        int startCol = grid.Col(HdrStartDate);
+        bool nameChanged = changedHeaders.Contains(HdrProjectName) || changedHeaders.Contains(HdrStartDate);
         bool dirty = false;
 
         foreach (int r in rows)
         {
-            if (grid.Text(r, codeCol).Trim().Length > 0) continue;
-            if (!grid.RowHasAnyValue(r)) continue;
+            string current = grid.Text(r, codeCol).Trim().ToUpperInvariant();
+            string projName = nameCol > 0 ? grid.Text(r, nameCol) : string.Empty;
+            if (current.Length > 0)
+            {
+                // Upgrade an unsaved auto-generated numeric fallback once a usable name arrives.
+                if (!nameChanged || ServerSyncCommands.IsSavedProjectCode(current)
+                    || !IsUpgradableCode(current, InternalPrefix) || ExtractProjectTag(projName).Length == 0) continue;
+            }
+            else if (!grid.RowHasAnyValue(r)) continue;
 
-            string next = NextCode(InternalPrefix, codes);
+            codes.Remove(current);
+            DateOnly? start = startCol > 0 ? ParseStartDate(grid.Text(r, startCol)) : null;
+            string next = NextCode(InternalPrefix, codes, projName, start);
             codes.Add(next);
             grid.Set(r, codeCol, next);
             dirty = true;
@@ -454,17 +447,79 @@ internal static partial class SheetMapper
         _ => "OTH-"
     };
 
-    private static string NextCode(string prefix, IEnumerable<string> existing)
+    private static readonly HashSet<string> TagStopWords = new(StringComparer.OrdinalIgnoreCase)
     {
-        int max = 0;
-        foreach (string code in existing)
+        "CADANGAN", "KERJA", "KERJAKERJA", "PACKAGE", "PART", "FOR", "OF", "THE", "DI", "DAN", "BAGI", "YANG", "PADA",
+        "DARI", "UNTUK", "MENJALANKAN", "PEMBAIKAN", "PENGGANTIAN", "PENGANTIAN", "PEMASANGAN", "INSTALLATION", "WORKS",
+        "WORK", "PROGRAM", "PROGRAMME", "PROJECT", "PROJEK", "ESTABLISHMENT", "REPLACEMENT", "YEAR", "NO", "NOS", "NEW",
+        "SKSB", "SELEKSI", "KEKAL", "SDN", "BHD", "ACE", "AND", "RELATED", "ACCESSORIES", "AT", "IN", "TO", "A", "AN"
+    };
+
+    /// <summary>Clean keyword tag (max 10 chars, A-Z/0-9) from a project name; empty when none can be extracted.</summary>
+    internal static string ExtractProjectTag(string? projectName)
+    {
+        if (string.IsNullOrWhiteSpace(projectName)) return string.Empty;
+
+        var tokens = new List<string>();
+        foreach (string raw in Regex.Split(projectName.ToUpperInvariant(), "[^A-Z0-9]+"))
         {
-            if (!code.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
-            if (int.TryParse(code.AsSpan(prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out int n) && n > max)
+            if (raw.Length < 2 || TagStopWords.Contains(raw)) continue;
+            if (raw.Length == 4 && int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out int y) && y is >= 2020 and <= 2035) continue;
+            tokens.Add(raw);
+        }
+        if (tokens.Count == 0) return string.Empty;
+
+        string first = tokens[0];
+        if (char.IsDigit(first[0]) && tokens.Count > 1)
+        {
+            string? alpha = tokens.Skip(1).FirstOrDefault(t => !char.IsDigit(t[0]) && t.Any(char.IsLetter));
+            if (alpha != null)
+            {
+                string digits = new string(first.TakeWhile(char.IsDigit).ToArray());
+                string combined = alpha + digits;
+                first = alpha.Length <= 4 && digits.Length > 0 && combined.Length <= 10 ? combined : alpha;
+            }
+        }
+        return first.Length > 10 ? first[..10] : first;
+    }
+
+    private static string NextCode(string prefix, IEnumerable<string> existing, string? projectName = null, DateOnly? startDate = null)
+    {
+        string yymm = (startDate?.ToDateTime(TimeOnly.MinValue) ?? DateTime.Today).ToString("yyMM", CultureInfo.InvariantCulture);
+        string head = $"{prefix}{yymm}-";
+        var known = existing as ICollection<string> ?? existing.ToList();
+
+        string tag = ExtractProjectTag(projectName);
+        if (tag.Length > 0)
+        {
+            string baseCode = head + tag;
+            string candidate = baseCode;
+            for (int i = 2; known.Any(c => string.Equals(c?.Trim(), candidate, StringComparison.OrdinalIgnoreCase)); i++)
+                candidate = $"{baseCode}-{i}";
+            return candidate;
+        }
+
+        int max = 0;
+        foreach (string code in known)
+        {
+            if (code == null || !code.StartsWith(head, StringComparison.OrdinalIgnoreCase)) continue;
+            if (int.TryParse(code.AsSpan(head.Length), NumberStyles.None, CultureInfo.InvariantCulture, out int n) && n > max)
                 max = n;
         }
-        return prefix + (max + 1).ToString("D4", CultureInfo.InvariantCulture);
+        return head + (max + 1).ToString("D2", CultureInfo.InvariantCulture);
     }
+
+    private static DateOnly? ParseStartDate(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double oa) && oa > 1 && oa < 100000)
+            return DateOnly.FromDateTime(DateTime.FromOADate(oa));
+        return DateTime.TryParse(text, CultureInfo.CurrentCulture, DateTimeStyles.None, out var dt) ? DateOnly.FromDateTime(dt) : null;
+    }
+
+    /// <summary>True when an unsaved code is still empty or an auto-generated numeric fallback (e.g. MWO-2612-01).</summary>
+    private static bool IsUpgradableCode(string current, string prefix)
+        => current.Length == 0 || Regex.IsMatch(current, "^" + Regex.Escape(prefix) + @"\d{4}-\d{2}$", RegexOptions.IgnoreCase);
 
     /// <summary>Project codes in both project tables plus every code in the server baseline (normalized).</summary>
     private static HashSet<string> CollectKnownProjectCodes(object wbObj, string currentTable, TableGrid currentGrid, int currentCodeCol)

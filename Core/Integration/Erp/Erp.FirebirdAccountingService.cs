@@ -19,7 +19,92 @@ public sealed record AccountingClaimTypeRow(string GlCode, string Description, s
 /// <summary>One per-vehicle GL sub-account under 906-000 / 960-000 (collapsed out of the claim type list).</summary>
 public sealed record AccountingVehicleGlRow(string GlCode, string ParentGlCode, string VehiclePlateNorm, string Description, bool IsDisposed);
 
+/// <summary>One bank / cash GL account (<c>GL_ACC</c>, SPECIALACCTYPE 'BA' / 'CH') usable as a payment account.</summary>
+public sealed record AccountingPaymentAccountRow(string GlCode, string Description, string SpecialAccType);
+
 public sealed record AccountingClaimAccountsResult(List<AccountingClaimTypeRow> ClaimTypes, List<AccountingVehicleGlRow> VehicleGlAccounts);
+
+/// <summary>Live read-only SQL Accounting pre-export check for a Cash Book PV CSV.</summary>
+public sealed record AccountingPvPrecheckResult(
+    bool PvNoExists,
+    bool PvNoCancelled,
+    bool PaymentMethodExists,
+    string PaymentMethodDescription,
+    bool PaymentMethodIsCashOrBank,
+    HashSet<string> ActiveProjectCodes);
+
+/// <summary>One detail line of a non-cancelled Petty Cash Payment Voucher in SQL Accounting (GL_CB + GL_CBDTL).</summary>
+public sealed record AccountingPettyCashLine(
+    long DocKey,
+    long DtlKey,
+    int Seq,
+    string DocNo,
+    DateOnly DocDate,
+    string PaymentMethod,
+    string GlCode,
+    string ProjectCode,
+    string Description,
+    DateOnly? GstDocDate,
+    string GstDocNo,
+    string CompanyName,
+    decimal Amount,
+    string TaxCode,
+    decimal TaxAmount);
+
+/// <summary>Read-only snapshot of SQL Accounting Cash Book PVs for unified Claim Manager sync and next-PV suggestion.</summary>
+public sealed record AccountingPettyCashSyncSnapshot(
+    List<AccountingPettyCashLine> PettyCashLines,
+    HashSet<string> ActivePvNos,
+    string SuggestedNextPvNo);
+
+/// <summary>One detail line of any non-cancelled Cash Book document (GL_CB + GL_CBDTL): PV / OR / CF.</summary>
+public sealed record AccountingCashBookLine(
+    long DocKey,
+    long DtlKey,
+    int Seq,
+    string DocType,
+    string FromDocType,
+    string HeaderDescription,
+    string DocNo,
+    DateOnly DocDate,
+    string PaymentMethod,
+    string GlCode,
+    string ProjectCode,
+    string Description,
+    DateOnly? GstDocDate,
+    string GstDocNo,
+    string CompanyName,
+    decimal Amount,
+    string TaxCode,
+    decimal TaxAmount);
+
+/// <summary>One unpaid supplier (AP_PI) or customer (AR_IV) invoice.</summary>
+public sealed record AccountingOpenInvoiceRow(
+    string SourceTable,
+    long DocKey,
+    string DocNo,
+    DateOnly DocDate,
+    DateOnly? DueDate,
+    string CompanyCode,
+    string CompanyName,
+    string Description,
+    string ProjectCode,
+    decimal DocAmount,
+    decimal PaymentAmount,
+    decimal OutstandingAmount);
+
+/// <summary>AP_KNOCKOFF link: supplier payment (AP_SP) settling a purchase invoice (AP_PI).</summary>
+public sealed record AccountingApKnockoffLink(long SpDocKey, long PiDocKey, string SpDocNo, DateOnly? SpDocDate);
+
+/// <summary>Read-only snapshot for the unified Money Flow ledger.</summary>
+public sealed record AccountingMoneyFlowSyncSnapshot(
+    List<AccountingCashBookLine> CashBookLines,
+    List<AccountingOpenInvoiceRow> OpenSupplierInvoices,
+    List<AccountingOpenInvoiceRow> OpenCustomerInvoices,
+    List<AccountingApKnockoffLink> ApKnockoffs,
+    HashSet<string> ActivePvNos,
+    string SuggestedNextPvNo,
+    DateOnly NonPettyStartDate);
 
 /// <summary>
 /// Read-only access to the SKSB SQL Accounting Firebird database (<c>ACC-0007.FDB</c>). Every query runs inside a
@@ -33,7 +118,11 @@ public class FirebirdAccountingService
     public const string PrimaryHost = "192.168.35.10";
     public static readonly string[] Hosts = [PrimaryHost];
     public const int Port = 3050;
+#if DEBUG
+    public const string DatabasePath = @"C:\eStream\SQLAccounting\DB\ACC-DEBUG.FDB";
+#else
     public const string DatabasePath = @"C:\eStream\SQLAccounting\DB\ACC-0007.FDB";
+#endif
     public const string UserId = "SKSB_RO";
     public const string Password = "s5PY8uhqJTYkv3lhaBV5";
     public const int ConnectionTimeoutSeconds = 5;
@@ -132,6 +221,275 @@ public class FirebirdAccountingService
         }
 
         return new AccountingClaimAccountsResult(claimTypes, vehicles);
+    }
+
+    // =========================================================================
+    // 4b. PAYMENT ACCOUNT FETCH (GL_ACC 'BA' / 'CH')
+    // =========================================================================
+    private const string SqlPaymentAccounts =
+        "SELECT CODE, DESCRIPTION, SPECIALACCTYPE FROM GL_ACC WHERE SPECIALACCTYPE IN ('BA', 'CH') ORDER BY CODE";
+
+    /// <summary>Bank / cash GL accounts (parent root <c>310-000</c> and blank codes skipped).</summary>
+    public List<AccountingPaymentAccountRow> FetchPaymentAccounts()
+    {
+        return RunReadOnly("payment accounts", (conn, trans) =>
+        {
+            var list = new List<AccountingPaymentAccountRow>();
+            using var cmd = new FbCommand(SqlPaymentAccounts, conn, trans) { CommandTimeout = CommandTimeoutSeconds };
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                string code = Str(reader, 0).Trim();
+                if (string.IsNullOrWhiteSpace(code) || code == "310-000") continue;
+                list.Add(new AccountingPaymentAccountRow(code, NormalizeDescription(Str(reader, 1)), Str(reader, 2).Trim().ToUpperInvariant()));
+            }
+            return list;
+        });
+    }
+
+    // =========================================================================
+    // 5. PV EXPORT PRECHECK (duplicate PV No, payment method GL, active projects)
+    // =========================================================================
+    /// <summary>Read-only live check before writing a Cash Book PV CSV. Throws <see cref="InvalidOperationException"/> when the host fails.</summary>
+    public AccountingPvPrecheckResult CheckPvExportReadiness(string pvNo, string paymentMethodCode)
+    {
+        return RunReadOnly("PV export precheck", (conn, trans) =>
+        {
+            bool pvNoExists = false, pvNoCancelled = false;
+            if (!string.IsNullOrWhiteSpace(pvNo))
+            {
+                using var cmd = new FbCommand("SELECT FIRST 1 DOCNO, CANCELLED FROM GL_CB WHERE UPPER(TRIM(DOCNO)) = @PvNo", conn, trans)
+                    { CommandTimeout = CommandTimeoutSeconds };
+                cmd.Parameters.Add(new FbParameter("@PvNo", pvNo.Trim().ToUpperInvariant()));
+                using var reader = cmd.ExecuteReader();
+                if (reader.Read())
+                {
+                    pvNoExists = true;
+                    pvNoCancelled = Bool(reader, 1);
+                }
+            }
+
+            bool pmExists = false, pmIsCashOrBank = false;
+            string pmDesc = string.Empty;
+            if (!string.IsNullOrWhiteSpace(paymentMethodCode))
+            {
+                using var cmd = new FbCommand("SELECT FIRST 1 CODE, DESCRIPTION, SPECIALACCTYPE FROM GL_ACC WHERE UPPER(TRIM(CODE)) = @Code", conn, trans)
+                    { CommandTimeout = CommandTimeoutSeconds };
+                cmd.Parameters.Add(new FbParameter("@Code", paymentMethodCode.Trim().ToUpperInvariant()));
+                using var reader = cmd.ExecuteReader();
+                if (reader.Read())
+                {
+                    pmExists = true;
+                    pmDesc = NormalizeDescription(Str(reader, 1));
+                    string special = Str(reader, 2).ToUpperInvariant();
+                    pmIsCashOrBank = special is "BA" or "CH";
+                }
+            }
+
+            var activeProjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            using (var cmd = new FbCommand(SqlProjects, conn, trans) { CommandTimeout = CommandTimeoutSeconds })
+            using (var reader = cmd.ExecuteReader())
+            {
+                while (reader.Read())
+                {
+                    string code = Str(reader, 0);
+                    if (!string.IsNullOrWhiteSpace(code) && Bool(reader, 2)) activeProjects.Add(code.Trim());
+                }
+            }
+
+            return new AccountingPvPrecheckResult(pvNoExists, pvNoCancelled, pmExists, pmDesc, pmIsCashOrBank, activeProjects);
+        });
+    }
+
+    // =========================================================================
+    // 6. PETTY CASH PV SYNC SNAPSHOT (GL_CB + GL_CBDTL)
+    // =========================================================================
+    private const string SqlActivePvNos =
+        "SELECT DOCNO FROM GL_CB WHERE COALESCE(CANCELLED, FALSE) = FALSE AND COALESCE(TRIM(DOCNO), '') <> ''";
+
+    private const string SqlPettyCashLines = @"
+SELECT h.DOCKEY, d.DTLKEY, d.SEQ, h.DOCNO, h.DOCDATE, h.PAYMENTMETHOD,
+       d.CODE, d.PROJECT, d.DESCRIPTION, d.GST_DOCDATE, d.GST_DOCNO,
+       d.COMPANYNAME, d.AMOUNT, d.TAX, d.TAXAMT
+FROM GL_CB h
+JOIN GL_CBDTL d ON d.DOCKEY = h.DOCKEY
+WHERE COALESCE(h.CANCELLED, FALSE) = FALSE
+  AND UPPER(COALESCE(h.DESCRIPTION, '')) LIKE '%PETTY%'
+ORDER BY h.DOCDATE DESC, h.DOCNO DESC, d.SEQ ASC";
+
+    /// <summary>Non-cancelled petty cash PV lines, all active PV numbers and the suggested next "PV-n" number.</summary>
+    public AccountingPettyCashSyncSnapshot FetchPettyCashSyncSnapshot()
+    {
+        return RunReadOnly("petty cash PVs", (conn, trans) =>
+        {
+            var activePvNos = ReadActivePvNos(conn, trans);
+            string suggested = SuggestNextPvNo(activePvNos);
+
+            var lines = new List<AccountingPettyCashLine>();
+            using (var cmd = new FbCommand(SqlPettyCashLines, conn, trans) { CommandTimeout = 30 })
+            using (var reader = cmd.ExecuteReader())
+            {
+                while (reader.Read())
+                {
+                    long dtlKey = Long(reader, 1);
+                    var docDate = Date(reader, 4);
+                    if (dtlKey <= 0 || docDate == null) continue;
+                    lines.Add(new AccountingPettyCashLine(
+                        Long(reader, 0), dtlKey, (int)Long(reader, 2), Str(reader, 3).Trim(), docDate.Value,
+                        Str(reader, 5).Trim(), Str(reader, 6).Trim(), Str(reader, 7).Trim(),
+                        NormalizeDescription(Str(reader, 8)), Date(reader, 9), Str(reader, 10).Trim(),
+                        NormalizeDescription(Str(reader, 11)), Dec(reader, 12), Str(reader, 13).Trim(), Dec(reader, 14)));
+                }
+            }
+
+            return new AccountingPettyCashSyncSnapshot(lines, activePvNos, suggested);
+        });
+    }
+
+    private static HashSet<string> ReadActivePvNos(FbConnection conn, FbTransaction trans)
+    {
+        var activePvNos = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using var cmd = new FbCommand(SqlActivePvNos, conn, trans) { CommandTimeout = CommandTimeoutSeconds };
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            string no = Str(reader, 0).Trim();
+            if (no.Length > 0) activePvNos.Add(no);
+        }
+        return activePvNos;
+    }
+
+    /// <summary>Highest "PV-n" + 1 (zero-padding preserved); "" when no PV-n exists.</summary>
+    private static string SuggestNextPvNo(HashSet<string> activePvNos)
+    {
+        long maxNum = -1;
+        int width = 1;
+        foreach (string no in activePvNos)
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(no, @"^PV-(\d+)$",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+            if (!m.Success || !long.TryParse(m.Groups[1].Value, System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out long n)) continue;
+            if (n > maxNum) { maxNum = n; width = Math.Max(1, m.Groups[1].Value.Length); }
+        }
+        return maxNum < 0
+            ? string.Empty
+            : $"PV-{(maxNum + 1).ToString($"D{width}", System.Globalization.CultureInfo.InvariantCulture)}";
+    }
+
+    // =========================================================================
+    // 6b. MONEY FLOW SYNC SNAPSHOT (cash book + open AP/AR invoices + AP knock-offs)
+    // =========================================================================
+    private const string SqlCashBookLines = @"
+SELECT h.DOCKEY, d.DTLKEY, d.SEQ, COALESCE(h.DOCTYPE, ''), COALESCE(h.FROMDOCTYPE, ''),
+       COALESCE(h.DESCRIPTION, ''), h.DOCNO, h.DOCDATE, COALESCE(h.PAYMENTMETHOD, ''),
+       COALESCE(d.CODE, ''), COALESCE(d.PROJECT, ''), COALESCE(d.DESCRIPTION, ''),
+       d.GST_DOCDATE, COALESCE(d.GST_DOCNO, ''),
+       COALESCE(NULLIF(TRIM(d.COMPANYNAME), ''), TRIM(h.COMPANYNAME), ''),
+       d.AMOUNT, COALESCE(d.TAX, ''), d.TAXAMT
+FROM GL_CB h
+JOIN GL_CBDTL d ON d.DOCKEY = h.DOCKEY
+WHERE COALESCE(h.CANCELLED, FALSE) = FALSE
+  AND (UPPER(COALESCE(h.DESCRIPTION, '')) LIKE '%PETTY%' OR h.DOCDATE >= @StartDate)
+ORDER BY h.DOCDATE DESC, h.DOCNO DESC, d.SEQ ASC";
+
+    private const string SqlOpenSupplierInvoices = @"
+SELECT i.DOCKEY, i.DOCNO, i.DOCDATE, i.DUEDATE, COALESCE(i.CODE, ''), COALESCE(s.COMPANYNAME, ''),
+       COALESCE(i.DESCRIPTION, ''), COALESCE(i.PROJECT, ''), i.DOCAMT, COALESCE(i.PAYMENTAMT, 0)
+FROM AP_PI i
+LEFT JOIN AP_SUPPLIER s ON s.CODE = i.CODE
+WHERE COALESCE(i.CANCELLED, FALSE) = FALSE
+  AND (i.DOCAMT - COALESCE(i.PAYMENTAMT, 0)) > 0.01
+  AND i.DOCDATE >= @StartDate
+ORDER BY i.DOCDATE DESC, i.DOCKEY DESC";
+
+    private const string SqlOpenCustomerInvoices = @"
+SELECT i.DOCKEY, i.DOCNO, i.DOCDATE, i.DUEDATE, COALESCE(i.CODE, ''), COALESCE(c.COMPANYNAME, ''),
+       COALESCE(i.DESCRIPTION, ''), COALESCE(i.PROJECT, ''), i.DOCAMT, COALESCE(i.PAYMENTAMT, 0)
+FROM AR_IV i
+LEFT JOIN AR_CUSTOMER c ON c.CODE = i.CODE
+WHERE COALESCE(i.CANCELLED, FALSE) = FALSE
+  AND (i.DOCAMT - COALESCE(i.PAYMENTAMT, 0)) > 0.01
+  AND i.DOCDATE >= @StartDate
+ORDER BY i.DOCDATE DESC, i.DOCKEY DESC";
+
+    private const string SqlApKnockoffs = @"
+SELECT k.FROMDOCKEY, k.TODOCKEY, COALESCE(p.DOCNO, ''), p.DOCDATE
+FROM AP_KNOCKOFF k
+JOIN AP_SP p ON p.DOCKEY = k.FROMDOCKEY
+WHERE k.FROMDOCTYPE = 'SP'
+  AND COALESCE(p.CANCELLED, FALSE) = FALSE
+  AND p.DOCDATE >= @StartDate";
+
+    /// <summary>
+    /// Unified money-flow snapshot: every non-cancelled cash book line (petty cash PVs of any date, everything else from
+    /// <paramref name="nonPettyStartDate"/>), open AP/AR invoices and AP knock-off links. Default start 2025-01-01.
+    /// </summary>
+    public AccountingMoneyFlowSyncSnapshot FetchMoneyFlowSyncSnapshot(DateOnly? nonPettyStartDate = null)
+    {
+        DateOnly start = nonPettyStartDate ?? new DateOnly(2025, 1, 1);
+        DateTime startParam = start.ToDateTime(TimeOnly.MinValue);
+
+        return RunReadOnly("money flow", (conn, trans) =>
+        {
+            var activePvNos = ReadActivePvNos(conn, trans);
+            string suggested = SuggestNextPvNo(activePvNos);
+
+            var cashLines = new List<AccountingCashBookLine>();
+            using (var cmd = new FbCommand(SqlCashBookLines, conn, trans) { CommandTimeout = 30 })
+            {
+                cmd.Parameters.AddWithValue("@StartDate", startParam);
+                using var reader = cmd.ExecuteReader();
+                while (reader.Read())
+                {
+                    long dtlKey = Long(reader, 1);
+                    var docDate = Date(reader, 7);
+                    if (dtlKey <= 0 || docDate == null) continue;
+                    cashLines.Add(new AccountingCashBookLine(
+                        Long(reader, 0), dtlKey, (int)Long(reader, 2),
+                        Str(reader, 3).Trim().ToUpperInvariant(), Str(reader, 4).Trim().ToUpperInvariant(),
+                        NormalizeDescription(Str(reader, 5)), Str(reader, 6).Trim(), docDate.Value,
+                        Str(reader, 8).Trim(), Str(reader, 9).Trim(), Str(reader, 10).Trim(),
+                        NormalizeDescription(Str(reader, 11)), Date(reader, 12), Str(reader, 13).Trim(),
+                        NormalizeDescription(Str(reader, 14)), Dec(reader, 15), Str(reader, 16).Trim(), Dec(reader, 17)));
+                }
+            }
+
+            List<AccountingOpenInvoiceRow> ReadInvoices(string sql, string sourceTable)
+            {
+                var rows = new List<AccountingOpenInvoiceRow>();
+                using var cmd = new FbCommand(sql, conn, trans) { CommandTimeout = 30 };
+                cmd.Parameters.AddWithValue("@StartDate", startParam);
+                using var reader = cmd.ExecuteReader();
+                while (reader.Read())
+                {
+                    long docKey = Long(reader, 0);
+                    var docDate = Date(reader, 2);
+                    if (docKey <= 0 || docDate == null) continue;
+                    decimal docAmt = Dec(reader, 8), paid = Dec(reader, 9);
+                    rows.Add(new AccountingOpenInvoiceRow(
+                        sourceTable, docKey, Str(reader, 1).Trim(), docDate.Value, Date(reader, 3),
+                        Str(reader, 4).Trim(), NormalizeDescription(Str(reader, 5)), NormalizeDescription(Str(reader, 6)),
+                        Str(reader, 7).Trim(), docAmt, paid, decimal.Round(docAmt - paid, 2)));
+                }
+                return rows;
+            }
+
+            var supplierInvoices = ReadInvoices(SqlOpenSupplierInvoices, "AP_PI");
+            var customerInvoices = ReadInvoices(SqlOpenCustomerInvoices, "AR_IV");
+
+            var knockoffs = new List<AccountingApKnockoffLink>();
+            using (var cmd = new FbCommand(SqlApKnockoffs, conn, trans) { CommandTimeout = 30 })
+            {
+                cmd.Parameters.AddWithValue("@StartDate", startParam);
+                using var reader = cmd.ExecuteReader();
+                while (reader.Read())
+                    knockoffs.Add(new AccountingApKnockoffLink(Long(reader, 0), Long(reader, 1), Str(reader, 2).Trim(), Date(reader, 3)));
+            }
+
+            return new AccountingMoneyFlowSyncSnapshot(cashLines, supplierInvoices, customerInvoices, knockoffs,
+                activePvNos, suggested, start);
+        });
     }
 
     /// <summary>CR/LF -> space, runs of spaces collapsed, trimmed.</summary>

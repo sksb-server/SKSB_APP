@@ -61,10 +61,6 @@ public class PortalForm : Form
     private int _notificationPollTick;
     private int _notificationRefreshBusy;
     private DateTime _lastNotificationRefreshUtc = DateTime.MinValue;
-    private DateTime _lastExpirySyncUtc = DateTime.MinValue;
-    private bool _initialNotificationSyncDone;
-    private long _lastMaxNotificationId;
-    private DateTime _lastMaxUpdatedAtUtc = DateTime.MinValue;
 #if !DEBUG
     private volatile VersionCheckResult? _versionCheckResult;
 #endif
@@ -135,22 +131,7 @@ public class PortalForm : Form
     private readonly EventWaitHandle? _shutdownEvent;
     private RegisteredWaitHandle? _shutdownEventRegistration;
 #if DEBUG
-    private bool _initialDebugPollDone;
-    private OpenBugAlertSummary _debugBugSummary = new(0, 0, "", "", "", DateTime.MinValue);
-    private long _lastAlertedBugId;
-    private long _dismissedBugId;
-    private int _debugPendingDictCount;
-    private long _lastAlertedDictMaxId;
-    private long _dismissedDictMaxId;
-    private List<string> _debugOutdatedPcs = new();
-    private string? _debugLatestReleaseVersion;
-    private HashSet<string> _knownClientMachines = new(StringComparer.OrdinalIgnoreCase);
-    private string _dismissedOutdatedKey = "";
-
-    private sealed record DebugPollResult(
-        OpenBugAlertSummary Bug, bool HasSlowData, int DictCount, long DictMaxId,
-        List<(string Machine, string User, string Version)> Devices,
-        List<string> OutdatedPcs, string? LatestVersion);
+    private volatile string? _debugLatestReleaseVersion;
 #endif
     private ContextMenuStrip? _trayContextMenu;
     private Icon? _trayBadgeIcon;
@@ -1160,10 +1141,6 @@ public class PortalForm : Form
         {
             DisposeNotificationListener();
             _notificationUserId = uid;
-            _initialNotificationSyncDone = false;
-            _lastExpirySyncUtc = DateTime.MinValue;
-            _lastMaxNotificationId = 0;
-            _lastMaxUpdatedAtUtc = DateTime.MinValue;
             _notificationSnapshot = new NotificationSnapshot();
             try { _notificationFlyout?.Close(); } catch { }
             UpdateBellVisuals();
@@ -1218,15 +1195,20 @@ public class PortalForm : Form
         _lastNotificationRefreshUtc = DateTime.UtcNow;
         int uid = session.UserId;
         bool online = _isOnlineSession;
-        bool syncExpiries = online && (DateTime.UtcNow - _lastExpirySyncUtc).TotalMinutes >= 30;
 #if !DEBUG
         bool checkVersion = online && (_versionCheckResult == null || _notificationPollTick % 6 == 0);
+        const bool includeDebug = false;
 #else
-        bool slowDebugPoll = !_initialDebugPollDone || _notificationPollTick % 4 == 0;
+        bool fetchLatestVersion = online && (_debugLatestReleaseVersion == null || _notificationPollTick % 10 == 0);
+        const bool includeDebug = true;
 #endif
         _ = Task.Run(() =>
         {
             NotificationSnapshot snap;
+            List<UserNotification> pushable = new();
+#if DEBUG
+            int? openBugCount = null;
+#endif
             if (!online)
             {
                 // Booted offline: try to reconnect and upgrade to an online session.
@@ -1257,11 +1239,39 @@ public class PortalForm : Form
             }
             try
             {
-                if (syncExpiries)
+                if (online)
                 {
-                    try { NotificationsRepository.SyncAllExpiryNotifications(); _lastExpirySyncUtc = DateTime.UtcNow; } catch { }
+                    string? latestVer = null;
+#if DEBUG
+                    if (fetchLatestVersion)
+                    {
+                        try { _debugLatestReleaseVersion = ClientVersionGuard.FetchRemoteLatestVersion() ?? _debugLatestReleaseVersion ?? ""; } catch { }
+                    }
+                    latestVer = _debugLatestReleaseVersion;
+#endif
+                    // Server throttles to once per 15 min (and once per new day) across all clients.
+                    try
+                    {
+                        NotificationsRepository.EvaluateServerNotifications(scope: "all", force: false, minIntervalSeconds: 900,
+                            includeDebug: includeDebug, latestReleaseVersion: latestVer);
+                    }
+                    catch { }
+                    try { NotificationsRepository.EvaluateClaimErpSyncNotification(); } catch { }
+                    snap = NotificationsRepository.FetchUnresolved(uid);
+                    if (!snap.IsOffline)
+                    {
+                        pushable = snap.Items.Where(i => !i.IsLocalVirtual && i.ShouldPush).ToList();
+                        // Persist push state before showing anything so a crash/restart never re-pushes today.
+                        if (pushable.Count > 0)
+                        {
+                            try { NotificationsRepository.MarkPushed(uid, pushable.Select(i => i.NotificationId)); } catch { }
+                        }
+                    }
+#if DEBUG
+                    try { openBugCount = BugReportRepository.GetOpenBugCount(); } catch { }
+#endif
                 }
-                snap = online ? NotificationsRepository.FetchUnresolved(uid) : new NotificationSnapshot { IsOffline = true };
+                else snap = new NotificationSnapshot { IsOffline = true };
             }
             catch (Exception ex)
             {
@@ -1273,9 +1283,6 @@ public class PortalForm : Form
                 try { _versionCheckResult = ClientVersionGuard.CheckForOnlineTransition(); } catch { }
             }
 #endif
-#if DEBUG
-            DebugPollResult? debugPoll = online ? FetchDebugPoll(slowDebugPoll) : null;
-#endif
             try
             {
                 if (!IsDisposed && IsHandleCreated)
@@ -1283,9 +1290,13 @@ public class PortalForm : Form
                     {
                         Interlocked.Exchange(ref _notificationRefreshBusy, 0);
 #if DEBUG
-                        if (debugPoll != null && !IsDisposed) ApplyDebugPollSnapshot(debugPoll);
+                        if (openBugCount.HasValue && !IsDisposed)
+                        {
+                            _openBugCount = openBugCount.Value;
+                            UpdateBugInboxText();
+                        }
 #endif
-                        ApplyNotificationSnapshot(uid, snap);
+                        ApplyNotificationSnapshot(uid, snap, pushable);
                     }));
                 else Interlocked.Exchange(ref _notificationRefreshBusy, 0);
             }
@@ -1293,7 +1304,8 @@ public class PortalForm : Form
         });
     }
 
-    private void ApplyNotificationSnapshot(int uid, NotificationSnapshot snap)
+    /// <summary>Applies a fetched snapshot; <paramref name="pushable"/> (server-computed <c>should_push</c>, already marked pushed) drives sound + toast.</summary>
+    private void ApplyNotificationSnapshot(int uid, NotificationSnapshot snap, List<UserNotification> pushable)
     {
         if (IsDisposed || AuthContext.CurrentSession?.UserId != uid) return;
 
@@ -1305,212 +1317,46 @@ public class PortalForm : Form
                 if (!db.Any(d => d.NotificationId == prev.NotificationId))
                     WindowsToastService.RemoveNotification(prev.NotificationId);
             }
-            long maxId = db.Count == 0 ? 0 : db.Max(i => i.NotificationId);
-            DateTime maxUpd = db.Count == 0 ? DateTime.MinValue : db.Max(i => i.UpdatedAt);
-            if (!_initialNotificationSyncDone)
+            if (pushable.Count > 0)
             {
-                _initialNotificationSyncDone = true;
-            }
-            else
-            {
-                var fresh = db.Where(i => i.NotificationId > _lastMaxNotificationId || i.UpdatedAt > _lastMaxUpdatedAtUtc).ToList();
-                if (fresh.Count > 0)
+                NotificationAudio.Play(pushable.Any(i => i.IsUrgent));
+                if (!IsPortalFocused())
                 {
-                    NotificationAudio.Play(fresh.Any(i => i.IsUrgent));
-                    if (!IsPortalFocused())
-                    {
-                        var newest = fresh.OrderByDescending(i => i.UpdatedAt).First();
-                        WindowsToastService.ShowNotification(newest, extraCount: fresh.Count - 1, _trayNotifyIcon);
-                    }
+                    var newest = pushable
+                        .OrderBy(i => i.IsUrgent ? 0 : 1)
+                        .ThenByDescending(i => i.UpdatedAt)
+                        .First();
+                    WindowsToastService.ShowNotification(newest, extraCount: pushable.Count - 1, _trayNotifyIcon);
                 }
             }
-            _lastMaxNotificationId = Math.Max(_lastMaxNotificationId, maxId);
-            if (maxUpd > _lastMaxUpdatedAtUtc) _lastMaxUpdatedAtUtc = maxUpd;
         }
 
         MergeLocalUpdateNotification(snap);
-#if DEBUG
-        if (!snap.IsOffline) MergeDebugVirtualNotifications(snap);
-#endif
         _notificationSnapshot = snap;
         UpdateBellVisuals();
         _notificationFlyout?.UpdateItems(snap);
     }
 
 #if DEBUG
-    private static DebugPollResult FetchDebugPoll(bool slow)
+    /// <summary>Forces a server-side Debug evaluation (bugs / dictionary / outdated PCs) then refreshes, so resolved items disappear immediately.</summary>
+    private void ForceDebugNotificationEvaluation()
     {
-        var bug = new OpenBugAlertSummary(0, 0, "", "", "", DateTime.MinValue);
-        try { bug = BugReportRepository.GetOpenBugAlertSummary(); } catch { }
-        if (!slow) return new DebugPollResult(bug, false, 0, 0, new(), new(), null);
-
-        int dictCount = 0;
-        long dictMax = 0;
-        try
+        string? latest = _debugLatestReleaseVersion;
+        _ = Task.Run(() =>
         {
-            var pending = CollectiveDictionaryRepository.GetPendingSuggestions();
-            dictCount = pending.Count;
-            dictMax = pending.Count == 0 ? 0 : pending.Max(p => p.SuggestionId);
-        }
-        catch { }
-
-        var devices = new List<(string, string, string)>();
-        var outdated = new List<string>();
-        string? latest = null;
-        try
-        {
-            var csb = new Npgsql.NpgsqlConnectionStringBuilder(PostgreSqlService.ReleaseConnectionString)
+            try
             {
-                Timeout = 3,
-                CommandTimeout = 3
-            };
-            var rows = new List<(string Machine, string User, string Version, DateTime Seen)>();
-            using (var conn = new Npgsql.NpgsqlConnection(csb.ConnectionString))
-            {
-                conn.Open();
-                using var cmd = new Npgsql.NpgsqlCommand(
-                    "SELECT machine_name, windows_user, app_version, last_seen_at FROM app.client_devices", conn)
-                { CommandTimeout = 3 };
-                using var rd = cmd.ExecuteReader();
-                while (rd.Read())
-                {
-                    rows.Add((
-                        rd.IsDBNull(0) ? "" : rd.GetString(0),
-                        rd.IsDBNull(1) ? "" : rd.GetString(1),
-                        rd.IsDBNull(2) ? "" : rd.GetString(2),
-                        rd.IsDBNull(3) ? DateTime.MinValue : rd.GetDateTime(3)));
-                }
+                NotificationsRepository.EvaluateServerNotifications(scope: "debug", force: true, includeDebug: true,
+                    latestReleaseVersion: latest);
             }
-            latest = ClientVersionGuard.FetchRemoteLatestVersion();
-            foreach (var r in rows)
+            catch { }
+            try
             {
-                if (string.IsNullOrWhiteSpace(r.Machine)) continue;
-                devices.Add((r.Machine, r.User, r.Version));
-                if (!string.IsNullOrWhiteSpace(latest) && !string.IsNullOrWhiteSpace(r.Version)
-                    && (DateTime.Now - r.Seen).TotalDays <= 7
-                    && ClientVersionGuard.IsNewerVersion(latest, r.Version))
-                    outdated.Add(r.Machine);
+                if (!IsDisposed && IsHandleCreated)
+                    BeginInvoke(new Action(() => { _lastNotificationRefreshUtc = DateTime.MinValue; RefreshNotificationsInBackground(); }));
             }
-        }
-        catch { }
-        return new DebugPollResult(bug, true, dictCount, dictMax, devices, outdated, latest);
-    }
-
-    private void ShowDebugBalloon(string title, string body, ToolTipIcon icon)
-    {
-        if (!IsPortalFocused())
-            WindowsToastService.ShowSimple(title, body, isUrgent: icon == ToolTipIcon.Warning, silentAudio: true, tag: null, _trayNotifyIcon);
-    }
-
-    private void ApplyDebugPollSnapshot(DebugPollResult p)
-    {
-        var bug = p.Bug;
-        _debugBugSummary = bug;
-        _openBugCount = bug.OpenCount;
-        UpdateBugInboxText();
-
-        bool first = !_initialDebugPollDone;
-        if (p.HasSlowData)
-        {
-            _debugPendingDictCount = p.DictCount;
-            _debugOutdatedPcs = p.OutdatedPcs;
-            _debugLatestReleaseVersion = p.LatestVersion;
-        }
-
-        if (first)
-        {
-            _initialDebugPollDone = true;
-            _lastAlertedBugId = bug.LatestBugId;
-            _lastAlertedDictMaxId = p.DictMaxId;
-            foreach (var d in p.Devices) _knownClientMachines.Add(d.Machine);
-            return;
-        }
-
-        if (bug.LatestBugId > _lastAlertedBugId)
-        {
-            _lastAlertedBugId = bug.LatestBugId;
-            NotificationAudio.Play(isUrgent: true);
-            ShowDebugBalloon($"New Bug Report #{bug.LatestBugId}",
-                $"{bug.LatestTitle} ({bug.LatestModule} · {bug.LatestReporter})", ToolTipIcon.Warning);
-        }
-        if (!p.HasSlowData) return;
-        if (p.DictMaxId > _lastAlertedDictMaxId && p.DictCount > 0)
-        {
-            _lastAlertedDictMaxId = p.DictMaxId;
-            NotificationAudio.Play(isUrgent: false);
-            ShowDebugBalloon("New Dictionary Suggestion",
-                $"{p.DictCount} pending suggestion(s) awaiting review.", ToolTipIcon.Info);
-        }
-        foreach (var d in p.Devices)
-        {
-            if (_knownClientMachines.Add(d.Machine))
-                ShowDebugBalloon("Office Manager: New PC Connected",
-                    $"{d.Machine} ({d.User} · v{d.Version})", ToolTipIcon.Info);
-        }
-    }
-
-    private void MergeDebugVirtualNotifications(NotificationSnapshot snap)
-    {
-        int uid = AuthContext.CurrentSession?.UserId ?? 0;
-        if (_debugBugSummary.OpenCount > 0 && _debugBugSummary.LatestBugId != _dismissedBugId)
-        {
-            snap.Items.Insert(0, new UserNotification
-            {
-                NotificationId = -100,
-                UserId = uid,
-                IsLocalVirtual = true,
-                Category = NotificationCategories.DebugBugInbox,
-                Priority = NotificationPriority.Urgent,
-                Title = $"Bug Inbox: {_debugBugSummary.OpenCount} open bug(s)",
-                Body = $"Latest #{_debugBugSummary.LatestBugId}: {_debugBugSummary.LatestTitle} ({_debugBugSummary.LatestModule})",
-                ActionType = NotificationActions.OpenBugInbox,
-                ActionPayload = _debugBugSummary.LatestBugId.ToString(),
-                CreatedAt = _debugBugSummary.LatestCreatedAt,
-                UpdatedAt = _debugBugSummary.LatestCreatedAt
-            });
-            snap.UnresolvedCount++;
-            snap.UrgentCount++;
-        }
-        if (_debugOutdatedPcs.Count > 0)
-        {
-            string outdatedKey = string.Join(",", _debugOutdatedPcs.OrderBy(x => x));
-            if (outdatedKey != _dismissedOutdatedKey)
-            {
-                snap.Items.Insert(0, new UserNotification
-                {
-                    NotificationId = -101,
-                    UserId = uid,
-                    IsLocalVirtual = true,
-                    Category = NotificationCategories.DebugOfficeManager,
-                    Priority = NotificationPriority.Normal,
-                    Title = $"Office Manager: {_debugOutdatedPcs.Count} outdated PC(s)",
-                    Body = $"Older than v{_debugLatestReleaseVersion}: {string.Join(", ", _debugOutdatedPcs.Take(5))}",
-                    ActionType = NotificationActions.OpenOfficeManager,
-                    ActionPayload = outdatedKey,
-                    CreatedAt = DateTime.Now,
-                    UpdatedAt = DateTime.Now
-                });
-                snap.UnresolvedCount++;
-            }
-        }
-        if (_debugPendingDictCount > 0 && _lastAlertedDictMaxId != _dismissedDictMaxId)
-        {
-            snap.Items.Insert(0, new UserNotification
-            {
-                NotificationId = -102,
-                UserId = uid,
-                IsLocalVirtual = true,
-                Category = NotificationCategories.DebugDictionary,
-                Priority = NotificationPriority.Normal,
-                Title = $"Dictionary: {_debugPendingDictCount} pending suggestion(s)",
-                Body = "Community translation suggestions awaiting review.",
-                ActionType = NotificationActions.OpenDictionary,
-                ActionPayload = _lastAlertedDictMaxId.ToString(),
-                CreatedAt = DateTime.Now,
-                UpdatedAt = DateTime.Now
-            });
-            snap.UnresolvedCount++;
-        }
+            catch { }
+        });
     }
 
     private async Task OpenBugInboxFromPortalAsync()
@@ -1518,6 +1364,7 @@ public class PortalForm : Form
         RestoreFromTray();
         if (!EnsureDebugAdmin()) return;
         using (var inbox = new BugReportInboxDialog()) inbox.ShowDialog(this);
+        ForceDebugNotificationEvaluation();
         await RefreshBugInboxCountAsync();
     }
 
@@ -1525,8 +1372,8 @@ public class PortalForm : Form
     {
         RestoreFromTray();
         if (!EnsureDebugAdmin()) return;
-        using var dlg = new OfficeManagerDialog();
-        dlg.ShowDialog(this);
+        using (var dlg = new OfficeManagerDialog()) dlg.ShowDialog(this);
+        ForceDebugNotificationEvaluation();
     }
 #endif
 
@@ -1547,6 +1394,7 @@ public class PortalForm : Form
             UserId = AuthContext.CurrentSession?.UserId ?? 0,
             Category = NotificationCategories.AppUpdate,
             Priority = required ? NotificationPriority.Urgent : NotificationPriority.Normal,
+            Cadence = required ? NotificationCadence.StickyUrgent : NotificationCadence.Daily,
             Title = Loc.T(required ? "notifications.update.requiredTitle" : "notifications.update.availableTitle", latest),
             Body = Loc.T(required ? "notifications.update.requiredBody" : "notifications.update.availableBody"),
             ActionType = NotificationActions.OpenUpdater,
@@ -1587,7 +1435,7 @@ public class PortalForm : Form
                         isUrgent ? NotificationPriority.Urgent : NotificationPriority.Normal,
                         isUrgent ? "Test Urgent Notification" : "Test Notification",
                         "Triggered from Portal Debug panel to verify badge, sound, LISTEN/NOTIFY, and toast.",
-                        actionType: NotificationActions.None);
+                        actionType: NotificationActions.None, cadence: NotificationCadence.Event);
                 }
                 catch { }
             });
@@ -1608,38 +1456,19 @@ public class PortalForm : Form
 
     private void DismissNotification(UserNotification item)
     {
+        // Sticky-urgent items stay until resolved at the source.
+        if (item.IsSticky) return;
         if (!item.IsLocalVirtual && item.NotificationId > 0)
             WindowsToastService.RemoveNotification(item.NotificationId);
-        bool handledDebugVirtual = false;
-#if DEBUG
         if (item.IsLocalVirtual)
         {
-            switch (item.Category)
+            try
             {
-                case NotificationCategories.DebugBugInbox:
-                    _dismissedBugId = _debugBugSummary.LatestBugId; handledDebugVirtual = true; break;
-                case NotificationCategories.DebugOfficeManager:
-                    _dismissedOutdatedKey = item.ActionPayload ?? ""; handledDebugVirtual = true; break;
-                case NotificationCategories.DebugDictionary:
-                    _dismissedDictMaxId = _lastAlertedDictMaxId; handledDebugVirtual = true; break;
+                var prefs = UserPreferences.Load();
+                prefs.DismissedUpdateVersion = item.ActionPayload;
+                UserPreferences.Save(prefs);
             }
-        }
-#endif
-        if (handledDebugVirtual)
-        {
-        }
-        else if (item.IsLocalVirtual)
-        {
-            if (!item.IsUrgent)
-            {
-                try
-                {
-                    var prefs = UserPreferences.Load();
-                    prefs.DismissedUpdateVersion = item.ActionPayload;
-                    UserPreferences.Save(prefs);
-                }
-                catch { }
-            }
+            catch { }
         }
         else
         {
@@ -1669,9 +1498,10 @@ public class PortalForm : Form
         if (session == null) return;
         int uid = session.UserId;
         WindowsToastService.ClearAll();
-        foreach (var v in _notificationSnapshot.Items.Where(i => i.IsLocalVirtual && !i.IsUrgent).ToList())
+        foreach (var v in _notificationSnapshot.Items.Where(i => i.IsLocalVirtual && !i.IsSticky).ToList())
             DismissNotification(v);
-        _notificationSnapshot = new NotificationSnapshot { Items = _notificationSnapshot.Items.Where(i => i.IsLocalVirtual).ToList() };
+        // Sticky-urgent items (DB or local) remain until resolved at the source.
+        _notificationSnapshot = new NotificationSnapshot { Items = _notificationSnapshot.Items.Where(i => i.IsSticky).ToList() };
         _notificationSnapshot.UnresolvedCount = _notificationSnapshot.Items.Count;
         _notificationSnapshot.UrgentCount = _notificationSnapshot.Items.Count(i => i.IsUrgent);
         UpdateBellVisuals();
@@ -1684,7 +1514,7 @@ public class PortalForm : Form
 
     private void HandleNotificationActivate(UserNotification item)
     {
-        DismissNotification(item);
+        if (!item.IsSticky) DismissNotification(item);
         if (item.ActionType == NotificationActions.OpenManager)
         {
             (TemplateAddInPair Pair, string Key)? target = (item.ActionPayload ?? string.Empty).Trim().ToLowerInvariant() switch
@@ -2268,17 +2098,6 @@ public class PortalForm : Form
         try
         {
             using var handoffEvent = new EventWaitHandle(false, EventResetMode.ManualReset, handoffEventName);
-            string title = edit
-                ? Loc.T("startup.overlay.templateInitTitle")
-                : Loc.T("startup.overlay.title", Loc.T($"module.{ModuleKeyToLocId(managerKey)}.name"));
-
-            using var overlay = LoadingOverlay.BeginScope(
-                title,
-                Loc.T("startup.overlay.startingExcel"),
-                Loc.T("startup.overlay.startingExcelDetail"),
-                ownerHwnd: (Visible && IsHandleCreated) ? Handle : IntPtr.Zero,
-                recordTiming: false);
-
             var result = await Task.Run(() => PortalRouter.LaunchWithTracking(pair, editTemplate: edit, handoffEventName: handoffEventName));
             if (result.Outcome == PortalRouter.LaunchOutcome.Started && result.Process != null)
             {
@@ -2319,28 +2138,14 @@ public class PortalForm : Form
         return "claim";
     }
 
-    /// <summary>Background poll: ends when Excel's own overlay signals, Excel exits, or 25 s elapse. Touches no COM.</summary>
+    /// <summary>Background poll (Portal shows no overlay; the button's "Starting..." badge covers it): ends when Excel's own overlay signals handoff, Excel exits, or 25 s elapse. Touches no COM.</summary>
     private static void WaitForExcelHandoff(System.Diagnostics.Process process, EventWaitHandle handoffEvent)
     {
         var deadline = DateTime.UtcNow.AddSeconds(25);
-        bool retargeted = false;
         while (DateTime.UtcNow < deadline)
         {
             if (handoffEvent.WaitOne(80)) break;
             try { if (process.HasExited) break; } catch { break; }
-            if (retargeted) continue;
-            try
-            {
-                process.Refresh();
-                IntPtr hwnd = process.MainWindowHandle;
-                if (hwnd != IntPtr.Zero)
-                {
-                    retargeted = true;
-                    LoadingOverlay.UpdateTargetHwnd(hwnd);
-                    LoadingOverlay.Report(Loc.T("startup.overlay.loadingAddIns"));
-                }
-            }
-            catch { }
         }
     }
 
@@ -2455,6 +2260,9 @@ public class PortalForm : Form
             MessageBox.Show(this, Loc.T("dict.openFailed", ex.Message), Loc.T("portal.dictionary"),
                 MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
+#if DEBUG
+        ForceDebugNotificationEvaluation();
+#endif
     }
 
 #if DEBUG

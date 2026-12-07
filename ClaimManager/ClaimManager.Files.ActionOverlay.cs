@@ -9,6 +9,7 @@ using SKSB_App.Core.Integration.Files;
 using SKSB_App.Core.RuntimeUI.FileButton;
 using SKSB_App.Core.RuntimeUI.Progress;
 using SKSB_App.Core.WorkbookOpen.Sheet;
+using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
 
 // =========================================================================
@@ -40,9 +41,30 @@ internal static class ClaimFileActionOverlay
 
     /// <summary>The ClaimsTable row the overlay is attached to (captured on selection; plain values only).</summary>
     private sealed record CellContext(string SheetName, int SheetRow, int SheetCol, long ClaimId, string ProjectId,
-        long StaffId, string ClaimType, string Description, DateOnly ReceiptDate, decimal Amount, string ReceiptNo, string Display);
+        long StaffId, string ClaimType, string Description, DateOnly ReceiptDate, decimal Amount, string ReceiptNo, string Display, string GlCode = "");
 
-    private enum OverlayAction { View, Download, Replace, Attach, Pending }
+    private enum OverlayAction { View, Download, Manage, Add, Attach }
+
+    /// <summary>Plain-value ClaimRecord probe of the row (signature fields + project/description for uploads).</summary>
+    private static SKSB_App.Core.Types.ClaimRecord ProbeOf(CellContext ctx) => new()
+    {
+        ClaimId = ctx.ClaimId,
+        ReceiptDate = ctx.ReceiptDate,
+        ProjectId = ctx.ProjectId,
+        StaffId = ctx.StaffId,
+        ClaimType = ctx.ClaimType,
+        ResolvedGlCode = ctx.GlCode,
+        Description = ctx.Description,
+        Amount = ctx.Amount,
+        ReceiptNo = ctx.ReceiptNo
+    };
+
+    private static (int Server, int Pending) CountsOf(CellContext ctx)
+    {
+        int s = ctx.ClaimId > 0 ? ClaimFilesCoordinator.GetServerFiles(ctx.ClaimId).Count : 0;
+        int p = ClaimFilesCoordinator.GetPendingFor(ctx.ClaimId, ctx.ClaimId > 0 ? null : ClaimFilesCoordinator.SignatureOf(ProbeOf(ctx))).Count;
+        return (s, p);
+    }
 
     // =========================================================================
     // 1. REGISTER / UNREGISTER
@@ -129,16 +151,16 @@ internal static class ClaimFileActionOverlay
         }
     }
 
-    /// <summary>True when <paramref name="target"/> is one data-body cell in ClaimsTable's "Receipt File" column.</summary>
+    /// <summary>True when <paramref name="target"/> is one data-body cell in ClaimsOutTable / ClaimsInTable's "Receipt File" column.</summary>
     private static bool TryResolveReceiptCell(dynamic target, out CellContext? ctx)
     {
         ctx = null;
-        if ((int)target.Cells.Count != 1) return false;
+        if (Convert.ToInt64((object)target.CountLarge) != 1) return false;
 
         dynamic lo;
         try { lo = target.ListObject; } catch { return false; }
         if (lo == null) return false;
-        if (!string.Equals((string)lo.Name, SheetMapper.MasterTableName, StringComparison.OrdinalIgnoreCase)) return false;
+        if (!SheetMapper.IsClaimTable((string)lo.Name)) return false;
 
         dynamic? body = lo.DataBodyRange;
         if (body == null) return false;
@@ -155,8 +177,7 @@ internal static class ClaimFileActionOverlay
         object[,] hdr = TableMapper.GetRange2DValues((object)lo.HeaderRowRange, 1, colCount);
         var headers = new string[colCount];
         for (int c = 1; c <= colCount; c++) headers[c - 1] = TableMapper.NormalizeHeader(hdr[1, c]?.ToString() ?? string.Empty);
-        if (!string.Equals(headers[colIdx - 1], TableMapper.NormalizeHeader(ClaimFilesCoordinator.ReceiptHeader), StringComparison.OrdinalIgnoreCase))
-            return false;
+        if (!ClaimFilesCoordinator.IsFileColumnHeader(headers[colIdx - 1])) return false;
 
         dynamic ws = target.Worksheet;
         object rowRange = ws.Range[ws.Cells[row, firstCol], ws.Cells[row, firstCol + colCount - 1]];
@@ -177,16 +198,16 @@ internal static class ClaimFileActionOverlay
         decimal amount = TableMapper.ConvertValue(V("Amount (Ex-Tax)"), typeof(decimal)) is decimal m ? m : 0m;
 
         ctx = new CellContext((string)ws.Name, row, col, claimId, RowDelta.NormUpperKey(S("Project ID")), staffId,
-            S("Claim Type"), S("Description"), date, amount, S("Receipt / Inv No"), S(ClaimFilesCoordinator.ReceiptHeader));
+            S("Claim Type"), S("Description"), date, amount, S("Receipt / Inv No"), SheetMapperHelper.CleanString(vals[1, colIdx]), S("GL Code"));
         return true;
     }
 
     private static OverlayAction PrimaryActionFor(CellContext ctx)
     {
-        if (ClaimFilesCoordinator.GetServerReceipt(ctx.ClaimId).FileId is > 0) return OverlayAction.View;
-        bool pending = ClaimFilesCoordinator.HasPendingFor(ctx.ClaimId)
-            && (ctx.ClaimId > 0 || ClaimFilesCoordinator.IsPendingLabel(ctx.Display));
-        return pending ? OverlayAction.Pending : OverlayAction.Attach;
+        var (s, p) = CountsOf(ctx);
+        if (s == 1 && p == 0) return OverlayAction.View;
+        if (s >= 2 || p > 0) return OverlayAction.Manage;
+        return OverlayAction.Attach;
     }
 
     // =========================================================================
@@ -207,29 +228,40 @@ internal static class ClaimFileActionOverlay
                 buttons = readOnly
                     ? new[]
                     {
-                        new ActionBarButton("▸ View", Teal, () => QueueAction(ctx, OverlayAction.View), 50f, "Preview receipt"),
-                        new ActionBarButton("↓ Download", SlateDark, () => QueueAction(ctx, OverlayAction.Download), 50f, "Download receipt")
+                        new ActionBarButton("▸ View", Teal, () => QueueAction(ctx, OverlayAction.View), 50f, "Preview file"),
+                        new ActionBarButton("↓ Download", SlateDark, () => QueueAction(ctx, OverlayAction.Download), 50f, "Download file")
                     }
                     : new[]
                     {
-                        new ActionBarButton("▸ View", Teal, () => QueueAction(ctx, OverlayAction.View), 36f, "Preview receipt"),
-                        new ActionBarButton("↓ Download", SlateDark, () => QueueAction(ctx, OverlayAction.Download), 34f, "Download receipt"),
-                        new ActionBarButton("Replace", Slate, () => QueueAction(ctx, OverlayAction.Replace), 30f, "Replace receipt file")
+                        new ActionBarButton("▸ View", Teal, () => QueueAction(ctx, OverlayAction.View), 34f, "Preview file"),
+                        new ActionBarButton("+ Add", Blue, () => QueueAction(ctx, OverlayAction.Add), 28f, "Attach more files"),
+                        new ActionBarButton("Manage", Slate, () => QueueAction(ctx, OverlayAction.Manage), 38f, "Manage claim files")
                     };
-                minWidthDip = readOnly ? 160 : 220;
+                minWidthDip = readOnly ? 160 : 200;
                 break;
-            case OverlayAction.Pending:
-                buttons = new[]
+            case OverlayAction.Manage:
+            {
+                var (s, p) = CountsOf(ctx);
+                if (readOnly)
                 {
-                    new ActionBarButton("◷ Pending", Amber, () => QueueAction(ctx, OverlayAction.Pending), 58f),
-                    new ActionBarButton("Change", Slate, () => QueueAction(ctx, OverlayAction.Attach), 42f)
-                };
-                minWidthDip = 175;
-                if (readOnly) { Hide(); return; }
+                    if (s == 0) { Hide(); return; }
+                    buttons = new[] { new ActionBarButton($"▸ View Files ({s})", Teal, () => QueueAction(ctx, OverlayAction.Manage), 100f, "View claim files") };
+                    minWidthDip = 130;
+                }
+                else
+                {
+                    buttons = new[]
+                    {
+                        new ActionBarButton($"▸ Manage Files ({s + p})", Teal, () => QueueAction(ctx, OverlayAction.Manage), 72f, "Manage claim files"),
+                        new ActionBarButton("+ Add", Blue, () => QueueAction(ctx, OverlayAction.Add), 28f, "Attach more files")
+                    };
+                    minWidthDip = 190;
+                }
                 break;
+            }
             default:
                 if (readOnly) { Hide(); return; }
-                buttons = new[] { new ActionBarButton("↑ Attach Receipt", Blue, () => QueueAction(ctx, OverlayAction.Attach), 100f) };
+                buttons = new[] { new ActionBarButton("↑ Attach Files", Blue, () => QueueAction(ctx, OverlayAction.Attach), 100f) };
                 minWidthDip = 115;
                 break;
         }
@@ -251,16 +283,13 @@ internal static class ClaimFileActionOverlay
                 {
                     case OverlayAction.View: RunView(ctx); break;
                     case OverlayAction.Download: RunDownload(ctx); break;
-                    case OverlayAction.Pending:
-                        SheetOperations.UnfreezeForModal();
-                        MessageBox.Show(
-                            "This receipt is queued and will be uploaded automatically when you click 'Save to System'.\n\n" +
-                            "Use 'Change' to pick a different file.",
-                            ClaimFilesCoordinator.PendingLabel, MessageBoxButtons.OK, MessageBoxIcon.Information);
-                        break;
+                    case OverlayAction.Manage: RunManage(ctx); break;
+                    case OverlayAction.Add:
+                        if (AuthContext.IsCurrentWorkbookReadOnly) break;
+                        RunAttach(ctx, promptIfEmptyRow: false); break;
                     default:
                         if (AuthContext.IsCurrentWorkbookReadOnly) break;
-                        RunAttach(ctx, replace: action == OverlayAction.Replace); break;
+                        RunAttach(ctx, promptIfEmptyRow: true); break;
                 }
             }
             catch (Exception ex)
@@ -333,69 +362,81 @@ internal static class ClaimFileActionOverlay
         SheetOperations.ShowStatusConfirmation($"Downloaded '{Path.GetFileName(dest)}'.");
     }
 
-    private static void RunAttach(CellContext ctx, bool replace)
+    /// <summary>Opens the multi-file dialog, then refreshes the cell label/style.</summary>
+    private static void RunManage(CellContext ctx)
     {
         SheetOperations.UnfreezeForModal();
-        string file;
-        using (var dlg = new OpenFileDialog
+        using (var dlg = new ClaimFilesDialog(ProbeOf(ctx)))
+            dlg.ShowDialog();
+        RefreshCell(ctx);
+    }
+
+    private static void RunAttach(CellContext ctx, bool promptIfEmptyRow)
+    {
+        SheetOperations.UnfreezeForModal();
+
+        bool blankRow = ctx.ClaimId <= 0 && ctx.StaffId <= 0 && ctx.Amount == 0m && string.IsNullOrWhiteSpace(ctx.Description);
+        if (promptIfEmptyRow && blankRow)
         {
-            Title = replace ? $"Replace Receipt — Claim {ctx.ClaimId}" : "Attach Receipt",
-            Filter = ClaimFilesCoordinator.ReceiptFileFilter,
-            Multiselect = false,
-            CheckFileExists = true,
-            RestoreDirectory = true
-        })
-        {
-            if (dlg.ShowDialog() != DialogResult.OK) return;
-            file = dlg.FileName;
+            var answer = MessageBox.Show(
+                "This row is empty. Would you like to use 'Import Claim Files' (AI) to auto-fill it from your receipt/invoice?\n\n" +
+                "• Yes — Open Import Claim Files (AI)\n• No — Attach file(s) manually to this row",
+                "Claim Files", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+            if (answer == DialogResult.Cancel) return;
+            if (answer == DialogResult.Yes)
+            {
+                ClaimReceiptImporter.RunInteractive();
+                return;
+            }
         }
 
-        // Saved claim + online: upload now and link it.
+        string[] files = ClaimFilesDialog.PickFiles(ctx.ClaimId > 0 ? $"Attach Claim Files — Claim {ctx.ClaimId}" : "Attach Claim Files", null);
+        if (files.Length == 0) return;
+
+        // Saved claim + online: confirm, upload now and link.
         if (ctx.ClaimId > 0 && !ServerEnvironment.IsOffline)
         {
-            long? existing = replace ? ClaimFilesCoordinator.GetServerReceipt(ctx.ClaimId).FileId : null;
+            if (!ClaimFilesDialog.ConfirmSavedClaimAttach(null, ctx.ClaimId, files)) return;
             bool ok;
             string error;
-            using (LoadingOverlay.BeginScope("Claim Manager — Upload Receipt", $"Uploading '{Path.GetFileName(file)}'…",
-                       operationKey: "Claim Manager — Uploading Receipt"))
+            using (LoadingOverlay.BeginScope("Claim Manager — Upload Claim Files", $"Uploading {files.Length} file(s)…",
+                       operationKey: "Claim Manager — Uploading Claim Files"))
             {
-                ok = ClaimFilesCoordinator.TryUploadAndLink(ctx.ClaimId, ctx.ProjectId, ctx.Description, ctx.ReceiptDate,
-                    file, ClaimFilesCoordinator.SourceManual, existing, out error);
+                ok = ClaimFilesCoordinator.TryUploadAndLinkMany(ctx.ClaimId, ctx.ProjectId, ctx.Description, ctx.ReceiptDate,
+                    files.Select(f => (f, ClaimDocTypes.Receipt)), ClaimFilesCoordinator.SourceManual, out error);
             }
+            RefreshCell(ctx);
             if (!ok)
             {
                 SheetOperations.UnfreezeForModal();
-                MessageBox.Show($"The receipt could not be attached: {error}", "Claim Receipt", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show($"Some files could not be attached: {error}", "Claim Files", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
-            WriteReceiptCell(ctx, "▸ " + ClaimFilesCoordinator.GetServerReceipt(ctx.ClaimId).FileName);
-            SheetOperations.ShowStatusConfirmation($"Receipt attached to claim {ctx.ClaimId}.");
+            SheetOperations.ShowStatusConfirmation($"{files.Length} file(s) attached to claim {ctx.ClaimId}.");
             return;
         }
 
         // New row, or offline: queue for the next 'Save to System'.
-        if (ctx.ClaimId > 0)
+        var probe = ProbeOf(ctx);
+        foreach (var f in files)
         {
-            ClaimFilesCoordinator.QueueForSavedClaim(ctx.ClaimId, file, ClaimFilesCoordinator.SourceManual);
+            if (ctx.ClaimId > 0) ClaimFilesCoordinator.QueueForSavedClaim(ctx.ClaimId, f, ClaimFilesCoordinator.SourceManual);
+            else ClaimFilesCoordinator.QueueForNewClaim(probe, f, ClaimFilesCoordinator.SourceManual);
         }
-        else
-        {
-            var probe = new SKSB_App.Core.Types.ClaimRecord
-            {
-                ReceiptDate = ctx.ReceiptDate,
-                ProjectId = ctx.ProjectId,
-                StaffId = ctx.StaffId,
-                ClaimType = ctx.ClaimType,
-                Amount = ctx.Amount,
-                ReceiptNo = ctx.ReceiptNo
-            };
-            ClaimFilesCoordinator.QueueForNewClaim(probe, file, ClaimFilesCoordinator.SourceManual);
-        }
-        WriteReceiptCell(ctx, ClaimFilesCoordinator.PendingLabel);
-        SheetOperations.ShowStatusConfirmation("Receipt queued; it will be uploaded when you click 'Save to System'.");
+        RefreshCell(ctx);
+        SheetOperations.ShowStatusConfirmation("Files queued; they will be uploaded when you click 'Save to System'.");
     }
 
-    /// <summary>Single-cell write + button styling of the "Receipt File" label (macro thread, frozen, no Select/Activate).</summary>
+    /// <summary>Recomputes the "Claim Files" cell label from the coordinator state and restyles the button.</summary>
+    private static void RefreshCell(CellContext ctx)
+    {
+        var probe = ProbeOf(ctx);
+        probe.ReceiptFileDisplay = ctx.Display;
+        ClaimFilesCoordinator.RestoreServerFields(probe);
+        WriteReceiptCell(ctx, ClaimFilesCoordinator.DisplayFor(probe));
+    }
+
+    /// <summary>Single-cell write + button styling of the "Claim Files" label (macro thread, frozen, no Select/Activate).</summary>
     private static void WriteReceiptCell(CellContext ctx, string text)
     {
         try

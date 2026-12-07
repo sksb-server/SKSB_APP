@@ -24,14 +24,20 @@ internal static partial class SheetMapper
     // Second top bar: labels on row 4, file-button cells on row 5.
     internal const int SummaryFileBarRow = 5;
     private const string SummaryLetterFileCell = "A5";
-    private const string SummaryReportFileCell = "B5";
-    private const string SummaryOtherFileCell = "C5";
+    private const string SummaryReportFileCell = "C5";
+    private const string SummaryOtherFileCell = "D5";
+    private const string SummaryTechnicalFileCell = "B5";
+    private const string SummaryOneDriveCell = "E5";
+    internal const string SummaryOneDriveAction = "__ONEDRIVE__";
     private static readonly (int Col, string Cell, string Category)[] SummaryFileCells =
     {
         (1, SummaryLetterFileCell, ProjectFileCategory.Letter),
-        (2, SummaryReportFileCell, ProjectFileCategory.Report),
-        (3, SummaryOtherFileCell, ProjectFileCategory.Other)
+        (2, SummaryTechnicalFileCell, ProjectFileCategory.TechnicalHse),
+        (3, SummaryReportFileCell, ProjectFileCategory.Report),
+        (4, SummaryOtherFileCell, ProjectFileCategory.Other),
+        (5, SummaryOneDriveCell, SummaryOneDriveAction)
     };
+    private static readonly string[] SummaryDateFileHeaders = { "Claim Files", "Daily Reports" };
 
     private static List<ProjectRecord> _summaryProjectCache = new();
 
@@ -203,7 +209,15 @@ internal static partial class SheetMapper
             if (row.TimeStart != TimeOnly.MinValue || row.TimeEnd != TimeOnly.MinValue)
                 RuleCalculator.ApplyRecordCalculations(row);
         }
+        ProjectFilesCoordinator.RefreshDateCountsForProject(project.ProjectCode);
+        foreach (var row in rows)
+        {
+            row.ClaimFiles = ProjectFilesCoordinator.FormatDateCellLabel(project.ProjectCode, ProjectFileCategory.CombinedClaimsQuery, row.Date);
+            row.DailyReports = ProjectFilesCoordinator.FormatDateCellLabel(project.ProjectCode, ProjectFileCategory.DailyReport, row.Date);
+        }
         TableMapper.PopulateTableSafe<ProjectSummaryRow>((object)ws, rows, SummaryTableFallbackNames);
+        FileButtonCellStyler.StyleTableColumns(ws, SummaryTableFallbackNames, SummaryDateFileHeaders,
+            (Func<string, FileButtonState>)ProjectFilesCoordinator.ClassifyCellLabel);
     }
 
     private static void WriteTopBar(dynamic ws, ProjectRecord project)
@@ -258,9 +272,14 @@ internal static partial class SheetMapper
                     cell.ClearContents();
                     FileButtonCellStyler.StyleSingleCell(cell, FileButtonState.Empty);
                 }
+                else if (category == SummaryOneDriveAction)
+                {
+                    cell.Value2 = "☁ Open Folder";
+                    FileButtonCellStyler.StyleSingleCell(cell, FileButtonState.Preview);
+                }
                 else
                 {
-                    string label = ProjectFilesCoordinator.FormatCellLabel(projectCode, category);
+                    string label = ProjectFilesCoordinator.FormatCellLabel(projectCode, category, aggregateOther: false);
                     cell.Value2 = label;
                     FileButtonCellStyler.StyleSingleCell(cell, ProjectFilesCoordinator.ClassifyCellLabel(label));
                 }
@@ -294,6 +313,76 @@ internal static partial class SheetMapper
         catch (Exception ex)
         {
             AppLogger.Warn($"[ProjectManager] Summary file cell refresh failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>Updates one Claim Files / Daily Reports cell in ProjectSummaryTable (Excel macro thread).</summary>
+    internal static void RefreshSummaryDateCellIfShowing(object? wbObj, string projectCode, string categoryKey, DateOnly date)
+    {
+        if (wbObj == null) return;
+        try
+        {
+            dynamic? ws = SheetMapperHelper.ResolveSheetSafely(wbObj, SummarySheetAliases, "Project Summary");
+            if (ws == null) return;
+            if (!GetSummarySelectedProjectCode(ws).Equals(projectCode.Trim(), StringComparison.OrdinalIgnoreCase)) return;
+
+            string fileHeader = categoryKey == ProjectFileCategory.DailyReport ? "Daily Reports" : "Claim Files";
+            dynamic table = ws.ListObjects[SummaryTableFallbackNames[0]];
+            dynamic? body = table.DataBodyRange;
+            if (body == null) return;
+            if (table.HeaderRowRange.Value2 is not object[,] headers) return;
+
+            int lo = headers.GetLowerBound(1), hi = headers.GetUpperBound(1);
+            int dateIdx = -1, fileIdx = -1;
+            for (int c = lo; c <= hi; c++)
+            {
+                string h = ToText(headers[headers.GetLowerBound(0), c]);
+                if (dateIdx < 0 && h.Equals("Date", StringComparison.OrdinalIgnoreCase)) dateIdx = c - lo + 1;
+                if (fileIdx < 0 && h.Equals(fileHeader, StringComparison.OrdinalIgnoreCase)) fileIdx = c - lo + 1;
+            }
+            if (dateIdx < 0 || fileIdx < 0) return;
+
+            object? raw = body.Columns[dateIdx].Value2;
+            int rowIdx = -1;
+            if (raw is object[,] dates)
+            {
+                int rl = dates.GetLowerBound(0), ru = dates.GetUpperBound(0), cl = dates.GetLowerBound(1);
+                for (int r = rl; r <= ru; r++)
+                    if (CellToDate(dates[r, cl]) == date) { rowIdx = r - rl + 1; break; }
+            }
+            else if (CellToDate(raw) == date) rowIdx = 1;
+            if (rowIdx < 0) return;
+
+            using var _ = SheetOperations.Freeze();
+            dynamic cell = body.Cells[rowIdx, fileIdx];
+            string label = ProjectFilesCoordinator.FormatDateCellLabel(projectCode, categoryKey, date);
+            cell.Value2 = label;
+            FileButtonCellStyler.StyleSingleCell(cell, ProjectFilesCoordinator.ClassifyCellLabel(label));
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ProjectManager] Summary date cell refresh failed: {ex.Message}");
+        }
+    }
+
+    internal static DateOnly? CellToDate(object? v)
+        => v is double oa ? DateOnly.FromDateTime(DateTime.FromOADate(oa)) : ParseStartDate(ToText(v));
+
+    /// <summary>Opens Project Summary for <paramref name="projectCode"/> (Excel macro thread).</summary>
+    internal static void NavigateToProjectSummary(object? wbObj, string projectCode)
+    {
+        if (wbObj == null || string.IsNullOrWhiteSpace(projectCode)) return;
+        try
+        {
+            dynamic? ws = SheetMapperHelper.ResolveSheetSafely(wbObj, SummarySheetAliases, "Project Summary");
+            if (ws == null) return;
+            ws.Activate();
+            ws.Range[SummaryProjectCodeCell].Value2 = projectCode.Trim();
+            SummaryObserver.ApplyFrozen(ws, SummaryProjectCodeCell);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ProjectManager] Navigate to Project Summary failed: {ex.Message}");
         }
     }
 

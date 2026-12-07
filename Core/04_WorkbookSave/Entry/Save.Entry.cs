@@ -973,6 +973,22 @@ public static class SaveEntry
                     WorkbookDraft.Clear<T>();
                     contract.UpdateWindowCaption();
                     ManagerRibbonBase.InvalidateRibbon();
+                    if (contract.ConfirmCloseAfterSave != null)
+                    {
+                        try { xlApp.ScreenUpdating = true; } catch { }
+                        try { xlApp.EnableEvents = true; } catch { }
+                        bool allowClose;
+                        using (LoadingOverlay.Suspend())
+                        {
+                            allowClose = contract.ConfirmCloseAfterSave();
+                        }
+                        if (!allowClose)
+                        {
+                            AppLogger.Info($"[{contract.ModuleName}] Close deferred by post-save check.");
+                            cancel = true;
+                            return;
+                        }
+                    }
                     isExiting = true;
                     unEventHooks();
                     wb.Saved = true;

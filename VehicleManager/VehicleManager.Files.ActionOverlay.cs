@@ -132,7 +132,7 @@ internal static class OdometerFileActionOverlay
     private static bool TryResolveCell(dynamic target, out CellContext? ctx)
     {
         ctx = null;
-        if ((int)target.Cells.Count != 1) return false;
+        if (Convert.ToInt64((object)target.CountLarge) != 1) return false;
 
         dynamic lo;
         try { lo = target.ListObject; } catch { return false; }

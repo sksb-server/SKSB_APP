@@ -389,14 +389,14 @@ public record DailyProjectSchedule
 public record WorkerPreference
 {
     [ExcelColumn("Staff ID", isRequired: true)]
-    [ColumnRule("AllFieldStaffIDList", IsRequired = true)]
+    [ColumnRule("AllFieldStaffIDList", IsRequired = true, IsUnique = true)]
     [ColumnSync("Staff Name", "AllFieldStaffIDList", "AllFieldStaffNameList")]
     [ColumnFormat(ColumnFormatKind.Id, zero: ZeroBehavior.Blank)]
     public long StaffID { get; set; }
 
     [JsonIgnore]
     [ExcelColumn("Staff Name")]
-    [ColumnRule("AllFieldStaffNameList", IsRequired = false)]
+    [ColumnRule("AllFieldStaffNameList", IsRequired = false, IsUnique = true)]
     [ColumnSync("Staff ID", "AllFieldStaffNameList", "AllFieldStaffIDList")]
     public string StaffName { get; set; } = string.Empty;
 
@@ -455,7 +455,7 @@ public record WorkerPreference
 public record TeamRecord
 {
     [ExcelColumn("Team Name", isRequired: true)]
-    [ColumnRule(IsRequired = true)]
+    [ColumnRule(IsRequired = true, IsUnique = true)]
     public string TeamName { get; set; } = string.Empty;
 
     /// <summary>Leader's short name (Excel); resolved to a Staff ID on save.</summary>
@@ -484,7 +484,7 @@ public record ScheduleSkillRecord
 {
     [DataList("StaffSkillList")]
     [ExcelColumn("Skills", isRequired: true)]
-    [ColumnRule(IsRequired = true)]
+    [ColumnRule(IsRequired = true, IsUnique = true)]
     public string SkillName { get; set; } = string.Empty;
 
     [ExcelColumn("Display Icon")]
@@ -504,7 +504,7 @@ public record ScheduleSkillRecord
 public record ProjectSkillRequirement
 {
     [ExcelColumn("Project Type", isRequired: true)]
-    [ColumnRule("ProjectTypeList", IsRequired = true)]
+    [ColumnRule("ProjectTypeList", IsRequired = true, IsUnique = true)]
     public ProjectType ProjectType { get; set; } = ProjectType.None;
 
     [ExcelColumn("Required Skills")]
@@ -528,7 +528,7 @@ public record ProjectSkillRequirement
 public record ProjectTypeRequirement
 {
     [ExcelColumn("Project Type", isRequired: true)]
-    [ColumnRule("ProjectTypeList", IsRequired = true)]
+    [ColumnRule("ProjectTypeList", IsRequired = true, IsUnique = true)]
     public ProjectType ProjectType { get; set; } = ProjectType.None;
 
     [ExcelColumn("Required Skills")]

@@ -1,4 +1,4 @@
-namespace SKSB_App.ClaimManager;
+﻿namespace SKSB_App.ClaimManager;
 
 using System.Globalization;
 using ExcelDna.Integration;
@@ -8,44 +8,55 @@ using SKSB_App.Core.Integration.Files;
 using SKSB_App.Core.RuntimeUI.FileButton;
 using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Sheet;
+using SKSB_App.Core.WorkbookSave.SheetMapper;
 
 /// <summary>
-/// Receipt files for ClaimsTable (File Vault category <see cref="ProjectFileCategory.ClaimReceipt"/>):
-/// caches the server's receipt link per claim, queues local files for unsaved / offline rows and flushes them after
-/// 'Save to System' (upload -> <see cref="ServerDispatcher.UpdateClaimReceiptFile"/>).
+/// Claim files for ClaimsTable (File Vault category <see cref="ProjectFileCategory.ClaimReceipt"/>): caches the server's
+/// claim_files links per claim, queues local files for unsaved / offline rows and flushes them after 'Save to System'
+/// (upload -> <see cref="ServerSyncCommands.AttachFilesToSavedClaim"/>).
 /// </summary>
 internal static class ClaimFilesCoordinator
 {
-    public const string ReceiptHeader = "Receipt File";
+    public const string ReceiptHeader = "Claim Files";
+    public const string LegacyReceiptHeader = "Receipt File";
     public const string PendingLabel = "◷ Pending Upload";
     public const string AttachLabel = "↑ Attach";
     public const string SourceImport = "ClaimImport";
     public const string SourceManual = "Manual";
 
     internal const string ReceiptFileFilter =
-        "Receipts (PDF / Images)|*.pdf;*.jpg;*.jpeg;*.png;*.webp|PDF Files (*.pdf)|*.pdf|Image Files|*.jpg;*.jpeg;*.png;*.webp|All Files (*.*)|*.*";
+        "Claim Files (PDF / Images)|*.pdf;*.jpg;*.jpeg;*.png;*.webp|PDF Files (*.pdf)|*.pdf|Image Files|*.jpg;*.jpeg;*.png;*.webp|All Files (*.*)|*.*";
+
+    /// <summary>True for the "Claim Files" header or the legacy "Receipt File" header.</summary>
+    internal static bool IsFileColumnHeader(string? header)
+    {
+        if (string.IsNullOrWhiteSpace(header)) return false;
+        string n = TableMapper.NormalizeHeader(header);
+        return string.Equals(n, TableMapper.NormalizeHeader(ReceiptHeader), StringComparison.OrdinalIgnoreCase)
+            || string.Equals(n, TableMapper.NormalizeHeader(LegacyReceiptHeader), StringComparison.OrdinalIgnoreCase);
+    }
 
     // =========================================================================
     // 1. STATE
     // =========================================================================
-    private sealed record PendingReceipt(string LocalPath, string Source, string Signature, long ClaimId);
-    private sealed record ServerReceipt(long? FileId, string FileName, string SubmittedVia);
+    internal sealed record PendingClaimFile(string LocalPath, string DocType, string Source, string Signature, long ClaimId);
+    private sealed record ServerClaim(List<ClaimFileLink> Files, string SubmittedVia);
 
     private static readonly object _sync = new();
-    private static readonly List<PendingReceipt> _pending = new();
-    private static readonly Dictionary<long, ServerReceipt> _server = new();
+    private static readonly List<PendingClaimFile> _pending = new();
+    private static readonly Dictionary<long, ServerClaim> _server = new();
 
     /// <summary>Row identity for a not-yet-saved claim (matched against the saved rows after the server assigns ids).</summary>
     internal static string SignatureOf(ClaimRecord c) => string.Join("|",
         c.ReceiptDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
         RowDelta.NormUpperKey(c.ProjectId),
         c.StaffId.ToString(CultureInfo.InvariantCulture),
-        ClaimTypeRecord.ExtractGlCode(c.ClaimType).ToUpperInvariant(),
+        ServerSyncCommands.ResolveParentGlCode(c).ToUpperInvariant(),
         decimal.Round(c.Amount, 2).ToString("0.00", CultureInfo.InvariantCulture),
         RowDelta.NormUpperKey(c.ReceiptNo));
 
     // =========================================================================
-    // 2. SERVER CACHE (receipt link + creation-only Source per claim id)
+    // 2. SERVER CACHE (claim file links + creation-only Source per claim id)
     // =========================================================================
     internal static void RememberServerRows(IEnumerable<ClaimRecord> serverRows)
     {
@@ -54,28 +65,37 @@ internal static class ClaimFilesCoordinator
             foreach (var c in serverRows ?? Enumerable.Empty<ClaimRecord>())
             {
                 if (c.ClaimId <= 0) continue;
-                _server[c.ClaimId] = new ServerReceipt(
-                    c.ReceiptFileId is > 0 ? c.ReceiptFileId : null,
-                    c.ReceiptFileId is > 0 ? c.ReceiptFileName ?? string.Empty : string.Empty,
-                    ServerDispatcher.NormalizeClaimSource(c.SubmittedVia));
+                var files = c.AttachedFiles is { Count: > 0 }
+                    ? c.AttachedFiles.ToList()
+                    : c.ReceiptFileId is > 0
+                        ? new List<ClaimFileLink> { new(c.ReceiptFileId.Value, c.ReceiptFileName ?? string.Empty) }
+                        : new List<ClaimFileLink>();
+                _server[c.ClaimId] = new ServerClaim(files, ServerDispatcher.NormalizeClaimSource(c.SubmittedVia));
             }
         }
     }
 
-    /// <summary>Server receipt (id, name) for a saved claim; (null, "") when none.</summary>
-    internal static (long? FileId, string FileName) GetServerReceipt(long claimId)
+    /// <summary>Server-linked files of a saved claim (empty when none).</summary>
+    internal static IReadOnlyList<ClaimFileLink> GetServerFiles(long claimId)
     {
         lock (_sync)
-            return claimId > 0 && _server.TryGetValue(claimId, out var s) ? (s.FileId, s.FileName) : (null, string.Empty);
+            return claimId > 0 && _server.TryGetValue(claimId, out var s) ? s.Files.ToList() : new List<ClaimFileLink>();
+    }
+
+    /// <summary>First server file (id, name) for a saved claim; (null, "") when none.</summary>
+    internal static (long? FileId, string FileName) GetServerReceipt(long claimId)
+    {
+        var first = GetServerFiles(claimId).FirstOrDefault();
+        return first == null ? (null, string.Empty) : (first.FileId, first.FileName);
     }
 
     /// <summary>
-    /// Restores fields the sheet / offline snapshot cannot carry ([JsonIgnore] receipt link) or must not change
+    /// Restores fields the sheet / offline snapshot cannot carry ([JsonIgnore] file links) or must not change
     /// (Source is set once on insert).
     /// </summary>
     internal static void RestoreServerFields(ClaimRecord c)
     {
-        ServerReceipt? s = null;
+        ServerClaim? s = null;
         lock (_sync)
         {
             if (c.ClaimId > 0) _server.TryGetValue(c.ClaimId, out s);
@@ -83,10 +103,11 @@ internal static class ClaimFilesCoordinator
 
         if (s != null)
         {
-            if (c.ReceiptFileId is not > 0 && s.FileId is > 0)
+            if (s.Files.Count > 0)
             {
-                c.ReceiptFileId = s.FileId;
-                c.ReceiptFileName = s.FileName;
+                c.AttachedFiles = s.Files.ToList();
+                c.ReceiptFileId = s.Files[0].FileId;
+                c.ReceiptFileName = s.Files[0].FileName;
             }
             c.SubmittedVia = s.SubmittedVia;
         }
@@ -96,24 +117,44 @@ internal static class ClaimFilesCoordinator
         }
     }
 
-    /// <summary>True for the pending label (current or legacy "Pending Upload"), case-insensitive.</summary>
+    /// <summary>True for "◷ Pending Upload", "◷ Pending (n)" or the legacy "Pending Upload", case-insensitive.</summary>
     public static bool IsPendingLabel(string? text)
     {
         string t = (text ?? string.Empty).Trim();
-        return t.Equals(PendingLabel, StringComparison.OrdinalIgnoreCase) || t.Equals("Pending Upload", StringComparison.OrdinalIgnoreCase);
+        return t.StartsWith("◷ Pending", StringComparison.OrdinalIgnoreCase)
+            || t.Equals("Pending Upload", StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>"Receipt File" cell text: "▸ file name", pending label while queued, attach label for filled rows, or "".</summary>
+    /// <summary>"Claim Files" cell text (see requirements): file name / count, pending counts, attach label or "".</summary>
     internal static string DisplayFor(ClaimRecord c)
     {
-        if (c.ReceiptFileId is > 0)
-            return "▸ " + (string.IsNullOrWhiteSpace(c.ReceiptFileName) ? $"Receipt #{c.ReceiptFileId}" : c.ReceiptFileName);
+        var files = c.ClaimId > 0 ? GetServerFiles(c.ClaimId) : new List<ClaimFileLink>();
+        if (files.Count == 0 && c.AttachedFiles is { Count: > 0 }) files = c.AttachedFiles;
+        if (files.Count == 0 && c.ReceiptFileId is > 0)
+            files = new List<ClaimFileLink> { new(c.ReceiptFileId.Value, c.ReceiptFileName ?? string.Empty) };
+        int s = files.Count;
+
+        int p;
         lock (_sync)
         {
-            if (c.ClaimId > 0 && _pending.Any(p => p.ClaimId == c.ClaimId)) return PendingLabel;
-            if (c.ClaimId <= 0 && IsPendingLabel(c.ReceiptFileDisplay) && _pending.Any(p => p.ClaimId <= 0))
-                return PendingLabel;
+            if (c.ClaimId > 0) p = _pending.Count(x => x.ClaimId == c.ClaimId);
+            else
+            {
+                string sig = SignatureOf(c);
+                p = _pending.Count(x => x.ClaimId <= 0 && x.Signature == sig);
+                if (p == 0 && IsPendingLabel(c.ReceiptFileDisplay) && _pending.Any(x => x.ClaimId <= 0)) p = 1;
+            }
         }
+
+        if (s == 1 && p == 0)
+        {
+            string name = files[0].FileName;
+            return "▸ " + (string.IsNullOrWhiteSpace(name) ? $"File #{files[0].FileId}" : name);
+        }
+        if (s > 1 && p == 0) return "▸ " + s + " files";
+        if (s == 0 && p > 0) return p == 1 ? PendingLabel : $"◷ Pending ({p})";
+        if (s > 0 && p > 0) return $"{(s == 1 ? "▸ 1 file" : $"▸ {s} files")} (+{p} pending)";
+
         bool hasData = c.ClaimId > 0 || c.StaffId > 0 || c.Amount != 0m || !string.IsNullOrWhiteSpace(c.ProjectId)
                        || !string.IsNullOrWhiteSpace(c.ClaimType) || !string.IsNullOrWhiteSpace(c.Description);
         return hasData ? AttachLabel : string.Empty;
@@ -124,42 +165,92 @@ internal static class ClaimFilesCoordinator
         if (string.IsNullOrWhiteSpace(text)) return FileButtonState.Empty;
         if (IsPendingLabel(text)) return FileButtonState.Pending;
         string t = text.Trim();
-        if (t.Equals(AttachLabel, StringComparison.OrdinalIgnoreCase) || t.Contains("Attach", StringComparison.OrdinalIgnoreCase)) return FileButtonState.Upload;
+        if (t.StartsWith("↑", StringComparison.Ordinal) || t.Equals("Attach", StringComparison.OrdinalIgnoreCase)) return FileButtonState.Upload;
         return FileButtonState.Preview;
     }
 
-    /// <summary>Styles ClaimsTable[Receipt File] as soft-tinted buttons (Excel macro thread).</summary>
+    /// <summary>Styles ClaimsTable["Claim Files"] (or legacy "Receipt File") as soft-tinted buttons (Excel macro thread).</summary>
     internal static void StyleReceiptColumn(dynamic ws, string tableName)
     {
+        string header = ReceiptHeader;
+        try
+        {
+            dynamic lo = ws.ListObjects[tableName];
+            bool hasPrimary = false, hasLegacy = false;
+            foreach (dynamic col in lo.ListColumns)
+            {
+                string n = Convert.ToString(col.Name) ?? string.Empty;
+                if (string.Equals(n.Trim(), ReceiptHeader, StringComparison.OrdinalIgnoreCase)) hasPrimary = true;
+                else if (string.Equals(n.Trim(), LegacyReceiptHeader, StringComparison.OrdinalIgnoreCase)) hasLegacy = true;
+            }
+            if (!hasPrimary && hasLegacy) header = LegacyReceiptHeader;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ClaimFiles] Header probe failed: {ex.Message}");
+        }
+
         using var _ = SheetOperations.Freeze();
-        FileButtonCellStyler.StyleTableColumns(ws, tableName, new[] { ReceiptHeader }, (Func<string, FileButtonState>)ClassifyCellLabel);
+        FileButtonCellStyler.StyleTableColumns(ws, tableName, new[] { header }, (Func<string, FileButtonState>)ClassifyCellLabel);
     }
 
     // =========================================================================
     // 3. QUEUE
     // =========================================================================
-    /// <summary>Queues a receipt for a new (unsaved) ClaimsTable row; uploaded after 'Save to System'.</summary>
-    internal static void QueueForNewClaim(ClaimRecord claim, string localPath, string source)
+    /// <summary>Queues a file for a new (unsaved) ClaimsTable row; uploaded after 'Save to System'. Several files per row are kept.</summary>
+    internal static void QueueForNewClaim(ClaimRecord claim, string localPath, string source, string docType = ClaimDocTypes.Receipt)
     {
         string sig = SignatureOf(claim);
-        lock (_sync)
-        {
-            // 'Change' on the same unsaved row replaces its earlier file.
-            _pending.RemoveAll(p => p.ClaimId <= 0 && p.Signature == sig);
-            _pending.Add(new PendingReceipt(localPath, source, sig, 0));
-        }
-        AppLogger.Info($"[ClaimFiles] Queued receipt '{Path.GetFileName(localPath)}' for a new claim ({source}).");
+        Enqueue(new PendingClaimFile(localPath, docType, source, sig, 0), p => p.ClaimId <= 0 && p.Signature == sig);
+        AppLogger.Info($"[ClaimFiles] Queued '{Path.GetFileName(localPath)}' ({docType}) for a new claim ({source}).");
     }
 
-    /// <summary>Queues a receipt for a saved claim (offline); replaces any earlier queued file for that claim.</summary>
-    internal static void QueueForSavedClaim(long claimId, string localPath, string source)
+    /// <summary>Queues a file for a saved claim (offline / attach before upload); several files per claim are kept.</summary>
+    internal static void QueueForSavedClaim(long claimId, string localPath, string source, string docType = ClaimDocTypes.Receipt)
+    {
+        Enqueue(new PendingClaimFile(localPath, docType, source, string.Empty, claimId), p => p.ClaimId == claimId);
+        AppLogger.Info($"[ClaimFiles] Queued '{Path.GetFileName(localPath)}' ({docType}) for claim {claimId} ({source}).");
+    }
+
+    private static void Enqueue(PendingClaimFile item, Func<PendingClaimFile, bool> sameOwner)
     {
         lock (_sync)
         {
-            _pending.RemoveAll(p => p.ClaimId == claimId);
-            _pending.Add(new PendingReceipt(localPath, source, string.Empty, claimId));
+            // Dedupe by local path within the same claim / signature (re-adding updates the doc type only).
+            _pending.RemoveAll(p => sameOwner(p) && string.Equals(p.LocalPath, item.LocalPath, StringComparison.OrdinalIgnoreCase));
+            _pending.Add(item);
         }
-        AppLogger.Info($"[ClaimFiles] Queued receipt '{Path.GetFileName(localPath)}' for claim {claimId} ({source}).");
+    }
+
+    /// <summary>Pending (unsaved) files of a saved claim, or (claimId &lt;= 0) of the new row identified by <paramref name="signature"/>.</summary>
+    internal static IReadOnlyList<PendingClaimFile> GetPendingFor(long claimId, string? signature = null)
+    {
+        lock (_sync)
+        {
+            return claimId > 0
+                ? _pending.Where(p => p.ClaimId == claimId).ToList()
+                : _pending.Where(p => p.ClaimId <= 0 && (signature == null || p.Signature == signature)).ToList();
+        }
+    }
+
+    internal static bool RemovePending(long claimId, string localPath, string? signature = null)
+    {
+        lock (_sync)
+        {
+            return _pending.RemoveAll(p =>
+                string.Equals(p.LocalPath, localPath, StringComparison.OrdinalIgnoreCase)
+                && (claimId > 0 ? p.ClaimId == claimId : p.ClaimId <= 0 && (signature == null || p.Signature == signature))) > 0;
+        }
+    }
+
+    /// <summary>Changes the doc type of a pending file.</summary>
+    internal static void SetPendingDocType(PendingClaimFile item, string docType)
+    {
+        lock (_sync)
+        {
+            int i = _pending.IndexOf(item);
+            if (i >= 0) _pending[i] = item with { DocType = docType };
+        }
     }
 
     internal static bool HasPendingFor(long claimId)
@@ -176,13 +267,26 @@ internal static class ClaimFilesCoordinator
     // 4. FLUSH (after a successful save; Excel macro thread, no COM writes)
     // =========================================================================
     /// <summary>
-    /// Uploads queued receipts whose claim now has a server id and links them to the claim. New-row receipts are
-    /// matched by <see cref="SignatureOf"/> first, then (when unambiguous) by order among saved "Pending Upload"
-    /// rows. Returns the number of receipts linked (callers re-fetch claims when &gt; 0 to refresh the baseline).
+    /// Uploads queued files whose claim now has a server id and links them to the claim. New-row files are
+    /// matched by <see cref="SignatureOf"/> first, then (when unambiguous) by order among saved "Pending" rows.
+    /// Returns the number of files linked (callers re-fetch claims when &gt; 0 to refresh the baseline).
     /// </summary>
-    internal static int FlushPendingUploads(IEnumerable<ClaimRecord>? savedList)
+    internal static int FlushPendingUploads(IEnumerable<ClaimRecord>? savedList) => FlushPendingUploadsCore(savedList, null);
+
+    /// <summary>
+    /// <see cref="FlushPendingUploads"/> returning the fresh server rows of every claim that had files linked
+    /// (empty when nothing was uploaded), so callers can patch just those rows instead of re-fetching all claims.
+    /// </summary>
+    internal static List<ClaimRecord> FlushPendingUploadsAndReturnUpdated(IEnumerable<ClaimRecord>? savedList)
     {
-        List<PendingReceipt> snapshot;
+        var updated = new List<ClaimRecord>();
+        FlushPendingUploadsCore(savedList, updated);
+        return updated;
+    }
+
+    private static int FlushPendingUploadsCore(IEnumerable<ClaimRecord>? savedList, List<ClaimRecord>? updated)
+    {
+        List<PendingClaimFile> snapshot;
         lock (_sync)
         {
             if (_pending.Count == 0) return 0;
@@ -193,127 +297,186 @@ internal static class ClaimFilesCoordinator
         var saved = (savedList ?? Enumerable.Empty<ClaimRecord>()).Where(c => c.ClaimId > 0).ToList();
         var byId = saved.GroupBy(c => c.ClaimId).ToDictionary(g => g.Key, g => g.First());
         var used = new HashSet<long>();
-        var work = new List<(PendingReceipt Item, ClaimRecord Claim)>();
+        var work = new Dictionary<long, (ClaimRecord Claim, List<PendingClaimFile> Items)>();
 
-        // a. Saved-claim items (offline attach on an existing claim).
-        foreach (var p in snapshot.Where(p => p.ClaimId > 0))
+        void Assign(ClaimRecord c, IEnumerable<PendingClaimFile> items)
         {
-            if (byId.TryGetValue(p.ClaimId, out var c)) { work.Add((p, c)); used.Add(c.ClaimId); }
+            if (!work.TryGetValue(c.ClaimId, out var w)) work[c.ClaimId] = w = (c, new List<PendingClaimFile>());
+            w.Items.AddRange(items);
+            used.Add(c.ClaimId);
         }
 
-        // b. New-row items: exact signature match among saved rows still flagged "Pending Upload" (or any row).
-        bool IsCandidate(ClaimRecord c) => !used.Contains(c.ClaimId) && c.ReceiptFileId is not > 0
-            && IsPendingLabel(c.ReceiptFileDisplay);
+        // a. Saved-claim items (attach on an existing claim while offline).
+        foreach (var g in snapshot.Where(p => p.ClaimId > 0).GroupBy(p => p.ClaimId))
+            if (byId.TryGetValue(g.Key, out var c)) Assign(c, g);
 
-        var unmatched = new List<PendingReceipt>();
-        foreach (var p in snapshot.Where(p => p.ClaimId <= 0))
+        // b. New-row items: group by signature; exact signature match among saved rows still flagged pending (or any row without files).
+        bool HasNoFiles(ClaimRecord c) => c.ReceiptFileId is not > 0 && c.AttachedFiles.Count == 0;
+        bool IsCandidate(ClaimRecord c) => !used.Contains(c.ClaimId) && HasNoFiles(c) && IsPendingLabel(c.ReceiptFileDisplay);
+
+        var unmatchedGroups = new List<List<PendingClaimFile>>();
+        foreach (var g in snapshot.Where(p => p.ClaimId <= 0).GroupBy(p => p.Signature))
         {
-            var match = saved.FirstOrDefault(c => IsCandidate(c) && SignatureOf(c) == p.Signature)
-                        ?? saved.FirstOrDefault(c => !used.Contains(c.ClaimId) && c.ReceiptFileId is not > 0
-                                                     && SignatureOf(c) == p.Signature);
-            if (match != null) { work.Add((p, match)); used.Add(match.ClaimId); }
-            else unmatched.Add(p);
+            var items = g.ToList();
+            var match = saved.FirstOrDefault(c => IsCandidate(c) && SignatureOf(c) == g.Key)
+                        ?? saved.FirstOrDefault(c => !used.Contains(c.ClaimId) && SignatureOf(c) == g.Key);
+            if (match != null) Assign(match, items);
+            else unmatchedGroups.Add(items);
         }
 
         // c. Rows edited after queueing: pair by order only when the counts agree (otherwise keep queued).
-        if (unmatched.Count > 0)
+        int unmatchedFiles = 0;
+        if (unmatchedGroups.Count > 0)
         {
             var leftovers = saved.Where(IsCandidate).ToList();
-            if (leftovers.Count == unmatched.Count)
+            if (leftovers.Count == unmatchedGroups.Count)
             {
-                for (int i = 0; i < unmatched.Count; i++) { work.Add((unmatched[i], leftovers[i])); used.Add(leftovers[i].ClaimId); }
-                unmatched.Clear();
+                for (int i = 0; i < unmatchedGroups.Count; i++) Assign(leftovers[i], unmatchedGroups[i]);
             }
             else
             {
-                AppLogger.Warn($"[ClaimFiles] {unmatched.Count} queued receipt(s) could not be matched to a saved claim; kept pending.");
+                unmatchedFiles = unmatchedGroups.Sum(g => g.Count);
+                AppLogger.Warn($"[ClaimFiles] {unmatchedFiles} queued file(s) could not be matched to a saved claim; kept pending.");
             }
         }
 
         int linked = 0;
         var failures = new List<string>();
-        foreach (var (item, claim) in work)
+        foreach (var (claim, items) in work.Values)
         {
-            string fileName = Path.GetFileName(item.LocalPath);
-            try
+            var ready = new List<(string LocalPath, string DocType, string Source, PendingClaimFile Item)>();
+            foreach (var item in items)
             {
                 if (!File.Exists(item.LocalPath))
                 {
                     Remove(item);
-                    failures.Add($"Claim {claim.ClaimId} — '{fileName}' no longer exists on this PC.");
+                    failures.Add($"Claim {claim.ClaimId} — '{Path.GetFileName(item.LocalPath)}' no longer exists on this PC.");
                     continue;
                 }
-                if (TryUploadAndLink(claim.ClaimId, claim.ProjectId, claim.Description, claim.ReceiptDate,
-                        item.LocalPath, item.Source, existingFileId: null, out string error))
+                ready.Add((item.LocalPath, item.DocType, item.Source, item));
+            }
+            if (ready.Count == 0) continue;
+
+            try
+            {
+                var uploaded = new List<(ClaimFileLink Link, PendingClaimFile Item)>();
+                foreach (var r in ready)
                 {
-                    Remove(item);
-                    linked++;
+                    try
+                    {
+                        var link = UploadOne(claim.ProjectId, claim.Description, claim.ReceiptDate, r.LocalPath, r.Source, r.DocType, out string err);
+                        if (link != null) uploaded.Add((link, r.Item));
+                        else failures.Add($"Claim {claim.ClaimId} — {Path.GetFileName(r.LocalPath)}: {err}");
+                    }
+                    catch (Exception ex)
+                    {
+                        var root = ex is AggregateException agg ? agg.Flatten().InnerException ?? ex : ex;
+                        AppLogger.Warn($"[ClaimFiles] Auto-upload of '{Path.GetFileName(r.LocalPath)}' for claim {claim.ClaimId} failed: {root.Message}");
+                        failures.Add($"Claim {claim.ClaimId} — {Path.GetFileName(r.LocalPath)}: {root.Message}");
+                    }
                 }
-                else failures.Add($"Claim {claim.ClaimId} — {fileName}: {error}");
+
+                if (uploaded.Count == 0) continue;
+                var fresh = ServerSyncCommands.AttachFilesToSavedClaim(claim.ClaimId, uploaded.Select(u => u.Link));
+                if (fresh == null)
+                {
+                    failures.Add($"Claim {claim.ClaimId} — files uploaded but the claim was not found on the server.");
+                    continue;
+                }
+                foreach (var u in uploaded) Remove(u.Item);
+                linked += uploaded.Count;
+                updated?.Add(fresh);
             }
             catch (Exception ex)
             {
                 var root = ex is AggregateException agg ? agg.Flatten().InnerException ?? ex : ex;
-                AppLogger.Warn($"[ClaimFiles] Auto-upload of '{fileName}' for claim {claim.ClaimId} failed: {root.Message}");
-                failures.Add($"Claim {claim.ClaimId} — {fileName}: {root.Message}");
+                AppLogger.Warn($"[ClaimFiles] Linking files for claim {claim.ClaimId} failed: {root.Message}");
+                failures.Add($"Claim {claim.ClaimId}: {root.Message}");
             }
         }
 
-        AppLogger.Info($"[ClaimFiles] Flush: {linked} receipt(s) linked, {failures.Count} failed, {unmatched.Count} unmatched.");
+        AppLogger.Info($"[ClaimFiles] Flush: {linked} file(s) linked, {failures.Count} failed, {unmatchedFiles} unmatched.");
 
-        if (failures.Count > 0 || unmatched.Count > 0)
+        if (failures.Count > 0 || unmatchedFiles > 0)
         {
-            string msg = (linked > 0 ? $"{linked} receipt file(s) were uploaded.\n\n" : string.Empty)
-                + (failures.Count > 0 ? $"{failures.Count} receipt file(s) failed:\n" + string.Join("\n", failures.Select(f => "• " + f)) + "\n\n" : string.Empty)
-                + (unmatched.Count > 0 ? $"{unmatched.Count} receipt file(s) could not be matched to a saved claim and remain pending. " +
-                                         "Use the 'Receipt File' cell button to attach them manually." : string.Empty);
+            string msg = (linked > 0 ? $"{linked} claim file(s) were uploaded.\n\n" : string.Empty)
+                + (failures.Count > 0 ? $"{failures.Count} claim file(s) failed:\n" + string.Join("\n", failures.Select(f => "• " + f)) + "\n\n" : string.Empty)
+                + (unmatchedFiles > 0 ? $"{unmatchedFiles} claim file(s) could not be matched to a saved claim and remain pending. " +
+                                        "Use the 'Claim Files' cell button to attach them manually." : string.Empty);
             // Shown after the save overlay closes (Excel state restored).
             ExcelAsyncUtil.QueueAsMacro(() =>
             {
                 SheetOperations.UnfreezeForModal();
-                MessageBox.Show(msg.TrimEnd(), "Claim Receipts", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(msg.TrimEnd(), "Claim Files", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             });
         }
         return linked;
     }
 
-    private static void Remove(PendingReceipt item)
+    private static void Remove(PendingClaimFile item)
     {
         lock (_sync) _pending.Remove(item);
     }
 
     // =========================================================================
-    // 5. UPLOAD + LINK (shared by flush and the cell overlay)
+    // 5. UPLOAD + LINK (shared by flush, the cell overlay and the files dialog)
     // =========================================================================
-    /// <summary>
-    /// Uploads <paramref name="localPath"/> to the File Vault (or replaces <paramref name="existingFileId"/>'s
-    /// content) and links it to saved claim <paramref name="claimId"/>. Blocks the caller (Task.Run + wait).
-    /// </summary>
-    internal static bool TryUploadAndLink(long claimId, string projectId, string description, DateOnly receiptDate,
-        string localPath, string source, long? existingFileId, out string error)
+    /// <summary>Uploads one local file to the File Vault; null (with <paramref name="error"/>) when the claim has no Project ID.</summary>
+    private static ClaimFileLink? UploadOne(string projectId, string description, DateOnly receiptDate,
+        string localPath, string source, string docType, out string error)
     {
         error = string.Empty;
         string project = RowDelta.NormUpperKey(projectId);
         if (project.Length == 0)
         {
             error = "the claim has no Project ID.";
-            return false;
+            return null;
         }
+        ProjectFileRecord rec = Task.Run(() => ProjectFileClient.UploadFileAsync(project, ProjectFileCategory.ClaimReceipt, localPath,
+            source: source, description: description ?? string.Empty, documentDate: receiptDate)).GetAwaiter().GetResult();
+        return new ClaimFileLink(rec.FileId, NameOf(rec, localPath), docType);
+    }
 
-        ProjectFileRecord rec = existingFileId is > 0
-            ? Task.Run(() => ProjectFileClient.UpdateFileContentAsync(existingFileId.Value, localPath)).GetAwaiter().GetResult()
-            : Task.Run(() => ProjectFileClient.UploadFileAsync(project, ProjectFileCategory.ClaimReceipt, localPath,
-                source: source, description: description ?? string.Empty, documentDate: receiptDate)).GetAwaiter().GetResult();
-
-        string name = !string.IsNullOrWhiteSpace(rec.DisplayName) ? rec.DisplayName
+    private static string NameOf(ProjectFileRecord rec, string localPath)
+        => !string.IsNullOrWhiteSpace(rec.DisplayName) ? rec.DisplayName
             : !string.IsNullOrWhiteSpace(rec.OriginalName) ? rec.OriginalName : Path.GetFileName(localPath);
 
-        var fresh = ServerSyncCommands.AttachReceiptToSavedClaim(claimId, rec.FileId, name);
-        if (fresh == null)
+    /// <summary>
+    /// Uploads <paramref name="localPath"/> to the File Vault (or replaces <paramref name="existingFileId"/>'s
+    /// content) and links it to saved claim <paramref name="claimId"/>. Blocks the caller (Task.Run + wait).
+    /// </summary>
+    internal static bool TryUploadAndLink(long claimId, string projectId, string description, DateOnly receiptDate,
+        string localPath, string source, long? existingFileId, out string error, string docType = ClaimDocTypes.Receipt)
+    {
+        error = string.Empty;
+        if (existingFileId is > 0)
         {
-            error = $"claim {claimId} was not found on the server (file uploaded as #{rec.FileId}).";
-            return false;
+            ProjectFileRecord rec = Task.Run(() => ProjectFileClient.UpdateFileContentAsync(existingFileId.Value, localPath)).GetAwaiter().GetResult();
+            var fresh = ServerSyncCommands.AttachFilesToSavedClaim(claimId, new[] { new ClaimFileLink(rec.FileId, NameOf(rec, localPath), docType) });
+            if (fresh == null) error = $"claim {claimId} was not found on the server (file uploaded as #{rec.FileId}).";
+            return fresh != null;
         }
-        return true;
+        return TryUploadAndLinkMany(claimId, projectId, description, receiptDate,
+            new[] { (localPath, docType) }, source, out error);
+    }
+
+    /// <summary>Uploads every file and links the successful ones to saved claim <paramref name="claimId"/> in one call. True only if all succeeded.</summary>
+    internal static bool TryUploadAndLinkMany(long claimId, string projectId, string description, DateOnly receiptDate,
+        IEnumerable<(string LocalPath, string DocType)> files, string source, out string error)
+    {
+        var errors = new List<string>();
+        var links = new List<ClaimFileLink>();
+        foreach (var (path, docType) in files)
+        {
+            var link = UploadOne(projectId, description, receiptDate, path, source, docType, out string err);
+            if (link != null) links.Add(link);
+            else errors.Add($"{Path.GetFileName(path)}: {err}");
+        }
+
+        if (links.Count > 0 && ServerSyncCommands.AttachFilesToSavedClaim(claimId, links) == null)
+            errors.Add($"claim {claimId} was not found on the server (file(s) uploaded as {string.Join(", ", links.Select(l => "#" + l.FileId))}).");
+
+        error = string.Join("; ", errors);
+        return errors.Count == 0;
     }
 }

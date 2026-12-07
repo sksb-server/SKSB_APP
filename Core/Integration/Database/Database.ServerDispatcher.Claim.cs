@@ -1,4 +1,4 @@
-namespace SKSB_App.Core.Integration.Database;
+﻿namespace SKSB_App.Core.Integration.Database;
 
 using System.Data;
 using System.Globalization;
@@ -17,7 +17,8 @@ public static partial class ServerDispatcher
     private static volatile bool _claimSchemaEnsured;
 
     private const string ClaimsTableName = "claims_master";
-    private const string ClaimsExcelTable = "ClaimsTable";
+    private const string ClaimsOutExcelTable = "ClaimsOutTable";
+    private const string ClaimsInExcelTable = "ClaimsInTable";
 
     private const string SqlEnsureClaimSchema = @"
 CREATE TABLE IF NOT EXISTS lookup_sql_claim_types (
@@ -43,7 +44,8 @@ CREATE TABLE IF NOT EXISTS claims_master (
     claim_id         BIGSERIAL     PRIMARY KEY,
     receipt_date     DATE          NOT NULL,
     project_id       VARCHAR(80)   NOT NULL,
-    staff_id         BIGINT        NOT NULL,
+    sql_account_project_code VARCHAR(40) NOT NULL DEFAULT '',
+    staff_id        BIGINT        NOT NULL,
     other_staffs     TEXT          DEFAULT '',
     claim_type_code  VARCHAR(40)   NOT NULL,
     vehicle_plate    VARCHAR(32)   DEFAULT '',
@@ -71,11 +73,48 @@ ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS receipt_file_name VARCHAR(255
 ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS approved_by       VARCHAR(120) NOT NULL DEFAULT '';
 ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS approved_date     DATE         NULL;
 ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS submitted_via     VARCHAR(32)  NOT NULL DEFAULT 'Excel';
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS erp_dockey       BIGINT      NULL;
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS erp_dtlkey       BIGINT      NULL;
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS erp_project_code VARCHAR(40) NOT NULL DEFAULT '';
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS sql_account_project_code VARCHAR(40) NOT NULL DEFAULT '';
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS direction        VARCHAR(8)  NOT NULL DEFAULT 'Out';
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS flow_type        VARCHAR(32) NOT NULL DEFAULT 'Petty Cash';
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS due_date         DATE        NULL;
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS erp_source_table VARCHAR(16) NOT NULL DEFAULT '';
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS company_code     VARCHAR(40) NOT NULL DEFAULT '';
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS payment_method_gl VARCHAR(40) NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS lookup_sql_payment_accounts (
+    gl_code          VARCHAR(40)  PRIMARY KEY,
+    description      VARCHAR(160) NOT NULL DEFAULT '',
+    special_acc_type VARCHAR(8)   NOT NULL DEFAULT '',
+    updated_at       TIMESTAMP    DEFAULT CURRENT_TIMESTAMP
+);
+UPDATE claims_master SET erp_source_table = 'GL_CBDTL' WHERE erp_source_table = '' AND erp_dtlkey IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_claims_master_erp_dtlkey
+    ON claims_master (erp_dtlkey) WHERE erp_dtlkey IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_claims_master_erp_doc
+    ON claims_master (erp_source_table, erp_dockey) WHERE erp_source_table IN ('AP_PI', 'AR_IV') AND erp_dockey IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_claims_master_direction_flow ON claims_master (direction, flow_type);
 CREATE INDEX IF NOT EXISTS ix_claims_master_project_id   ON claims_master (project_id);
 CREATE INDEX IF NOT EXISTS ix_claims_master_staff_id     ON claims_master (staff_id);
 CREATE INDEX IF NOT EXISTS ix_claims_master_receipt_date ON claims_master (receipt_date);
 CREATE INDEX IF NOT EXISTS ix_claims_master_status       ON claims_master (status);
-CREATE INDEX IF NOT EXISTS ix_claims_master_pv_no        ON claims_master (pv_no);";
+CREATE INDEX IF NOT EXISTS ix_claims_master_pv_no        ON claims_master (pv_no);
+CREATE TABLE IF NOT EXISTS claim_files (
+    claim_id   BIGINT       NOT NULL REFERENCES claims_master(claim_id) ON DELETE CASCADE,
+    file_id    BIGINT       NOT NULL,
+    file_name  VARCHAR(255) NOT NULL DEFAULT '',
+    doc_type   VARCHAR(40)  NOT NULL DEFAULT 'Receipt',
+    sort_order INT          NOT NULL DEFAULT 0,
+    linked_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (claim_id, file_id)
+);
+CREATE INDEX IF NOT EXISTS ix_claim_files_claim_id ON claim_files (claim_id);
+INSERT INTO claim_files (claim_id, file_id, file_name, doc_type, sort_order)
+SELECT claim_id, receipt_file_id, receipt_file_name, 'Receipt', 0
+FROM claims_master
+WHERE receipt_file_id IS NOT NULL AND receipt_file_id > 0
+ON CONFLICT (claim_id, file_id) DO NOTHING;";
 
     /// <summary>Forward-only: moves the sequence past MAX(claim_id), never backwards (in-flight nextval values stay unique).</summary>
     private const string SqlSyncClaimSequence = @"
@@ -176,6 +215,54 @@ ON CONFLICT (gl_code) DO UPDATE SET
     }
 
     // =========================================================================
+    // 2b. PAYMENT ACCOUNTS (lookup_sql_payment_accounts)
+    // =========================================================================
+    /// <summary>Upserts bank / cash GL accounts mirrored from SQL Accounting.</summary>
+    public static void SyncSqlPaymentAccounts(IEnumerable<AccountingPaymentAccountRow> rows)
+    {
+        var clean = (rows ?? Enumerable.Empty<AccountingPaymentAccountRow>())
+            .Where(r => !string.IsNullOrWhiteSpace(r.GlCode))
+            .GroupBy(r => r.GlCode.Trim(), StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.First())
+            .Select(r => new
+            {
+                GlCode = r.GlCode.Trim(),
+                Description = Truncate((r.Description ?? string.Empty).Trim(), 160),
+                SpecialAccType = Truncate((r.SpecialAccType ?? string.Empty).Trim().ToUpperInvariant(), 8)
+            })
+            .ToList();
+        if (clean.Count == 0) return;
+
+        Db.ExecuteInTransaction((conn, trans) =>
+        {
+            EnsureClaimSchemaAndSequences(conn, trans);
+            conn.Execute(@"
+INSERT INTO lookup_sql_payment_accounts (gl_code, description, special_acc_type, updated_at)
+VALUES (@GlCode, @Description, @SpecialAccType, CURRENT_TIMESTAMP)
+ON CONFLICT (gl_code) DO UPDATE SET
+    description      = EXCLUDED.description,
+    special_acc_type = EXCLUDED.special_acc_type,
+    updated_at       = CURRENT_TIMESTAMP;", clean, trans);
+        });
+        AppLogger.Info($"[ServerDispatcher] Payment accounts synced ({clean.Count}).");
+    }
+
+    public static List<AccountingPaymentAccountRow> FetchSqlPaymentAccounts()
+    {
+        var list = new List<AccountingPaymentAccountRow>();
+        Db.ExecuteInTransaction((conn, trans) =>
+        {
+            EnsureClaimSchemaAndSequences(conn, trans);
+            list = conn.Query<(string GlCode, string Description, string SpecialAccType)>(
+                    "SELECT gl_code AS GlCode, description AS Description, special_acc_type AS SpecialAccType FROM lookup_sql_payment_accounts ORDER BY gl_code;",
+                    transaction: trans)
+                .Select(r => new AccountingPaymentAccountRow(r.GlCode, r.Description, r.SpecialAccType))
+                .ToList();
+        });
+        return list;
+    }
+
+    // =========================================================================
     // 3. CLAIM LOOKUP READS
     // =========================================================================
     /// <summary>Active claim types with the count of non-disposed, active vehicle sub-accounts under each.</summary>
@@ -228,22 +315,65 @@ ORDER BY parent_gl_code, gl_code;", transaction: trans).ToList();
         string code = ClaimTypeRecord.ExtractGlCode(claimTypeCode);
         if (code.Length == 0) return (string.Empty, false);
 
-        var children = (vehicleGlAccounts ?? Array.Empty<VehicleGlAccountRecord>())
-            .Where(v => string.Equals(v.ParentGlCode, code, StringComparison.OrdinalIgnoreCase))
-            .ToList();
-        bool isVehicleParent = children.Count > 0 ||
+        var index = VehicleGlIndex.For(vehicleGlAccounts);
+        bool hasChildren = index.ByParent.TryGetValue(code, out var byPlate);
+        bool isVehicleParent = hasChildren ||
             code is FirebirdAccountingService.VehicleRepairGlCode or FirebirdAccountingService.VehicleUpkeepGlCode;
         if (!isVehicleParent) return (code, false);
 
         string plateKey = VehicleGlAccountRecord.NormalizePlateKey(vehiclePlate);
         if (plateKey.Length == 0) return (code, true);
 
-        var match = children
-            .Where(v => string.Equals(v.VehiclePlateNorm, plateKey, StringComparison.Ordinal))
-            .OrderBy(v => v.IsDisposed)
-            .ThenBy(v => v.GlCode, StringComparer.Ordinal)
-            .FirstOrDefault();
-        return match != null ? (match.GlCode, false) : (code, true);
+        return byPlate != null && byPlate.TryGetValue(plateKey, out string? gl) ? (gl, false) : (code, true);
+    }
+
+    /// <summary>Maps a per-vehicle sub-account (906-012) back to its parent (906-000); other codes / labels pass through trimmed.</summary>
+    public static string ResolveParentGlCode(string? glCodeOrClaimType, IReadOnlyList<VehicleGlAccountRecord>? vehicleGl)
+    {
+        string code = ClaimTypeRecord.ExtractGlCode(glCodeOrClaimType);
+        if (code.Length == 0 || vehicleGl == null) return code;
+        foreach (var v in vehicleGl)
+            if (v != null && string.Equals(v.GlCode?.Trim(), code, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(v.ParentGlCode))
+                return v.ParentGlCode.Trim();
+        return code;
+    }
+
+    /// <summary>Authoritative parent claim_type_code of a claim: ResolvedGlCode (sub-account mapped to parent), else legacy ClaimType code.</summary>
+    public static string ResolveClaimTypeCode(ClaimRecord c, IReadOnlyList<VehicleGlAccountRecord>? vehicleGl = null) =>
+        !string.IsNullOrWhiteSpace(c.ResolvedGlCode)
+            ? ResolveParentGlCode(c.ResolvedGlCode, vehicleGl)
+            : ClaimTypeRecord.ExtractGlCode(c.ClaimType);
+
+    /// <summary>
+    /// O(1) lookup over a vehicle GL list: parent code (case-insensitive) -> plate key (ordinal) -> best GL code
+    /// (active before disposed, then GL code ordinal). Cached per list instance (weakly, so lists are not kept alive).
+    /// </summary>
+    private sealed class VehicleGlIndex
+    {
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IReadOnlyList<VehicleGlAccountRecord>, VehicleGlIndex> Cache = new();
+        private static readonly VehicleGlIndex Empty = new(Array.Empty<VehicleGlAccountRecord>());
+
+        public Dictionary<string, Dictionary<string, string>> ByParent { get; }
+
+        private VehicleGlIndex(IReadOnlyList<VehicleGlAccountRecord> accounts)
+        {
+            ByParent = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var v in accounts
+                         .Where(v => v != null)
+                         .OrderBy(v => v.IsDisposed)
+                         .ThenBy(v => v.GlCode ?? string.Empty, StringComparer.Ordinal))
+            {
+                string parent = v.ParentGlCode ?? string.Empty;
+                if (!ByParent.TryGetValue(parent, out var byPlate)) ByParent[parent] = byPlate = new Dictionary<string, string>(StringComparer.Ordinal);
+                byPlate.TryAdd(v.VehiclePlateNorm ?? string.Empty, v.GlCode ?? string.Empty); // first (best) wins
+            }
+        }
+
+        public static VehicleGlIndex For(IReadOnlyList<VehicleGlAccountRecord>? accounts)
+        {
+            if (accounts == null || accounts.Count == 0) return Empty;
+            return Cache.GetValue(accounts, a => new VehicleGlIndex(a));
+        }
     }
 
     // =========================================================================
@@ -252,24 +382,75 @@ ORDER BY parent_gl_code, gl_code;", transaction: trans).ToList();
     private const string SqlClaimSelect = @"
 SELECT c.*,
        COALESCE(t.description, '')              AS claim_type_description,
-       COALESCE(p.sql_account_project_code, '') AS sql_account_project_code
+       COALESCE(NULLIF(TRIM(c.sql_account_project_code), ''), NULLIF(TRIM(c.erp_project_code), ''), '') AS sql_account_project_code
 FROM claims_master c
-LEFT JOIN lookup_sql_claim_types t ON t.gl_code = c.claim_type_code
-LEFT JOIN project_master p ON p.project_id = c.project_id";
+LEFT JOIN lookup_sql_claim_types t ON t.gl_code = c.claim_type_code";
 
     /// <summary>All claims, with Claim Type display labels, SQL Account Project and freshly resolved GL codes.</summary>
-    public static List<ClaimRecord> FetchClaims()
+    public static List<ClaimRecord> FetchClaims() => FetchClaims(FetchVehicleGlAccounts());
+
+    private static List<ClaimRecord> FetchClaims(IReadOnlyList<VehicleGlAccountRecord> vehicleGl)
     {
-        var vehicleGl = FetchVehicleGlAccounts();
         var list = new List<ClaimRecord>();
         Db.ExecuteInTransaction((conn, trans) =>
         {
             EnsureClaimSchemaAndSequences(conn, trans);
-            list = conn.Query(SqlClaimSelect + " ORDER BY c.receipt_date, c.claim_id;", transaction: trans)
+            list = conn.Query(SqlClaimSelect + " WHERE c.status <> 'Settled' ORDER BY c.receipt_date, c.claim_id;", transaction: trans)
                 .Select(r => MapClaimRow((object)r, vehicleGl))
+                .ToList();
+            AttachFileLinks(conn, trans, list, (long[]?)null);
+        });
+        return list;
+    }
+
+    /// <summary>
+    /// Approved claims only (no claim_files links, Resolved GL Code not resolved against vehicle sub-accounts):
+    /// a lightweight read for the close-time SQL Accounting sync check.
+    /// </summary>
+    public static List<ClaimRecord> FetchApprovedClaims()
+    {
+        var list = new List<ClaimRecord>();
+        Db.ExecuteInTransaction((conn, trans) =>
+        {
+            EnsureClaimSchemaAndSequences(conn, trans);
+            list = conn.Query(SqlClaimSelect + " WHERE c.status = 'Approved' ORDER BY c.receipt_date, c.claim_id;", transaction: trans)
+                .Select(r => MapClaimRow((object)r, Array.Empty<VehicleGlAccountRecord>()))
                 .ToList();
         });
         return list;
+    }
+
+    /// <summary>Batch-loads claim_files (all rows, or one claim) onto <paramref name="claims"/> and syncs the legacy receipt fields.</summary>
+    private static void AttachFileLinks(IDbConnection conn, IDbTransaction trans, List<ClaimRecord> claims, long? onlyClaimId)
+        => AttachFileLinks(conn, trans, claims, onlyClaimId.HasValue ? new[] { onlyClaimId.Value } : null);
+
+    /// <summary>Batch-loads claim_files (all rows, or only <paramref name="onlyClaimIds"/>) onto <paramref name="claims"/>.</summary>
+    private static void AttachFileLinks(IDbConnection conn, IDbTransaction trans, List<ClaimRecord> claims, long[]? onlyClaimIds)
+    {
+        if (claims.Count == 0) return;
+        var rows = onlyClaimIds != null
+            ? conn.Query("SELECT claim_id, file_id, file_name, doc_type, sort_order FROM claim_files WHERE claim_id = ANY(@Ids) ORDER BY claim_id, sort_order, linked_at;",
+                new { Ids = onlyClaimIds }, trans)
+            : conn.Query("SELECT claim_id, file_id, file_name, doc_type, sort_order FROM claim_files ORDER BY claim_id, sort_order, linked_at;", transaction: trans);
+        var byClaim = new Dictionary<long, List<ClaimFileLink>>();
+        foreach (var r in rows)
+        {
+            object row = r;
+            long cid = Convert.ToInt64(ServerSyncHelper.Col(row, "claim_id") ?? 0L, CultureInfo.InvariantCulture);
+            long fid = Convert.ToInt64(ServerSyncHelper.Col(row, "file_id") ?? 0L, CultureInfo.InvariantCulture);
+            if (cid <= 0 || fid <= 0) continue;
+            if (!byClaim.TryGetValue(cid, out var l)) byClaim[cid] = l = new List<ClaimFileLink>();
+            l.Add(new ClaimFileLink(fid, ServerSyncHelper.ColumnText(row, "file_name"), ServerSyncHelper.ColumnText(row, "doc_type"),
+                Convert.ToInt32(ServerSyncHelper.Col(row, "sort_order") ?? 0, CultureInfo.InvariantCulture)));
+        }
+        foreach (var c in claims)
+        {
+            if (!byClaim.TryGetValue(c.ClaimId, out var links)) continue;
+            c.AttachedFiles = links;
+            c.ReceiptFileId = links[0].FileId;
+            c.ReceiptFileName = links[0].FileName;
+            c.ReceiptFileDisplay = links[0].FileName;
+        }
     }
 
     private static ClaimRecord MapClaimRow(object row, IReadOnlyList<VehicleGlAccountRecord> vehicleGl)
@@ -279,15 +460,18 @@ LEFT JOIN project_master p ON p.project_id = c.project_id";
         string plate = NormalizePlate(ServerSyncHelper.ColumnText(row, "vehicle_plate"));
         string statusText = ServerSyncHelper.ColumnText(row, "status");
 
+        string erpProj = ServerSyncHelper.ColumnText(row, "erp_project_code").Trim();
+        string sqlProj = ServerSyncHelper.ColumnText(row, "sql_account_project_code").Trim();
+
         var claim = new ClaimRecord
         {
             ClaimId = Convert.ToInt64(ServerSyncHelper.Col(row, "claim_id") ?? 0L, CultureInfo.InvariantCulture),
             ReceiptDate = ServerSyncHelper.DateOrDefault(ServerSyncHelper.Col(row, "receipt_date"), DateOnly.FromDateTime(DateTime.Today)),
             ProjectId = RowDelta.NormUpperKey(ServerSyncHelper.ColumnText(row, "project_id")),
-            SqlAccountProject = ServerSyncHelper.ColumnText(row, "sql_account_project_code").Trim(),
+            SqlAccountProject = sqlProj.Length > 0 ? sqlProj : erpProj,
             StaffId = Convert.ToInt64(ServerSyncHelper.Col(row, "staff_id") ?? 0L, CultureInfo.InvariantCulture),
             OtherStaffs = ServerSyncHelper.ColumnText(row, "other_staffs"),
-            ClaimType = code.Length == 0 ? string.Empty : typeDesc.Length > 0 ? $"{code} - {typeDesc}" : code,
+            ClaimType = code.Length == 0 ? string.Empty : typeDesc.Length > 0 ? typeDesc : code,
             VehiclePlate = plate,
             Description = ServerSyncHelper.ColumnText(row, "description"),
             VendorName = ServerSyncHelper.ColumnText(row, "vendor_name"),
@@ -304,11 +488,21 @@ LEFT JOIN project_master p ON p.project_id = c.project_id";
             SubmittedVia = NormalizeClaimSource(ServerSyncHelper.ColumnText(row, "submitted_via")),
             ReceiptFileId = ReadReceiptFileId(ServerSyncHelper.Col(row, "receipt_file_id")),
             ReceiptFileName = ServerSyncHelper.ColumnText(row, "receipt_file_name"),
-            ServerUpdatedAt = RowDelta.ReadUpdatedAt(row)
+            ServerUpdatedAt = RowDelta.ReadUpdatedAt(row),
+            ErpDocKey = ReadReceiptFileId(ServerSyncHelper.Col(row, "erp_dockey")),
+            ErpDtlKey = ReadReceiptFileId(ServerSyncHelper.Col(row, "erp_dtlkey")),
+            ErpProjectCode = erpProj,
+            Direction = NormalizeClaimDirection(ServerSyncHelper.ColumnText(row, "direction")),
+            FlowType = NormalizeClaimFlowType(ServerSyncHelper.ColumnText(row, "flow_type")),
+            DueDate = ServerSyncHelper.ValidDate(ServerSyncHelper.Col(row, "due_date")),
+            ErpSourceTable = ServerSyncHelper.ColumnText(row, "erp_source_table").Trim(),
+            CompanyCode = ServerSyncHelper.ColumnText(row, "company_code").Trim(),
+            PaymentMethodGl = ServerSyncHelper.ColumnText(row, "payment_method_gl").Trim()
         };
         claim.ReceiptFileDisplay = claim.ReceiptFileId is > 0 ? claim.ReceiptFileName : string.Empty;
         claim.TotalAmount = claim.Amount + claim.TaxAmount;
         claim.ResolvedGlCode = ResolveVehicleGlCode(code, plate, vehicleGl).ResolvedCode;
+        if (claim.ResolvedGlCode.Length == 0) claim.ResolvedGlCode = ServerSyncHelper.ColumnText(row, "resolved_gl_code").Trim();
         return claim;
     }
 
@@ -316,17 +510,21 @@ LEFT JOIN project_master p ON p.project_id = c.project_id";
     // 5. CLAIM DELTA SAVE (optimistic row-delta concurrency; never bulk-deletes)
     // =========================================================================
     private const string SqlClaimInsertColumns = @"
-INSERT INTO claims_master (claim_id, receipt_date, project_id, staff_id, other_staffs, claim_type_code, vehicle_plate,
+INSERT INTO claims_master (claim_id, receipt_date, project_id, sql_account_project_code, staff_id, other_staffs, claim_type_code, vehicle_plate,
     resolved_gl_code, description, vendor_name, receipt_no, amount, tax_code, tax_amount, status, pv_no, payout_date,
-    remarks, receipt_file_id, receipt_file_name, approved_by, approved_date, submitted_via, created_at, updated_at)
-VALUES (@ClaimId, @ReceiptDate, @ProjectId, @StaffId, @OtherStaffs, @ClaimTypeCode, @VehiclePlate,
+    remarks, receipt_file_id, receipt_file_name, approved_by, approved_date, submitted_via,
+    direction, flow_type, due_date, erp_source_table, company_code, payment_method_gl, created_at, updated_at)
+VALUES (@ClaimId, @ReceiptDate, @ProjectId, @SqlAccountProjectCode, @StaffId, @OtherStaffs, @ClaimTypeCode, @VehiclePlate,
     @ResolvedGlCode, @Description, @VendorName, @ReceiptNo, @Amount, @TaxCode, @TaxAmount, @Status, @PvNo, @PayoutDate,
-    @Remarks, @ReceiptFileId, @ReceiptFileName, @ApprovedBy, @ApprovedDate, @SubmittedVia, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)";
+    @Remarks, @ReceiptFileId, @ReceiptFileName, @ApprovedBy, @ApprovedDate, @SubmittedVia,
+    @Direction, @FlowType, @DueDate, @ErpSourceTable, @CompanyCode, @PaymentMethodGl, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)";
 
     private const string SqlClaimSetColumns = @"
     receipt_date     = @ReceiptDate,
     project_id       = @ProjectId,
-    staff_id         = @StaffId,
+    sql_account_project_code = COALESCE(NULLIF(@SqlAccountProjectCode, ''), claims_master.sql_account_project_code),
+    payment_method_gl = @PaymentMethodGl,
+    staff_id        = @StaffId,
     other_staffs     = @OtherStaffs,
     claim_type_code  = @ClaimTypeCode,
     vehicle_plate    = @VehiclePlate,
@@ -343,7 +541,10 @@ VALUES (@ClaimId, @ReceiptDate, @ProjectId, @StaffId, @OtherStaffs, @ClaimTypeCo
     remarks          = @Remarks,
     approved_by      = @ApprovedBy,
     approved_date    = @ApprovedDate,
-    -- submitted_via is a creation-time fact (set on INSERT only).
+    direction        = @Direction,
+    flow_type        = @FlowType,
+    due_date         = @DueDate,
+    -- submitted_via / erp_source_table / company_code are creation-time facts (set on INSERT only; sheet rows do not carry them).
     -- Receipt file is attached via UpdateClaimReceiptFile; a row without one (sheet / offline snapshot) never clears it.
     receipt_file_id   = COALESCE(@ReceiptFileId, claims_master.receipt_file_id),
     receipt_file_name = CASE WHEN @ReceiptFileId IS NULL THEN claims_master.receipt_file_name ELSE @ReceiptFileName END,
@@ -361,19 +562,22 @@ WHERE claim_id = @ClaimId
   AND ABS(EXTRACT(EPOCH FROM (updated_at - @ExpectedUpdatedAt))) < 0.001;";
 
     private static bool IsValidClaim(ClaimRecord c) =>
-        c.StaffId > 0 &&
-        !string.IsNullOrWhiteSpace(c.ProjectId) &&
-        ClaimTypeRecord.ExtractGlCode(c.ClaimType).Length > 0;
+        c.IsFromSqlAccounting
+            ? ResolveClaimTypeCode(c).Length > 0 || c.Amount != 0m
+            : c.StaffId > 0 &&
+              !string.IsNullOrWhiteSpace(c.ProjectId) &&
+              ResolveClaimTypeCode(c).Length > 0;
 
     private static object ToClaimRow(ClaimRecord c, IReadOnlyList<VehicleGlAccountRecord> vehicleGl, DateTime? expectedUpdatedAt = null)
     {
-        string code = ClaimTypeRecord.ExtractGlCode(c.ClaimType);
+        string code = ResolveClaimTypeCode(c, vehicleGl);
         string plate = NormalizePlate(c.VehiclePlate);
         return new
         {
             c.ClaimId,
             ReceiptDate = ToDbDate(c.ReceiptDate),
             ProjectId = RowDelta.NormUpperKey(c.ProjectId),
+            SqlAccountProjectCode = Truncate(RowDelta.Norm(c.SqlAccountProject), 40),
             c.StaffId,
             OtherStaffs = RowDelta.Norm(c.OtherStaffs),
             ClaimTypeCode = code,
@@ -394,6 +598,12 @@ WHERE claim_id = @ClaimId
             ApprovedBy = Truncate(RowDelta.Norm(c.ApprovedBy), 120),
             ApprovedDate = ToDbDateN(ValidExpiry(c.ApprovedDate)),
             SubmittedVia = NormalizeClaimSource(c.SubmittedVia),
+            Direction = NormalizeClaimDirection(c.Direction),
+            FlowType = NormalizeClaimFlowType(c.FlowType),
+            DueDate = ToDbDateN(ValidExpiry(c.DueDate)),
+            ErpSourceTable = Truncate(RowDelta.Norm(c.ErpSourceTable), 16),
+            CompanyCode = Truncate(RowDelta.Norm(c.CompanyCode), 40),
+            PaymentMethodGl = Truncate(RowDelta.Norm(c.PaymentMethodGl), 40),
             ExpectedUpdatedAt = expectedUpdatedAt
         };
     }
@@ -406,8 +616,23 @@ WHERE claim_id = @ClaimId
         string s = (source ?? string.Empty).Trim();
         if (s.Equals(ClaimSources.ReceiptImport, StringComparison.OrdinalIgnoreCase)) return ClaimSources.ReceiptImport;
         if (s.Equals(ClaimSources.Telegram, StringComparison.OrdinalIgnoreCase)) return ClaimSources.Telegram;
+        if (s.Equals(ClaimSources.SqlAccounting, StringComparison.OrdinalIgnoreCase)) return ClaimSources.SqlAccounting;
         if (s.Length == 0 || s.Equals(ClaimSources.Excel, StringComparison.OrdinalIgnoreCase)) return ClaimSources.Excel;
         return Truncate(s, 32);
+    }
+
+    /// <summary>"" / unknown -> "Out"; "in" -> "In".</summary>
+    public static string NormalizeClaimDirection(string? direction) =>
+        string.Equals((direction ?? string.Empty).Trim(), ClaimDirections.In, StringComparison.OrdinalIgnoreCase)
+            ? ClaimDirections.In : ClaimDirections.Out;
+
+    /// <summary>Canonical flow type casing; "" / unknown -> "Petty Cash".</summary>
+    public static string NormalizeClaimFlowType(string? flowType)
+    {
+        string s = (flowType ?? string.Empty).Trim();
+        foreach (string known in ClaimFlowTypes.All)
+            if (string.Equals(s, known, StringComparison.OrdinalIgnoreCase)) return known;
+        return ClaimFlowTypes.PettyCash;
     }
 
     private static long? ReadReceiptFileId(object? raw)
@@ -425,9 +650,10 @@ WHERE claim_id = @ClaimId
     public static string ClaimFingerprint(ClaimRecord c) => RowDelta.JoinFields(
         RowDelta.Norm(c.ReceiptDate),
         RowDelta.NormUpperKey(c.ProjectId),
+        RowDelta.Norm(c.PaymentMethodGl),
         RowDelta.Norm(c.StaffId),
         RowDelta.Norm(c.OtherStaffs),
-        ClaimTypeRecord.ExtractGlCode(c.ClaimType),
+        (!string.IsNullOrWhiteSpace(c.ResolvedGlCode) ? c.ResolvedGlCode : ClaimTypeRecord.ExtractGlCode(c.ClaimType)).Trim().ToUpperInvariant(),
         NormalizePlate(c.VehiclePlate),
         RowDelta.Norm(c.Description),
         RowDelta.Norm(c.VendorName),
@@ -443,7 +669,10 @@ WHERE claim_id = @ClaimId
         RowDelta.Norm(c.ApprovedDate),
         NormalizeClaimSource(c.SubmittedVia),
         c.ReceiptFileId is > 0 ? RowDelta.Norm(c.ReceiptFileId) : string.Empty,
-        c.ReceiptFileId is > 0 ? RowDelta.Norm(c.ReceiptFileName) : string.Empty);
+        c.ReceiptFileId is > 0 ? RowDelta.Norm(c.ReceiptFileName) : string.Empty,
+        NormalizeClaimDirection(c.Direction),
+        NormalizeClaimFlowType(c.FlowType),
+        RowDelta.Norm(c.DueDate));
 
     /// <summary>
     /// Saves new / changed claims in one transaction. New rows (<c>ClaimId &lt;= 0</c>) take
@@ -453,13 +682,63 @@ WHERE claim_id = @ClaimId
     /// Returns the fresh server list and re-captures <paramref name="baseline"/> from it.
     /// </summary>
     public static List<ClaimRecord> PersistClaimsDelta(List<ClaimRecord> claims, TableBaseline<long> baseline, bool forceOverwrite = false)
+        => PersistClaimsDeltaWithRemoteCheck(claims, baseline, forceOverwrite, precomputedDelta: null, cachedVehicleGl: null,
+            lastMaxServerUpdatedAt: null, lastServerCount: null).FullList ?? new List<ClaimRecord>();
+
+    /// <summary>
+    /// Outcome of <see cref="PersistClaimsDeltaWithRemoteCheck"/>. <see cref="FullList"/> is null on the surgical
+    /// fast path (no other changes on the server): only <see cref="TouchedServerRows"/> (fresh copies of the rows this
+    /// save inserted / updated) need to be applied to the sheet.
+    /// </summary>
+    public sealed record ClaimDeltaSaveResult(
+        List<ClaimRecord>? FullList,
+        List<ClaimRecord> TouchedServerRows,
+        bool HasRemoteChanges,
+        DateTime? MaxServerUpdatedAt,
+        int ServerTotalCount);
+
+    /// <summary>
+    /// <see cref="PersistClaimsDelta"/> with a surgical post-save refresh: when a baseline exists and the server shows no
+    /// rows changed by anyone else since <paramref name="lastMaxServerUpdatedAt"/> (and the row count matches
+    /// <paramref name="lastServerCount"/> plus this save's inserts), only the touched rows are re-read and re-baselined.
+    /// Otherwise the full list is fetched and the baseline re-captured. Reuses <paramref name="precomputedDelta"/> and
+    /// <paramref name="cachedVehicleGl"/> when supplied.
+    /// </summary>
+    public static ClaimDeltaSaveResult PersistClaimsDeltaWithRemoteCheck(
+        List<ClaimRecord> claims,
+        TableBaseline<long> baseline,
+        bool forceOverwrite,
+        TableDelta<ClaimRecord>? precomputedDelta,
+        IReadOnlyList<VehicleGlAccountRecord>? cachedVehicleGl,
+        DateTime? lastMaxServerUpdatedAt,
+        int? lastServerCount)
     {
         var valid = (claims ?? new List<ClaimRecord>()).Where(IsValidClaim).ToList();
         var newRows = valid.Where(c => c.ClaimId <= 0).ToList();
-        var existing = valid.Where(c => c.ClaimId > 0).ToList();
-        var delta = baseline.Diff(existing, c => c.ClaimId, ClaimFingerprint);
-        var vehicleGl = FetchVehicleGlAccounts();
+        TableDelta<ClaimRecord> delta;
+        if (precomputedDelta != null)
+        {
+            // The caller diffed every ClaimId > 0 row: keep only the rows that pass IsValidClaim (same as the full path).
+            delta = new TableDelta<ClaimRecord>
+            {
+                HasBaseline = precomputedDelta.HasBaseline,
+                Added = precomputedDelta.Added.Where(IsValidClaim).ToList(),
+                Modified = precomputedDelta.Modified.Where(m => IsValidClaim(m.Record)).ToList(),
+                FallbackUpsert = precomputedDelta.FallbackUpsert.Where(IsValidClaim).ToList(),
+                UnchangedCount = precomputedDelta.UnchangedCount
+            };
+        }
+        else
+        {
+            var existing = valid.Where(c => c.ClaimId > 0).ToList();
+            delta = baseline.Diff(existing, c => c.ClaimId, ClaimFingerprint);
+        }
+        IReadOnlyList<VehicleGlAccountRecord> vehicleGl = cachedVehicleGl is { Count: > 0 } ? cachedVehicleGl : FetchVehicleGlAccounts();
         var assigned = new List<(ClaimRecord Claim, long Id)>();
+        var touchedIds = new HashSet<long>();
+        bool canSurgical = delta.HasBaseline && lastMaxServerUpdatedAt.HasValue && lastServerCount.HasValue;
+        List<ClaimRecord>? touchedFresh = null;
+        int serverTotal = 0;
 
         Db.ExecuteInTransaction((conn, trans) =>
         {
@@ -474,7 +753,7 @@ WHERE claim_id = @ClaimId
                 conflicts.Add(new ConcurrencyConflict(ClaimsTableName, $"Claim {key}",
                     $"Claim {key} {what}",
                     expected, server?.ServerUpdatedAt,
-                    ExcelTableName: ClaimsExcelTable,
+                    ExcelTableName: string.Equals(c.Direction, ClaimDirections.In, StringComparison.OrdinalIgnoreCase) ? ClaimsInExcelTable : ClaimsOutExcelTable,
                     KeyColumnHeader: "Claim ID",
                     RawKeyValue: key,
                     FieldDiffs: server == null ? null : ClaimFieldDiffs(server, c)));
@@ -487,24 +766,34 @@ WHERE claim_id = @ClaimId
                 var row = ToClaimRow(c with { ClaimId = id }, vehicleGl);
                 conn.Execute(SqlClaimInsertColumns + ";", row, trans);
                 assigned.Add((c, id));
+                touchedIds.Add(id);
             }
 
             // b. No baseline (offline start): unconditional upsert by id.
             foreach (var c in delta.FallbackUpsert)
+            {
                 conn.Execute(SqlClaimUpsert, ToClaimRow(c, vehicleGl), trans);
+                touchedIds.Add(c.ClaimId);
+            }
 
             // c. Ids unknown to the baseline (e.g. pasted rows).
             foreach (var c in delta.Added)
             {
+                touchedIds.Add(c.ClaimId);
                 if (forceOverwrite) { conn.Execute(SqlClaimUpsert, ToClaimRow(c, vehicleGl), trans); continue; }
                 if (conn.Execute(SqlClaimInsertIfAbsent, ToClaimRow(c, vehicleGl), trans) == 0)
                     AddClaimConflict(c, "already exists on the server (added by another user).", null);
             }
 
+            // c2. Advance the sequence past any client-assigned ids so nextval never collides with them.
+            if (delta.Added.Count > 0 || delta.FallbackUpsert.Count > 0)
+                conn.Execute(SqlSyncClaimSequence, transaction: trans);
+
             // d. Modified rows: conditional on the loaded updated_at.
             foreach (var item in delta.Modified)
             {
                 var c = item.Record;
+                touchedIds.Add(c.ClaimId);
                 if (!forceOverwrite && item.ExpectedUpdatedAt.HasValue)
                 {
                     if (conn.Execute(SqlClaimConditionalUpdate, ToClaimRow(c, vehicleGl, item.ExpectedUpdatedAt), trans) == 0)
@@ -517,6 +806,29 @@ WHERE claim_id = @ClaimId
             }
 
             if (conflicts.Count > 0) throw new ConcurrencyConflictException(conflicts);
+
+            // e. Surgical fast path: nobody else inserted / deleted / updated claims since the last load.
+            if (!canSurgical) return;
+            long[] touchedIdsArray = touchedIds.ToArray();
+            serverTotal = conn.ExecuteScalar<int>("SELECT COUNT(*) FROM claims_master;", transaction: trans);
+            int expectedTotal = lastServerCount!.Value + newRows.Count + delta.Added.Count;
+            if (serverTotal != expectedTotal) return;
+
+            bool remoteUpdated = conn.ExecuteScalar<bool>(
+                "SELECT EXISTS (SELECT 1 FROM claims_master WHERE updated_at > @LastMax AND NOT (claim_id = ANY(@TouchedIds)));",
+                new { LastMax = lastMaxServerUpdatedAt!.Value, TouchedIds = touchedIdsArray }, trans);
+            if (remoteUpdated) return;
+
+            var rows = new List<ClaimRecord>();
+            if (touchedIdsArray.Length > 0)
+            {
+                rows = conn.Query(SqlClaimSelect + " WHERE c.claim_id = ANY(@Ids) ORDER BY c.receipt_date, c.claim_id;",
+                        new { Ids = touchedIdsArray }, trans)
+                    .Select(r => MapClaimRow((object)r, vehicleGl))
+                    .ToList();
+                AttachFileLinks(conn, trans, rows, touchedIdsArray);
+            }
+            touchedFresh = rows;
         });
 
         foreach (var (claim, id) in assigned) claim.ClaimId = id;
@@ -524,9 +836,26 @@ WHERE claim_id = @ClaimId
         AppLogger.Info($"[ServerDispatcher] Claim delta saved (force={forceOverwrite}): new {newRows.Count}, " +
             $"+{delta.Added.Count}/~{delta.Modified.Count}/fallback {delta.FallbackUpsert.Count}/={delta.UnchangedCount}.");
 
-        var fresh = FetchClaims();
+        if (touchedFresh != null)
+        {
+            // Committed: re-baseline only the touched rows.
+            DateTime? newMax = lastMaxServerUpdatedAt;
+            foreach (var c in touchedFresh)
+            {
+                baseline.UpsertEntry(c.ClaimId, ClaimFingerprint(c), c.ServerUpdatedAt);
+                if (c.ServerUpdatedAt.HasValue && (!newMax.HasValue || c.ServerUpdatedAt.Value > newMax.Value)) newMax = c.ServerUpdatedAt;
+            }
+            AppLogger.Info($"[ServerDispatcher] Claim save: surgical refresh ({touchedFresh.Count} touched row(s), server total {serverTotal}).");
+            return new ClaimDeltaSaveResult(null, touchedFresh, false, newMax, serverTotal);
+        }
+
+        var fresh = FetchClaims(vehicleGl);
         baseline.Capture(fresh, c => c.ClaimId, ClaimFingerprint, c => c.ServerUpdatedAt);
-        return fresh;
+        DateTime? maxUpdatedAt = null;
+        foreach (var c in fresh)
+            if (c.ServerUpdatedAt.HasValue && (!maxUpdatedAt.HasValue || c.ServerUpdatedAt.Value > maxUpdatedAt.Value)) maxUpdatedAt = c.ServerUpdatedAt;
+        var touchedFromFull = touchedIds.Count == 0 ? new List<ClaimRecord>() : fresh.Where(c => touchedIds.Contains(c.ClaimId)).ToList();
+        return new ClaimDeltaSaveResult(fresh, touchedFromFull, true, maxUpdatedAt, fresh.Count);
     }
 
     private static List<FieldConflict> ClaimFieldDiffs(ClaimRecord server, ClaimRecord local)
@@ -541,9 +870,10 @@ WHERE claim_id = @ClaimId
 
         Add("Receipt Date", RowDelta.Norm(server.ReceiptDate), RowDelta.Norm(local.ReceiptDate), Date(server.ReceiptDate));
         Add("Project ID", server.ProjectId, RowDelta.NormUpperKey(local.ProjectId), Text(server.ProjectId));
+        Add("Payment Account", RowDelta.Norm(server.PaymentMethodGl), RowDelta.Norm(local.PaymentMethodGl), Text(RowDelta.Norm(server.PaymentMethodGl)));
         Add("Staff ID", RowDelta.Norm(server.StaffId), RowDelta.Norm(local.StaffId), server.StaffId);
         Add("Other Staffs", RowDelta.Norm(server.OtherStaffs), RowDelta.Norm(local.OtherStaffs), Text(RowDelta.Norm(server.OtherStaffs)));
-        Add("Claim Type", ClaimTypeRecord.ExtractGlCode(server.ClaimType), ClaimTypeRecord.ExtractGlCode(local.ClaimType), Text(server.ClaimType));
+        Add("GL Code", server.ResolvedGlCode.Trim().ToUpperInvariant(), local.ResolvedGlCode.Trim().ToUpperInvariant(), Text(server.ResolvedGlCode));
         Add("Vehicle Plate", server.VehiclePlate, NormalizePlate(local.VehiclePlate), Text(server.VehiclePlate));
         Add("Description", RowDelta.Norm(server.Description), RowDelta.Norm(local.Description), Text(RowDelta.Norm(server.Description)));
         Add("Vendor / Merchant", RowDelta.Norm(server.VendorName), RowDelta.Norm(local.VendorName), Text(RowDelta.Norm(server.VendorName)));
@@ -573,26 +903,79 @@ WHERE claim_id = @ClaimId
     /// Returns the fresh server row (so callers can re-baseline it), or null when the claim does not exist.
     /// </summary>
     public static ClaimRecord? UpdateClaimReceiptFile(long claimId, long fileId, string fileName)
+        => fileId <= 0 ? null : LinkClaimFiles(claimId, new[] { new ClaimFileLink(fileId, fileName) });
+
+    /// <summary>
+    /// Links uploaded File Vault files to a saved claim (claim_files), syncs the legacy receipt columns to the first
+    /// link and bumps <c>updated_at</c>. Returns the fresh row (AttachedFiles loaded) or null when the claim is missing.
+    /// </summary>
+    public static ClaimRecord? LinkClaimFiles(long claimId, IEnumerable<ClaimFileLink> files)
+    {
+        var list = (files ?? Enumerable.Empty<ClaimFileLink>()).Where(f => f.FileId > 0).ToList();
+        if (claimId <= 0 || list.Count == 0) return null;
+        return MutateClaimFiles(claimId, (conn, trans) =>
+        {
+            int next = conn.ExecuteScalar<int>("SELECT COALESCE(MAX(sort_order) + 1, 0) FROM claim_files WHERE claim_id = @ClaimId;", new { ClaimId = claimId }, trans);
+            foreach (var f in list)
+            {
+                conn.Execute(@"
+INSERT INTO claim_files (claim_id, file_id, file_name, doc_type, sort_order)
+VALUES (@ClaimId, @FileId, @FileName, @DocType, @Sort)
+ON CONFLICT (claim_id, file_id) DO UPDATE SET file_name = EXCLUDED.file_name, doc_type = EXCLUDED.doc_type;",
+                    new { ClaimId = claimId, f.FileId, FileName = Truncate(RowDelta.Norm(f.FileName), 255), DocType = NormalizeDocType(f.DocType), Sort = next++ }, trans);
+            }
+        });
+    }
+
+    /// <summary>Changes claim_files.doc_type for one link; returns the fresh claim row.</summary>
+    public static ClaimRecord? UpdateClaimFileDocType(long claimId, long fileId, string docType)
     {
         if (claimId <= 0 || fileId <= 0) return null;
+        return MutateClaimFiles(claimId, (conn, trans) => conn.Execute(
+            "UPDATE claim_files SET doc_type = @DocType WHERE claim_id = @ClaimId AND file_id = @FileId;",
+            new { ClaimId = claimId, FileId = fileId, DocType = NormalizeDocType(docType) }, trans));
+    }
+
+    /// <summary>Removes ONLY the claim_files link (project_files is never touched); returns the fresh claim row.</summary>
+    public static ClaimRecord? UnlinkClaimFile(long claimId, long fileId)
+    {
+        if (claimId <= 0 || fileId <= 0) return null;
+        return MutateClaimFiles(claimId, (conn, trans) => conn.Execute(
+            "DELETE FROM claim_files WHERE claim_id = @ClaimId AND file_id = @FileId;",
+            new { ClaimId = claimId, FileId = fileId }, trans));
+    }
+
+    private static string NormalizeDocType(string? docType)
+    {
+        string t = RowDelta.Norm(docType);
+        return t.Length == 0 ? ClaimDocTypes.Receipt : Truncate(t, 40);
+    }
+
+    /// <summary>Runs <paramref name="mutate"/>, syncs receipt_file_id/name to the first link, bumps updated_at and re-reads the claim.</summary>
+    private static ClaimRecord? MutateClaimFiles(long claimId, Action<IDbConnection, IDbTransaction> mutate)
+    {
         var vehicleGl = FetchVehicleGlAccounts();
         ClaimRecord? fresh = null;
         Db.ExecuteInTransaction((conn, trans) =>
         {
             EnsureClaimSchemaAndSequences(conn, trans);
-            int n = conn.Execute(@"
-UPDATE claims_master SET
-    receipt_file_id   = @FileId,
-    receipt_file_name = @FileName,
-    updated_at        = GREATEST(CURRENT_TIMESTAMP, updated_at + INTERVAL '1 millisecond')
-WHERE claim_id = @ClaimId;",
-                new { ClaimId = claimId, FileId = fileId, FileName = Truncate(RowDelta.Norm(fileName), 255) }, trans);
-            if (n == 0) return;
+            if (conn.ExecuteScalar<int>("SELECT COUNT(1) FROM claims_master WHERE claim_id = @ClaimId;", new { ClaimId = claimId }, trans) == 0) return;
+            mutate(conn, trans);
+            conn.Execute(@"
+UPDATE claims_master c SET
+    receipt_file_id   = f.file_id,
+    receipt_file_name = COALESCE(f.file_name, ''),
+    updated_at        = GREATEST(CURRENT_TIMESTAMP, c.updated_at + INTERVAL '1 millisecond')
+FROM (SELECT CAST(@ClaimId AS bigint) AS claim_id) k
+LEFT JOIN LATERAL (SELECT file_id, file_name FROM claim_files WHERE claim_id = k.claim_id ORDER BY sort_order, linked_at LIMIT 1) f ON TRUE
+WHERE c.claim_id = k.claim_id;", new { ClaimId = claimId }, trans);
             var row = conn.QueryFirstOrDefault(SqlClaimSelect + " WHERE c.claim_id = @ClaimId;", new { ClaimId = claimId }, trans);
-            if (row != null) fresh = MapClaimRow((object)row, vehicleGl);
+            if (row == null) return;
+            var claim = MapClaimRow((object)row, vehicleGl);
+            AttachFileLinks(conn, trans, new List<ClaimRecord> { claim }, claimId);
+            fresh = claim;
         });
-
-        AppLogger.Info($"[ServerDispatcher] Claim {claimId} receipt file set to {fileId} ('{fileName}').");
+        AppLogger.Info($"[ServerDispatcher] Claim {claimId} files updated ({fresh?.AttachedFiles.Count ?? 0} linked).");
         return fresh;
     }
 
@@ -624,6 +1007,715 @@ WHERE claim_id = ANY(@Ids)
         return updated;
     }
 
+    /// <summary>Marks Approved claims Paid after the SQL Accounting bridge created their PV. Returns the updated rows.</summary>
+    public static List<ClaimRecord> MarkClaimsSyncedToErp(IEnumerable<long> claimIds, string pvNo, DateOnly payoutDate, string paymentMethodGl)
+    {
+        long[] ids = (claimIds ?? Enumerable.Empty<long>()).Where(id => id > 0).Distinct().ToArray();
+        if (ids.Length == 0) return new List<ClaimRecord>();
+
+        var vehicleGl = FetchVehicleGlAccounts();
+        var rows = new List<ClaimRecord>();
+        Db.ExecuteInTransaction((conn, trans) =>
+        {
+            EnsureClaimSchemaAndSequences(conn, trans);
+            long[] updatedIds = conn.Query<long>(@"
+UPDATE claims_master SET
+    status            = 'Paid',
+    pv_no             = @PvNo,
+    payout_date       = @PayoutDate,
+    payment_method_gl = @PaymentMethodGl,
+    updated_at        = GREATEST(CURRENT_TIMESTAMP, updated_at + INTERVAL '1 millisecond')
+WHERE claim_id = ANY(@Ids)
+  AND status = 'Approved'
+RETURNING claim_id;",
+                new { PvNo = RowDelta.Norm(pvNo), PayoutDate = ToDbDate(payoutDate), PaymentMethodGl = Truncate(RowDelta.Norm(paymentMethodGl), 40), Ids = ids }, trans).ToArray();
+            if (updatedIds.Length == 0) return;
+            rows = conn.Query(SqlClaimSelect + " WHERE c.claim_id = ANY(@Ids) ORDER BY c.receipt_date, c.claim_id;", new { Ids = updatedIds }, trans)
+                .Select(r => MapClaimRow((object)r, vehicleGl))
+                .ToList();
+            AttachFileLinks(conn, trans, rows, updatedIds);
+        });
+
+        AppLogger.Info($"[ServerDispatcher] {rows.Count} claim(s) marked Paid via SQL Accounting bridge (PV {pvNo}).");
+        return rows;
+    }
+
+    /// <summary>
+    /// Stamps PV no / payout date on Approved claims without changing status; the live SQL Accounting sync
+    /// (<see cref="SyncErpPettyCashClaims"/>) promotes them to Paid once the PV exists in the ERP. Returns the rows updated.
+    /// </summary>
+    public static int StampClaimsPv(IEnumerable<long> claimIds, string pvNo, DateOnly payoutDate)
+    {
+        long[] ids = (claimIds ?? Enumerable.Empty<long>()).Where(id => id > 0).Distinct().ToArray();
+        if (ids.Length == 0) return 0;
+
+        int updated = 0;
+        Db.ExecuteInTransaction((conn, trans) =>
+        {
+            EnsureClaimSchemaAndSequences(conn, trans);
+            updated = conn.Execute(@"
+UPDATE claims_master SET
+    pv_no       = @PvNo,
+    payout_date = @PayoutDate,
+    updated_at  = GREATEST(CURRENT_TIMESTAMP, updated_at + INTERVAL '1 millisecond')
+WHERE claim_id = ANY(@Ids)
+  AND status = 'Approved';",
+                new { PvNo = RowDelta.Norm(pvNo), PayoutDate = ToDbDate(payoutDate), Ids = ids }, trans);
+        });
+
+        AppLogger.Info($"[ServerDispatcher] {updated} claim(s) stamped with PV {pvNo}.");
+        return updated;
+    }
+
+    // =========================================================================
+    // 6b. SQL ACCOUNTING PETTY CASH MIRROR (read-only ERP -> claims_master)
+    // =========================================================================
+    private const string SqlErpClaimBulkUpsert = @"
+INSERT INTO claims_master (
+    receipt_date, project_id, staff_id, other_staffs, claim_type_code, vehicle_plate,
+    resolved_gl_code, description, vendor_name, receipt_no, amount, tax_code, tax_amount,
+    status, pv_no, payout_date, remarks, approved_by, approved_date, submitted_via,
+    erp_dockey, erp_dtlkey, erp_project_code, created_at, updated_at)
+SELECT
+    u.receipt_date, u.project_id, u.staff_id, '', u.claim_type_code, u.vehicle_plate,
+    u.resolved_gl_code, u.description, u.vendor_name, u.receipt_no, u.amount, u.tax_code, u.tax_amount,
+    'Paid', u.pv_no, u.payout_date, '', '', NULL, @ErpSource,
+    u.erp_dockey, u.erp_dtlkey, u.erp_project_code, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+FROM UNNEST(
+    @ReceiptDates::date[], @ProjectIds::text[], @StaffIds::bigint[], @ClaimTypeCodes::text[],
+    @VehiclePlates::text[], @ResolvedGlCodes::text[], @Descriptions::text[], @VendorNames::text[],
+    @ReceiptNos::text[], @Amounts::numeric[], @TaxCodes::text[], @TaxAmounts::numeric[],
+    @PvNos::text[], @PayoutDates::date[], @ErpDocKeys::bigint[], @ErpDtlKeys::bigint[],
+    @ErpProjectCodes::text[]
+) AS u(
+    receipt_date, project_id, staff_id, claim_type_code, vehicle_plate, resolved_gl_code,
+    description, vendor_name, receipt_no, amount, tax_code, tax_amount,
+    pv_no, payout_date, erp_dockey, erp_dtlkey, erp_project_code)
+ON CONFLICT (erp_dtlkey) WHERE erp_dtlkey IS NOT NULL DO UPDATE SET
+    receipt_date     = EXCLUDED.receipt_date,
+    project_id       = CASE WHEN COALESCE(TRIM(claims_master.project_id), '') = '' THEN EXCLUDED.project_id ELSE claims_master.project_id END,
+    staff_id         = CASE WHEN claims_master.staff_id <= 0 THEN EXCLUDED.staff_id ELSE claims_master.staff_id END,
+    claim_type_code  = EXCLUDED.claim_type_code,
+    vehicle_plate    = EXCLUDED.vehicle_plate,
+    resolved_gl_code = EXCLUDED.resolved_gl_code,
+    description      = EXCLUDED.description,
+    vendor_name      = EXCLUDED.vendor_name,
+    receipt_no       = EXCLUDED.receipt_no,
+    amount           = EXCLUDED.amount,
+    tax_code         = EXCLUDED.tax_code,
+    tax_amount       = EXCLUDED.tax_amount,
+    status           = 'Paid',
+    pv_no            = EXCLUDED.pv_no,
+    payout_date      = EXCLUDED.payout_date,
+    erp_dockey       = EXCLUDED.erp_dockey,
+    erp_project_code = EXCLUDED.erp_project_code,
+    updated_at       = CURRENT_TIMESTAMP
+WHERE claims_master.receipt_date     IS DISTINCT FROM EXCLUDED.receipt_date
+   OR claims_master.claim_type_code  IS DISTINCT FROM EXCLUDED.claim_type_code
+   OR claims_master.vehicle_plate    IS DISTINCT FROM EXCLUDED.vehicle_plate
+   OR claims_master.resolved_gl_code IS DISTINCT FROM EXCLUDED.resolved_gl_code
+   OR claims_master.description      IS DISTINCT FROM EXCLUDED.description
+   OR claims_master.vendor_name      IS DISTINCT FROM EXCLUDED.vendor_name
+   OR claims_master.receipt_no       IS DISTINCT FROM EXCLUDED.receipt_no
+   OR claims_master.amount           IS DISTINCT FROM EXCLUDED.amount
+   OR claims_master.tax_code         IS DISTINCT FROM EXCLUDED.tax_code
+   OR claims_master.tax_amount       IS DISTINCT FROM EXCLUDED.tax_amount
+   OR claims_master.status           IS DISTINCT FROM 'Paid'
+   OR claims_master.pv_no            IS DISTINCT FROM EXCLUDED.pv_no
+   OR claims_master.payout_date      IS DISTINCT FROM EXCLUDED.payout_date
+   OR claims_master.erp_project_code IS DISTINCT FROM EXCLUDED.erp_project_code
+   OR (COALESCE(TRIM(claims_master.project_id), '') = '' AND EXCLUDED.project_id <> '')
+   OR (claims_master.staff_id <= 0 AND EXCLUDED.staff_id > 0);";
+
+    private static bool IsTokenChar(char ch, bool lettersOrDigits) =>
+        lettersOrDigits ? char.IsLetterOrDigit(ch) : char.IsAsciiLetterOrDigit(ch);
+
+    /// <summary>True when <paramref name="token"/> occurs in <paramref name="text"/> bordered by start/end or non-alphanumerics.</summary>
+    private static bool ContainsWholeToken(string text, string token, bool unicode)
+    {
+        if (token.Length == 0) return false;
+        int from = 0;
+        while (from <= text.Length - token.Length)
+        {
+            int i = text.IndexOf(token, from, StringComparison.OrdinalIgnoreCase);
+            if (i < 0) return false;
+            bool leftOk = i == 0 || !IsTokenChar(text[i - 1], unicode);
+            int end = i + token.Length;
+            bool rightOk = end >= text.Length || !IsTokenChar(text[end], unicode);
+            if (leftOk && rightOk) return true;
+            from = i + 1;
+        }
+        return false;
+    }
+
+    private static string TryMatchProject(string desc, List<string> projectsUpper)
+    {
+        foreach (string p in projectsUpper)
+            if (ContainsWholeToken(desc, p, unicode: false)) return p;
+        return string.Empty;
+    }
+
+    private static long TryMatchStaff(string desc, List<(long Id, string Name)> staffNames)
+    {
+        foreach (var (id, name) in staffNames)
+            if (ContainsWholeToken(desc, name, unicode: true)) return id;
+        return 0L;
+    }
+
+    /// <summary>
+    /// Mirrors SQL Accounting petty cash PV lines into <c>claims_master</c> (idempotent by <c>erp_dtlkey</c>), promotes
+    /// Approved SKSB_App claims whose PV is now confirmed in the ERP to Paid, and rejects mirrored rows whose PV line
+    /// disappeared (cancelled / deleted). PVs owned by SKSB_App claims are never duplicated.
+    /// </summary>
+    public static (int Upserted, int AutoPaid) SyncErpPettyCashClaims(
+        AccountingPettyCashSyncSnapshot snapshot,
+        IReadOnlyList<(long StaffId, string ShortName, string FullName)> staffList,
+        IReadOnlyCollection<string> projectIds)
+    {
+        var sortedProjects = (projectIds ?? Array.Empty<string>())
+            .Select(p => (p ?? string.Empty).Trim().ToUpperInvariant())
+            .Where(p => p.Length > 0)
+            .Distinct()
+            .OrderByDescending(p => p.Length)
+            .ToList();
+
+        var sortedStaff = (staffList ?? Array.Empty<(long, string, string)>())
+            .SelectMany(s => new[] { (Id: s.StaffId, Name: (s.ShortName ?? string.Empty).Trim()), (Id: s.StaffId, Name: (s.FullName ?? string.Empty).Trim()) })
+            .Where(s => s.Id > 0 && s.Name.Length >= 2)
+            .OrderByDescending(s => s.Name.Length)
+            .ToList();
+
+        int upserted = 0, autoPaid = 0;
+        string erpSource = ClaimSources.SqlAccounting;
+
+        Db.ExecuteInTransaction((conn, trans) =>
+        {
+            EnsureClaimSchemaAndSequences(conn, trans);
+
+            if (snapshot.ActivePvNos.Count > 0)
+            {
+                autoPaid = conn.Execute(@"
+UPDATE claims_master
+SET status = 'Paid',
+    updated_at = GREATEST(CURRENT_TIMESTAMP, updated_at + INTERVAL '1 millisecond')
+WHERE submitted_via <> @ErpSource
+  AND status = 'Approved'
+  AND COALESCE(TRIM(pv_no), '') <> ''
+  AND UPPER(TRIM(pv_no)) = ANY(@ActivePvNos);",
+                    new { ErpSource = erpSource, ActivePvNos = snapshot.ActivePvNos.Select(p => p.Trim().ToUpperInvariant()).ToArray() }, trans);
+            }
+
+            var appOwnedPvNos = new HashSet<string>(
+                conn.Query<string>(@"
+SELECT DISTINCT UPPER(TRIM(pv_no)) FROM claims_master
+WHERE submitted_via <> @ErpSource AND COALESCE(TRIM(pv_no), '') <> '';",
+                    new { ErpSource = erpSource }, trans),
+                StringComparer.OrdinalIgnoreCase);
+
+            var vehicleByGl = conn.Query<(string GlCode, string ParentGlCode, string VehiclePlateNorm)>(@"
+SELECT gl_code AS GlCode, parent_gl_code AS ParentGlCode, vehicle_plate_norm AS VehiclePlateNorm
+FROM lookup_sql_vehicle_gl_accounts;", transaction: trans)
+                .GroupBy(v => v.GlCode.Trim(), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => (Parent: g.First().ParentGlCode.Trim(), Plate: g.First().VehiclePlateNorm), StringComparer.OrdinalIgnoreCase);
+
+            var seenKeys = new HashSet<long>();
+            var receiptDates = new List<DateTime>();
+            var projectIdsArr = new List<string>();
+            var staffIdsArr = new List<long>();
+            var claimTypeCodes = new List<string>();
+            var vehiclePlates = new List<string>();
+            var resolvedGlCodes = new List<string>();
+            var descriptions = new List<string>();
+            var vendorNames = new List<string>();
+            var receiptNos = new List<string>();
+            var amounts = new List<decimal>();
+            var taxCodes = new List<string>();
+            var taxAmounts = new List<decimal>();
+            var pvNos = new List<string>();
+            var payoutDates = new List<DateTime>();
+            var erpDocKeys = new List<long>();
+            var erpDtlKeys = new List<long>();
+            var erpProjectCodes = new List<string>();
+
+            foreach (var line in snapshot.PettyCashLines)
+            {
+                if (appOwnedPvNos.Contains(line.DocNo.Trim())) continue;
+                if (!seenKeys.Add(line.DtlKey)) continue;
+
+                string gl = line.GlCode.Trim();
+                string claimTypeCode = gl, vehiclePlate = string.Empty;
+                if (vehicleByGl.TryGetValue(gl, out var veh))
+                {
+                    claimTypeCode = veh.Parent;
+                    vehiclePlate = veh.Plate;
+                }
+
+                receiptDates.Add(ToDbDate(line.GstDocDate ?? line.DocDate));
+                projectIdsArr.Add(TryMatchProject(line.Description, sortedProjects));
+                staffIdsArr.Add(TryMatchStaff(line.Description, sortedStaff));
+                claimTypeCodes.Add(claimTypeCode);
+                vehiclePlates.Add(vehiclePlate);
+                resolvedGlCodes.Add(gl);
+                descriptions.Add(line.Description ?? string.Empty);
+                vendorNames.Add(Truncate(line.CompanyName, 256));
+                receiptNos.Add(Truncate(line.GstDocNo, 80));
+                amounts.Add(decimal.Round(line.Amount, 2));
+                taxCodes.Add(Truncate(line.TaxCode, 16));
+                taxAmounts.Add(decimal.Round(line.TaxAmount, 2));
+                pvNos.Add(Truncate(line.DocNo, 80));
+                payoutDates.Add(ToDbDate(line.DocDate));
+                erpDocKeys.Add(line.DocKey);
+                erpDtlKeys.Add(line.DtlKey);
+                erpProjectCodes.Add(Truncate(line.ProjectCode, 40));
+            }
+
+            if (erpDtlKeys.Count > 0)
+            {
+                upserted = conn.Execute(SqlErpClaimBulkUpsert, new
+                {
+                    ErpSource = erpSource,
+                    ReceiptDates = receiptDates.ToArray(),
+                    ProjectIds = projectIdsArr.ToArray(),
+                    StaffIds = staffIdsArr.ToArray(),
+                    ClaimTypeCodes = claimTypeCodes.ToArray(),
+                    VehiclePlates = vehiclePlates.ToArray(),
+                    ResolvedGlCodes = resolvedGlCodes.ToArray(),
+                    Descriptions = descriptions.ToArray(),
+                    VendorNames = vendorNames.ToArray(),
+                    ReceiptNos = receiptNos.ToArray(),
+                    Amounts = amounts.ToArray(),
+                    TaxCodes = taxCodes.ToArray(),
+                    TaxAmounts = taxAmounts.ToArray(),
+                    PvNos = pvNos.ToArray(),
+                    PayoutDates = payoutDates.ToArray(),
+                    ErpDocKeys = erpDocKeys.ToArray(),
+                    ErpDtlKeys = erpDtlKeys.ToArray(),
+                    ErpProjectCodes = erpProjectCodes.ToArray()
+                }, trans);
+            }
+
+            if (snapshot.PettyCashLines.Count > 0)
+            {
+                long[] allKeys = snapshot.PettyCashLines.Select(l => l.DtlKey).Distinct().ToArray();
+                conn.Execute(@"
+UPDATE claims_master
+SET status = 'Rejected',
+    updated_at = GREATEST(CURRENT_TIMESTAMP, updated_at + INTERVAL '1 millisecond')
+WHERE submitted_via = @ErpSource
+  AND erp_dtlkey IS NOT NULL
+  AND status <> 'Rejected'
+  AND NOT (erp_dtlkey = ANY(@Keys));",
+                    new { ErpSource = erpSource, Keys = allKeys }, trans);
+            }
+        });
+
+        AppLogger.Info($"[ServerDispatcher] SQL Accounting petty cash sync: {upserted} upserted, {autoPaid} app claim(s) auto-marked Paid.");
+        return (upserted, autoPaid);
+    }
+
+    // =========================================================================
+    // 6c. SQL ACCOUNTING MONEY FLOW MIRROR (cash book + open AP/AR invoices -> claims_master)
+    // =========================================================================
+    private const string SqlErpCashBookBulkUpsert = @"
+INSERT INTO claims_master (
+    receipt_date, project_id, staff_id, other_staffs, claim_type_code, vehicle_plate,
+    resolved_gl_code, description, vendor_name, receipt_no, amount, tax_code, tax_amount,
+    status, pv_no, payout_date, remarks, approved_by, approved_date, submitted_via,
+    erp_dockey, erp_dtlkey, erp_project_code, direction, flow_type, erp_source_table, company_code, payment_method_gl,
+    created_at, updated_at)
+SELECT
+    u.receipt_date, u.project_id, u.staff_id, '', u.claim_type_code, u.vehicle_plate,
+    u.resolved_gl_code, u.description, u.vendor_name, u.receipt_no, u.amount, u.tax_code, u.tax_amount,
+    'Paid', u.pv_no, u.payout_date, '', '', NULL, @ErpSource,
+    u.erp_dockey, u.erp_dtlkey, u.erp_project_code, u.direction, u.flow_type, 'GL_CBDTL', '', u.payment_method_gl,
+    CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+FROM UNNEST(
+    @ReceiptDates::date[], @ProjectIds::text[], @StaffIds::bigint[], @ClaimTypeCodes::text[],
+    @VehiclePlates::text[], @ResolvedGlCodes::text[], @Descriptions::text[], @VendorNames::text[],
+    @ReceiptNos::text[], @Amounts::numeric[], @TaxCodes::text[], @TaxAmounts::numeric[],
+    @PvNos::text[], @PayoutDates::date[], @ErpDocKeys::bigint[], @ErpDtlKeys::bigint[],
+    @ErpProjectCodes::text[], @Directions::text[], @FlowTypes::text[], @PaymentMethodGls::text[]
+) AS u(
+    receipt_date, project_id, staff_id, claim_type_code, vehicle_plate, resolved_gl_code,
+    description, vendor_name, receipt_no, amount, tax_code, tax_amount,
+    pv_no, payout_date, erp_dockey, erp_dtlkey, erp_project_code, direction, flow_type, payment_method_gl)
+ON CONFLICT (erp_dtlkey) WHERE erp_dtlkey IS NOT NULL DO UPDATE SET
+    receipt_date     = EXCLUDED.receipt_date,
+    project_id       = CASE WHEN COALESCE(TRIM(claims_master.project_id), '') = '' THEN EXCLUDED.project_id ELSE claims_master.project_id END,
+    staff_id         = CASE WHEN claims_master.staff_id <= 0 THEN EXCLUDED.staff_id ELSE claims_master.staff_id END,
+    claim_type_code  = EXCLUDED.claim_type_code,
+    vehicle_plate    = EXCLUDED.vehicle_plate,
+    resolved_gl_code = EXCLUDED.resolved_gl_code,
+    description      = EXCLUDED.description,
+    vendor_name      = EXCLUDED.vendor_name,
+    receipt_no       = EXCLUDED.receipt_no,
+    amount           = EXCLUDED.amount,
+    tax_code         = EXCLUDED.tax_code,
+    tax_amount       = EXCLUDED.tax_amount,
+    status           = 'Paid',
+    pv_no            = EXCLUDED.pv_no,
+    payout_date      = EXCLUDED.payout_date,
+    erp_dockey       = EXCLUDED.erp_dockey,
+    erp_project_code = EXCLUDED.erp_project_code,
+    direction        = EXCLUDED.direction,
+    flow_type        = EXCLUDED.flow_type,
+    erp_source_table = 'GL_CBDTL',
+    payment_method_gl = EXCLUDED.payment_method_gl,
+    updated_at       = CURRENT_TIMESTAMP
+WHERE claims_master.receipt_date     IS DISTINCT FROM EXCLUDED.receipt_date
+   OR claims_master.claim_type_code  IS DISTINCT FROM EXCLUDED.claim_type_code
+   OR claims_master.vehicle_plate    IS DISTINCT FROM EXCLUDED.vehicle_plate
+   OR claims_master.resolved_gl_code IS DISTINCT FROM EXCLUDED.resolved_gl_code
+   OR claims_master.description      IS DISTINCT FROM EXCLUDED.description
+   OR claims_master.vendor_name      IS DISTINCT FROM EXCLUDED.vendor_name
+   OR claims_master.receipt_no       IS DISTINCT FROM EXCLUDED.receipt_no
+   OR claims_master.amount           IS DISTINCT FROM EXCLUDED.amount
+   OR claims_master.tax_code         IS DISTINCT FROM EXCLUDED.tax_code
+   OR claims_master.tax_amount       IS DISTINCT FROM EXCLUDED.tax_amount
+   OR claims_master.status           IS DISTINCT FROM 'Paid'
+   OR claims_master.pv_no            IS DISTINCT FROM EXCLUDED.pv_no
+   OR claims_master.payout_date      IS DISTINCT FROM EXCLUDED.payout_date
+   OR claims_master.erp_project_code IS DISTINCT FROM EXCLUDED.erp_project_code
+   OR claims_master.direction        IS DISTINCT FROM EXCLUDED.direction
+   OR claims_master.flow_type        IS DISTINCT FROM EXCLUDED.flow_type
+   OR claims_master.erp_source_table IS DISTINCT FROM 'GL_CBDTL'
+   OR claims_master.payment_method_gl IS DISTINCT FROM EXCLUDED.payment_method_gl
+   OR (COALESCE(TRIM(claims_master.project_id), '') = '' AND EXCLUDED.project_id <> '')
+   OR (claims_master.staff_id <= 0 AND EXCLUDED.staff_id > 0);";
+
+    /// <summary>
+    /// Open invoice upsert (AP_PI / AR_IV). On conflict the user's status (Draft/Approved/Rejected), approval fields,
+    /// remarks and project_id are preserved; only a previously Settled row is reopened with the insert status.
+    /// </summary>
+    private const string SqlErpInvoiceBulkUpsert = @"
+INSERT INTO claims_master (
+    receipt_date, due_date, project_id, staff_id, other_staffs, claim_type_code, vehicle_plate,
+    resolved_gl_code, description, vendor_name, receipt_no, amount, tax_code, tax_amount,
+    status, pv_no, payout_date, remarks, approved_by, approved_date, submitted_via,
+    erp_dockey, erp_dtlkey, erp_project_code, direction, flow_type, erp_source_table, company_code,
+    created_at, updated_at)
+SELECT
+    u.receipt_date, u.due_date, u.project_id, 0, '', '', '',
+    '', u.description, u.vendor_name, u.receipt_no, u.amount, '', 0,
+    @InsertStatus, '', NULL, '', '', NULL, @ErpSource,
+    u.erp_dockey, NULL, u.erp_project_code, @Direction, @FlowType, @SourceTable, u.company_code,
+    CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+FROM UNNEST(
+    @ReceiptDates::date[], @DueDates::date[], @ProjectIds::text[], @Descriptions::text[], @VendorNames::text[],
+    @ReceiptNos::text[], @Amounts::numeric[], @ErpDocKeys::bigint[], @ErpProjectCodes::text[], @CompanyCodes::text[]
+) AS u(
+    receipt_date, due_date, project_id, description, vendor_name,
+    receipt_no, amount, erp_dockey, erp_project_code, company_code)
+ON CONFLICT (erp_source_table, erp_dockey) WHERE erp_source_table IN ('AP_PI', 'AR_IV') AND erp_dockey IS NOT NULL DO UPDATE SET
+    receipt_date     = EXCLUDED.receipt_date,
+    due_date         = EXCLUDED.due_date,
+    description      = EXCLUDED.description,
+    vendor_name      = EXCLUDED.vendor_name,
+    company_code     = EXCLUDED.company_code,
+    receipt_no       = EXCLUDED.receipt_no,
+    amount           = EXCLUDED.amount,
+    erp_project_code = EXCLUDED.erp_project_code,
+    status           = CASE WHEN claims_master.status = 'Settled' THEN EXCLUDED.status ELSE claims_master.status END,
+    updated_at       = CURRENT_TIMESTAMP
+WHERE claims_master.receipt_date     IS DISTINCT FROM EXCLUDED.receipt_date
+   OR claims_master.due_date         IS DISTINCT FROM EXCLUDED.due_date
+   OR claims_master.description      IS DISTINCT FROM EXCLUDED.description
+   OR claims_master.vendor_name      IS DISTINCT FROM EXCLUDED.vendor_name
+   OR claims_master.company_code     IS DISTINCT FROM EXCLUDED.company_code
+   OR claims_master.receipt_no       IS DISTINCT FROM EXCLUDED.receipt_no
+   OR claims_master.amount           IS DISTINCT FROM EXCLUDED.amount
+   OR claims_master.erp_project_code IS DISTINCT FROM EXCLUDED.erp_project_code
+   OR claims_master.status           = 'Settled';";
+
+    /// <summary>direction / flow_type of a settled cash book line from its document types and header description.</summary>
+    private static (string Direction, string FlowType) ClassifyCashBookLine(AccountingCashBookLine line)
+    {
+        string docType = (line.DocType ?? string.Empty).Trim().ToUpperInvariant();
+        string fromType = (line.FromDocType ?? string.Empty).Trim().ToUpperInvariant();
+        if (docType == "OR")
+            return fromType == "PM"
+                ? (ClaimDirections.In, ClaimFlowTypes.CustomerReceipt)
+                : (ClaimDirections.In, ClaimFlowTypes.OtherInflow);
+        if (docType == "PV" && (line.HeaderDescription ?? string.Empty).Contains("PETTY", StringComparison.OrdinalIgnoreCase))
+            return (ClaimDirections.Out, ClaimFlowTypes.PettyCash);
+        if (docType == "PV" && fromType == "SP")
+            return (ClaimDirections.Out, ClaimFlowTypes.SupplierPayment);
+        return (ClaimDirections.Out, ClaimFlowTypes.DirectExpense);
+    }
+
+    /// <summary>
+    /// Mirrors the SQL Accounting money flow into <c>claims_master</c>: auto-pays app-owned petty cash claims, upserts
+    /// cash book lines (GL_CBDTL, Paid), open supplier (AP_PI) / customer (AR_IV) invoices, settles invoices that
+    /// disappeared (carrying claim files over to the settling PV line) and rejects vanished cash book rows.
+    /// </summary>
+    public static (int Upserted, int AutoPaid, int SettledInvoices) SyncErpMoneyFlowClaims(
+        AccountingMoneyFlowSyncSnapshot snapshot,
+        IReadOnlyList<(long StaffId, string ShortName, string FullName)> staffList,
+        IReadOnlyCollection<string> projectIds)
+    {
+        var sortedProjects = (projectIds ?? Array.Empty<string>())
+            .Select(p => (p ?? string.Empty).Trim().ToUpperInvariant())
+            .Where(p => p.Length > 0)
+            .Distinct()
+            .OrderByDescending(p => p.Length)
+            .ToList();
+
+        var sortedStaff = (staffList ?? Array.Empty<(long, string, string)>())
+            .SelectMany(s => new[] { (Id: s.StaffId, Name: (s.ShortName ?? string.Empty).Trim()), (Id: s.StaffId, Name: (s.FullName ?? string.Empty).Trim()) })
+            .Where(s => s.Id > 0 && s.Name.Length >= 2)
+            .OrderByDescending(s => s.Name.Length)
+            .ToList();
+
+        int upserted = 0, autoPaid = 0, settled = 0;
+        string erpSource = ClaimSources.SqlAccounting;
+
+        Db.ExecuteInTransaction((conn, trans) =>
+        {
+            EnsureClaimSchemaAndSequences(conn, trans);
+
+            // ---- Step A: app-owned Approved petty cash claims whose PV now exists in the ERP -> Paid.
+            if (snapshot.ActivePvNos.Count > 0)
+            {
+                autoPaid = conn.Execute(@"
+UPDATE claims_master
+SET status = 'Paid',
+    updated_at = GREATEST(CURRENT_TIMESTAMP, updated_at + INTERVAL '1 millisecond')
+WHERE (flow_type = 'Petty Cash' OR submitted_via <> @ErpSource)
+  AND submitted_via <> @ErpSource
+  AND status = 'Approved'
+  AND COALESCE(TRIM(pv_no), '') <> ''
+  AND UPPER(TRIM(pv_no)) = ANY(@ActivePvNos);",
+                    new { ErpSource = erpSource, ActivePvNos = snapshot.ActivePvNos.Select(p => p.Trim().ToUpperInvariant()).ToArray() }, trans);
+            }
+
+            var appOwnedPvNos = new HashSet<string>(
+                conn.Query<string>(@"
+SELECT DISTINCT UPPER(TRIM(pv_no)) FROM claims_master
+WHERE submitted_via <> @ErpSource AND COALESCE(TRIM(pv_no), '') <> '';",
+                    new { ErpSource = erpSource }, trans),
+                StringComparer.OrdinalIgnoreCase);
+
+            var vehicleByGl = conn.Query<(string GlCode, string ParentGlCode, string VehiclePlateNorm)>(@"
+SELECT gl_code AS GlCode, parent_gl_code AS ParentGlCode, vehicle_plate_norm AS VehiclePlateNorm
+FROM lookup_sql_vehicle_gl_accounts;", transaction: trans)
+                .GroupBy(v => v.GlCode.Trim(), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => (Parent: g.First().ParentGlCode.Trim(), Plate: g.First().VehiclePlateNorm), StringComparer.OrdinalIgnoreCase);
+
+            // ---- Backfill payment_method_gl on app-owned claims from matching cash book lines.
+            var pmByDoc = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var pmLine in snapshot.CashBookLines)
+            {
+                string pmDoc = (pmLine.DocNo ?? string.Empty).Trim().ToUpperInvariant();
+                string pmVal = Truncate((pmLine.PaymentMethod ?? string.Empty).Trim(), 40);
+                if (pmDoc.Length == 0 || pmVal.Length == 0) continue;
+                pmByDoc.TryAdd(pmDoc, pmVal);
+            }
+            if (pmByDoc.Count > 0)
+            {
+                conn.Execute(@"
+UPDATE claims_master c
+SET payment_method_gl = u.payment_method_gl,
+    updated_at = GREATEST(CURRENT_TIMESTAMP, c.updated_at + INTERVAL '1 millisecond')
+FROM UNNEST(@PvNos::text[], @PaymentMethodGls::text[]) AS u(pv_no, payment_method_gl)
+WHERE c.submitted_via <> @ErpSource
+  AND COALESCE(TRIM(c.payment_method_gl), '') = ''
+  AND UPPER(TRIM(c.pv_no)) = u.pv_no;",
+                    new { ErpSource = erpSource, PvNos = pmByDoc.Keys.ToArray(), PaymentMethodGls = pmByDoc.Values.ToArray() }, trans);
+            }
+
+            // ---- Step B: settled cash book lines (GL_CBDTL).
+            var seenKeys = new HashSet<long>();
+            var receiptDates = new List<DateTime>();
+            var projectIdsArr = new List<string>();
+            var staffIdsArr = new List<long>();
+            var claimTypeCodes = new List<string>();
+            var vehiclePlates = new List<string>();
+            var resolvedGlCodes = new List<string>();
+            var descriptions = new List<string>();
+            var vendorNames = new List<string>();
+            var receiptNos = new List<string>();
+            var amounts = new List<decimal>();
+            var taxCodes = new List<string>();
+            var taxAmounts = new List<decimal>();
+            var pvNos = new List<string>();
+            var payoutDates = new List<DateTime>();
+            var erpDocKeys = new List<long>();
+            var erpDtlKeys = new List<long>();
+            var erpProjectCodes = new List<string>();
+            var directions = new List<string>();
+            var flowTypes = new List<string>();
+            var paymentMethodGls = new List<string>();
+
+            foreach (var line in snapshot.CashBookLines)
+            {
+                if (appOwnedPvNos.Contains(line.DocNo.Trim())) continue;
+                if (!seenKeys.Add(line.DtlKey)) continue;
+
+                string gl = line.GlCode.Trim();
+                string claimTypeCode = gl, vehiclePlate = string.Empty;
+                if (vehicleByGl.TryGetValue(gl, out var veh))
+                {
+                    claimTypeCode = veh.Parent;
+                    vehiclePlate = veh.Plate;
+                }
+                var (direction, flowType) = ClassifyCashBookLine(line);
+
+                receiptDates.Add(ToDbDate(line.GstDocDate ?? line.DocDate));
+                projectIdsArr.Add(TryMatchProject(line.Description, sortedProjects));
+                staffIdsArr.Add(TryMatchStaff(line.Description, sortedStaff));
+                claimTypeCodes.Add(claimTypeCode);
+                vehiclePlates.Add(vehiclePlate);
+                resolvedGlCodes.Add(gl);
+                descriptions.Add(line.Description ?? string.Empty);
+                vendorNames.Add(Truncate(line.CompanyName, 256));
+                receiptNos.Add(Truncate(line.GstDocNo, 80));
+                amounts.Add(decimal.Round(line.Amount, 2));
+                taxCodes.Add(Truncate(line.TaxCode, 16));
+                taxAmounts.Add(decimal.Round(line.TaxAmount, 2));
+                pvNos.Add(Truncate(line.DocNo, 80));
+                payoutDates.Add(ToDbDate(line.DocDate));
+                erpDocKeys.Add(line.DocKey);
+                erpDtlKeys.Add(line.DtlKey);
+                erpProjectCodes.Add(Truncate(line.ProjectCode, 40));
+                directions.Add(direction);
+                flowTypes.Add(flowType);
+                paymentMethodGls.Add(Truncate((line.PaymentMethod ?? string.Empty).Trim(), 40));
+            }
+
+            if (erpDtlKeys.Count > 0)
+            {
+                upserted += conn.Execute(SqlErpCashBookBulkUpsert, new
+                {
+                    ErpSource = erpSource,
+                    ReceiptDates = receiptDates.ToArray(),
+                    ProjectIds = projectIdsArr.ToArray(),
+                    StaffIds = staffIdsArr.ToArray(),
+                    ClaimTypeCodes = claimTypeCodes.ToArray(),
+                    VehiclePlates = vehiclePlates.ToArray(),
+                    ResolvedGlCodes = resolvedGlCodes.ToArray(),
+                    Descriptions = descriptions.ToArray(),
+                    VendorNames = vendorNames.ToArray(),
+                    ReceiptNos = receiptNos.ToArray(),
+                    Amounts = amounts.ToArray(),
+                    TaxCodes = taxCodes.ToArray(),
+                    TaxAmounts = taxAmounts.ToArray(),
+                    PvNos = pvNos.ToArray(),
+                    PayoutDates = payoutDates.ToArray(),
+                    ErpDocKeys = erpDocKeys.ToArray(),
+                    ErpDtlKeys = erpDtlKeys.ToArray(),
+                    ErpProjectCodes = erpProjectCodes.ToArray(),
+                    Directions = directions.ToArray(),
+                    FlowTypes = flowTypes.ToArray(),
+                    PaymentMethodGls = paymentMethodGls.ToArray()
+                }, trans);
+            }
+
+            // ---- Steps C / D: open supplier (AP_PI) and customer (AR_IV) invoices.
+            int UpsertInvoices(IReadOnlyList<AccountingOpenInvoiceRow> invoices, string sourceTable, string direction, string flowType, string insertStatus)
+            {
+                var rows = invoices.Where(i => i.DocKey > 0).GroupBy(i => i.DocKey).Select(g => g.First()).ToList();
+                if (rows.Count == 0) return 0;
+                return conn.Execute(SqlErpInvoiceBulkUpsert, new
+                {
+                    ErpSource = erpSource,
+                    SourceTable = sourceTable,
+                    Direction = direction,
+                    FlowType = flowType,
+                    InsertStatus = insertStatus,
+                    ReceiptDates = rows.Select(i => ToDbDate(i.DocDate)).ToArray(),
+                    DueDates = rows.Select(i => i.DueDate.HasValue ? (DateTime?)ToDbDate(i.DueDate.Value) : null).ToArray(),
+                    ProjectIds = rows.Select(i => TryMatchProject(i.Description + " " + i.ProjectCode, sortedProjects)).ToArray(),
+                    Descriptions = rows.Select(i => i.Description ?? string.Empty).ToArray(),
+                    VendorNames = rows.Select(i => Truncate(i.CompanyName ?? string.Empty, 256)).ToArray(),
+                    ReceiptNos = rows.Select(i => Truncate(i.DocNo ?? string.Empty, 80)).ToArray(),
+                    Amounts = rows.Select(i => decimal.Round(i.OutstandingAmount, 2)).ToArray(),
+                    ErpDocKeys = rows.Select(i => i.DocKey).ToArray(),
+                    ErpProjectCodes = rows.Select(i => Truncate(i.ProjectCode ?? string.Empty, 40)).ToArray(),
+                    CompanyCodes = rows.Select(i => Truncate(i.CompanyCode ?? string.Empty, 40)).ToArray()
+                }, trans);
+            }
+
+            upserted += UpsertInvoices(snapshot.OpenSupplierInvoices, ClaimErpSources.ApPi,
+                ClaimDirections.Out, ClaimFlowTypes.SupplierPayment, ClaimStatus.Draft.ToString());
+            upserted += UpsertInvoices(snapshot.OpenCustomerInvoices, ClaimErpSources.ArIv,
+                ClaimDirections.In, ClaimFlowTypes.CustomerInvoice, ClaimStatus.Receivable.ToString());
+
+            // ---- Step E: invoices no longer open in the ERP -> Settled.
+            long[] openApKeys = snapshot.OpenSupplierInvoices.Select(i => i.DocKey).Distinct().ToArray();
+            long[] openArKeys = snapshot.OpenCustomerInvoices.Select(i => i.DocKey).Distinct().ToArray();
+
+            var goneAp = conn.Query<(long ClaimId, long DocKey)>(@"
+SELECT claim_id AS ClaimId, erp_dockey AS DocKey FROM claims_master
+WHERE erp_source_table = 'AP_PI' AND erp_dockey IS NOT NULL
+  AND status NOT IN ('Settled', 'Rejected')
+  AND NOT (erp_dockey = ANY(@Keys));", new { Keys = openApKeys }, trans).ToList();
+
+            foreach (var (claimId, docKey) in goneAp)
+            {
+                foreach (var ko in snapshot.ApKnockoffs.Where(k => k.PiDocKey == docKey && k.SpDocNo.Trim().Length > 0))
+                {
+                    long? targetId = conn.QueryFirstOrDefault<long?>(@"
+SELECT claim_id FROM claims_master
+WHERE erp_source_table = 'GL_CBDTL' AND UPPER(TRIM(pv_no)) = UPPER(TRIM(@SpDocNo))
+ORDER BY claim_id LIMIT 1;", new { ko.SpDocNo }, trans);
+                    if (targetId is not > 0) continue;
+
+                    conn.Execute(@"
+INSERT INTO claim_files (claim_id, file_id, file_name, doc_type, sort_order)
+SELECT @Target, file_id, file_name, doc_type, sort_order FROM claim_files WHERE claim_id = @Source
+ON CONFLICT (claim_id, file_id) DO NOTHING;",
+                        new { Target = targetId.Value, Source = claimId }, trans);
+                    conn.Execute(@"
+UPDATE claims_master t SET
+    receipt_file_id   = COALESCE(t.receipt_file_id, f.file_id),
+    receipt_file_name = CASE WHEN t.receipt_file_id IS NULL AND f.file_id IS NOT NULL THEN COALESCE(f.file_name, '') ELSE t.receipt_file_name END,
+    approved_by       = CASE WHEN COALESCE(TRIM(t.approved_by), '') = '' THEN s.approved_by ELSE t.approved_by END,
+    approved_date     = COALESCE(t.approved_date, s.approved_date),
+    updated_at        = GREATEST(CURRENT_TIMESTAMP, t.updated_at + INTERVAL '1 millisecond')
+FROM claims_master s
+LEFT JOIN LATERAL (SELECT file_id, file_name FROM claim_files WHERE claim_id = @Target ORDER BY sort_order, linked_at LIMIT 1) f ON TRUE
+WHERE t.claim_id = @Target AND s.claim_id = @Source;",
+                        new { Target = targetId.Value, Source = claimId }, trans);
+                    break;
+                }
+            }
+
+            // Guard: a transient empty Firebird result must never settle all open invoices.
+            if (snapshot.CashBookLines.Count > 0)
+            {
+                if (goneAp.Count > 0)
+                    settled += conn.Execute(@"
+UPDATE claims_master SET status = 'Settled',
+    updated_at = GREATEST(CURRENT_TIMESTAMP, updated_at + INTERVAL '1 millisecond')
+WHERE claim_id = ANY(@Ids);", new { Ids = goneAp.Select(g => g.ClaimId).ToArray() }, trans);
+
+                settled += conn.Execute(@"
+UPDATE claims_master SET status = 'Settled',
+    updated_at = GREATEST(CURRENT_TIMESTAMP, updated_at + INTERVAL '1 millisecond')
+WHERE erp_source_table = 'AR_IV' AND erp_dockey IS NOT NULL
+  AND status NOT IN ('Settled', 'Rejected')
+  AND NOT (erp_dockey = ANY(@Keys));", new { Keys = openArKeys }, trans);
+            }
+
+            // ---- Step F: mirrored cash book rows that vanished from the ERP -> Rejected.
+            if (snapshot.CashBookLines.Count > 0)
+            {
+                long[] allKeys = snapshot.CashBookLines.Select(l => l.DtlKey).Distinct().ToArray();
+                conn.Execute(@"
+UPDATE claims_master
+SET status = 'Rejected',
+    updated_at = GREATEST(CURRENT_TIMESTAMP, updated_at + INTERVAL '1 millisecond')
+WHERE erp_source_table = 'GL_CBDTL'
+  AND erp_dtlkey IS NOT NULL
+  AND status <> 'Rejected'
+  AND NOT (erp_dtlkey = ANY(@Keys));", new { Keys = allKeys }, trans);
+            }
+        });
+
+        AppLogger.Info($"[ServerDispatcher] SQL Accounting money flow sync: {upserted} upserted, {autoPaid} app claim(s) auto-marked Paid, {settled} invoice(s) settled.");
+        return (upserted, autoPaid, settled);
+    }
+
     /// <summary>Approved + Paid claim totals (amount + tax) per project id (case-insensitive keys).</summary>
     public static Dictionary<string, decimal> FetchProjectClaimTotals()
     {
@@ -635,6 +1727,7 @@ WHERE claim_id = ANY(@Ids)
 SELECT UPPER(TRIM(project_id)) AS project_id, SUM(amount + tax_amount) AS total
 FROM claims_master
 WHERE status IN ('Approved', 'Paid')
+  AND direction = 'Out' AND status <> 'Settled'
 GROUP BY UPPER(TRIM(project_id));", transaction: trans))
             {
                 string key = ServerSyncHelper.ColumnText((object)r, "project_id");
@@ -663,6 +1756,7 @@ SELECT UPPER(TRIM(c.project_id))                                                
 FROM claims_master c
 LEFT JOIN lookup_sql_claim_types t ON t.gl_code = c.claim_type_code
 WHERE c.status <> 'Rejected'
+  AND c.direction = 'Out' AND c.status <> 'Settled'
 GROUP BY UPPER(TRIM(c.project_id)), c.claim_type_code
 ORDER BY 1, 2;", transaction: trans)
                 .Select(r =>

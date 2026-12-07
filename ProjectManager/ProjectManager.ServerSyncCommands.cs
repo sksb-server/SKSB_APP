@@ -938,12 +938,33 @@ internal static class ServerSyncCommands
                 .Select(c => c.Trim())
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
-            if (clean.Count > 0) DataList.SyncValues("SqlAccountProjectList", clean);
+            if (clean.Count > 0)
+            {
+                CurrentSqlAccountProjects = clean;
+                DataList.SyncValues("SqlAccountProjectList", clean);
+            }
         }
         catch (Exception ex)
         {
             AppLogger.Warn($"[{Module}] SqlAccountProjectList sync failed: {ex.Message}");
         }
+    }
+
+    /// <summary>Cleaned SQL Account Project codes from the last <c>SqlAccountProjectList</c> sync.</summary>
+    internal static List<string> CurrentSqlAccountProjects { get; private set; } = new();
+
+    /// <summary>Synced codes, else the offline snapshot (distinct, non-empty, sorted).</summary>
+    internal static List<string> GetSqlAccountProjectCodes()
+    {
+        IEnumerable<string> source = CurrentSqlAccountProjects.Count > 0
+            ? CurrentSqlAccountProjects
+            : (OfflineSnapshot.Load<List<SqlAccountProjectCache>>() ?? new List<SqlAccountProjectCache>()).Select(c => c.Code);
+        return source
+            .Where(c => !string.IsNullOrWhiteSpace(c))
+            .Select(c => c.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(c => c, StringComparer.OrdinalIgnoreCase)
+            .ToList();
     }
 
     private static List<string> FetchOnlineSqlAccountProjectCodes()

@@ -18,6 +18,7 @@ internal sealed class ProjectFilesPreviewDialog : Form
     private readonly Button _btnSaveEdits = new();
     private readonly Button _btnDownload = new();
     private readonly Button _btnUpload = new();
+    private readonly Button _btnOneDrive = new();
     private readonly Button _btnClose = new();
     private List<ProjectFileRecord> _files = new();
     // fileId -> local editable copy opened from this dialog.
@@ -97,14 +98,16 @@ internal sealed class ProjectFilesPreviewDialog : Form
         StyleButton(_btnSaveEdits, "Save Edits to Server", 170, Color.FromArgb(0x25, 0x63, 0xEB), Color.White);
         StyleButton(_btnDownload, "Download / Save As...", 160, Color.White, Color.Black);
         StyleButton(_btnUpload, "Upload More...", 120, Color.White, Color.Black);
+        StyleButton(_btnOneDrive, "Open in OneDrive", 135, Color.White, Color.Black);
         StyleButton(_btnClose, "Close", 80, Color.White, Color.Black);
+        _btnOneDrive.Click += (_, _) => OpenOneDrive();
         _btnSaveEdits.Visible = false;
         _btnOpen.Click += (_, _) => OpenSelected();
         _btnSaveEdits.Click += (_, _) => SaveEdits();
         _btnDownload.Click += (_, _) => DownloadSelected();
         _btnUpload.Click += (_, _) => UploadMore();
         _btnClose.Click += (_, _) => Close();
-        bar.Controls.AddRange(new Control[] { _btnOpen, _btnSaveEdits, _btnDownload, _btnUpload, _btnClose });
+        bar.Controls.AddRange(new Control[] { _btnOpen, _btnSaveEdits, _btnDownload, _btnUpload, _btnOneDrive, _btnClose });
 
         Controls.Add(_grid);
         Controls.Add(bar);
@@ -155,7 +158,8 @@ internal sealed class ProjectFilesPreviewDialog : Form
         foreach (var f in _files)
         {
             string type = ProjectFileRecord.IsExcelFile(f.DisplayName) ? "Excel (Editable)"
-                : ProjectFileRecord.IsPdfFile(f.DisplayName) ? "PDF (Read-Only)" : "File";
+                : ProjectFileRecord.IsPdfFile(f.DisplayName) ? "PDF (Read-Only)"
+                : ProjectFileRecord.IsWordFile(f.DisplayName) ? "Word (Read-Only)" : "File";
             DateTime updated = DateTime.SpecifyKind(f.UpdatedAt == default ? f.UploadedAt : f.UpdatedAt, DateTimeKind.Utc).ToLocalTime();
             _grid.Rows.Add(f.DisplayName, type, ProjectFileRecord.FormatFileSize(f.FileSize), f.Source, f.UploadedBy, updated.ToString("yyyy-MM-dd HH:mm"));
         }
@@ -307,7 +311,7 @@ internal sealed class ProjectFilesPreviewDialog : Form
             {
                 try
                 {
-                    Task.Run(() => ProjectFileClient.UploadFileAsync(_projectCode, _category, p, documentDate: _documentDate)).GetAwaiter().GetResult();
+                    Task.Run(() => ProjectFileClient.UploadFileAsync(_projectCode, _category == ProjectFileCategory.CombinedClaimsQuery ? ProjectFileCategory.Claim : _category, p, documentDate: _documentDate)).GetAwaiter().GetResult();
                     UploadedCount++;
                 }
                 catch (Exception ex)
@@ -321,6 +325,28 @@ internal sealed class ProjectFilesPreviewDialog : Form
         LoadFiles();
         if (errors.Count > 0)
             MessageBox.Show(this, $"{errors.Count} file(s) failed to upload:\n\n{string.Join("\n", errors)}", "Upload More", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+    }
+
+    private void OpenOneDrive()
+    {
+        try
+        {
+            UseWaitCursor = true;
+            string uploadCategory = _category == ProjectFileCategory.CombinedClaimsQuery ? ProjectFileCategory.Claim : _category;
+            var link = Task.Run(() => ProjectFileClient.GetFolderLinkAsync(_projectCode, uploadCategory)).GetAwaiter().GetResult();
+            if (link == null || string.IsNullOrWhiteSpace(link.OneDriveUrl))
+                link = Task.Run(() => ProjectFileClient.GetFolderLinkAsync(_projectCode, null)).GetAwaiter().GetResult();
+
+            if (link == null || string.IsNullOrWhiteSpace(link.OneDriveUrl))
+            {
+                MessageBox.Show(this, "The OneDrive folder is unavailable (offline or not synced yet). Please try again later.",
+                    "Open in OneDrive", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            Process.Start(new ProcessStartInfo(link.OneDriveUrl) { UseShellExecute = true });
+        }
+        catch (Exception ex) { ShowError("Could not open OneDrive", ex); }
+        finally { UseWaitCursor = false; }
     }
 
     private void ShowError(string message, Exception ex)

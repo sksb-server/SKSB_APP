@@ -97,7 +97,15 @@ public sealed class NotificationFlyoutForm : Form
         _btnUrgent = MakeButton("", 82, 44, 76, 24);
         _btnClear.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         _btnMute.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-        _btnClear.Click += (_, _) => { Close(); _onClearAll(); };
+        _btnClear.Click += (_, _) =>
+        {
+            Close();
+            _onClearAll();
+            // Sticky items stay until resolved at the source.
+            _snapshot.Items.RemoveAll(n => !n.IsSticky);
+            _snapshot.UnresolvedCount = _snapshot.Items.Count;
+            _snapshot.UrgentCount = _snapshot.Items.Count(n => n.IsUrgent);
+        };
         _btnMute.Click += (_, _) =>
         {
             NotificationAudio.SetMuted(!NotificationAudio.IsMuted);
@@ -309,26 +317,54 @@ public sealed class NotificationFlyoutForm : Form
         int x0 = S(14);
         var accent = new Panel { Dock = DockStyle.Left, Width = S(4), BackColor = accentColor, Cursor = Cursors.Hand };
 
-        var dismiss = new Label
+        // Only non-urgent, non-sticky items get a Dismiss button; sticky items show a muted lock; other urgent items show nothing.
+        bool canDismiss = !n.IsUrgent && !n.IsSticky;
+        Control? dismissCtrl = null;
+        if (canDismiss)
         {
-            Text = "✓",
-            Font = new Font("Segoe UI Symbol", 10f, FontStyle.Bold),
-            ForeColor = MutedText,
-            BackColor = Color.Transparent,
-            TextAlign = ContentAlignment.MiddleCenter,
-            Size = new Size(S(26), S(24)),
-            Location = new Point(width - S(8) - S(26), S(6)),
-            Cursor = Cursors.Hand
-        };
-        _toolTip.SetToolTip(dismiss, Loc.T("notifications.dismiss"));
-        dismiss.MouseEnter += (_, _) => dismiss.ForeColor = Color.FromArgb(0x16, 0xA3, 0x4A);
-        dismiss.MouseLeave += (_, _) => dismiss.ForeColor = MutedText;
-        dismiss.Click += (_, _) =>
+            string dismissText = Loc.T("notifications.dismiss");
+            var dismissFont = new Font("Segoe UI", 8f, FontStyle.Regular);
+            int btnW = TextRenderer.MeasureText(dismissText, dismissFont).Width + S(16);
+            var btn = new Button
+            {
+                Text = dismissText,
+                Font = dismissFont,
+                FlatStyle = FlatStyle.Flat,
+                BackColor = Color.White,
+                ForeColor = BodyText,
+                Size = new Size(btnW, S(22)),
+                Location = new Point(width - S(8) - btnW, S(7)),
+                Cursor = Cursors.Hand,
+                TabStop = false,
+                UseVisualStyleBackColor = false
+            };
+            btn.FlatAppearance.BorderColor = Color.FromArgb(0xCB, 0xD5, 0xE1);
+            btn.FlatAppearance.MouseOverBackColor = HoverTint;
+            _toolTip.SetToolTip(btn, dismissText);
+            btn.Click += (_, _) =>
+            {
+                RemoveLocally(n);
+                _onDismiss(n);
+                Rebuild(reposition: false);
+            };
+            dismissCtrl = btn;
+        }
+        else if (n.IsSticky)
         {
-            RemoveLocally(n);
-            _onDismiss(n);
-            Rebuild(reposition: false);
-        };
+            var lockLbl = new Label
+            {
+                Text = "🔒",
+                Font = new Font("Segoe UI Symbol", 8.5f, FontStyle.Regular),
+                ForeColor = MutedText,
+                BackColor = Color.Transparent,
+                TextAlign = ContentAlignment.MiddleCenter,
+                Size = new Size(S(26), S(24)),
+                Location = new Point(width - S(8) - S(26), S(6)),
+                Cursor = Cursors.Default
+            };
+            _toolTip.SetToolTip(lockLbl, "Stays until resolved");
+            dismissCtrl = lockLbl;
+        }
 
         int titleX = x0;
         Label? pill = null;
@@ -351,6 +387,7 @@ public sealed class NotificationFlyoutForm : Form
             titleX = x0 + pw + S(6);
         }
 
+        int titleRight = dismissCtrl != null ? dismissCtrl.Left - S(6) : width - S(12);
         var title = new Label
         {
             Text = n.Title,
@@ -359,7 +396,7 @@ public sealed class NotificationFlyoutForm : Form
             BackColor = Color.Transparent,
             AutoEllipsis = true,
             Location = new Point(titleX, S(8)),
-            Size = new Size(Math.Max(S(40), dismiss.Left - titleX - S(4)), S(20)),
+            Size = new Size(Math.Max(S(40), titleRight - titleX), S(20)),
             Cursor = Cursors.Hand
         };
 
@@ -427,7 +464,8 @@ public sealed class NotificationFlyoutForm : Form
         card.Height = footerY + S(16) + S(10);
         card.Controls.Add(accent);
         if (pill != null) card.Controls.Add(pill);
-        card.Controls.AddRange(new Control[] { dismiss, title, body, time });
+        if (dismissCtrl != null) card.Controls.Add(dismissCtrl);
+        card.Controls.AddRange(new Control[] { title, body, time });
         if (hint != null) card.Controls.Add(hint);
 
         void UpdateHover()
@@ -449,7 +487,7 @@ public sealed class NotificationFlyoutForm : Form
         foreach (Control c in card.Controls)
         {
             Hook(c);
-            if (c != dismiss) c.Click += Activate;
+            if (c != dismissCtrl) c.Click += Activate;
         }
         card.Click += Activate;
         return card;

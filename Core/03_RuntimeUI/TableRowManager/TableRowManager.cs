@@ -43,7 +43,7 @@ public static partial class TableRowManager
             "WorkshopsTable", "InsuranceCompaniesTable", "FuelCardsTable", "FuelCompanyNamesTable",
             "WorkerPreferencesTable", "TeamTable", "SkillsTable", "ProjectRequirementsTable",
             "ProjectTypeRequirementsTable", "SkillIconsTable", "DailyAttendanceTable",
-            "ClaimsTable", "ClaimTypesTable"
+            "ClaimsOutTable", "ClaimsInTable", "ClaimsTable", "ClaimTypesTable"
         };
 
     /// <summary>Per-table guidance shown when row deletion is blocked on a history-preserving master table.</summary>
@@ -58,7 +58,9 @@ public static partial class TableRowManager
         if (string.Equals(tableName, "AllVehiclesTable", StringComparison.OrdinalIgnoreCase))
             return "to preserve historical vehicle records.\n\n" +
                    "To retire a vehicle, fill in its 'Sold Date' (Status becomes 'Decommissioned') or set its 'Status' to 'Suspended' instead.";
-        if (string.Equals(tableName, "ClaimsTable", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(tableName, "ClaimsOutTable", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(tableName, "ClaimsInTable", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(tableName, "ClaimsTable", StringComparison.OrdinalIgnoreCase))
             return "to preserve the claim audit trail.\n\n" +
                    "To cancel a claim, set its 'Status' to 'Rejected' instead.";
         if (string.Equals(tableName, "ClaimTypesTable", StringComparison.OrdinalIgnoreCase))
@@ -119,6 +121,8 @@ public static partial class TableRowManager
         TableNatures["VehicleLicensesTable"] = TableNature.Additive;
         TableNatures["SkillLicensesTable"] = TableNature.Additive;
         TableNatures["AttendanceEntriesTable"] = TableNature.Additive;
+        TableNatures["ClaimsOutTable"] = TableNature.Additive;
+        TableNatures["ClaimsInTable"] = TableNature.Additive;
         TableNatures["ClaimsTable"] = TableNature.Additive;
     }
 

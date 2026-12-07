@@ -1854,7 +1854,7 @@ internal static class ScheduleBoardMapper
         row = 0; col = 0;
         try
         {
-            if ((int)target.Cells.Count != 1) return false;
+            if (Convert.ToInt64((object)target.CountLarge) != 1) return false;
             row = (int)target.Row; col = (int)target.Column;
             if (Locate(row, col).Kind is not (CellKind.WorkerSkill or CellKind.VehicleType)) return false;
             if (_suppressNextHelperClear)

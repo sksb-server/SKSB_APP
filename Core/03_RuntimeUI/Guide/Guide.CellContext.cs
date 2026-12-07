@@ -42,6 +42,10 @@ public sealed class CellGuideSnapshot
     public bool IsHistoryPreservingTable { get; set; }
     public string? ColumnHeader { get; set; }
 
+    // ---- Module-provided row workflow guidance (Data zone only) ----
+    public string? WorkflowGuidanceTitle { get; set; }
+    public string? WorkflowGuidanceBody { get; set; }
+
     // ---- Cell content ---------------------------------------------------------------------
     public string? CurrentValuePreview { get; set; }
     public bool HasExcelFormula { get; set; }

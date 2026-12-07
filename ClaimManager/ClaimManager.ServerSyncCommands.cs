@@ -1,10 +1,12 @@
 namespace SKSB_App.ClaimManager;
 
 using System.Globalization;
+using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Ai;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Integration.Erp;
+using SKSB_App.Core.Integration.Notifications;
 using SKSB_App.Core.RuntimeUI.Progress;
 using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Sheet;
@@ -29,8 +31,236 @@ internal static class ServerSyncCommands
     private static Dictionary<long, string> _staffNameMap = new();
     private static bool _cachesLoaded;
 
-    /// <summary>Fresh server list returned by the last successful delta save (consumed by RefreshAfterSave).</summary>
-    private static List<ClaimRecord>? _lastSavedServerList;
+    // ERP sync state (guarded by _cacheSync).
+    private static HashSet<string> _activeErpPvNos = new(StringComparer.OrdinalIgnoreCase);
+    private static List<AccountingPaymentAccountRow> _paymentAccounts = new();
+    private static string? _pendingErpSyncWarning;
+    private static Dictionary<long, ClaimRecord> _baselineRecords = new();
+
+    // Surgical post-save refresh state (guarded by _cacheSync): MAX(updated_at) / COUNT(*) of claims_master as last seen.
+    private static DateTime? _lastServerMaxUpdatedAt;
+    private static int? _lastServerCount;
+
+    /// <summary>Records a PV number the bridge just created so its claims count as synced before the next ERP mirror.</summary>
+    internal static void RecordSyncedPvNo(string pvNo)
+    {
+        if (string.IsNullOrWhiteSpace(pvNo)) return;
+        lock (_cacheSync) _activeErpPvNos.Add(pvNo.Trim());
+    }
+
+    internal static bool IsPvSyncedInErp(string? pvNo)
+    {
+        if (string.IsNullOrWhiteSpace(pvNo)) return false;
+        lock (_cacheSync) return _activeErpPvNos.Contains(pvNo.Trim());
+    }
+
+    /// <summary>Settled/locked ERP rows (open AP_PI supplier invoices stay partly editable, see <see cref="IsOpenApInvoice"/>).</summary>
+    internal static bool IsClaimSyncedToErp(ClaimRecord c) =>
+        c != null && ((c.IsFromSqlAccounting && !string.Equals(c.ErpSourceTable, ClaimErpSources.ApPi, StringComparison.OrdinalIgnoreCase)) || IsPvSyncedInErp(c.PvNo));
+
+    internal static bool IsOpenApInvoice(ClaimRecord c) =>
+        c != null && string.Equals(c.ErpSourceTable, ClaimErpSources.ApPi, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>ERP-owned financial fields of an open AP_PI invoice (everything else stays editable).</summary>
+    private static string ApInvoiceLockedFingerprint(ClaimRecord c) => RowDelta.JoinFields(
+        RowDelta.Norm(c.ReceiptDate),
+        RowDelta.Norm(c.DueDate),
+        RowDelta.Norm(c.VendorName),
+        RowDelta.Norm(c.ReceiptNo),
+        RowDelta.Norm(c.Amount),
+        RowDelta.Norm(c.TaxCode),
+        RowDelta.Norm(c.TaxAmount),
+        ServerDispatcher.NormalizeClaimDirection(c.Direction),
+        ServerDispatcher.NormalizeClaimFlowType(c.FlowType),
+        RowDelta.Norm(c.PvNo),
+        RowDelta.Norm(c.PayoutDate),
+        ServerDispatcher.NormalizeClaimSource(c.SubmittedVia));
+
+    /// <summary>Shows (once) the warning left by the last post-save SQL Accounting auto-sync, if any.</summary>
+    internal static void ShowPendingErpSyncWarningIfAny()
+    {
+        string? warn = System.Threading.Interlocked.Exchange(ref _pendingErpSyncWarning, null);
+        if (string.IsNullOrWhiteSpace(warn)) return;
+        try
+        {
+            SheetOperations.UnfreezeForModal();
+            var owner = ExcelOwnerWindow.TryCreate();
+            if (owner != null) MessageBox.Show(owner, warn, "SQL Accounting Sync", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            else MessageBox.Show(warn, "SQL Accounting Sync", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[{Module}] ERP sync warning dialog failed: {ex.Message}");
+        }
+    }
+
+    internal static ClaimRecord? TryGetBaselineClaim(long claimId)
+    {
+        if (claimId <= 0) return null;
+        lock (_cacheSync)
+            return _baselineRecords.TryGetValue(claimId, out var rec) ? rec : null;
+    }
+
+    private static void CaptureBaselineRecords(IEnumerable<ClaimRecord> claims)
+    {
+        var list = claims as IReadOnlyCollection<ClaimRecord> ?? claims.ToList();
+        var map = list.Where(c => c.ClaimId > 0).GroupBy(c => c.ClaimId).ToDictionary(g => g.Key, g => g.First());
+        DateTime? max = null;
+        foreach (var c in list)
+            if (c.ServerUpdatedAt.HasValue && (!max.HasValue || c.ServerUpdatedAt.Value > max.Value)) max = c.ServerUpdatedAt;
+        lock (_cacheSync)
+        {
+            _baselineRecords = map;
+            _lastServerMaxUpdatedAt = max;
+            _lastServerCount = list.Count;
+        }
+    }
+
+    /// <summary>Merges fresh server rows into the baseline records (surgical save / single-row re-baseline).</summary>
+    private static void MergeBaselineRecords(IEnumerable<ClaimRecord> freshRows, DateTime? newMax, int? newCount)
+    {
+        lock (_cacheSync)
+        {
+            var map = new Dictionary<long, ClaimRecord>(_baselineRecords);
+            foreach (var c in freshRows)
+            {
+                if (c.ClaimId <= 0) continue;
+                map[c.ClaimId] = c;
+                if (c.ServerUpdatedAt.HasValue && _lastServerMaxUpdatedAt.HasValue && c.ServerUpdatedAt.Value > _lastServerMaxUpdatedAt.Value)
+                    _lastServerMaxUpdatedAt = c.ServerUpdatedAt;
+            }
+            _baselineRecords = map;
+            if (newMax.HasValue && (!_lastServerMaxUpdatedAt.HasValue || newMax.Value > _lastServerMaxUpdatedAt.Value))
+                _lastServerMaxUpdatedAt = newMax;
+            if (newCount.HasValue) _lastServerCount = newCount;
+        }
+    }
+
+    /// <summary>Fingerprint of every field except Remarks and the receipt file link.</summary>
+    internal sealed record BlockedSyncedFieldDiff(string ColumnHeader, string ServerValue, string SheetValue);
+    internal sealed record BlockedSyncedEdit(ClaimRecord Record, IReadOnlyList<BlockedSyncedFieldDiff> Diffs);
+
+    /// <summary>" (PV-16741)" style suffix; avoids doubling the PV prefix. Empty when blank.</summary>
+    internal static string FormatPvSuffix(string? pvNo)
+    {
+        string pv = (pvNo ?? string.Empty).Trim();
+        if (pv.Length == 0) return string.Empty;
+        return pv.StartsWith("PV", StringComparison.OrdinalIgnoreCase) ? $" ({pv})" : $" (PV {pv})";
+    }
+
+    private static string NonRemarksFingerprint(ClaimRecord c) => RowDelta.JoinFields(
+        RowDelta.Norm(c.ReceiptDate),
+        RowDelta.NormUpperKey(c.ProjectId),
+        RowDelta.Norm(c.PaymentMethodGl),
+        RowDelta.Norm(c.StaffId),
+        RowDelta.Norm(c.OtherStaffs),
+        (!string.IsNullOrWhiteSpace(c.ResolvedGlCode) ? ResolveParentGlCode(c) : ClaimTypeRecord.ExtractGlCode(c.ClaimType)).ToUpperInvariant(),
+        RowDelta.NormUpperKey(c.VehiclePlate),
+        RowDelta.Norm(c.Description),
+        RowDelta.Norm(c.VendorName),
+        RowDelta.Norm(c.ReceiptNo),
+        RowDelta.Norm(c.Amount),
+        RowDelta.Norm(c.TaxCode),
+        RowDelta.Norm(c.TaxAmount),
+        c.Status.ToString(),
+        RowDelta.Norm(c.PvNo),
+        RowDelta.Norm(c.PayoutDate),
+        RowDelta.Norm(c.ApprovedBy),
+        RowDelta.Norm(c.ApprovedDate),
+        ServerDispatcher.NormalizeClaimSource(c.SubmittedVia),
+        ServerDispatcher.NormalizeClaimDirection(c.Direction),
+        ServerDispatcher.NormalizeClaimFlowType(c.FlowType),
+        RowDelta.Norm(c.DueDate));
+
+    private static void AddDiff(List<BlockedSyncedFieldDiff> diffs, string header, string server, string sheet)
+    {
+        if (!string.Equals(server, sheet, StringComparison.Ordinal))
+            diffs.Add(new BlockedSyncedFieldDiff(header, server, sheet));
+    }
+
+    /// <summary>Per-field diff mirroring <see cref="NonRemarksFingerprint"/>.</summary>
+    private static List<BlockedSyncedFieldDiff> DiffNonRemarksFields(ClaimRecord o, ClaimRecord c)
+    {
+        var d = new List<BlockedSyncedFieldDiff>();
+        AddDiff(d, "Receipt Date", RowDelta.Norm(o.ReceiptDate), RowDelta.Norm(c.ReceiptDate));
+        AddDiff(d, "Project ID", RowDelta.NormUpperKey(o.ProjectId), RowDelta.NormUpperKey(c.ProjectId));
+        AddDiff(d, "Payment Account", RowDelta.Norm(o.PaymentMethodGl), RowDelta.Norm(c.PaymentMethodGl));
+        AddDiff(d, "Staff ID", RowDelta.Norm(o.StaffId), RowDelta.Norm(c.StaffId));
+        AddDiff(d, "Other Staffs", RowDelta.Norm(o.OtherStaffs), RowDelta.Norm(c.OtherStaffs));
+        AddDiff(d, "GL Code", (o.ResolvedGlCode ?? string.Empty).Trim().ToUpperInvariant(), (c.ResolvedGlCode ?? string.Empty).Trim().ToUpperInvariant());
+        AddDiff(d, "Vehicle Plate", RowDelta.NormUpperKey(o.VehiclePlate), RowDelta.NormUpperKey(c.VehiclePlate));
+        AddDiff(d, "Description", RowDelta.Norm(o.Description), RowDelta.Norm(c.Description));
+        AddDiff(d, "Vendor / Merchant", RowDelta.Norm(o.VendorName), RowDelta.Norm(c.VendorName));
+        AddDiff(d, "Receipt / Inv No", RowDelta.Norm(o.ReceiptNo), RowDelta.Norm(c.ReceiptNo));
+        AddDiff(d, "Amount (Ex-Tax)", RowDelta.Norm(o.Amount), RowDelta.Norm(c.Amount));
+        AddDiff(d, "Tax Code", RowDelta.Norm(o.TaxCode), RowDelta.Norm(c.TaxCode));
+        AddDiff(d, "Tax Amount", RowDelta.Norm(o.TaxAmount), RowDelta.Norm(c.TaxAmount));
+        AddDiff(d, "Status", o.Status.ToString(), c.Status.ToString());
+        AddDiff(d, "PV No", RowDelta.Norm(o.PvNo), RowDelta.Norm(c.PvNo));
+        AddDiff(d, "Payout Date", RowDelta.Norm(o.PayoutDate), RowDelta.Norm(c.PayoutDate));
+        AddDiff(d, "Approved By", RowDelta.Norm(o.ApprovedBy), RowDelta.Norm(c.ApprovedBy));
+        AddDiff(d, "Approved Date", RowDelta.Norm(o.ApprovedDate), RowDelta.Norm(c.ApprovedDate));
+        AddDiff(d, "Source", ServerDispatcher.NormalizeClaimSource(o.SubmittedVia), ServerDispatcher.NormalizeClaimSource(c.SubmittedVia));
+        AddDiff(d, "Direction", ServerDispatcher.NormalizeClaimDirection(o.Direction), ServerDispatcher.NormalizeClaimDirection(c.Direction));
+        AddDiff(d, "Flow Type", ServerDispatcher.NormalizeClaimFlowType(o.FlowType), ServerDispatcher.NormalizeClaimFlowType(c.FlowType));
+        AddDiff(d, "Due Date", RowDelta.Norm(o.DueDate), RowDelta.Norm(c.DueDate));
+        return d;
+    }
+
+    /// <summary>Per-field diff mirroring <see cref="ApInvoiceLockedFingerprint"/> (+ Status when <paramref name="badStatus"/>).</summary>
+    private static List<BlockedSyncedFieldDiff> DiffApInvoiceLockedFields(ClaimRecord o, ClaimRecord c, bool badStatus)
+    {
+        var d = new List<BlockedSyncedFieldDiff>();
+        AddDiff(d, "Receipt Date", RowDelta.Norm(o.ReceiptDate), RowDelta.Norm(c.ReceiptDate));
+        AddDiff(d, "Due Date", RowDelta.Norm(o.DueDate), RowDelta.Norm(c.DueDate));
+        AddDiff(d, "Vendor / Merchant", RowDelta.Norm(o.VendorName), RowDelta.Norm(c.VendorName));
+        AddDiff(d, "Receipt / Inv No", RowDelta.Norm(o.ReceiptNo), RowDelta.Norm(c.ReceiptNo));
+        AddDiff(d, "Amount (Ex-Tax)", RowDelta.Norm(o.Amount), RowDelta.Norm(c.Amount));
+        AddDiff(d, "Tax Code", RowDelta.Norm(o.TaxCode), RowDelta.Norm(c.TaxCode));
+        AddDiff(d, "Tax Amount", RowDelta.Norm(o.TaxAmount), RowDelta.Norm(c.TaxAmount));
+        AddDiff(d, "Direction", ServerDispatcher.NormalizeClaimDirection(o.Direction), ServerDispatcher.NormalizeClaimDirection(c.Direction));
+        AddDiff(d, "Flow Type", ServerDispatcher.NormalizeClaimFlowType(o.FlowType), ServerDispatcher.NormalizeClaimFlowType(c.FlowType));
+        AddDiff(d, "PV No", RowDelta.Norm(o.PvNo), RowDelta.Norm(c.PvNo));
+        AddDiff(d, "Payout Date", RowDelta.Norm(o.PayoutDate), RowDelta.Norm(c.PayoutDate));
+        AddDiff(d, "Source", ServerDispatcher.NormalizeClaimSource(o.SubmittedVia), ServerDispatcher.NormalizeClaimSource(c.SubmittedVia));
+        if (badStatus) d.Add(new BlockedSyncedFieldDiff("Status", o.Status.ToString(), c.Status.ToString()));
+        return d;
+    }
+
+    private static void LogBlocked(ClaimRecord c, List<BlockedSyncedFieldDiff> diffs) =>
+        AppLogger.Warn($"[{Module}] Blocked synced-claim edit: ClaimId={c.ClaimId.ToString(CultureInfo.InvariantCulture)}, PV={c.PvNo}; " +
+                       string.Join("; ", diffs.Select(x => $"{x.ColumnHeader}: '{x.ServerValue}' -> '{x.SheetValue}'")));
+
+    /// <summary>Mirrors SQL Accounting money flow (cash book, open AP/AR invoices) into claims_master. Never throws.</summary>
+    private static void TrySyncErpMoneyFlow()
+    {
+        if (!ServerEnvironment.IsOnline) return;
+        try
+        {
+            var snapshot = new FirebirdAccountingService().FetchMoneyFlowSyncSnapshot();
+            lock (_cacheSync) _activeErpPvNos = snapshot.ActivePvNos;
+            var staffList = StaffLookupHelper.LoadCachedStaff()
+                .Where(s => s.StaffID > 0)
+                .Select(s => (s.StaffID, s.StaffDetails?.StaffShortName ?? string.Empty, s.StaffDetails?.StaffName ?? string.Empty))
+                .ToList();
+            ServerDispatcher.SyncErpMoneyFlowClaims(snapshot, staffList, ProjectSqlMap.Keys.ToList());
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[{Module}] SQL Accounting money flow sync skipped: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Outcome of the last successful delta save (consumed by RefreshAfterSave). <see cref="FullList"/> is set only when
+    /// other users changed the server (full repopulate); otherwise only <see cref="TouchedRows"/> are patched in.
+    /// </summary>
+    internal sealed record SaveOutcome(List<ClaimRecord>? FullList, List<ClaimRecord> TouchedRows, bool HasRemoteChanges)
+    {
+        public static readonly SaveOutcome None = new(null, new List<ClaimRecord>(), true);
+    }
+
+    private static SaveOutcome? _lastSaveOutcome;
 
     internal static IReadOnlyList<ClaimTypeRecord> CurrentClaimTypes { get { lock (_cacheSync) return _claimTypes; } }
     internal static IReadOnlyList<VehicleGlAccountRecord> CurrentVehicleGlAccounts { get { lock (_cacheSync) return _vehicleGlAccounts; } }
@@ -45,13 +275,45 @@ internal static class ServerSyncCommands
     {
         string code = ClaimTypeRecord.ExtractGlCode(claimTypeOrCode);
         if (code.Length == 0) return null;
-        return CurrentClaimTypes.FirstOrDefault(t => string.Equals(t.GlCode, code, StringComparison.OrdinalIgnoreCase));
+        var hit = CurrentClaimTypes.FirstOrDefault(t => string.Equals(t.GlCode, code, StringComparison.OrdinalIgnoreCase));
+        if (hit != null) return hit;
+        string parent = ServerDispatcher.ResolveParentGlCode(code, CurrentVehicleGlAccounts);
+        if (string.Equals(parent, code, StringComparison.OrdinalIgnoreCase)) return null;
+        return CurrentClaimTypes.FirstOrDefault(t => string.Equals(t.GlCode, parent, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>Claim type by (clean) description, case-insensitive. A <paramref name="preferredGlCode"/> matching one of the duplicates wins.</summary>
+    internal static ClaimTypeRecord? FindClaimTypeByDescription(string? description, string? preferredGlCode = null)
+    {
+        string d = (description ?? string.Empty).Trim();
+        if (d.Length == 0) return null;
+        var candidates = CurrentClaimTypes.Where(t => string.Equals((t.Description ?? string.Empty).Trim(), d, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (candidates.Count == 0) return null;
+        string pref = ServerDispatcher.ResolveParentGlCode(preferredGlCode, CurrentVehicleGlAccounts);
+        if (pref.Length > 0)
+        {
+            var p = candidates.FirstOrDefault(t => string.Equals(t.GlCode, pref, StringComparison.OrdinalIgnoreCase));
+            if (p != null) return p;
+        }
+        return candidates[0];
+    }
+
+    /// <summary>Parent claim_type_code (906-000) of a claim from its GL Code; falls back to the Claim Type description only when GL Code is blank.</summary>
+    internal static string ResolveParentGlCode(ClaimRecord c)
+    {
+        if (!string.IsNullOrWhiteSpace(c.ResolvedGlCode))
+            return ServerDispatcher.ResolveClaimTypeCode(c, CurrentVehicleGlAccounts);
+        string raw = (c.ClaimType ?? string.Empty).Trim();
+        if (raw.Length == 0) return string.Empty;
+        string code = ClaimTypeRecord.ExtractGlCode(raw);
+        if (FindClaimType(code) != null) return ServerDispatcher.ResolveParentGlCode(code, CurrentVehicleGlAccounts);
+        return FindClaimTypeByDescription(raw)?.GlCode ?? code;
     }
 
     /// <summary>True for 906-000 / 960-000 style parents (flagged in SQL Accounting, or the known vehicle parents).</summary>
     internal static bool RequiresVehiclePlate(string? claimTypeOrCode)
     {
-        string code = ClaimTypeRecord.ExtractGlCode(claimTypeOrCode);
+        string code = ServerDispatcher.ResolveParentGlCode(ClaimTypeRecord.ExtractGlCode(claimTypeOrCode), CurrentVehicleGlAccounts);
         if (code.Length == 0) return false;
         if (code is FirebirdAccountingService.VehicleRepairGlCode or FirebirdAccountingService.VehicleUpkeepGlCode) return true;
         return FindClaimType(code)?.RequiresVehiclePlate == true;
@@ -59,6 +321,52 @@ internal static class ServerSyncCommands
 
     internal static string StaffNameOf(long staffId) =>
         staffId > 0 && StaffNameMap.TryGetValue(staffId, out string? name) ? name : string.Empty;
+
+    internal const string DefaultPaymentMethodGl = "310-002";
+    internal const string DefaultPaymentAccountName = "HONG LEONG BANK";
+
+    internal static IReadOnlyList<AccountingPaymentAccountRow> CurrentPaymentAccounts { get { lock (_cacheSync) return _paymentAccounts; } }
+
+    /// <summary>Resolves a Payment Account label (description or GL code) to its GL code; falls back to <paramref name="fallbackGl"/>, then 310-002.</summary>
+    internal static string ResolvePaymentMethodGl(string? paymentAccount, string? fallbackGl = null)
+    {
+        string text = (paymentAccount ?? string.Empty).Trim();
+        if (text.Length > 0)
+        {
+            var accounts = CurrentPaymentAccounts;
+            var hit = accounts.FirstOrDefault(a => string.Equals(a.Description, text, StringComparison.OrdinalIgnoreCase))
+                      ?? accounts.FirstOrDefault(a => string.Equals(a.GlCode, text, StringComparison.OrdinalIgnoreCase));
+            if (hit != null) return hit.GlCode;
+            if (text.Equals(DefaultPaymentAccountName, StringComparison.OrdinalIgnoreCase)) return DefaultPaymentMethodGl;
+        }
+        string fb = (fallbackGl ?? string.Empty).Trim();
+        return fb.Length > 0 ? fb : DefaultPaymentMethodGl;
+    }
+
+    /// <summary>Bank description for a GL code (e.g. "HONG LEONG BANK"); the code itself when unknown.</summary>
+    internal static string PaymentAccountNameOf(string? glCode)
+    {
+        string code = (glCode ?? string.Empty).Trim();
+        if (code.Length == 0) return string.Empty;
+        var hit = CurrentPaymentAccounts.FirstOrDefault(a => string.Equals(a.GlCode, code, StringComparison.OrdinalIgnoreCase));
+        if (hit != null && hit.Description.Length > 0) return hit.Description;
+        return code.Equals(DefaultPaymentMethodGl, StringComparison.OrdinalIgnoreCase) ? DefaultPaymentAccountName : code;
+    }
+
+    /// <summary>Keeps PaymentMethodGl / PaymentAccount in step; unsynced Petty Cash defaults to the Hong Leong account.</summary>
+    private static void SyncPaymentFields(ClaimRecord c)
+    {
+        if (c.PaymentMethodGl.Length == 0 && c.PaymentAccount.Length == 0 && c.IsPettyCash && !IsClaimSyncedToErp(c)
+            && c.Status is ClaimStatus.Draft or ClaimStatus.Approved)
+        {
+            c.PaymentMethodGl = DefaultPaymentMethodGl;
+        }
+        else if (c.PaymentMethodGl.Length > 0 || c.PaymentAccount.Length > 0)
+        {
+            c.PaymentMethodGl = ResolvePaymentMethodGl(c.PaymentAccount.Length > 0 ? c.PaymentAccount : null, c.PaymentMethodGl);
+        }
+        c.PaymentAccount = PaymentAccountNameOf(c.PaymentMethodGl);
+    }
 
     internal static string SqlProjectOf(string? projectId) =>
         ProjectSqlMap.TryGetValue(RowDelta.NormUpperKey(projectId), out string? sql) ? sql : string.Empty;
@@ -94,35 +402,110 @@ internal static class ServerSyncCommands
             claims ??= new List<ClaimRecord>();
             AppLogger.Info($"[{Module}.SaveClaimsWithDelta] force={forceOverwrite}, Claims={claims.Count}");
 
+            // One fingerprint diff over every saved row, reused by learning, the synced-edit guard and the save itself.
+            var existing = claims.Where(c => c.ClaimId > 0).ToList();
+            var preDelta = ClaimBaseline.Diff(existing, c => c.ClaimId, ServerDispatcher.ClaimFingerprint);
+
             // Only genuinely new / edited claims feed self-learning (captured before the baseline is refreshed).
             List<ClaimRecord> learnable = new();
             try
             {
                 learnable.AddRange(claims.Where(c => c.ClaimId <= 0));
-                var preDelta = ClaimBaseline.Diff(claims.Where(c => c.ClaimId > 0), c => c.ClaimId, ServerDispatcher.ClaimFingerprint);
                 if (preDelta.HasBaseline) learnable.AddRange(preDelta.Modified.Select(m => m.Record));
             }
             catch (Exception ex) { AppLogger.Warn($"[{Module}] Learning delta capture failed: {ex.Message}"); }
 
-            var fresh = ServerDispatcher.PersistClaimsDelta(claims, ClaimBaseline, forceOverwrite);
+            // Synced-record edit guard: ERP-synced claims only accept Remarks edits.
+            var blocked = FindBlockedSyncedEdits(preDelta);
 
-            try
+            if (blocked.Count > 0)
             {
-                foreach (var c in learnable)
+                string list = string.Join("\n", blocked.Take(10).Select(b => $"• Claim {b.Record.ClaimId.ToString(CultureInfo.InvariantCulture)}{FormatPvSuffix(b.Record.PvNo)} — {string.Join(", ", b.Diffs.Select(x => x.ColumnHeader))}"));
+                if (blocked.Count > 10) list += $"\n... and {blocked.Count - 10} more";
+                errorMessage = $"Cannot save edits to {blocked.Count} claim(s) already synced to SQL Accounting:\n\n{list}\n\n" +
+                               "Edit these records directly in SQL Accounting instead (or click 'Load from System' to revert your sheet changes).";
+                return false;
+            }
+
+            DateTime? lastMax;
+            int? lastCount;
+            lock (_cacheSync) { lastMax = _lastServerMaxUpdatedAt; lastCount = _lastServerCount; }
+
+            EnsureLookupCaches();
+            var res = ServerDispatcher.PersistClaimsDeltaWithRemoteCheck(claims, ClaimBaseline, forceOverwrite, preDelta,
+                CurrentVehicleGlAccounts, lastMax, lastCount);
+
+            List<ClaimRecord> snapshotCopy;
+            if (res.FullList == null)
+            {
+                // Surgical fast path: nobody else changed the server; merge only the touched rows.
+                var touched = res.TouchedServerRows;
+                ClaimFilesCoordinator.RememberServerRows(touched);
+                EnrichClaims(touched);
+                MergeBaselineRecords(touched, res.MaxServerUpdatedAt, res.ServerTotalCount);
+                // Shallow copies: the background serializer never races macro-thread mutations of the live records.
+                lock (_cacheSync) snapshotCopy = _baselineRecords.Values.OrderBy(c => c.ReceiptDate).ThenBy(c => c.ClaimId).Select(c => c with { }).ToList();
+                _lastSaveOutcome = new SaveOutcome(null, touched, false);
+            }
+            else
+            {
+                var fresh = res.FullList;
+                CaptureBaselineRecords(fresh);
+                ClaimFilesCoordinator.RememberServerRows(fresh);
+                EnrichClaims(fresh);
+                snapshotCopy = fresh.Select(c => c with { }).ToList();
+                _lastSaveOutcome = new SaveOutcome(fresh, res.TouchedServerRows, true);
+            }
+
+            // Automatic SQL Accounting sync of Approved Petty Cash claims (failures never fail the save).
+            if (ServerEnvironment.IsOnline)
+            {
+                try
                 {
-                    if (c.Status == ClaimStatus.Rejected || string.IsNullOrWhiteSpace(c.VendorName) || string.IsNullOrWhiteSpace(c.ClaimType)) continue;
-                    AiLearningRepository.RecordClaimPattern(c.VendorName, ClaimTypeRecord.ExtractGlCode(c.ClaimType), c.TaxCode);
+                    List<ClaimRecord> approved;
+                    lock (_cacheSync) approved = _baselineRecords.Values.Where(c => c.Status == ClaimStatus.Approved).ToList();
+                    var paid = ClaimExporter.AutoSyncApprovedClaims(approved, out string? erpWarn);
+                    if (!string.IsNullOrWhiteSpace(erpWarn)) _pendingErpSyncWarning = erpWarn;
+                    if (paid.Count > 0)
+                    {
+                        ClaimFilesCoordinator.RememberServerRows(paid);
+                        EnrichClaims(paid);
+                        foreach (var p in paid) ClaimBaseline.UpsertEntry(p.ClaimId, ServerDispatcher.ClaimFingerprint(p), p.ServerUpdatedAt);
+                        MergeBaselineRecords(paid, newMax: null, newCount: null);
+
+                        var outcome = _lastSaveOutcome;
+                        if (outcome != null)
+                        {
+                            var ids = paid.Select(p => p.ClaimId).ToHashSet();
+                            List<ClaimRecord> Merge(List<ClaimRecord> rows) => rows.Where(r => !ids.Contains(r.ClaimId)).Concat(paid).ToList();
+                            _lastSaveOutcome = outcome.FullList != null
+                                ? outcome with { FullList = Merge(outcome.FullList), TouchedRows = Merge(outcome.TouchedRows) }
+                                : outcome with { TouchedRows = Merge(outcome.TouchedRows) };
+                        }
+                        lock (_cacheSync) snapshotCopy = _baselineRecords.Values.OrderBy(c => c.ReceiptDate).ThenBy(c => c.ClaimId).Select(c => c with { }).ToList();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    AppLogger.Warn($"[{Module}] SQL Accounting auto-sync skipped: {ex.Message}");
                 }
             }
-            catch (Exception ex) { AppLogger.Warn($"[{Module}] Claim learning skipped: {ex.Message}"); }
 
-            ClaimFilesCoordinator.RememberServerRows(fresh);
-            EnsureLookupCaches();
-            EnrichClaims(fresh);
-            _lastSavedServerList = fresh;
-
-            // Local snapshot only after the server commit succeeded (server ids included).
-            OfflineSnapshot.Save(fresh, writeToDatabase: false);
+            // Local snapshot (server ids included) + self-learning off the macro thread, after the commit succeeded.
+            _ = Task.Run(() =>
+            {
+                try { OfflineSnapshot.Save(snapshotCopy, writeToDatabase: false); }
+                catch (Exception ex) { AppLogger.Warn($"[{Module}] Post-save offline snapshot failed: {ex.Message}"); }
+                try
+                {
+                    foreach (var c in learnable)
+                    {
+                        if (c.Status == ClaimStatus.Rejected || string.IsNullOrWhiteSpace(c.VendorName) || (string.IsNullOrWhiteSpace(c.ClaimType) && string.IsNullOrWhiteSpace(c.ResolvedGlCode))) continue;
+                        AiLearningRepository.RecordClaimPattern(c.VendorName, ResolveParentGlCode(c), c.TaxCode);
+                    }
+                }
+                catch (Exception ex) { AppLogger.Warn($"[{Module}] Claim learning skipped: {ex.Message}"); }
+            });
             return true;
         }
         catch (ConcurrencyConflictException cex)
@@ -140,18 +523,74 @@ internal static class ServerSyncCommands
         }
     }
 
-    /// <summary>Returns (and clears) the server list captured by the last successful delta save.</summary>
-    internal static List<ClaimRecord>? TakeLastSavedServerList()
+    /// <summary>ERP-synced claims whose non-Remarks fields differ from the last server baseline (edits are not allowed).</summary>
+    internal static List<BlockedSyncedEdit> FindBlockedSyncedEdits(IEnumerable<ClaimRecord>? claims)
     {
-        var list = _lastSavedServerList;
-        _lastSavedServerList = null;
-        return list;
+        var blocked = new List<BlockedSyncedEdit>();
+        if (claims == null) return blocked;
+        try
+        {
+            var existing = claims.Where(c => c.ClaimId > 0).ToList();
+            return FindBlockedSyncedEdits(ClaimBaseline.Diff(existing, c => c.ClaimId, ServerDispatcher.ClaimFingerprint));
+        }
+        catch (Exception ex) { AppLogger.Warn($"[{Module}] Synced-edit guard failed: {ex.Message}"); }
+        return blocked;
+    }
+
+    /// <summary><see cref="FindBlockedSyncedEdits(IEnumerable{ClaimRecord})"/> over an already computed baseline diff.</summary>
+    private static List<BlockedSyncedEdit> FindBlockedSyncedEdits(TableDelta<ClaimRecord> diff)
+    {
+        var blocked = new List<BlockedSyncedEdit>();
+        try
+        {
+            Dictionary<long, ClaimRecord> origs;
+            lock (_cacheSync) origs = _baselineRecords;
+            if (diff.HasBaseline)
+            {
+                foreach (var m in diff.Modified)
+                {
+                    var c = m.Record;
+                    if (!origs.TryGetValue(c.ClaimId, out var orig)) continue;
+                    if (IsClaimSyncedToErp(orig))
+                    {
+                        var diffs = DiffNonRemarksFields(orig, c);
+                        if (diffs.Count > 0)
+                        {
+                            LogBlocked(c, diffs);
+                            blocked.Add(new BlockedSyncedEdit(c, diffs));
+                        }
+                    }
+                    else if (IsOpenApInvoice(orig))
+                    {
+                        // Editable: Status (Draft/Approved/Rejected), ProjectId, Remarks, Approved*, ClaimType.
+                        bool badStatus = c.Status is not (ClaimStatus.Draft or ClaimStatus.Approved or ClaimStatus.Rejected) && c.Status != orig.Status;
+                        var diffs = DiffApInvoiceLockedFields(orig, c, badStatus);
+                        if (diffs.Count > 0)
+                        {
+                            LogBlocked(c, diffs);
+                            blocked.Add(new BlockedSyncedEdit(c, diffs));
+                        }
+                    }
+                }
+            }
+        }
+        catch (Exception ex) { AppLogger.Warn($"[{Module}] Synced-edit guard failed: {ex.Message}"); }
+        return blocked;
+    }
+
+    /// <summary>Returns (and clears) the outcome of the last successful delta save (<see cref="SaveOutcome.None"/> when absent).</summary>
+    internal static SaveOutcome TakeLastSaveOutcome()
+    {
+        var outcome = _lastSaveOutcome;
+        _lastSaveOutcome = null;
+        return outcome ?? SaveOutcome.None;
     }
 
     /// <summary>True when the sheet rows differ from the last server load (new rows, edits, or no baseline).</summary>
     internal static bool HasUnsavedChanges(IEnumerable<ClaimRecord> sheetRows)
     {
-        var rows = sheetRows.Where(c => c.StaffId > 0 && !string.IsNullOrWhiteSpace(c.ProjectId)).ToList();
+        var rows = sheetRows.Where(c => c.IsFromSqlAccounting || c.Amount != 0m || !string.IsNullOrWhiteSpace(c.VendorName) ||
+                                        (c.StaffId > 0 && !string.IsNullOrWhiteSpace(c.ProjectId))).ToList();
         if (rows.Any(c => c.ClaimId <= 0)) return true;
         var delta = ClaimBaseline.Diff(rows, c => c.ClaimId, ServerDispatcher.ClaimFingerprint);
         return !delta.HasBaseline || delta.Added.Count > 0 || delta.Modified.Count > 0;
@@ -174,6 +613,7 @@ internal static class ServerSyncCommands
             int refreshed = RowDelta.RefreshByIds(new PostgreSqlService(), conflicts, "claims_master", "claim_id", ClaimBaseline,
                 r => MapClaimForFingerprint((object)r), c => c.ClaimId, ServerDispatcher.ClaimFingerprint, c => c.ServerUpdatedAt);
             AppLogger.Info($"[{Module}] Keep Server Values: refreshed {refreshed} claim baseline(s).");
+            if (refreshed > 0) CaptureBaselineRecords(ServerDispatcher.FetchClaims());
         }
         catch (Exception ex)
         {
@@ -185,14 +625,21 @@ internal static class ServerSyncCommands
     private static ClaimRecord MapClaimForFingerprint(object row)
     {
         string statusText = ServerSyncHelper.ColumnText(row, "status");
+        string sqlProj = ServerSyncHelper.ColumnText(row, "sql_account_project_code").Trim();
+        if (sqlProj.Length == 0) sqlProj = ServerSyncHelper.ColumnText(row, "erp_project_code").Trim();
+        string paymentGl = ServerSyncHelper.ColumnText(row, "payment_method_gl").Trim();
         return new ClaimRecord
         {
             ClaimId = Convert.ToInt64(ServerSyncHelper.Col(row, "claim_id") ?? 0L, CultureInfo.InvariantCulture),
             ReceiptDate = ServerSyncHelper.DateOrDefault(ServerSyncHelper.Col(row, "receipt_date"), DateOnly.FromDateTime(DateTime.Today)),
             ProjectId = RowDelta.NormUpperKey(ServerSyncHelper.ColumnText(row, "project_id")),
+            SqlAccountProject = sqlProj,
+            PaymentMethodGl = paymentGl,
+            PaymentAccount = paymentGl.Length > 0 ? PaymentAccountNameOf(paymentGl) : string.Empty,
             StaffId = Convert.ToInt64(ServerSyncHelper.Col(row, "staff_id") ?? 0L, CultureInfo.InvariantCulture),
             OtherStaffs = ServerSyncHelper.ColumnText(row, "other_staffs"),
             ClaimType = ServerSyncHelper.ColumnText(row, "claim_type_code").Trim(),
+            ResolvedGlCode = ResolvedGlFromRow(row),
             VehiclePlate = ServerSyncHelper.ColumnText(row, "vehicle_plate"),
             Description = ServerSyncHelper.ColumnText(row, "description"),
             VendorName = ServerSyncHelper.ColumnText(row, "vendor_name"),
@@ -207,10 +654,21 @@ internal static class ServerSyncCommands
             ApprovedBy = ServerSyncHelper.ColumnText(row, "approved_by"),
             ApprovedDate = ServerSyncHelper.ValidDate(ServerSyncHelper.Col(row, "approved_date")),
             SubmittedVia = ServerDispatcher.NormalizeClaimSource(ServerSyncHelper.ColumnText(row, "submitted_via")),
+            Direction = ServerDispatcher.NormalizeClaimDirection(ServerSyncHelper.ColumnText(row, "direction")),
+            FlowType = ServerDispatcher.NormalizeClaimFlowType(ServerSyncHelper.ColumnText(row, "flow_type")),
+            DueDate = ServerSyncHelper.ValidDate(ServerSyncHelper.Col(row, "due_date")),
+            ErpSourceTable = ServerSyncHelper.ColumnText(row, "erp_source_table").Trim(),
+            CompanyCode = ServerSyncHelper.ColumnText(row, "company_code").Trim(),
             ReceiptFileId = ReadFileId(ServerSyncHelper.Col(row, "receipt_file_id")),
             ReceiptFileName = ServerSyncHelper.ColumnText(row, "receipt_file_name"),
             ServerUpdatedAt = RowDelta.ReadUpdatedAt(row)
         };
+    }
+
+    private static string ResolvedGlFromRow(object row)
+    {
+        string gl = ServerSyncHelper.ColumnText(row, "resolved_gl_code").Trim();
+        return gl.Length > 0 ? gl : ServerSyncHelper.ColumnText(row, "claim_type_code").Trim();
     }
 
     private static long? ReadFileId(object? raw)
@@ -228,11 +686,27 @@ internal static class ServerSyncCommands
     /// <c>updated_at</c> bump is not reported as a concurrency conflict on the next save.
     /// </summary>
     internal static ClaimRecord? AttachReceiptToSavedClaim(long claimId, long fileId, string fileName)
+        => AttachFilesToSavedClaim(claimId, new[] { new ClaimFileLink(fileId, fileName) });
+
+    internal static ClaimRecord? AttachFilesToSavedClaim(long claimId, IEnumerable<ClaimFileLink> files)
+        => Rebaseline(ServerDispatcher.LinkClaimFiles(claimId, files));
+
+    internal static ClaimRecord? UpdateFileDocTypeOnSavedClaim(long claimId, long fileId, string docType)
+        => Rebaseline(ServerDispatcher.UpdateClaimFileDocType(claimId, fileId, docType));
+
+    internal static ClaimRecord? UnlinkFileFromSavedClaim(long claimId, long fileId)
+        => Rebaseline(ServerDispatcher.UnlinkClaimFile(claimId, fileId));
+
+    /// <summary>Caches the fresh row's files and re-baselines it so the updated_at bump is not a concurrency conflict.</summary>
+    private static ClaimRecord? Rebaseline(ClaimRecord? fresh)
     {
-        var fresh = ServerDispatcher.UpdateClaimReceiptFile(claimId, fileId, fileName);
         if (fresh == null) return null;
         ClaimFilesCoordinator.RememberServerRows(new[] { fresh });
         ClaimBaseline.UpsertEntry(fresh.ClaimId, ServerDispatcher.ClaimFingerprint(fresh), fresh.ServerUpdatedAt);
+        // Our own updated_at bump must not read as a remote change on the next surgical save.
+        EnsureLookupCaches();
+        EnrichClaims(new List<ClaimRecord> { fresh });
+        MergeBaselineRecords(new[] { fresh }, newMax: null, newCount: null);
         return fresh;
     }
 
@@ -242,12 +716,16 @@ internal static class ServerSyncCommands
     internal static List<ClaimRecord> FetchClaimRecords()
     {
         EnsureLookupCaches();
+        if (ServerEnvironment.IsOnline) TrySyncErpMoneyFlow();
         var list = ServerSyncHelper.FetchAuthoritativeList(Module, "ClaimRecord (claims_master)", _ =>
         {
             var claims = ServerDispatcher.FetchClaims();
             AppLogger.Info($"[PostgreSQL Query] claims_master returned {claims.Count} record(s).");
+            // Enrich first so the baseline fingerprints match the rows the sheet will show (default Payment Account).
+            EnrichClaims(claims);
             // Only reached when the server answered: an empty result is an authoritative (empty) baseline.
             ClaimBaseline.Capture(claims, c => c.ClaimId, ServerDispatcher.ClaimFingerprint, c => c.ServerUpdatedAt);
+            CaptureBaselineRecords(claims);
             ClaimFilesCoordinator.RememberServerRows(claims);
             return claims;
         });
@@ -262,15 +740,18 @@ internal static class ServerSyncCommands
         foreach (var c in claims)
         {
             c.ProjectId = RowDelta.NormUpperKey(c.ProjectId);
-            if (string.IsNullOrWhiteSpace(c.SqlAccountProject)) c.SqlAccountProject = SqlProjectOf(c.ProjectId);
+            c.SqlAccountProject = (c.SqlAccountProject ?? string.Empty).Trim();
+            if (c.SqlAccountProject.Length == 0) c.SqlAccountProject = (c.ErpProjectCode ?? string.Empty).Trim();
+            SyncPaymentFields(c);
             if (string.IsNullOrWhiteSpace(c.StaffName)) c.StaffName = StaffNameOf(c.StaffId);
 
-            // Offline snapshots store the bare GL code: restore the dropdown label.
-            var type = FindClaimType(c.ClaimType);
-            if (type != null && !c.ClaimType.Contains(" - ", StringComparison.Ordinal)) c.ClaimType = type.DisplayLabel;
-
-            if (string.IsNullOrWhiteSpace(c.ResolvedGlCode))
-                c.ResolvedGlCode = ServerDispatcher.ResolveVehicleGlCode(c.ClaimType, c.VehiclePlate, vehicleGl).ResolvedCode;
+            // Clean description in Claim Type; authoritative GL Code (per-vehicle sub-account when a plate matches).
+            string parentCode = ResolveParentGlCode(c);
+            var type = FindClaimType(parentCode);
+            c.ClaimType = type != null && !string.IsNullOrWhiteSpace(type.Description)
+                ? type.Description
+                : (string.IsNullOrWhiteSpace(c.ClaimType) ? parentCode : c.ClaimType);
+            c.ResolvedGlCode = ServerDispatcher.ResolveVehicleGlCode(parentCode, c.VehiclePlate, vehicleGl).ResolvedCode;
             c.TotalAmount = c.Amount + c.TaxAmount;
 
             // Receipt file / Source are [JsonIgnore] or creation-only: restore from the server cache, then label.
@@ -313,10 +794,33 @@ internal static class ServerSyncCommands
 
             DataList.SyncVehiclePlateLists(ServerSyncHelper.LoadVehiclePlateDirectory(Module));
 
-            var claimTypes = CurrentClaimTypes.Select(t => t.DisplayLabel).Where(l => l.Length > 0).ToList();
+            var claimTypes = CurrentClaimTypes.Select(t => (t.Description ?? string.Empty).Trim()).Where(l => l.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             if (claimTypes.Count > 0) DataList.SyncValues("ClaimTypeList", claimTypes);
 
+            var paymentNames = CurrentPaymentAccounts.Select(a => a.Description.Trim()).Where(n => n.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (paymentNames.Count > 0) DataList.SyncValues("PaymentAccountList", paymentNames);
+
             DataList.SyncValues("TaxCodeList", ClaimTaxCodes.All.Where(c => c.Length > 0).ToList());
+            DataList.SyncValues("ClaimDirectionList", ClaimDirections.All.Where(c => c.Length > 0).ToList());
+            DataList.SyncValues("ClaimFlowTypeList", ClaimFlowTypes.All.Where(c => c.Length > 0).ToList());
+            DataList.SyncValues("ClaimStatusList", new List<string>
+            {
+                nameof(ClaimStatus.Draft), nameof(ClaimStatus.Approved), nameof(ClaimStatus.Paid),
+                nameof(ClaimStatus.Rejected), nameof(ClaimStatus.Receivable)
+            });
+            // Per-sheet lists: "Claims Out" (ClaimsOutTable) / "Claims In" (ClaimsInTable).
+            DataList.SyncValues("ClaimOutFlowTypeList", ClaimFlowTypes.OutTypes.ToList());
+            DataList.SyncValues("ClaimInFlowTypeList", ClaimFlowTypes.InTypes.ToList());
+            DataList.SyncValues("ClaimOutStatusList", new List<string>
+            {
+                nameof(ClaimStatus.Draft), nameof(ClaimStatus.Approved), nameof(ClaimStatus.Paid), nameof(ClaimStatus.Rejected)
+            });
+            DataList.SyncValues("ClaimInStatusList", new List<string>
+            {
+                nameof(ClaimStatus.Draft), nameof(ClaimStatus.Receivable), nameof(ClaimStatus.Paid),
+                nameof(ClaimStatus.Settled), nameof(ClaimStatus.Rejected)
+            });
         }
         catch (Exception ex)
         {
@@ -356,11 +860,13 @@ internal static class ServerSyncCommands
         }
         catch (Exception ex) { AppLogger.Warn($"[{Module}] Project lookup failed: {ex.Message}"); }
 
-        if (refreshFromSqlAccounting) TryMirrorSqlClaimAccounts(out _);
+        if (refreshFromSqlAccounting) TryMirrorSqlClaimAccounts();
         var (types, vehicles) = LoadClaimAccountsFromServerOrSnapshot();
+        var paymentAccounts = LoadPaymentAccounts(refreshFromSqlAccounting);
 
         lock (_cacheSync)
         {
+            _paymentAccounts = paymentAccounts;
             _staffNameMap = staffMap;
             _projectSqlMap = projectMap;
             _claimTypes = types;
@@ -371,18 +877,41 @@ internal static class ServerSyncCommands
             $"{types.Count} claim type(s), {vehicles.Count} vehicle GL sub-account(s).");
     }
 
+    /// <summary>Bank / cash accounts: SQL Accounting -> PostgreSQL mirror when requested, else server cache, else offline snapshot. Never throws.</summary>
+    private static List<AccountingPaymentAccountRow> LoadPaymentAccounts(bool refreshFromSqlAccounting)
+    {
+        List<AccountingPaymentAccountRow>? rows = null;
+        try
+        {
+            if (ServerEnvironment.IsOnline)
+            {
+                if (refreshFromSqlAccounting)
+                {
+                    try
+                    {
+                        var fb = new FirebirdAccountingService().FetchPaymentAccounts();
+                        if (fb.Count > 0) ServerDispatcher.SyncSqlPaymentAccounts(fb);
+                    }
+                    catch (Exception ex) { AppLogger.Warn($"[{Module}] Payment account mirror skipped: {ex.Message}"); }
+                }
+                rows = ServerDispatcher.FetchSqlPaymentAccounts();
+                if (rows.Count > 0) OfflineSnapshot.Save(rows, writeToDatabase: false);
+            }
+        }
+        catch (Exception ex) { AppLogger.Warn($"[{Module}] Payment account lookup failed: {ex.Message}"); }
+
+        if (rows == null || rows.Count == 0)
+            rows = OfflineSnapshot.Load<List<AccountingPaymentAccountRow>>() ?? new List<AccountingPaymentAccountRow>();
+        return rows.OrderBy(r => r.GlCode, StringComparer.Ordinal).ToList();
+    }
+
     /// <summary>
     /// SQL Accounting (Firebird) -> PostgreSQL mirror. Never throws: an unreachable Firebird host is logged and the
-    /// cached PostgreSQL lookup is used instead. Returns false with <paramref name="error"/> on failure.
+    /// cached PostgreSQL lookup is used instead.
     /// </summary>
-    private static bool TryMirrorSqlClaimAccounts(out string error)
+    private static void TryMirrorSqlClaimAccounts()
     {
-        error = string.Empty;
-        if (!ServerEnvironment.IsOnline)
-        {
-            error = "The server is offline.";
-            return false;
-        }
+        if (!ServerEnvironment.IsOnline) return;
 
         AccountingClaimAccountsResult result;
         try
@@ -391,21 +920,17 @@ internal static class ServerSyncCommands
         }
         catch (Exception ex)
         {
-            error = $"SQL Accounting is unreachable: {ex.Message}";
             AppLogger.Warn($"[{Module}] Firebird SQL Accounting unreachable ({ex.Message}); using cached PostgreSQL claim accounts.");
-            return false;
+            return;
         }
 
         try
         {
             ServerDispatcher.SyncSqlClaimAccounts(result);
-            return true;
         }
         catch (Exception ex)
         {
-            error = $"Mirroring claim accounts to the server failed: {ex.Message}";
             AppLogger.Warn($"[{Module}] lookup_sql_claim_types sync failed: {ex.Message}");
-            return false;
         }
     }
 
@@ -438,51 +963,4 @@ internal static class ServerSyncCommands
         return (types.OrderBy(t => t.GlCode, StringComparer.Ordinal).ToList(), vehicles);
     }
 
-    // =========================================================================
-    // 5. RIBBON: SYNC SQL CLAIM TYPES (runs on the Excel macro thread)
-    // =========================================================================
-    internal static void SyncSqlClaimTypesInteractive()
-    {
-        try
-        {
-            if (!ServerEnvironment.IsOnline)
-            {
-                MessageBox.Show("The server is offline. Ping the server first, then sync the SQL Accounting claim types again.",
-                    "Sync SQL Claim Types", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
-
-            bool mirrored;
-            string error;
-            using (LoadingOverlay.BeginScope("Claim Manager — Sync SQL Claim Types", "Reading claim accounts from SQL Accounting…",
-                       operationKey: "Claim Manager — Syncing SQL Claim Types"))
-            {
-                mirrored = TryMirrorSqlClaimAccounts(out error);
-                LoadingOverlay.Report("Refreshing claim type lists…");
-                LoadLookupCaches(refreshFromSqlAccounting: false);
-                WriteLookupLists();
-                SheetMapper.PopulateClaimTypesTable();
-            }
-
-            int types = CurrentClaimTypes.Count;
-            int vehicles = CurrentVehicleGlAccounts.Count;
-            if (mirrored)
-            {
-                SheetOperations.ShowStatusConfirmation($"Synced {types} claim type(s) and {vehicles} vehicle GL sub-account(s) from SQL Accounting.");
-                MessageBox.Show($"Synced from SQL Accounting:\n\n  • {types} claim type(s)\n  • {vehicles} per-vehicle GL sub-account(s)",
-                    "Sync SQL Claim Types", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            }
-            else
-            {
-                MessageBox.Show($"{error}\n\nThe last synced claim types were loaded instead ({types} claim type(s), {vehicles} vehicle GL sub-account(s)).",
-                    "Sync SQL Claim Types", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            }
-        }
-        catch (Exception ex)
-        {
-            AppLogger.Error($"[{Module}] SyncSqlClaimTypesInteractive failed", ex);
-            MessageBox.Show($"Claim types could not be synced.\n\n{ex.Message}", "Sync SQL Claim Types",
-                MessageBoxButtons.OK, MessageBoxIcon.Error);
-        }
-    }
 }

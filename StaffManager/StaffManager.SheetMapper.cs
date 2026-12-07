@@ -110,18 +110,6 @@ public static partial class SheetMapper
             }
         },
 
-        CustomValidator = (wb, masters, errors, warnings) =>
-        {
-            foreach (var s in masters)
-            {
-                var d = s.StaffDetails;
-                if (d.ResignDate.HasValue && d.ResignDate.Value < d.JoinDate)
-                {
-                    errors.Add($"  [{MasterSheetName}]: Staff ID '{s.StaffID}' ({d.StaffName}) Resign Date ({d.ResignDate.Value:dd/MM/yyyy}) cannot be earlier than Join Date ({d.JoinDate:dd/MM/yyyy}).");
-                }
-            }
-        },
-
         OrderMasterRecords = records => records
             .OrderBy(s => s.StaffDetails.ContractStatus == ContractStatus.Resigned ? 1 : 0)
             .ThenBy(s => s.StaffID)

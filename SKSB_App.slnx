@@ -11,6 +11,7 @@
   <Project Path="ProjectManager/ProjectManager.csproj" />
   <Project Path="ReportGenerator/ReportGenerator.csproj" />
   <Project Path="ScheduleManager/ScheduleManager.csproj" />
+  <Project Path="SqlAccBridge/SqlAccBridge.csproj" />
   <Project Path="StaffManager/StaffManager.csproj" />
   <Project Path="VehicleManager/VehicleManager.csproj" />
   <Project Path="ZkBridge/ZkBridge.csproj" />

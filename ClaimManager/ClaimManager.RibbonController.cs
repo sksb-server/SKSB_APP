@@ -29,29 +29,13 @@ public class RibbonController : ManagerRibbonBase
 
     protected override string GetCustomGroupsXml() => @"
                 <group id='grpClaimOperations' getLabel='GetCustomLabel'>
-                  <button id='btnSyncSqlClaimTypes'
-                          getEnabled='GetEditActionEnabled'
-                          getLabel='GetCustomLabel'
-                          size='large'
-                          imageMso='RefreshAll'
-                          getScreentip='GetCustomScreentip'
-                          getSupertip='GetCustomSupertip'
-                          onAction='OnSyncSqlClaimTypesClicked' />
-                  <button id='btnExportClaimPv'
-                          getLabel='GetCustomLabel'
-                          size='large'
-                          imageMso='ExportExcel'
-                          getScreentip='GetCustomScreentip'
-                          getSupertip='GetCustomSupertip'
-                          onAction='OnExportClaimPvClicked' />
-                  <button id='btnImportClaimReceipt'
-                          getEnabled='GetEditActionEnabled'
-                          getLabel='GetCustomLabel'
-                          size='large'
-                          imageMso='ImportExcel'
-                          getScreentip='GetCustomScreentip'
-                          getSupertip='GetCustomSupertip'
-                          onAction='OnImportClaimReceiptClicked' />
+                  <splitButton id='sbImportClaimFiles' size='large' getEnabled='GetEditActionEnabled'>
+                    <button id='btnImportClaimReceipt' getLabel='GetCustomLabel' imageMso='ImportExcel' getScreentip='GetCustomScreentip' getSupertip='GetCustomSupertip' onAction='OnImportClaimReceiptClicked' />
+                    <menu id='mnuImportClaimFiles'>
+                      <button id='btnImportClaimFilesPick' getLabel='GetCustomLabel' imageMso='FileOpen' getScreentip='GetCustomScreentip' getSupertip='GetCustomSupertip' onAction='OnImportClaimReceiptClicked' />
+                      <button id='btnImportClaimFolder' getLabel='GetCustomLabel' imageMso='Folder' getScreentip='GetCustomScreentip' getSupertip='GetCustomSupertip' onAction='OnImportClaimFolderClicked' />
+                    </menu>
+                  </splitButton>
                 </group>";
 
     // An empty fetch still populates the Claim Types table and the summary sheet.
@@ -70,18 +54,15 @@ public class RibbonController : ManagerRibbonBase
     // =========================================================================
     // 3. CLAIM OPERATION CALLBACKS (all COM / dialog work deferred to the macro thread)
     // =========================================================================
-    public void OnSyncSqlClaimTypesClicked(IRibbonControl control)
-    {
-        if (AuthContext.IsCurrentWorkbookReadOnly) return;
-        ExcelAsyncUtil.QueueAsMacro(ServerSyncCommands.SyncSqlClaimTypesInteractive);
-    }
-
-    public void OnExportClaimPvClicked(IRibbonControl control) =>
-        ExcelAsyncUtil.QueueAsMacro(ClaimExporter.RunInteractive);
-
     public void OnImportClaimReceiptClicked(IRibbonControl control)
     {
         if (AuthContext.IsCurrentWorkbookReadOnly) return;
-        ExcelAsyncUtil.QueueAsMacro(ClaimReceiptImporter.RunInteractive);
+        ExcelAsyncUtil.QueueAsMacro(() => ClaimReceiptImporter.RunInteractive(fromFolder: false));
+    }
+
+    public void OnImportClaimFolderClicked(IRibbonControl control)
+    {
+        if (AuthContext.IsCurrentWorkbookReadOnly) return;
+        ExcelAsyncUtil.QueueAsMacro(() => ClaimReceiptImporter.RunInteractive(fromFolder: true));
     }
 }

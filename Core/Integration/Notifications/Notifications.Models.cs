@@ -6,6 +6,14 @@ public static class NotificationPriority
     public const string Urgent = "urgent";
 }
 
+/// <summary>Server-side delivery cadence: <c>event</c> pushes on change, <c>daily</c> once per day, <c>sticky_urgent</c> once per day and cannot be dismissed until resolved at the source.</summary>
+public static class NotificationCadence
+{
+    public const string Event = "event";
+    public const string Daily = "daily";
+    public const string StickyUrgent = "sticky_urgent";
+}
+
 public static class NotificationCategories
 {
     public const string CommentNew = "comment_new";
@@ -51,6 +59,16 @@ public sealed class UserNotification
     public DateTime? ResolvedAt { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
+    public string Cadence { get; set; } = NotificationCadence.Event;
+    public string? ContentFingerprint { get; set; }
+    public DateTime? LastPushedAt { get; set; }
+    public DateTime? LastPushedDate { get; set; }
+
+    /// <summary>Computed by <c>fetch_user_notifications</c>: true when this row is due for a sound/toast push.</summary>
+    public bool ShouldPush { get; set; }
+
+    /// <summary>Condition-backed urgent notification that stays until resolved at the source (cannot be dismissed).</summary>
+    public bool IsSticky => string.Equals(Cadence, NotificationCadence.StickyUrgent, StringComparison.OrdinalIgnoreCase);
 
     public bool IsUrgent => string.Equals(Priority, NotificationPriority.Urgent, StringComparison.OrdinalIgnoreCase);
 

@@ -92,12 +92,12 @@ internal static class ProjectFileActionOverlay
         try
         {
             if (_isBusy) return;
-            if (!TryResolveFileCell(target, out string table, out string code, out string category, out string sheetName))
+            if (!TryResolveFileCell(target, out string table, out string code, out string category, out string sheetName, out DateOnly? documentDate))
             {
                 Hide();
                 return;
             }
-            Show(target, table, code, category, sheetName);
+            Show(target, table, code, category, sheetName, documentDate);
         }
         catch (Exception ex)
         {
@@ -111,10 +111,12 @@ internal static class ProjectFileActionOverlay
         try
         {
             if (_isBusy) return;
-            if (!TryResolveFileCell(target, out string table, out string code, out string category, out string sheetName)) return;
+            if (!TryResolveFileCell(target, out string table, out string code, out string category, out string sheetName, out DateOnly? documentDate)) return;
             cancel = true;
             Hide();
-            QueueAction(code, category, table, sheetName);
+            if (category == SheetMapper.SummaryOneDriveAction) QueueOneDrive(code);
+            else if (IsOtherMenuCell(table, category)) QueueMenu(code, table, sheetName);
+            else QueueAction(code, category, table, sheetName, documentDate);
         }
         catch (Exception ex)
         {
@@ -123,27 +125,32 @@ internal static class ProjectFileActionOverlay
     }
 
     /// <summary>True when <paramref name="target"/> is one data-body cell in a file column with a non-empty Project Code.</summary>
-    private static bool TryResolveFileCell(dynamic target, out string table, out string code, out string category, out string sheetName)
+    private static bool TryResolveFileCell(dynamic target, out string table, out string code, out string category, out string sheetName, out DateOnly? documentDate)
     {
         table = code = category = sheetName = string.Empty;
-        if ((int)target.Cells.Count != 1) return false;
+        documentDate = null;
+        if (Convert.ToInt64((object)target.CountLarge) != 1) return false;
 
         dynamic? lo;
         try { lo = target.ListObject; } catch { lo = null; }
         string name = lo == null ? string.Empty : (string)lo.Name;
         if (lo == null || !FileTables.Contains(name, StringComparer.OrdinalIgnoreCase))
         {
-            // Project Summary file bar (A5:C5).
+            // Project Summary: file bar (A5:E5) or daily Claim Files / Daily Reports cells.
             try
             {
                 string wsName = (string)target.Worksheet.Name;
                 if (!SheetMapper.IsSummarySheet(wsName)) return false;
-                if (!SheetMapper.TryGetSummaryFileCategory((int)target.Row, (int)target.Column, out category)) return false;
                 code = SheetMapper.GetSummarySelectedProjectCode(target.Worksheet);
                 if (code.Length == 0) return false;
-                table = string.Empty;
                 sheetName = wsName;
-                return true;
+                if (SheetMapper.TryGetSummaryFileCategory((int)target.Row, (int)target.Column, out category))
+                {
+                    table = string.Empty;
+                    return true;
+                }
+                if (lo == null || !name.Equals("ProjectSummaryTable", StringComparison.OrdinalIgnoreCase)) return false;
+                return TryResolveSummaryDailyCell(target, lo, name, out table, out category, out documentDate);
             }
             catch { return false; }
         }
@@ -174,24 +181,81 @@ internal static class ProjectFileActionOverlay
         }
 
         if (codeIdx < 0) return false;
+        // Blank rows resolve with code = "" so the '↑ Upload' bar can offer 'Import Project Files'.
         code = (Convert.ToString(range.Cells[rowIdx, codeIdx].Value2) ?? string.Empty).Trim().ToUpperInvariant();
-        if (code.Length == 0) return false;
 
         table = name;
         sheetName = (string)target.Worksheet.Name;
         return true;
     }
 
+    private static bool TryResolveSummaryDailyCell(dynamic target, dynamic lo, string name, out string table, out string category, out DateOnly? documentDate)
+    {
+        table = category = string.Empty;
+        documentDate = null;
+        dynamic? body = lo.DataBodyRange;
+        if (body == null) return false;
+        int row = (int)target.Row, col = (int)target.Column;
+        int bodyTop = (int)body.Row;
+        if (row < bodyTop || row >= bodyTop + (int)body.Rows.Count) return false;
+
+        dynamic range = lo.Range;
+        int colIdx = col - (int)range.Column + 1;
+        int rowIdx = row - (int)range.Row + 1;
+        int colCount = (int)range.Columns.Count;
+        if (colIdx < 1 || colIdx > colCount) return false;
+
+        string header = (Convert.ToString(range.Cells[1, colIdx].Value2) ?? string.Empty).Trim();
+        if (header.Equals("Claim Files", StringComparison.OrdinalIgnoreCase)) category = ProjectFileCategory.CombinedClaimsQuery;
+        else if (header.Equals("Daily Reports", StringComparison.OrdinalIgnoreCase)) category = ProjectFileCategory.DailyReport;
+        else return false;
+
+        int dateIdx = -1;
+        for (int c = 1; c <= colCount; c++)
+        {
+            string h = (Convert.ToString(range.Cells[1, c].Value2) ?? string.Empty).Trim();
+            if (h.Equals("Date", StringComparison.OrdinalIgnoreCase)) { dateIdx = c; break; }
+        }
+        if (dateIdx < 0) return false;
+
+        object? rawDate = range.Cells[rowIdx, dateIdx].Value2;
+        documentDate = SheetMapper.CellToDate(rawDate);
+        if (!documentDate.HasValue) return false;
+        table = name;
+        return true;
+    }
+
+    private static bool IsOtherMenuCell(string table, string category)
+        => category == ProjectFileCategory.Other && FileTables.Contains(table, StringComparer.OrdinalIgnoreCase);
+
     // =========================================================================
     // 3. QUICK ACTION BAR
     // =========================================================================
     private static void Hide() => _bar?.Hide();
 
-    private static void Show(dynamic target, string table, string code, string category, string sheetName)
+    private static int CountFor(string code, string category, DateOnly? date)
+        => date.HasValue ? ProjectFilesCoordinator.GetDateCount(code, category, date.Value) : ProjectFilesCoordinator.GetCount(code, category);
+
+    private static string UploadCategory(string category)
+        => category == ProjectFileCategory.CombinedClaimsQuery ? ProjectFileCategory.Claim : category;
+
+    private static void Show(dynamic target, string table, string code, string category, string sheetName, DateOnly? documentDate)
     {
         _bar ??= new FileActionBarOverlay();
-        int count = ProjectFilesCoordinator.GetCount(code, category);
-        bool pending = ProjectFilesCoordinator.HasPendingUpload(code, category);
+
+        if (category == SheetMapper.SummaryOneDriveAction)
+        {
+            _bar.Show(target, new[] { new ActionBarButton("☁ Open in OneDrive", Blue, () => QueueOneDrive(code)) }, 150);
+            return;
+        }
+        if (IsOtherMenuCell(table, category))
+        {
+            _bar.Show(target, new[] { new ActionBarButton("▾ Files...", Slate, () => QueueMenu(code, table, sheetName)) }, 110);
+            return;
+        }
+
+        int count = code.Length == 0 ? 0 : CountFor(code, category, documentDate);
+        bool pending = code.Length > 0 && ProjectFilesCoordinator.HasPendingUpload(code, category);
 
         ActionBarButton[] buttons;
         int minWidthDip;
@@ -201,20 +265,20 @@ internal static class ProjectFileActionOverlay
             buttons = new[]
             {
                 new ActionBarButton(count > 1 ? $"▸ Preview ({count})" : "▸ Preview", Teal,
-                    () => QueuePreview(code, category, table, sheetName), 44f, "Preview files"),
+                    () => QueuePreview(code, category, table, sheetName, documentDate), 44f, "Preview files"),
                 new ActionBarButton("↓ Download", Slate,
-                    () => QueueDownload(code, category, table, sheetName), 32f, "Download file")
+                    () => QueueDownload(code, category, table, sheetName, documentDate), 32f, "Download file")
             };
             minWidthDip = 170;
         }
         else if (count == 0 && pending)
         {
-            buttons = new[] { new ActionBarButton("◷ Pending Save", Amber, () => QueueAction(code, category, table, sheetName)) };
+            buttons = new[] { new ActionBarButton("◷ Pending Save", Amber, () => QueueAction(code, category, table, sheetName, documentDate)) };
             minWidthDip = 120;
         }
         else if (count == 0)
         {
-            buttons = new[] { new ActionBarButton("↑ Upload", Blue, () => QueueUpload(code, category, table, sheetName)) };
+            buttons = new[] { new ActionBarButton("↑ Upload", Blue, () => QueueUpload(code, category, table, sheetName, documentDate)) };
             minWidthDip = 96;
         }
         else
@@ -222,11 +286,11 @@ internal static class ProjectFileActionOverlay
             buttons = new[]
             {
                 new ActionBarButton(count > 1 ? $"▸ Preview ({count})" : "▸ Preview", Teal,
-                    () => QueuePreview(code, category, table, sheetName), 44f, "Preview files"),
+                    () => QueuePreview(code, category, table, sheetName, documentDate), 44f, "Preview files"),
                 new ActionBarButton("↓ Download", Slate,
-                    () => QueueDownload(code, category, table, sheetName), 32f, "Download file"),
+                    () => QueueDownload(code, category, table, sheetName, documentDate), 32f, "Download file"),
                 new ActionBarButton("+ Upload", Blue,
-                    () => QueueUpload(code, category, table, sheetName), 24f, "Upload more files")
+                    () => QueueUpload(code, category, table, sheetName, documentDate), 24f, "Upload more files")
             };
             minWidthDip = 225;
         }
@@ -237,36 +301,91 @@ internal static class ProjectFileActionOverlay
     // 4. ACTIONS (always on the Excel macro thread)
     // =========================================================================
     /// <summary>Primary (double-click) action: Pending info / Upload / Preview.</summary>
-    private static void QueueAction(string code, string category, string table, string sheetName)
+    private static void QueueAction(string code, string category, string table, string sheetName, DateOnly? documentDate = null)
     {
         RunQueued(code, () =>
         {
-            int count = ProjectFilesCoordinator.GetCount(code, category);
+            int count = CountFor(code, category, documentDate);
             if (count == 0 && AuthContext.IsCurrentWorkbookReadOnly) return;
-            if (count == 0 &&ProjectFilesCoordinator.HasPendingUpload(code, category))
+            if (count == 0 && code.Length > 0 && ProjectFilesCoordinator.HasPendingUpload(code, category))
             {
                 SheetOperations.UnfreezeForModal();
+                int pendingCount = ProjectFilesCoordinator.GetPendingCount(code, category, aggregateOther: category == ProjectFileCategory.Other);
                 MessageBox.Show(
-                    $"The project letter for '{code}' was imported from a PDF and will be uploaded automatically when you click 'Save to System'.",
+                    $"{pendingCount} file{(pendingCount == 1 ? string.Empty : "s")} queued for '{code}' ({ProjectFileCategory.GetDisplayLabel(category)}) will be uploaded automatically when you click 'Save to System'.",
                     "Pending Upload", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
-            else if (count == 0) RunDirectUpload(code, category, table, sheetName);
-            else RunPreviewDialog(code, category, table, sheetName);
+            else if (count == 0) RunDirectUpload(code, category, table, sheetName, documentDate, promptIfNewProject: true);
+            else RunPreviewDialog(code, category, table, sheetName, documentDate);
         });
     }
 
-    private static void QueuePreview(string code, string category, string table, string sheetName)
-        => RunQueued(code, () => RunPreviewDialog(code, category, table, sheetName));
+    private static void QueuePreview(string code, string category, string table, string sheetName, DateOnly? documentDate = null)
+        => RunQueued(code, () => RunPreviewDialog(code, category, table, sheetName, documentDate));
 
-    private static void QueueDownload(string code, string category, string table, string sheetName)
-        => RunQueued(code, () => RunDirectDownload(code, category, table, sheetName));
+    private static void QueueDownload(string code, string category, string table, string sheetName, DateOnly? documentDate = null)
+        => RunQueued(code, () => RunDirectDownload(code, category, table, sheetName, documentDate));
 
-    private static void QueueUpload(string code, string category, string table, string sheetName)
+    private static void QueueUpload(string code, string category, string table, string sheetName, DateOnly? documentDate = null)
         => RunQueued(code, () =>
         {
             if (AuthContext.IsCurrentWorkbookReadOnly) return;
-            RunDirectUpload(code, category, table, sheetName);
+            bool firstUpload = code.Length == 0 || CountFor(code, category, documentDate) == 0;
+            RunDirectUpload(code, category, table, sheetName, documentDate, promptIfNewProject: firstUpload);
         });
+
+    private static void QueueOneDrive(string code) => RunQueued(code, () => RunOpenOneDrive(code, null));
+
+    // "Other Files" compact menu (Technical & HSE / Other / Project Summary / OneDrive).
+    private static ContextMenuStrip? _otherMenu;
+
+    private static void QueueMenu(string code, string table, string sheetName)
+        => RunQueued(code, () => ShowOtherMenu(code, table, sheetName));
+
+    private static void ShowOtherMenu(string code, string table, string sheetName)
+    {
+        bool readOnly = AuthContext.IsCurrentWorkbookReadOnly;
+        int techCount = ProjectFilesCoordinator.GetCount(code, ProjectFileCategory.TechnicalHse);
+        int otherCount = ProjectFilesCoordinator.GetCount(code, ProjectFileCategory.Other);
+
+        void Bucket(string category)
+        {
+            int n = ProjectFilesCoordinator.GetCount(code, category);
+            if (n == 0 && !readOnly) RunQueued(code, () => RunDirectUpload(code, category, table, sheetName, promptIfNewProject: true));
+            else RunQueued(code, () => RunPreviewDialog(code, category, table, sheetName));
+        }
+
+        try { _otherMenu?.Dispose(); } catch { }
+        var menu = new ContextMenuStrip();
+        menu.Items.Add($"Technical & HSE ({techCount})", null, (_, _) => Bucket(ProjectFileCategory.TechnicalHse));
+        menu.Items.Add($"Other ({otherCount})", null, (_, _) => Bucket(ProjectFileCategory.Other));
+        if (code.Length > 0)
+        {
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("Open in Project Summary", null, (_, _) =>
+                ExcelAsyncUtil.QueueAsMacro(() => SheetMapper.NavigateToProjectSummary(ResolveActiveWorkbook(), code)));
+            menu.Items.Add("Open in OneDrive", null, (_, _) => QueueOneDrive(code));
+        }
+        _otherMenu = menu;
+        menu.Show(Control.MousePosition);
+    }
+
+    private static void RunOpenOneDrive(string code, string? category)
+    {
+        if (!CheckOnline()) return;
+        SheetOperations.UnfreezeForModal();
+        ProjectFolderLinkResult? link = null;
+        try { link = Task.Run(() => ProjectFileClient.GetFolderLinkAsync(code, category)).GetAwaiter().GetResult(); }
+        catch (Exception ex) { AppLogger.Warn($"[ProjectFiles] OneDrive link failed: {ex.Message}"); }
+
+        if (link == null || string.IsNullOrWhiteSpace(link.OneDriveUrl))
+        {
+            MessageBox.Show("The OneDrive folder link is not available yet. The folder may not be synced; try again later.",
+                "Project Files", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(link.OneDriveUrl) { UseShellExecute = true });
+    }
 
     private static void RunQueued(string code, Action action)
     {
@@ -307,14 +426,25 @@ internal static class ProjectFileActionOverlay
 
     private static string BuildFilter(string category) => category switch
     {
-        ProjectFileCategory.Letter => "PDF Files (*.pdf)|*.pdf|All Files (*.*)|*.*",
+        ProjectFileCategory.Letter => "PDF and Word|*.pdf;*.docx;*.doc|PDF Files (*.pdf)|*.pdf|Word Files|*.docx;*.doc|All Files (*.*)|*.*",
         ProjectFileCategory.ClaimReceipt => "Images and PDFs|*.jpg;*.jpeg;*.png;*.pdf|PDF Files (*.pdf)|*.pdf|Image Files|*.jpg;*.jpeg;*.png|All Files (*.*)|*.*",
-        ProjectFileCategory.Report => "Excel Files|*.xlsx;*.xlsm;*.xls|PDF Files (*.pdf)|*.pdf|All Files (*.*)|*.*",
+        ProjectFileCategory.Claim or ProjectFileCategory.CombinedClaimsQuery
+            => "Images, PDF and Word|*.jpg;*.jpeg;*.png;*.pdf;*.docx;*.doc|PDF Files (*.pdf)|*.pdf|Word Files|*.docx;*.doc|Image Files|*.jpg;*.jpeg;*.png|All Files (*.*)|*.*",
+        ProjectFileCategory.Report or ProjectFileCategory.DailyReport
+            => "Excel, PDF and Word|*.xlsx;*.xlsm;*.xls;*.pdf;*.docx;*.doc|Excel Files|*.xlsx;*.xlsm;*.xls|PDF Files (*.pdf)|*.pdf|Word Files|*.docx;*.doc|All Files (*.*)|*.*",
+        ProjectFileCategory.TechnicalHse or ProjectFileCategory.Other
+            => "Documents|*.pdf;*.docx;*.doc;*.xlsx;*.xlsm;*.xls;*.jpg;*.jpeg;*.png|Word Files|*.docx;*.doc|PDF Files (*.pdf)|*.pdf|All Files (*.*)|*.*",
         _ => "All Files (*.*)|*.*"
     };
 
-    private static void SyncCount(string code, string category, string table, string sheetName, int count)
+    private static void SyncCount(string code, string category, string table, string sheetName, int count, DateOnly? documentDate = null)
     {
+        if (documentDate.HasValue)
+        {
+            ProjectFilesCoordinator.SetDateCount(code, category, documentDate.Value, count);
+            SheetMapper.RefreshSummaryDateCellIfShowing(ResolveActiveWorkbook(), code, category, documentDate.Value);
+            return;
+        }
         ProjectFilesCoordinator.SetCount(code, category, count);
         ProjectFilesCoordinator.UpdateFileCellLabelsAcrossWorkbook(ResolveActiveWorkbook(), code, category);
     }
@@ -325,8 +455,56 @@ internal static class ProjectFileActionOverlay
         catch { return null; }
     }
 
-    private static void RunDirectUpload(string code, string category, string table, string sheetName)
+    private static void RunDirectUpload(string code, string category, string table, string sheetName, DateOnly? documentDate = null, bool promptIfNewProject = false)
     {
+        bool isNewProjectRow = !documentDate.HasValue && FileTables.Contains(table, StringComparer.OrdinalIgnoreCase)
+            && (code.Length == 0 || (!ServerSyncCommands.IsSavedProjectCode(code) && CountFor(code, category, null) == 0));
+
+        if (promptIfNewProject && isNewProjectRow)
+        {
+            SheetOperations.UnfreezeForModal();
+            string message = code.Length == 0
+                ? "This row is empty. Would you like to use 'Import Project Files' (AI) to auto-fill a new project from your project letter/document?\n\n" +
+                  "• Yes — Open Import Project Files (AI)\n• No — Upload file(s) manually to this row"
+                : $"Project '{code}' has not been saved yet. Would you like to use 'Import Project Files' (AI) to auto-fill a new project from your project letter/document?\n\n" +
+                  $"• Yes — Open Import Project Files (AI)\n• No — Queue file(s) manually for '{code}' (uploads on 'Save to System')";
+            var answer = MessageBox.Show(message, "Project Files", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+            if (answer == DialogResult.Cancel) return;
+            if (answer == DialogResult.Yes)
+            {
+                ProjectPdfImporter.RunInteractive();
+                return;
+            }
+
+            // No
+            if (code.Length == 0)
+            {
+                MessageBox.Show("Please enter a Project Code for this row first (or use 'Import Project Files') before attaching files manually.",
+                    "Project Files", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            string[] queued;
+            using (var dlg = new OpenFileDialog
+            {
+                Title = $"Upload — {ProjectFileCategory.GetDisplayLabel(category)} ({code})",
+                Filter = BuildFilter(category),
+                Multiselect = true,
+                CheckFileExists = true,
+                RestoreDirectory = true
+            })
+            {
+                if (dlg.ShowDialog() != DialogResult.OK) return;
+                queued = dlg.FileNames;
+            }
+            foreach (string path in queued)
+                ProjectFilesCoordinator.QueuePendingUpload(code, path, UploadCategory(category), "Manual");
+            ProjectFilesCoordinator.UpdateFileCellLabelsAcrossWorkbook(ResolveActiveWorkbook(), code, UploadCategory(category));
+            SheetOperations.ShowStatusConfirmation("Files queued; they will be uploaded when you click 'Save to System'.");
+            return;
+        }
+
+        if (code.Length == 0) return;
         if (!CheckOnline()) return;
         if (!ServerSyncCommands.IsSavedProjectCode(code))
         {
@@ -360,7 +538,7 @@ internal static class ProjectFileActionOverlay
             {
                 try
                 {
-                    Task.Run(() => ProjectFileClient.UploadFileAsync(code, category, path, documentDate: null)).GetAwaiter().GetResult();
+                    Task.Run(() => ProjectFileClient.UploadFileAsync(code, UploadCategory(category), path, documentDate: documentDate)).GetAwaiter().GetResult();
                     ok++;
                 }
                 catch (Exception ex)
@@ -373,8 +551,16 @@ internal static class ProjectFileActionOverlay
 
         if (ok > 0)
         {
-            ProjectFilesCoordinator.IncrementLocalCount(code, category, ok);
-            ProjectFilesCoordinator.UpdateFileCellLabelsAcrossWorkbook(ResolveActiveWorkbook(), code, category);
+            if (documentDate.HasValue)
+            {
+                ProjectFilesCoordinator.IncrementLocalDateCount(code, category, documentDate.Value, ok);
+                SheetMapper.RefreshSummaryDateCellIfShowing(ResolveActiveWorkbook(), code, category, documentDate.Value);
+            }
+            else
+            {
+                ProjectFilesCoordinator.IncrementLocalCount(code, category, ok);
+                ProjectFilesCoordinator.UpdateFileCellLabelsAcrossWorkbook(ResolveActiveWorkbook(), code, category);
+            }
         }
         if (errors.Count > 0)
         {
@@ -383,39 +569,22 @@ internal static class ProjectFileActionOverlay
         }
     }
 
-    private static void RunPreviewDialog(string code, string category, string table, string sheetName)
+    private static void RunPreviewDialog(string code, string category, string table, string sheetName, DateOnly? documentDate = null)
     {
         if (!CheckOnline()) return;
         SheetOperations.UnfreezeForModal();
 
-        if (category == ProjectFileCategory.ClaimReceipt || category == ProjectFileCategory.Other)
-        {
-            try
-            {
-                var link = Task.Run(() => ProjectFileClient.GetFolderLinkAsync(code, category)).GetAwaiter().GetResult();
-                if (link != null && !string.IsNullOrWhiteSpace(link.OneDriveUrl))
-                {
-                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(link.OneDriveUrl) { UseShellExecute = true });
-                    return;
-                }
-            }
-            catch (Exception ex)
-            {
-                AppLogger.Warn($"[ProjectFiles] OneDrive folder open failed, using preview dialog: {ex.Message}");
-            }
-        }
-
         int latest;
-        using (var dlg = new ProjectFilesPreviewDialog(code, category, null))
+        using (var dlg = new ProjectFilesPreviewDialog(code, category, documentDate))
         {
             dlg.ShowDialog();
             latest = dlg.LatestFileCount;
         }
 
-        if (latest >= 0) SyncCount(code, category, table, sheetName,latest);
+        if (latest >= 0) SyncCount(code, category, table, sheetName, latest, documentDate);
     }
 
-    private static void RunDirectDownload(string code, string category, string table, string sheetName)
+    private static void RunDirectDownload(string code, string category, string table, string sheetName, DateOnly? documentDate = null)
     {
         if (!CheckOnline()) return;
         SheetOperations.UnfreezeForModal();
@@ -424,12 +593,12 @@ internal static class ProjectFileActionOverlay
         using (LoadingOverlay.BeginScope("Project Manager — Download", $"Looking up files for {code}…",
             operationKey: "Project Manager — Listing Project Files"))
         {
-            files = Task.Run(() => ProjectFileClient.ListFilesAsync(code, category, null)).GetAwaiter().GetResult();
+            files = Task.Run(() => ProjectFileClient.ListFilesAsync(code, category, documentDate)).GetAwaiter().GetResult();
         }
 
         if (files.Count == 0)
         {
-            SyncCount(code, category, table, sheetName,0);
+            SyncCount(code, category, table, sheetName, 0, documentDate);
             MessageBox.Show("No files were found on the server for this cell.", "Project Files", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
@@ -459,11 +628,11 @@ internal static class ProjectFileActionOverlay
 
         // Several files: let the user choose which to download from the preview dialog.
         int latest;
-        using (var dlg = new ProjectFilesPreviewDialog(code, category, null))
+        using (var dlg = new ProjectFilesPreviewDialog(code, category, documentDate))
         {
             dlg.ShowDialog();
             latest = dlg.LatestFileCount;
         }
-        if (latest >= 0) SyncCount(code, category, table, sheetName,latest);
+        if (latest >= 0) SyncCount(code, category, table, sheetName, latest, documentDate);
     }
 }

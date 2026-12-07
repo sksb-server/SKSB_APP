@@ -61,11 +61,48 @@ ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS receipt_file_name VARCHAR(255
 ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS approved_by       VARCHAR(120) NOT NULL DEFAULT '';
 ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS approved_date     DATE         NULL;
 ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS submitted_via     VARCHAR(32)  NOT NULL DEFAULT 'Excel';
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS erp_dockey       BIGINT      NULL;
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS erp_dtlkey       BIGINT      NULL;
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS erp_project_code VARCHAR(40) NOT NULL DEFAULT '';
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS sql_account_project_code VARCHAR(40) NOT NULL DEFAULT '';
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS direction        VARCHAR(8)  NOT NULL DEFAULT 'Out';
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS flow_type        VARCHAR(32) NOT NULL DEFAULT 'Petty Cash';
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS due_date         DATE        NULL;
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS erp_source_table VARCHAR(16) NOT NULL DEFAULT '';
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS company_code     VARCHAR(40) NOT NULL DEFAULT '';
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS payment_method_gl VARCHAR(40) NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS lookup_sql_payment_accounts (
+    gl_code          VARCHAR(40)  PRIMARY KEY,
+    description      VARCHAR(160) NOT NULL DEFAULT '',
+    special_acc_type VARCHAR(8)   NOT NULL DEFAULT '',
+    updated_at       TIMESTAMP    DEFAULT CURRENT_TIMESTAMP
+);
+UPDATE claims_master SET erp_source_table = 'GL_CBDTL' WHERE erp_source_table = '' AND erp_dtlkey IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_claims_master_erp_dtlkey
+    ON claims_master (erp_dtlkey) WHERE erp_dtlkey IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_claims_master_erp_doc
+    ON claims_master (erp_source_table, erp_dockey) WHERE erp_source_table IN ('AP_PI', 'AR_IV') AND erp_dockey IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_claims_master_direction_flow ON claims_master (direction, flow_type);
 CREATE INDEX IF NOT EXISTS ix_claims_master_project_id   ON claims_master (project_id);
 CREATE INDEX IF NOT EXISTS ix_claims_master_staff_id     ON claims_master (staff_id);
 CREATE INDEX IF NOT EXISTS ix_claims_master_receipt_date ON claims_master (receipt_date);
 CREATE INDEX IF NOT EXISTS ix_claims_master_status       ON claims_master (status);
 CREATE INDEX IF NOT EXISTS ix_claims_master_pv_no        ON claims_master (pv_no);
+CREATE TABLE IF NOT EXISTS claim_files (
+    claim_id   BIGINT       NOT NULL REFERENCES claims_master(claim_id) ON DELETE CASCADE,
+    file_id    BIGINT       NOT NULL,
+    file_name  VARCHAR(255) NOT NULL DEFAULT '',
+    doc_type   VARCHAR(40)  NOT NULL DEFAULT 'Receipt',
+    sort_order INT          NOT NULL DEFAULT 0,
+    linked_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (claim_id, file_id)
+);
+CREATE INDEX IF NOT EXISTS ix_claim_files_claim_id ON claim_files (claim_id);
+INSERT INTO claim_files (claim_id, file_id, file_name, doc_type, sort_order)
+SELECT claim_id, receipt_file_id, receipt_file_name, 'Receipt', 0
+FROM claims_master
+WHERE receipt_file_id IS NOT NULL AND receipt_file_id > 0
+ON CONFLICT (claim_id, file_id) DO NOTHING;
 
 -- 4. Forward-only sequence sync (never moves backwards past in-flight nextval values)
 SELECT setval('claims_master_claim_id_seq', m.max_id, true)

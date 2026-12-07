@@ -483,7 +483,7 @@ public record SkillLicenseType
 
     [DataList("SkillLicenseTypeList")]
     [ExcelColumn("Skill License Type", isRequired: true)]
-    [ColumnRule(IsRequired = true)]
+    [ColumnRule(IsRequired = true, IsUnique = true)]
     public string SkillLicenseName { get; set; } = string.Empty;
 
     public string Description { get; set; } = string.Empty;

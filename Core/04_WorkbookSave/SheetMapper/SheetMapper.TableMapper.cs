@@ -102,6 +102,9 @@ public static class TableMapper
 
         // Reflection lookups hoisted out of the row loop (hot path on 10k+ row tables).
         var plateProp = typeof(T).GetProperty("VehiclePlate");
+        bool checkPlate = plateProp != null && (
+            plateProp.GetCustomAttribute<ExcelColumnAttribute>()?.IsRequired == true ||
+            plateProp.GetCustomAttribute<ColumnRuleAttribute>()?.IsRequired == true);
         var staffIdProp = typeof(T).GetProperty("StaffID");
         bool checkStaffId = typeof(T).Name.StartsWith("Staff", StringComparison.OrdinalIgnoreCase) && staffIdProp != null;
 
@@ -138,7 +141,7 @@ public static class TableMapper
                 }
             }
 
-            if (plateProp != null && string.IsNullOrWhiteSpace(plateProp.GetValue(item)?.ToString()))
+            if (checkPlate && string.IsNullOrWhiteSpace(plateProp!.GetValue(item)?.ToString()))
             {
                 continue;
             }
@@ -639,6 +642,16 @@ public static class TableMapper
     {
         if (RuleDataCache.TryParseDate(rawValue, out DateOnly parsed))
             return parsed.Year <= 1900 ? null : parsed;
+        // Date-typed columns may hold valid Excel OADates outside RuleDataCache's 1941-2119 heuristic (e.g. ERP typo years like 2222).
+        if (rawValue is double oa && oa > 366 && oa < 2958466)
+        {
+            try
+            {
+                var d = DateOnly.FromDateTime(DateTime.FromOADate(oa));
+                return d.Year <= 1900 ? null : d;
+            }
+            catch { }
+        }
         if (DateOnly.TryParseExact(strVal, RecognizedDateFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out DateOnly exactDate))
             return exactDate.Year <= 1900 ? null : exactDate;
         return null;

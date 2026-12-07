@@ -20,6 +20,8 @@ public sealed class PropertyRuleDescriptor
     public bool IsWarningOnly { get; init; }
     public bool IsReadOnly { get; init; }
     public bool IsMultiSelect { get; init; }
+    public bool IsUnique { get; init; }
+    public string[] UniqueAcrossTables { get; init; } = Array.Empty<string>();
     public string? CountTargetHeader { get; init; }
     public bool AllowNonNegativeZero { get; init; } = true;
     public TransformKind Transform { get; init; } = TransformKind.None;
@@ -208,6 +210,8 @@ public static partial class RuleRegistry
                 IsWarningOnly = isWarningOnly,
                 IsReadOnly = ruleAttr?.IsReadOnly ?? false,
                 IsMultiSelect = ruleAttr?.IsMultiSelect ?? false,
+                IsUnique = (ruleAttr?.IsUnique ?? false) || (defaultAttr?.Kind == DefaultKind.AutoIncrement),
+                UniqueAcrossTables = ruleAttr?.UniqueAcrossTables ?? Array.Empty<string>(),
                 CountTargetHeader = ruleAttr?.CountTargetHeader,
                 AllowNonNegativeZero = ruleAttr?.AllowNonNegativeZero ?? true,
                 Transform = ruleAttr?.Transform ?? TransformKind.None,

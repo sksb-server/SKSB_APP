@@ -19,6 +19,24 @@ public static class CellContextInspector
     // =========================================================================
     private const int MaxPreviewLength = 120;
 
+    /// <summary>Module hook returning a (Title, Body) workflow hint for the row of <paramref name="cell"/>, or null.</summary>
+    public delegate (string Title, string Body)? RowWorkflowGuideProvider(dynamic sheet, dynamic cell, dynamic table, CellGuideSnapshot snapshot);
+
+    private static readonly object _workflowGuideLock = new();
+    private static readonly Dictionary<string, RowWorkflowGuideProvider> _workflowGuides = new(StringComparer.OrdinalIgnoreCase);
+
+    public static void RegisterWorkflowGuideProvider(string tableName, RowWorkflowGuideProvider provider)
+    {
+        if (string.IsNullOrWhiteSpace(tableName) || provider == null) return;
+        lock (_workflowGuideLock) _workflowGuides[tableName] = provider;
+    }
+
+    public static void UnregisterWorkflowGuideProvider(string tableName)
+    {
+        if (string.IsNullOrWhiteSpace(tableName)) return;
+        lock (_workflowGuideLock) _workflowGuides.Remove(tableName);
+    }
+
     public static CellGuideSnapshot Inspect(dynamic? sheet, dynamic? targetRange)
     {
         var snap = new CellGuideSnapshot();
@@ -113,6 +131,22 @@ public static class CellContextInspector
                 try { snap.HasDropdown = DropDownCommands.IsDropdownCell(cell); } catch { }
             }
             ReadExcelValidation(cell, snap);
+
+            RowWorkflowGuideProvider? provider;
+            lock (_workflowGuideLock) _workflowGuides.TryGetValue(tableName, out provider);
+            if (provider != null)
+            {
+                try
+                {
+                    var guide = provider(sheet, cell, table, snap);
+                    if (guide.HasValue)
+                    {
+                        snap.WorkflowGuidanceTitle = guide.Value.Title;
+                        snap.WorkflowGuidanceBody = guide.Value.Body;
+                    }
+                }
+                catch { }
+            }
         }
     }
 

@@ -89,7 +89,7 @@ public record VehicleRecord
 
     [DataList("VehiclePlateList")]
     [ExcelColumn("Vehicle Plate")]
-    [ColumnRule(IsRequired = true, Transform = TransformKind.UpperCase)]
+    [ColumnRule(IsRequired = true, IsUnique = true, Transform = TransformKind.UpperCase)]
     public string VehiclePlate { get; set; } = string.Empty;
 
     [DataDetail]
@@ -538,6 +538,7 @@ public record InsuranceCompanyRecord
 {
     [DataList("InsuranceCompanyList")]
     [ExcelColumn("Insurance Company", isRequired: true)]
+    [ColumnRule(IsRequired = true, IsUnique = true)]
     public string InsuranceCompany { get; set; } = string.Empty;
 
     [ExcelColumn("Company Contact Number")]
@@ -798,6 +799,7 @@ public record FuelCardRecord
 {
     [DataList("FuelCardNumberList")]
     [ExcelColumn("Fuel Card Number", isRequired: true)]
+    [ColumnRule(IsRequired = true, IsUnique = true)]
     public string FuelCardNumber { get; set; } = string.Empty;
 
     [ExcelColumn("Fuel Company Names")]
@@ -832,6 +834,7 @@ public record FuelCompanyNameRecord
 {
     [DataList("FuelCompanyNameList")]
     [ExcelColumn("Fuel Company Names", isRequired: true)]
+    [ColumnRule(IsRequired = true, IsUnique = true)]
     public string FuelCompanyName { get; set; } = string.Empty;
 }
 

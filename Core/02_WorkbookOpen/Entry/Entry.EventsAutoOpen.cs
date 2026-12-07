@@ -447,6 +447,151 @@ public class EventsAutoOpen : IExcelAddIn
         return null;
     }
 
+    private readonly record struct DuplicateIdHit(string HeaderName, string DisplayValue, int ExistingRow, string? ExistingSheetName);
+
+    /// <summary>Normalizes a unique-key cell value; null for blank / dash placeholders / non-positive numeric IDs.</summary>
+    private static string? NormalizeUniqueKey(object? rawVal, PropertyRuleDescriptor rule, out string displayVal)
+    {
+        displayVal = string.Empty;
+        string clean = SheetMapperHelper.CleanCellText(rawVal);
+        if (string.IsNullOrWhiteSpace(clean)) return null;
+        clean = clean.Trim();
+        if (clean == "—" || clean == "-") return null;
+        displayVal = clean;
+
+        if (rule.IsNumericColumn)
+        {
+            if (!decimal.TryParse(clean, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out decimal dec) || dec <= 0)
+                return null;
+            return dec == decimal.Truncate(dec)
+                ? ((long)dec).ToString(System.Globalization.CultureInfo.InvariantCulture)
+                : dec.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        return clean.ToUpperInvariant();
+    }
+
+    /// <summary>
+    /// Detects an edit that makes a unique-key column (RuleDescriptor.IsUnique) duplicate another row of the same table
+    /// (or a sibling table listed in UniqueAcrossTables). Uses bulk 2D reads only.
+    /// </summary>
+    private static DuplicateIdHit? FindDuplicateUniqueEdit(dynamic xlApp, dynamic sh, dynamic target)
+    {
+        try
+        {
+            dynamic? wb = null;
+            try { wb = sh.Parent; } catch { }
+
+            foreach (dynamic tbl in sh.ListObjects)
+            {
+                dynamic? body = tbl.DataBodyRange;
+                if (body == null) continue;
+
+                dynamic? hit = xlApp.Intersect(target, body);
+                if (hit == null) continue;
+
+                string tableName = tbl.Name?.ToString() ?? string.Empty;
+                int bodyFirstRow = (int)body.Row;
+                int bodyFirstCol = (int)body.Column;
+                int bodyRowCount = (int)body.Rows.Count;
+                int bodyColCount = (int)body.Columns.Count;
+
+                // Touched columns (relative, 1-based) -> edited Excel rows
+                var touched = new Dictionary<int, HashSet<int>>();
+                foreach (dynamic area in hit.Areas)
+                {
+                    int aRow = (int)area.Row, aRows = (int)area.Rows.Count;
+                    int aCol = (int)area.Column, aCols = (int)area.Columns.Count;
+                    for (int c = aCol; c < aCol + aCols; c++)
+                    {
+                        int rel = c - bodyFirstCol + 1;
+                        if (rel < 1 || rel > bodyColCount) continue;
+                        if (!touched.TryGetValue(rel, out var rows)) touched[rel] = rows = new HashSet<int>();
+                        for (int r = aRow; r < aRow + aRows; r++) rows.Add(r);
+                    }
+                }
+
+                foreach (var (relCol, editedRows) in touched)
+                {
+                    string header = string.Empty;
+                    try { header = tbl.ListColumns[relCol].Name?.ToString()?.Trim() ?? string.Empty; } catch { }
+                    var rule = RuleRegistry.GetRule(tableName, header);
+                    if (rule == null || !rule.IsUnique || rule.IsLocked) continue;
+
+                    object[,] vals = TableMapper.GetRange2DValues(tbl.ListColumns[relCol].DataBodyRange, bodyRowCount, 1);
+
+                    // key -> first two Excel rows holding it
+                    var map = new Dictionary<string, (int First, int Second)>();
+                    int rowsRead = Math.Min(bodyRowCount, vals.GetLength(0));
+                    int lo = vals.GetLowerBound(0);
+                    int loC = vals.GetLowerBound(1);
+                    for (int i = 0; i < rowsRead; i++)
+                    {
+                        string? key = NormalizeUniqueKey(vals[lo + i, loC], rule, out _);
+                        if (key == null) continue;
+                        int excelRow = bodyFirstRow + i;
+                        map[key] = map.TryGetValue(key, out var ex) ? (ex.First, ex.Second == 0 ? excelRow : ex.Second) : (excelRow, 0);
+                    }
+
+                    foreach (int editedRow in editedRows.OrderBy(r => r))
+                    {
+                        int idx = editedRow - bodyFirstRow;
+                        if (idx < 0 || idx >= rowsRead) continue;
+
+                        string? key = NormalizeUniqueKey(vals[lo + idx, loC], rule, out string display);
+                        if (key == null) continue;
+
+                        if (map.TryGetValue(key, out var found))
+                        {
+                            int other = found.First != editedRow ? found.First : found.Second;
+                            if (other != 0) return new DuplicateIdHit(rule.HeaderName, display, other, null);
+                        }
+
+                        if (rule.UniqueAcrossTables.Length == 0 || wb == null) continue;
+
+                        foreach (dynamic ws in wb.Sheets)
+                        {
+                            int lcCount = 0;
+                            try { lcCount = (int)ws.ListObjects.Count; } catch { continue; }
+                            for (int t = 1; t <= lcCount; t++)
+                            {
+                                dynamic otherTbl = ws.ListObjects[t];
+                                string otherName = otherTbl.Name?.ToString() ?? string.Empty;
+                                if (otherName.Equals(tableName, StringComparison.OrdinalIgnoreCase)) continue;
+                                if (!rule.UniqueAcrossTables.Any(n => n.Equals(otherName, StringComparison.OrdinalIgnoreCase))) continue;
+
+                                dynamic? otherBody = otherTbl.DataBodyRange;
+                                if (otherBody == null) continue;
+
+                                int otherCol = 0;
+                                int otherColCount = (int)otherTbl.ListColumns.Count;
+                                for (int c = 1; c <= otherColCount; c++)
+                                {
+                                    string h = otherTbl.ListColumns[c].Name?.ToString()?.Trim() ?? string.Empty;
+                                    if (RuleRegistry.NormalizeIdentifier(h) == rule.NormalizedHeader) { otherCol = c; break; }
+                                }
+                                if (otherCol == 0) continue;
+
+                                int otherRows = (int)otherBody.Rows.Count;
+                                int otherFirstRow = (int)otherBody.Row;
+                                object[,] otherVals = TableMapper.GetRange2DValues(otherTbl.ListColumns[otherCol].DataBodyRange, otherRows, 1);
+                                int oLo = otherVals.GetLowerBound(0), oLoC = otherVals.GetLowerBound(1);
+                                int oRead = Math.Min(otherRows, otherVals.GetLength(0));
+                                for (int i = 0; i < oRead; i++)
+                                {
+                                    if (NormalizeUniqueKey(otherVals[oLo + i, oLoC], rule, out _) == key)
+                                        return new DuplicateIdHit(rule.HeaderName, display, otherFirstRow + i, ws.Name?.ToString() ?? otherName);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        catch { }
+        return null;
+    }
+
     private static void OnSheetChange(dynamic sh, dynamic target)
     {
         try
@@ -523,11 +668,33 @@ public class EventsAutoOpen : IExcelAddIn
                 return;
             }
 
+            // 1a-2. Guard unique ID / key columns against duplicates (undo before observers or healing run)
+            DuplicateIdHit? dup = FindDuplicateUniqueEdit(xlApp, sh, target);
+            if (dup != null)
+            {
+                using (SheetOperations.FreezeEventsOnly((object)xlApp))
+                {
+                    try { xlApp.Undo(); } catch { }
+                }
+                string dupMsg = dup.Value.ExistingSheetName != null
+                    ? Loc.T("sheet.status.duplicateIdOtherSheet", dup.Value.HeaderName, dup.Value.DisplayValue, dup.Value.ExistingRow, dup.Value.ExistingSheetName)
+                    : Loc.T("sheet.status.duplicateId", dup.Value.HeaderName, dup.Value.DisplayValue, dup.Value.ExistingRow);
+                SheetOperations.ShowStatusConfirmation(dupMsg);
+                ExcelAsyncUtil.QueueAsMacro(() =>
+                {
+                    var owner = ExcelOwnerWindow.TryCreate();
+                    string title = Loc.T("sheet.status.duplicateIdTitle");
+                    if (owner != null) MessageBox.Show(owner, dupMsg, title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    else MessageBox.Show(dupMsg, title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                });
+                return;
+            }
+
             // 1b. Let module observers react (e.g. Project Summary project switching / rollup refresh)
             ParameterCells.NotifyChanged(sh, target);
 
             // 2. Handle Multi-Cell Deletes (e.g., selecting an entire row and hitting Delete)
-            if (target.Cells.Count > 1)
+            if (Convert.ToInt64((object)target.CountLarge) > 1)
             {
                 UndoManager.CommitEdit(sh, target);
                 TableRowManager.HandleSheetChange(target);

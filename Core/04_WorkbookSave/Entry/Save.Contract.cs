@@ -128,6 +128,12 @@ public class SaveContract<T> : ISaveContract
     public Func<T, bool>? ConfirmBeforeSave { get; set; }
 
     /// <summary>
+    /// Optional post-commit close check (runs only after validation passed and data committed to the server).
+    /// Return <c>true</c> to proceed with closing, or <c>false</c> to cancel close and keep the workbook open.
+    /// </summary>
+    public Func<bool>? ConfirmCloseAfterSave { get; set; }
+
+    /// <summary>
     /// Optional hook that runs after a startup load or a Ribbon "Load from System" finished populating the
     /// workbook (Excel state already restored). Typically shows an advisory / warnings dialog.
     /// </summary>

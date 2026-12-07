@@ -1,4 +1,4 @@
-namespace SKSB_App.Core.Integration.Database;
+﻿namespace SKSB_App.Core.Integration.Database;
 
 using System.Globalization;
 using SKSB_App.Core.Types;
@@ -190,7 +190,7 @@ public static class RowDelta
     // -------------------------------------------------------------------------
     // Fingerprint normalization (culture-invariant)
     // -------------------------------------------------------------------------
-    public static string Norm(string? s) => (s ?? string.Empty).Trim();
+    public static string Norm(string? s) => (s ?? string.Empty).Replace("\r\n", "\n").Replace('\r', '\n').Trim();
     public static string NormUpperKey(string? key) => (key ?? string.Empty).Trim().ToUpperInvariant();
     public static string Norm(DateOnly d) => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
     public static string Norm(DateOnly? d) => d.HasValue ? Norm(d.Value) : string.Empty;

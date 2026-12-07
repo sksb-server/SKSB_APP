@@ -12,7 +12,46 @@ public enum ClaimStatus
     Draft,
     Approved,
     Paid,
-    Rejected
+    Rejected,
+    Receivable,
+    Settled
+}
+
+/// <summary>ClaimRecord.Direction values (money flow relative to the company).</summary>
+public static class ClaimDirections
+{
+    public const string In = "In";
+    public const string Out = "Out";
+
+    public static readonly string[] All = [Out, In];
+}
+
+/// <summary>ClaimRecord.FlowType values.</summary>
+public static class ClaimFlowTypes
+{
+    public const string PettyCash = "Petty Cash";
+    public const string SupplierPayment = "Supplier Payment";
+    public const string DirectExpense = "Direct Expense";
+    public const string CustomerInvoice = "Customer Invoice";
+    public const string CustomerReceipt = "Customer Receipt";
+    public const string OtherInflow = "Other Inflow";
+
+    public static readonly string[] All = [PettyCash, SupplierPayment, DirectExpense, CustomerInvoice, CustomerReceipt, OtherInflow];
+
+    /// <summary>Flow types valid on the "Claims Out" sheet (ClaimsOutTable).</summary>
+    public static readonly string[] OutTypes = [PettyCash, SupplierPayment, DirectExpense];
+
+    /// <summary>Flow types valid on the "Claims In" sheet (ClaimsInTable).</summary>
+    public static readonly string[] InTypes = [CustomerInvoice, CustomerReceipt, OtherInflow];
+}
+
+/// <summary>claims_master.erp_source_table values.</summary>
+public static class ClaimErpSources
+{
+    public const string None = "";
+    public const string GlCbDtl = "GL_CBDTL";
+    public const string ApPi = "AP_PI";
+    public const string ArIv = "AR_IV";
 }
 
 /// <summary>ClaimRecord.SubmittedVia values ("Source" column).</summary>
@@ -21,7 +60,26 @@ public static class ClaimSources
     public const string Excel = "Excel";
     public const string ReceiptImport = "ReceiptImport";
     public const string Telegram = "Telegram";
+    public const string SqlAccounting = "SQL Accounting";
 }
+
+/// <summary>claim_files.doc_type values.</summary>
+public static class ClaimDocTypes
+{
+    public const string Receipt = "Receipt";
+    public const string Invoice = "Invoice";
+    public const string DeliveryOrder = "Delivery Order";
+    public const string PaymentSlip = "Payment Slip";
+    public const string Mc = "MC";
+    public const string Certificate = "Certificate";
+    public const string Summons = "Summons";
+    public const string Supporting = "Supporting";
+
+    public static readonly string[] All = [Receipt, Invoice, DeliveryOrder, PaymentSlip, Mc, Certificate, Summons, Supporting];
+}
+
+/// <summary>One File Vault file linked to a claim (claim_files row).</summary>
+public sealed record ClaimFileLink(long FileId, string FileName, string DocType = "Receipt", int SortOrder = 0);
 
 /// <summary>SQL Accounting tax codes selectable on ClaimsTable (dropdown 'TaxCodeList'); "" = no tax.</summary>
 public static class ClaimTaxCodes
@@ -37,9 +95,11 @@ public static class ClaimTaxCodes
 public record ClaimTypeRecord
 {
     [ExcelColumn("GL Code", isRequired: true)]
+    [ColumnRule(IsRequired = true, IsUnique = true)]
     public string GlCode { get; set; } = string.Empty;
 
     [ExcelColumn("Description")]
+    [DataList("ClaimTypeList")]
     public string Description { get; set; } = string.Empty;
 
     /// <summary>SQL Accounting account group: "CO" (cost of sales) or "EP" (expenses).</summary>
@@ -60,8 +120,38 @@ public record ClaimTypeRecord
 
     /// <summary>"906-000 - REPAIR OF MOTOR VEHICLE": the value shown in the Claim Type dropdown.</summary>
     [JsonIgnore]
-    [DataList("ClaimTypeList")]
     public string DisplayLabel => string.IsNullOrWhiteSpace(GlCode) ? string.Empty : $"{GlCode} - {Description}";
+
+    /// <summary>
+    /// GlCode -> dropdown label ("GL Code - Description"). A disambiguator tag is appended only when the description
+    /// is duplicated: AccType differs -> [Cost of Sales]/[Expense]; else RequiresVehiclePlate differs -> [Vehicle]/[General].
+    /// </summary>
+    public static Dictionary<string, string> BuildDropdownLabels(IReadOnlyList<ClaimTypeRecord> types)
+    {
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var group in types.Where(t => !string.IsNullOrWhiteSpace(t.GlCode))
+                                   .GroupBy(t => (t.Description ?? string.Empty).Trim(), StringComparer.OrdinalIgnoreCase))
+        {
+            var items = group.ToList();
+            bool dup = items.Count > 1;
+            bool accDiffers = dup && items.Select(t => (t.AccType ?? string.Empty).Trim().ToUpperInvariant()).Distinct().Count() > 1;
+            bool vehDiffers = dup && !accDiffers && items.Select(t => t.RequiresVehiclePlate).Distinct().Count() > 1;
+            foreach (var t in items)
+            {
+                string label = $"{t.GlCode.Trim()} - {t.Description}";
+                if (accDiffers)
+                {
+                    string acc = (t.AccType ?? string.Empty).Trim().ToUpperInvariant();
+                    if (acc == "CO") label += " [Cost of Sales]";
+                    else if (acc == "EP") label += " [Expense]";
+                }
+                else if (vehDiffers)
+                    label += t.RequiresVehiclePlate ? " [Vehicle]" : " [General]";
+                result[t.GlCode.Trim()] = label;
+            }
+        }
+        return result;
+    }
 
     /// <summary>GL code from a dropdown label ("906-000 - REPAIR ..." -> "906-000") or a bare code.</summary>
     public static string ExtractGlCode(string? displayOrCode)
@@ -92,29 +182,46 @@ public record VehicleGlAccountRecord
 }
 
 // =========================================================================
-// 4. CLAIM RECORD ("ClaimsTable")
+// 4. CLAIM RECORD ("ClaimsOutTable" on "Claims Out" / "ClaimsInTable" on "Claims In")
 // =========================================================================
 
-[ExcelTable("ClaimsTable")]
+[ExcelTable("ClaimsOutTable")]
+[ExcelTable("ClaimsInTable")]
 public record ClaimRecord
 {
     [ExcelColumn("Claim ID")]
+    [ColumnDefault(DefaultKind.AutoIncrement)]
+    [ColumnRule(IsRequired = false, IsUnique = true, UniqueAcrossTables = new[] { "ClaimsOutTable", "ClaimsInTable" })]
     public long ClaimId { get; set; }
+
+    /// <summary>Not a sheet column: implied by the sheet ("Claims Out" / "Claims In"); kept for JSON / DB.</summary>
+    public string Direction { get; set; } = ClaimDirections.Out;
+
+    [ExcelColumn("Flow Type", isRequired: true)]
+    [ColumnRule("ClaimOutFlowTypeList", IsRequired = true, TableName = "ClaimsOutTable")]
+    [ColumnRule("ClaimInFlowTypeList", IsRequired = true, TableName = "ClaimsInTable")]
+    [ColumnRule("ClaimFlowTypeList", IsRequired = true)]
+    [ColumnDefault(DefaultKind.Literal, literalValue: "Petty Cash", TableName = "ClaimsOutTable")]
+    [ColumnDefault(DefaultKind.Literal, literalValue: "Customer Invoice", TableName = "ClaimsInTable")]
+    public string FlowType { get; set; } = ClaimFlowTypes.PettyCash;
 
     [ExcelColumn("Receipt Date", isRequired: true)]
     [ColumnDefault(DefaultKind.Today)]
     public DateOnly ReceiptDate { get; set; } = DateOnly.FromDateTime(DateTime.Today);
 
-    [ExcelColumn("Project ID", isRequired: true)]
-    [ColumnRule("ProjectIDList", IsRequired = true, Transform = TransformKind.UpperCase)]
+    [ExcelColumn("Due Date")]
+    public DateOnly? DueDate { get; set; }
+
+    [ExcelColumn("Project ID")]
+    [ColumnRule("ProjectIDList", IsRequired = false,Transform = TransformKind.UpperCase)]
     public string ProjectId { get; set; } = string.Empty;
 
+    /// <summary>Resolved from Project ID -> project_master.sql_account_project_code; never bound to Excel.</summary>
     [JsonIgnore]
-    [ExcelColumn("SQL Account Project")]
     public string SqlAccountProject { get; set; } = string.Empty;
 
-    [ExcelColumn("Staff ID", isRequired: true)]
-    [ColumnRule("StaffIDList", IsRequired = true)]
+    [ExcelColumn("Staff ID")]
+    [ColumnRule("StaffIDList", IsRequired = false)]
     [ColumnSync("Staff Name", "StaffIDList", "StaffShortNameList")]
     public long StaffId { get; set; }
 
@@ -127,21 +234,22 @@ public record ClaimRecord
     [ExcelColumn("Other Staffs")]
     public string OtherStaffs { get; set; } = string.Empty;
 
-    /// <summary>Dropdown label ("906-000 - REPAIR OF MOTOR VEHICLE"); persisted as the bare GL code.</summary>
-    [ExcelColumn("Claim Type", isRequired: true)]
-    [ColumnRule("ClaimTypeList", IsRequired = true)]
+    /// <summary>Per-vehicle sub-account (e.g. 906-012) or the claim type's own code when no vehicle match exists. Authoritative GL code.</summary>
+    [ExcelColumn("GL Code")]
+    public string ResolvedGlCode { get; set; } = string.Empty;
+
+    /// <summary>Clean claim type description only ("REPAIR OF MOTOR VEHICLE"), no GL prefix. Legacy "code - desc" / bare codes are still accepted on input.</summary>
+    [ExcelColumn("Claim Type", isRequired: false)]
+    [ColumnRule("ClaimTypeList", IsRequired = true, TableName = "ClaimsOutTable")]
+    [ColumnRule("ClaimTypeList", IsRequired = false, TableName = "ClaimsInTable")]
+    [ColumnRule("ClaimTypeList", IsRequired = false)]
     public string ClaimType { get; set; } = string.Empty;
 
     [ExcelColumn("Vehicle Plate")]
     [ColumnRule("VehiclePlateList", IsRequired = false, Transform = TransformKind.UpperCase)]
     public string VehiclePlate { get; set; } = string.Empty;
 
-    /// <summary>Per-vehicle sub-account (e.g. 906-012) or the claim type's own code when no vehicle match exists.</summary>
-    [JsonIgnore]
-    [ExcelColumn("Resolved GL Code")]
-    public string ResolvedGlCode { get; set; } = string.Empty;
-
-    [ExcelColumn("Description", isRequired: true)]
+    [ExcelColumn("Description")]
     public string Description { get; set; } = string.Empty;
 
     [ExcelColumn("Vendor / Merchant")]
@@ -165,6 +273,8 @@ public record ClaimRecord
     public decimal TotalAmount { get; set; }
 
     [ExcelColumn("Status", isRequired: true)]
+    [ColumnRule("ClaimOutStatusList", IsRequired = true, TableName = "ClaimsOutTable")]
+    [ColumnRule("ClaimInStatusList", IsRequired = true, TableName = "ClaimsInTable")]
     [ColumnRule("ClaimStatusList", IsRequired = true)]
     [ColumnDefault(DefaultKind.Literal, literalValue: "Draft")]
     public ClaimStatus Status { get; set; } = ClaimStatus.Draft;
@@ -174,6 +284,13 @@ public record ClaimRecord
 
     [ExcelColumn("Payout Date")]
     public DateOnly? PayoutDate { get; set; }
+
+    [ExcelColumn("Payment Account")]
+    [ColumnRule("PaymentAccountList", IsRequired = false)]
+    public string PaymentAccount { get; set; } = string.Empty;
+
+    /// <summary>SQL Accounting bank/cash GL code (e.g. "310-002"). Stored in claims_master.payment_method_gl.</summary>
+    public string PaymentMethodGl { get; set; } = string.Empty;
 
     [ExcelColumn("Remarks")]
     public string Remarks { get; set; } = string.Empty;
@@ -193,8 +310,12 @@ public record ClaimRecord
     // ---- Receipt file (File Vault, category Claim_Receipt) ----
     /// <summary>UI-only: the receipt file name, "Pending Upload" while queued, or "".</summary>
     [JsonIgnore]
-    [ExcelColumn("Receipt File")]
+    [ExcelColumn("Claim Files")]
     public string ReceiptFileDisplay { get; set; } = string.Empty;
+
+    /// <summary>All File Vault files linked to this claim (claim_files); ReceiptFileId/Name mirror the first one.</summary>
+    [JsonIgnore]
+    public List<ClaimFileLink> AttachedFiles { get; set; } = new();
 
     /// <summary>File Vault id (claims_master.receipt_file_id); managed by the receipt attach flow, not the sheet.</summary>
     [JsonIgnore]
@@ -207,6 +328,48 @@ public record ClaimRecord
     /// <summary>Server <c>updated_at</c> as last loaded (optimistic-concurrency token); never serialized or shown.</summary>
     [JsonIgnore]
     public DateTime? ServerUpdatedAt { get; set; }
+
+    /// <summary>SQL Accounting GL_CB.DOCKEY for ERP-mirrored petty cash rows (null for app-created claims).</summary>
+    [JsonIgnore]
+    public long? ErpDocKey { get; set; }
+
+    /// <summary>SQL Accounting GL_CBDTL.DTLKEY for ERP-mirrored petty cash rows (unique key for idempotent sync).</summary>
+    [JsonIgnore]
+    public long? ErpDtlKey { get; set; }
+
+    /// <summary>SQL Accounting GL_CBDTL.PROJECT mirrored for historical ERP rows (used when ProjectId is blank).</summary>
+    [JsonIgnore]
+    public string ErpProjectCode { get; set; } = string.Empty;
+
+    /// <summary>SQL Accounting source table: GL_CBDTL, AP_PI, AR_IV or "" for app-created claims.</summary>
+    [JsonIgnore]
+    public string ErpSourceTable { get; set; } = string.Empty;
+
+    /// <summary>SQL Accounting customer / supplier code (AP_PI / AR_IV rows).</summary>
+    [JsonIgnore]
+    public string CompanyCode { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    public bool IsPettyCash => string.Equals(FlowType, ClaimFlowTypes.PettyCash, StringComparison.OrdinalIgnoreCase);
+
+    [JsonIgnore]
+    public bool IsSupplierPayment => string.Equals(FlowType, ClaimFlowTypes.SupplierPayment, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>True for open supplier / customer invoices mirrored from AP_PI / AR_IV.</summary>
+    [JsonIgnore]
+    public bool IsOpenErpInvoice =>
+        string.Equals(ErpSourceTable, ClaimErpSources.ApPi, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(ErpSourceTable, ClaimErpSources.ArIv, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>True for settled cash-book lines mirrored from GL_CBDTL.</summary>
+    [JsonIgnore]
+    public bool IsSettledErpCashRow =>
+        IsFromSqlAccounting && string.Equals(ErpSourceTable, ClaimErpSources.GlCbDtl, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>True when this row originated from SQL Accounting (historical mirror).</summary>
+    [JsonIgnore]
+    public bool IsFromSqlAccounting =>
+        string.Equals(SubmittedVia, ClaimSources.SqlAccounting, StringComparison.OrdinalIgnoreCase);
 }
 
 // =========================================================================

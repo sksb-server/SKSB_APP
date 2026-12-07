@@ -1,6 +1,17 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.4.0",
+        "date":  "2026-12-07",
+        "notes":  [
+                      "Sync approved claims directly with SQL Accounting (Cash Book PV, AP/AR) and manage multi-file claim attachments.",
+                      "Upgraded Claim \u0026 Project file import to support folders, photos/PDFs, auto-grouped supporting docs, and duplicate checks.",
+                      "Server-side notification engine with smarter daily/urgent cadence and new Claim Manager alerts.",
+                      "Instant duplicate-ID warnings while editing and removed duplicate save-time validation errors across managers.",
+                      "Updated Claim, Project, and Staff Manager templates along with refreshed Guide tips in all 5 languages."
+                  ]
+    },
+    {
         "version":  "1.3.3",
         "date":  "2026-12-04",
         "notes":  [
