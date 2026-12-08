@@ -9,6 +9,7 @@ using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Localization;
+using SKSB_App.Core.RuntimeUI.Guide;
 using SKSB_App.Core.RuntimeUI.Ribbon;
 using SKSB_App.Core.ThumbprintSync;
 using SKSB_App.Core.Types;
@@ -33,6 +34,36 @@ public class RibbonController : ManagerRibbonBase
         saveId: "btnSaveSchedule",
         saveScreentip: "Save Schedule",
         saveSupertip: "Validates the board (duplicate workers block the save), rolls punches up into daily attendance and commits everything.");
+
+    protected override WorkflowGuideSpec? WorkflowGuide => _workflowGuide;
+
+    private static readonly WorkflowGuideSpec _workflowGuide = new(
+        WindowTitle: "Daily Dispatch, Attendance & Payroll Guide",
+        Subtitle: "Follow this daily sequence to dispatch crews, reconcile punches, and auto-stage monthly hours into SQL Payroll.",
+        Steps: new[]
+        {
+            new WorkflowGuideStep("Navigate to the Working Day",
+                "Use Previous Day, Today, or Next Day in the ribbon to load the target date. Editing past dates is guarded by PastRecordGuard, and staff active status / license validity are evaluated as of the selected Schedule Date."),
+            new WorkflowGuideStep("Assign Workers on the Daily Schedule Board",
+                "Assign workers to Day and Night project slots (enter manual Project Start/End times or premix holes when needed). Duplicate worker assignments on the same slot block saving until resolved. Use Print Schedule to export a clean PDF for site supervisors."),
+            new WorkflowGuideStep("Sync Thumbprint Terminal & Review Entries",
+                "Click Sync Thumbprint Terminal to pull biometric punches from the ZKTeco device into Attendance Entries. Review and approve any WhatsApp or manual attendance entries for the day."),
+            new WorkflowGuideStep("Roll Up Attendance",
+                "Click Roll Up Attendance to compute shifts, late/early-out half-shifts, overtime (HW1.5), night-shift (I - NW 1.5), Public Holiday multipliers, and extra-project bonuses into the Daily Attendance table."),
+            new WorkflowGuideStep("Save (Ctrl+S) to Commit & Stage SQL Payroll",
+                "Click Save (Ctrl+S) to validate and commit the day's schedule and attendance. Every online Save automatically recalculates the full month (1st–last day) and stages Pending Wages (PT_WA), Pending Overtime (PT_OT), and Pending Unpaid Leave (PT_UL) into SQL Payroll in the background."),
+        },
+        RulesHeading: "Quick Attendance & Payroll Rules",
+        Rules: new[]
+        {
+            new WorkflowGuideRule("Regular Shift & Paid Leaves",
+                "1.0 shift when present on time or on approved paid leave (AL/MC/HL); 0.5 when late or early checkout; 0 when absent or unpaid leave (UL deducted for MONTHLY staff)."),
+            new WorkflowGuideRule("Public Holidays",
+                "Everyone (including DW-X daily workers) gets 1.0 paid shift if unworked. If scheduled & worked on a Public Holiday → 2 × regular shift (PH 3.0 for DW-X, +1.0 DAY for MONTHLY on time; late 0.5 pays 1.0× base). Any OT on a Public Holiday is still 1.5× (HW1.5)."),
+            new WorkflowGuideRule("Overtime & Night Shifts (Workers only)",
+                "Office & Admin never earn OT. Regular OT + premix holes → HW1.5 (1.5×). Night-shift-only day (no day shift) → I - NW 1.5 (1.5×). Extra projects beyond 2 in a day → +0.5 shift (DAY)."),
+        },
+        AccentColor: Color.FromArgb(26, 115, 232));
 
     // An empty day still populates the board and the reference tables.
     protected override bool PopulateWhenEmpty => true;

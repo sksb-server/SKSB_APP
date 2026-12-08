@@ -457,6 +457,33 @@ internal static class ServerSyncCommands
                 _lastSaveOutcome = new SaveOutcome(fresh, res.TouchedServerRows, true);
             }
 
+            // Best-effort File Tree folders for fileless Draft claims (never fails the save).
+            if (!ServerEnvironment.IsOffline)
+            {
+                try
+                {
+                    var draftRows = res.TouchedServerRows
+                        .Where(c => c.ClaimId > 0 && c.Status == ClaimStatus.Draft && !c.IsFromSqlAccounting
+                                    && c.ReceiptFileId is not > 0 && (c.AttachedFiles == null || c.AttachedFiles.Count == 0))
+                        .ToList();
+                    foreach (var c in draftRows)
+                    {
+                        try
+                        {
+                            Task.Run(() => SKSB_App.Core.Integration.Files.FileTreeClient.EnsureFolderAsync(
+                                new SKSB_App.Core.Integration.Files.FileTreeEnsureFolderRequest
+                                {
+                                    Manager = "claim",
+                                    EntityId = c.ClaimId.ToString(CultureInfo.InvariantCulture),
+                                    ProjectCode = c.ProjectId
+                                })).GetAwaiter().GetResult();
+                        }
+                        catch (Exception ex) { AppLogger.Warn($"[{Module}] EnsureFolder for claim {c.ClaimId} skipped: {ex.Message}"); }
+                    }
+                }
+                catch (Exception ex) { AppLogger.Warn($"[{Module}] Draft folder creation skipped: {ex.Message}"); }
+            }
+
             // Automatic SQL Accounting sync of Approved Petty Cash claims (failures never fail the save).
             if (ServerEnvironment.IsOnline)
             {
@@ -521,6 +548,14 @@ internal static class ServerSyncCommands
             AppLogger.Error($"[{Module}] SaveClaimsWithDelta failed", ex);
             return false;
         }
+    }
+
+    /// <summary>True for unsaved claims and claims whose fingerprint differs from the server baseline.</summary>
+    internal static bool IsClaimNewOrModified(ClaimRecord c)
+    {
+        if (c.ClaimId <= 0) return true;
+        var d = ClaimBaseline.Diff(new[] { c }, x => x.ClaimId, ServerDispatcher.ClaimFingerprint);
+        return !d.HasBaseline || d.Added.Count > 0 || d.Modified.Count > 0;
     }
 
     /// <summary>ERP-synced claims whose non-Remarks fields differ from the last server baseline (edits are not allowed).</summary>

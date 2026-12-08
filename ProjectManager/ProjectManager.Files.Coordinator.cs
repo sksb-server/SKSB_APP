@@ -14,36 +14,11 @@ using SKSB_App.Core.WorkbookSave.SheetMapper;
 internal static class ProjectFilesCoordinator
 {
     internal const string ProjectCodeHeader = "Project Code";
-
-    private static readonly (string Header, string Category)[] Map =
-    {
-        ("Project Letter", ProjectFileCategory.Letter),
-        ("Project Report", ProjectFileCategory.Report),
-        ("Other Files",    ProjectFileCategory.Other)
-    };
+    internal const string FilesHeader = "Files";
 
     private static readonly object _sync = new();
     private static Dictionary<string, Dictionary<string, int>> _counts = new(StringComparer.OrdinalIgnoreCase);
     private static readonly Dictionary<string, List<PendingProjectFile>> _pendingPdfUploads = new(StringComparer.OrdinalIgnoreCase);
-
-    // =========================================================================
-    // 1. HEADER <-> CATEGORY
-    // =========================================================================
-    internal static bool TryGetCategory(string? header, out string category)
-    {
-        foreach (var (h, c) in Map)
-        {
-            if (string.Equals(h, header?.Trim(), StringComparison.OrdinalIgnoreCase)) { category = c; return true; }
-        }
-        category = string.Empty;
-        return false;
-    }
-
-    internal static string GetHeader(string category)
-    {
-        foreach (var (h, c) in Map) if (c == category) return h;
-        return "Other Files";
-    }
 
     private static string Key(string? code) => (code ?? string.Empty).Trim();
 
@@ -77,9 +52,9 @@ internal static class ProjectFilesCoordinator
             return _counts.TryGetValue(Key(projectCode), out var cats) ? cats.Values.Sum() : 0;
     }
 
-    private static bool HasCachedCount(string projectCode, string category)
+    internal static bool HasAnyCachedCount(string projectCode)
     {
-        lock (_sync) return _counts.TryGetValue(Key(projectCode), out var cats) && cats.ContainsKey(category);
+        lock (_sync) return _counts.TryGetValue(Key(projectCode), out var cats) && cats.Count > 0;
     }
 
     internal static void SetCount(string projectCode, string category, int count)
@@ -166,8 +141,8 @@ internal static class ProjectFilesCoordinator
     {
         int count = GetDateCount(projectCode, categoryKey, date);
         if (ServerEnvironment.IsOffline && !HasDateCache(projectCode, categoryKey)) return "—";
-        if (count <= 0) return "↑ Upload";
-        return count == 1 ? "▸ Preview" : $"▸ Preview ({count})";
+        if (count <= 0) return "↑ Add Files";
+        return $"📁 Open ({count})";
     }
 
     // =========================================================================
@@ -204,8 +179,20 @@ internal static class ProjectFilesCoordinator
         }
     }
 
+    internal static bool HasAnyPendingUpload(string projectCode)
+    {
+        lock (_sync)
+            return _pendingPdfUploads.TryGetValue(Key(projectCode), out var list) && list.Count > 0;
+    }
+
     internal static bool HasPendingUpload(string projectCode, string category)
         => GetPendingCount(projectCode, category) > 0;
+
+    internal static int GetTotalPendingCount(string projectCode)
+    {
+        lock (_sync)
+            return _pendingPdfUploads.TryGetValue(Key(projectCode), out var list) ? list.Count : 0;
+    }
 
     /// <summary>Uploads queued files for projects that were just committed. Never throws.</summary>
     internal static void FlushPendingUploads(IEnumerable<ProjectRecord> savedProjects)
@@ -294,23 +281,15 @@ internal static class ProjectFilesCoordinator
     // =========================================================================
     // 4. CELL LABELS
     // =========================================================================
-    internal static int GetOtherBucketTotalCount(string projectCode)
-        => GetCount(projectCode, ProjectFileCategory.TechnicalHse) + GetCount(projectCode, ProjectFileCategory.Other);
-
-    internal static string FormatCellLabel(string projectCode, string category, bool aggregateOther = false)
+    internal static string FormatProjectFilesLabel(string projectCode)
     {
-        bool aggregate = aggregateOther && category == ProjectFileCategory.Other;
-        int count = aggregate ? GetOtherBucketTotalCount(projectCode) : GetCount(projectCode, category);
-        int pendingCount = GetPendingCount(projectCode, category, aggregateOther);
-        bool pending = pendingCount > 0;
-        bool cached = aggregate
-            ? HasCachedCount(projectCode, ProjectFileCategory.Other) || HasCachedCount(projectCode, ProjectFileCategory.TechnicalHse)
-            : HasCachedCount(projectCode, category);
-        if (ServerEnvironment.IsOffline && !cached && !pending) return "—";
-        if (count <= 0 && pending) return pendingCount > 1 ? $"◷ Pending ({pendingCount})" : "◷ Pending";
-        if (count <= 0) return "↑ Upload";
-        string preview = count == 1 ? "▸ Preview" : $"▸ Preview ({count})";
-        return pending ? $"{preview} (+{pendingCount} pending)" : preview;
+        int count = GetTotalCount(projectCode);
+        int pending = GetTotalPendingCount(projectCode);
+        if (ServerEnvironment.IsOffline && !HasAnyCachedCount(projectCode) && pending == 0) return "—";
+        if (count <= 0 && pending > 0) return pending > 1 ? $"◷ Pending ({pending})" : "◷ Pending";
+        if (count <= 0) return "↑ Add Files";
+        string open = $"📁 Open ({count})";
+        return pending > 0 ? $"{open} (+{pending})" : open;
     }
 
     internal static void ApplyFileLabels(IEnumerable<ProjectRecord> records)
@@ -320,19 +299,12 @@ internal static class ProjectFilesCoordinator
             string code = r.ProjectCode;
             var d = r.ProjectDetails;
             if (d == null) continue;
-            if (string.IsNullOrWhiteSpace(code))
-            {
-                d.ProjectLetterFile = d.ProjectReportFile = d.OtherFilesFile = string.Empty;
-                continue;
-            }
-            d.ProjectLetterFile = FormatCellLabel(code, ProjectFileCategory.Letter);
-            d.ProjectReportFile = FormatCellLabel(code, ProjectFileCategory.Report);
-            d.OtherFilesFile = FormatCellLabel(code, ProjectFileCategory.Other, aggregateOther: true);
+            d.Files = string.IsNullOrWhiteSpace(code) ? string.Empty : FormatProjectFilesLabel(code);
         }
     }
 
-    /// <summary>Rewrites only one file cell (caller must be on the Excel macro thread).</summary>
-    internal static void UpdateSingleRowCellLabel(dynamic ws, string tableName, string projectCode, string category)
+    /// <summary>Rewrites only the "Files" cell of one project row (caller must be on the Excel macro thread).</summary>
+    internal static void UpdateSingleRowCellLabel(dynamic ws, string tableName, string projectCode)
     {
         try
         {
@@ -344,7 +316,7 @@ internal static class ProjectFilesCoordinator
             if (headerRaw is not object[,] headers) return;
             int lo = headers.GetLowerBound(1), hi = headers.GetUpperBound(1);
             int codeIdx = -1, fileIdx = -1;
-            string fileHeader = category == ProjectFileCategory.TechnicalHse ? "Other Files" : GetHeader(category);
+            string fileHeader = FilesHeader;
             for (int c = lo; c <= hi; c++)
             {
                 string h = Convert.ToString(headers[headers.GetLowerBound(0), c])?.Trim() ?? string.Empty;
@@ -370,8 +342,7 @@ internal static class ProjectFilesCoordinator
 
             using var _ = SheetOperations.Freeze();
             dynamic cell = body.Cells[rowIdx, fileIdx];
-            bool other = category is ProjectFileCategory.TechnicalHse or ProjectFileCategory.Other;
-            string label = FormatCellLabel(projectCode, other ? ProjectFileCategory.Other : category, aggregateOther: other);
+            string label = FormatProjectFilesLabel(projectCode);
             cell.Value2 = label;
             FileButtonCellStyler.StyleSingleCell(cell, ClassifyCellLabel(label));
         }
@@ -382,15 +353,15 @@ internal static class ProjectFilesCoordinator
     }
 
     /// <summary>Refreshes one file cell on every project sheet plus Project Summary (Excel macro thread).</summary>
-    internal static void UpdateFileCellLabelsAcrossWorkbook(object? wbObj, string projectCode, string category)
+    internal static void UpdateFileCellLabelsAcrossWorkbook(object? wbObj, string projectCode)
     {
         if (wbObj == null || string.IsNullOrWhiteSpace(projectCode)) return;
         foreach (var sheet in SheetMapper.ProjectSheets)
         {
             dynamic? ws = SheetMapperHelper.ResolveSheetSafely(wbObj, sheet.Aliases, sheet.DefaultSheetName);
-            if (ws != null) UpdateSingleRowCellLabel(ws, sheet.TableName, projectCode, category);
+            if (ws != null) UpdateSingleRowCellLabel(ws, sheet.TableName, projectCode);
         }
-        SheetMapper.RefreshSummaryFileCellIfShowing(wbObj, projectCode, category);
+        SheetMapper.RefreshSummaryFileCellIfShowing(wbObj, projectCode);
     }
 
     // =========================================================================
@@ -402,8 +373,8 @@ internal static class ProjectFilesCoordinator
         string t = text.Trim();
         if (t == "—") return FileButtonState.Offline;
         if (t.Contains("Pending", StringComparison.OrdinalIgnoreCase)) return FileButtonState.Pending;
-        if (t.Contains("Preview", StringComparison.OrdinalIgnoreCase)) return FileButtonState.Preview;
-        if (t.Contains("Upload", StringComparison.OrdinalIgnoreCase)) return FileButtonState.Upload;
+        if (t.Contains("Open", StringComparison.OrdinalIgnoreCase) || t.Contains("Preview", StringComparison.OrdinalIgnoreCase)) return FileButtonState.Preview;
+        if (t.Contains("Add Files", StringComparison.OrdinalIgnoreCase) || t.Contains("Upload", StringComparison.OrdinalIgnoreCase)) return FileButtonState.Upload;
         return FileButtonState.Empty;
     }
 
@@ -411,6 +382,6 @@ internal static class ProjectFilesCoordinator
     internal static void StyleProjectFileColumns(dynamic ws, string tableName)
     {
         using var _ = SheetOperations.Freeze();
-        FileButtonCellStyler.StyleTableColumns(ws, tableName, new[] { "Project Letter", "Project Report", "Other Files" }, (Func<string, FileButtonState>)ClassifyCellLabel);
+        FileButtonCellStyler.StyleTableColumns(ws, tableName, new[] { FilesHeader }, (Func<string, FileButtonState>)ClassifyCellLabel);
     }
 }

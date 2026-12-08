@@ -16,6 +16,16 @@ public sealed record SqlAccPvCreateRequest(string Env, string DocDate, string De
 
 public sealed record SqlAccPvCreateResponse(bool Ok, string DocNo, long DocKey, string Env, int LineCount, decimal TotalAmount, string? Error = null);
 
+public sealed record SqlPayPendingWageRow(string Employee, string Project, string Code, string Description, decimal WorkUnit, decimal Rate, decimal Amount);
+
+public sealed record SqlPayPendingOtRow(string Employee, string Project, string Code, string Description, decimal WorkUnit);
+
+public sealed record SqlPayPendingUlRow(string Employee, string TransDate, string Project, string Code, string Description, decimal LeaveDay, decimal Rate, decimal Amount);
+
+public sealed record SqlPayPendingSyncRequest(string Env, int Year, int Month, bool ReplaceExistingForMonth, List<SqlPayPendingWageRow> Wages, List<SqlPayPendingOtRow> Overtime, List<SqlPayPendingUlRow> UnpaidLeaves);
+
+public sealed record SqlPayPendingSyncResponse(bool Ok, string Env, int Year, int Month, int WagesInserted, int OvertimeInserted, int UnpaidLeavesInserted, int ReplacedRows, string? Error = null);
+
 /// <summary>HTTP client for the server-side <c>SqlAccBridge</c> that posts Payment Vouchers into SQL Accounting.</summary>
 public static class SqlAccBridgeClient
 {
@@ -106,6 +116,63 @@ public static class SqlAccBridgeClient
                 }
                 if (parsed == null || !parsed.Ok || string.IsNullOrWhiteSpace(parsed.DocNo))
                     throw new InvalidOperationException($"SQL Accounting did not create the voucher: {parsed?.Error ?? "empty response"}");
+                return parsed;
+            }
+            catch (InvalidOperationException) { throw; }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or OperationCanceledException or IOException)
+            {
+                throw new InvalidOperationException($"The SQL Accounting bridge ({url}) is unreachable: {ex.Message}", ex);
+            }
+        }
+        throw new InvalidOperationException("The SQL Accounting bridge rejected the API key (401).");
+    }
+
+    /// <summary>Stages one month of pending wages / overtime / unpaid leave into SQL Payroll. Throws <see cref="InvalidOperationException"/> with a user-facing message on any failure.</summary>
+    public static SqlPayPendingSyncResponse StagePendingPayroll(int year, int month, bool replaceExistingForMonth,
+        List<SqlPayPendingWageRow> wages, List<SqlPayPendingOtRow> overtime, List<SqlPayPendingUlRow> unpaidLeaves)
+    {
+        var request = new SqlPayPendingSyncRequest(
+#if DEBUG
+            "debug",
+#else
+            "prod",
+#endif
+            year, month, replaceExistingForMonth, wages, overtime, unpaidLeaves);
+        string body = JsonSerializer.Serialize(request, JsonOut);
+
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            var (url, apiKey) = LoadSettings(forceReload: attempt > 0);
+            try
+            {
+                using var msg = new HttpRequestMessage(HttpMethod.Post, $"{url}/api/payroll/pending")
+                {
+                    Content = new StringContent(body, Encoding.UTF8, "application/json")
+                };
+                msg.Headers.Add("X-Api-Key", apiKey);
+                using var resp = Http.Send(msg);
+                using var reader = new StreamReader(resp.Content.ReadAsStream(), Encoding.UTF8);
+                string text = reader.ReadToEnd();
+
+                if (resp.StatusCode == HttpStatusCode.Unauthorized && attempt == 0) continue;
+                if (resp.StatusCode == HttpStatusCode.Unauthorized)
+                    throw new InvalidOperationException("The SQL Accounting bridge rejected the API key (401).");
+
+                SqlPayPendingSyncResponse? parsed = null;
+                try { parsed = JsonSerializer.Deserialize<SqlPayPendingSyncResponse>(text, JsonIn); } catch (JsonException) { }
+
+                if (resp.StatusCode == HttpStatusCode.Conflict)
+                {
+                    string why = !string.IsNullOrWhiteSpace(parsed?.Error) ? parsed!.Error! : "payroll for this month has already been processed";
+                    throw new InvalidOperationException($"SQL Payroll rejected the sync (409 Conflict): {why}");
+                }
+                if (!resp.IsSuccessStatusCode)
+                {
+                    string detail = !string.IsNullOrWhiteSpace(parsed?.Error) ? parsed!.Error! : $"HTTP {(int)resp.StatusCode}";
+                    throw new InvalidOperationException($"The SQL Accounting bridge returned an error: {detail}");
+                }
+                if (parsed == null || !parsed.Ok)
+                    throw new InvalidOperationException($"SQL Payroll did not stage the pending rows: {parsed?.Error ?? "empty response"}");
                 return parsed;
             }
             catch (InvalidOperationException) { throw; }

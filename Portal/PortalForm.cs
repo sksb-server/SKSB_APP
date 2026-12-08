@@ -126,6 +126,7 @@ public class PortalForm : Form
     private readonly EventWaitHandle? _showEvent;
     private bool _hasShownOnce;
     private bool _allowExit;
+    private bool _dailyLogoutInProgress;
     private bool _servicesInitialized;
     private RegisteredWaitHandle? _showEventRegistration;
     private readonly EventWaitHandle? _shutdownEvent;
@@ -356,9 +357,60 @@ public class PortalForm : Form
         catch { }
     }
 
+    /// <summary>True when Portal should exit and relaunch the login dialog after the daily auto-logout.</summary>
+    public bool RelaunchLoginOnExit { get; private set; }
+
+    private static bool IsSessionExpiredForToday(AuthSessionSnapshot? session)
+        => session != null && (session.IssuedAtUtc == default || session.IssuedAtUtc.ToLocalTime().Date < DateTime.Today);
+
+    private void TriggerDailyAutoLogout(bool portalWasOpen)
+    {
+        if (_dailyLogoutInProgress || IsDisposed) return;
+        _dailyLogoutInProgress = true;
+
+        _notificationPollTimer?.Stop();
+        DisposeNotificationListener();
+        try { _notificationFlyout?.Close(); } catch { }
+        try { WindowsToastService.ClearAll(); } catch { }
+
+        string? username = AuthContext.CurrentSession?.Username;
+        try { Hide(); ShowInTaskbar = false; } catch { }
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await SKSB_App.Core.WorkbookSave.Entry.UpdateSaveCoordinator.SaveAndCloseAllManagersAsync(
+                    reason: SKSB_App.Core.WorkbookSave.Entry.SaveCloseReason.AutoLogout);
+            }
+            catch { }
+            AuthContext.SetCurrentSession(null, persistToDisk: true);
+            AuthSessionStore.ClearDailyPasswordAuth();
+            if (!string.IsNullOrWhiteSpace(username))
+            {
+                try { AuthRepository.LogAuditEvent("daily_auto_logout", username, false, null); } catch { }
+            }
+            try
+            {
+                BeginInvoke(new Action(() =>
+                {
+                    RelaunchLoginOnExit = portalWasOpen;
+                    _allowExit = true;
+                    Close();
+                }));
+            }
+            catch { }
+        });
+    }
+
     private void RestoreFromTray()
     {
         if (IsDisposed) return;
+        if (IsSessionExpiredForToday(AuthContext.CurrentSession))
+        {
+            TriggerDailyAutoLogout(portalWasOpen: true);
+            return;
+        }
         ShowInTaskbar = true;
         if (!Visible) Show();
         if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
@@ -1190,6 +1242,11 @@ public class PortalForm : Form
     private void RefreshNotificationsInBackground()
     {
         var session = AuthContext.CurrentSession;
+        if (IsSessionExpiredForToday(session))
+        {
+            TriggerDailyAutoLogout(portalWasOpen: Visible);
+            return;
+        }
         if (session == null || IsDisposed || !IsHandleCreated) return;
         if (Interlocked.Exchange(ref _notificationRefreshBusy, 1) != 0) return;
         _lastNotificationRefreshUtc = DateTime.UtcNow;
@@ -1950,6 +2007,7 @@ public class PortalForm : Form
         string? previousUsername = AuthContext.CurrentSession?.Username;
         AuthContext.SetCurrentSession(null, persistToDisk: true);
         try { AuthSessionStore.SaveActiveSession(null); } catch { }
+        AuthSessionStore.ClearDailyPasswordAuth();
         Hide();
         var session = ShowGateLogin(canRemember: false, out bool mustChange,
             initialUsername: previousUsername ?? AuthSessionStore.LoadLastUsername());
@@ -1999,6 +2057,7 @@ public class PortalForm : Form
 #if DEBUG
         if (!AuthContext.IsAdmin)
             menu.Items.Add(Loc.T("portal.user.unlockAdmin"), null, (s, e) => { EnsureDebugAdmin(); });
+        menu.Items.Add("Test Daily Auto-Logout (12 AM)", null, (s, e) => TriggerDailyAutoLogout(portalWasOpen: true));
 #endif
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(Loc.T("portal.user.signOut"), null, (s, e) => OnSignOutClicked()).Enabled = _isOnlineSession;

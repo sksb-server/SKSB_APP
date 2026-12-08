@@ -21,22 +21,10 @@ internal static partial class SheetMapper
     private const string SummaryCategoryCell = "B2";
     private const string SummaryCompanyCell = "C2";
 
-    // Second top bar: labels on row 4, file-button cells on row 5.
+    // Second top bar: single "Files" button cell on row 5.
     internal const int SummaryFileBarRow = 5;
-    private const string SummaryLetterFileCell = "A5";
-    private const string SummaryReportFileCell = "C5";
-    private const string SummaryOtherFileCell = "D5";
-    private const string SummaryTechnicalFileCell = "B5";
-    private const string SummaryOneDriveCell = "E5";
-    internal const string SummaryOneDriveAction = "__ONEDRIVE__";
-    private static readonly (int Col, string Cell, string Category)[] SummaryFileCells =
-    {
-        (1, SummaryLetterFileCell, ProjectFileCategory.Letter),
-        (2, SummaryTechnicalFileCell, ProjectFileCategory.TechnicalHse),
-        (3, SummaryReportFileCell, ProjectFileCategory.Report),
-        (4, SummaryOtherFileCell, ProjectFileCategory.Other),
-        (5, SummaryOneDriveCell, SummaryOneDriveAction)
-    };
+    private const string SummaryFilesCell = "A5";
+    internal static bool IsSummaryFilesCell(int row, int col) => row == SummaryFileBarRow && col == 1;
     private static readonly string[] SummaryDateFileHeaders = { "Claim Files", "Daily Reports" };
 
     private static List<ProjectRecord> _summaryProjectCache = new();
@@ -237,17 +225,6 @@ internal static partial class SheetMapper
         return SummarySheetAliases.Any(a => a.Equals(n, StringComparison.OrdinalIgnoreCase));
     }
 
-    internal static bool TryGetSummaryFileCategory(int row, int col, out string category)
-    {
-        category = string.Empty;
-        if (row != SummaryFileBarRow) return false;
-        foreach (var (c, _, cat) in SummaryFileCells)
-        {
-            if (c == col) { category = cat; return true; }
-        }
-        return false;
-    }
-
     internal static string GetSummarySelectedProjectCode(dynamic ws)
     {
         try
@@ -262,36 +239,28 @@ internal static partial class SheetMapper
 
     internal static void WriteSummaryFileBar(dynamic ws, string projectCode)
     {
-        foreach (var (_, cellAddr, category) in SummaryFileCells)
+        try
         {
-            try
+            dynamic cell = ws.Range[SummaryFilesCell];
+            if (string.IsNullOrWhiteSpace(projectCode))
             {
-                dynamic cell = ws.Range[cellAddr];
-                if (string.IsNullOrWhiteSpace(projectCode))
-                {
-                    cell.ClearContents();
-                    FileButtonCellStyler.StyleSingleCell(cell, FileButtonState.Empty);
-                }
-                else if (category == SummaryOneDriveAction)
-                {
-                    cell.Value2 = "☁ Open Folder";
-                    FileButtonCellStyler.StyleSingleCell(cell, FileButtonState.Preview);
-                }
-                else
-                {
-                    string label = ProjectFilesCoordinator.FormatCellLabel(projectCode, category, aggregateOther: false);
-                    cell.Value2 = label;
-                    FileButtonCellStyler.StyleSingleCell(cell, ProjectFilesCoordinator.ClassifyCellLabel(label));
-                }
+                cell.ClearContents();
+                FileButtonCellStyler.StyleSingleCell(cell, FileButtonState.Empty);
             }
-            catch (Exception ex)
+            else
             {
-                AppLogger.Warn($"[ProjectManager] Summary file bar write failed ({cellAddr}): {ex.Message}");
+                string label = ProjectFilesCoordinator.FormatProjectFilesLabel(projectCode);
+                cell.Value2 = label;
+                FileButtonCellStyler.StyleSingleCell(cell, ProjectFilesCoordinator.ClassifyCellLabel(label));
             }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ProjectManager] Summary file bar write failed ({SummaryFilesCell}): {ex.Message}");
         }
     }
 
-    internal static void RefreshSummaryFileCellIfShowing(object wbObj, string projectCode, string category)
+    internal static void RefreshSummaryFileCellIfShowing(object wbObj, string projectCode)
     {
         try
         {
@@ -299,16 +268,11 @@ internal static partial class SheetMapper
             if (ws == null) return;
             if (!GetSummarySelectedProjectCode(ws).Equals(projectCode.Trim(), StringComparison.OrdinalIgnoreCase)) return;
 
-            foreach (var (_, cellAddr, cat) in SummaryFileCells)
-            {
-                if (cat != category) continue;
-                using var _ = SheetOperations.Freeze();
-                dynamic cell = ws.Range[cellAddr];
-                string label = ProjectFilesCoordinator.FormatCellLabel(projectCode, category);
-                cell.Value2 = label;
-                FileButtonCellStyler.StyleSingleCell(cell, ProjectFilesCoordinator.ClassifyCellLabel(label));
-                break;
-            }
+            using var _ = SheetOperations.Freeze();
+            dynamic cell = ws.Range[SummaryFilesCell];
+            string label = ProjectFilesCoordinator.FormatProjectFilesLabel(projectCode);
+            cell.Value2 = label;
+            FileButtonCellStyler.StyleSingleCell(cell, ProjectFilesCoordinator.ClassifyCellLabel(label));
         }
         catch (Exception ex)
         {

@@ -285,5 +285,13 @@
   "col.claimsintable.duedate.name": "Due Date",
   "col.claimsintable.duedate.desc": "Payment due date of the customer invoice, synced from SQL Accounting. Read-only.",
   "col.claimsintable.status.name": "Status",
-  "col.claimsintable.status.desc": "Current state of this inflow: Draft, Receivable, Paid, Settled or Rejected. Receivable, Paid and Settled are set automatically from SQL Accounting - do not type them manually."
+  "col.claimsintable.status.desc": "Current state of this inflow: Draft, Receivable, Paid, Settled or Rejected. Receivable, Paid and Settled are set automatically from SQL Accounting - do not type them manually.",
+  "col.claimid.name": "Claim ID",
+  "col.claimid.desc": "Approved, Paid, or Settled Claim Manager ID(s) linked to this record (multi-select). Pulls the read-only cost automatically from Claim Manager.",
+  "col.boughtclaimid.name": "Bought Claim ID",
+  "col.boughtclaimid.desc": "Approved, Paid, or Settled Claim Manager Out ID(s) linked to this vehicle's purchase. Sets Bought Price automatically.",
+  "col.soldclaimid.name": "Sold Claim ID",
+  "col.soldclaimid.desc": "Approved, Paid, or Settled Claim Manager In ID(s) linked to this vehicle's sale. Sets Sold Price automatically.",
+  "col.otherclaimcost.name": "Other Claim Cost",
+  "col.otherclaimcost.desc": "Unlinked Approved, Paid, or Settled Claim Manager Out costs for this vehicle outside 906/960 GL accounts. Read-only."
 }

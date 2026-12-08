@@ -285,5 +285,13 @@
   "col.claimsintable.duedate.name": "到期日",
   "col.claimsintable.duedate.desc": "客户发票的付款到期日，从 SQL Accounting 同步。只读。",
   "col.claimsintable.status.name": "状态",
-  "col.claimsintable.status.desc": "此流入记录的当前状态：Draft、Receivable、Paid、Settled 或 Rejected。Receivable、Paid 和 Settled 由 SQL Accounting 自动设置，请勿手动输入。"
+  "col.claimsintable.status.desc": "此流入记录的当前状态：Draft、Receivable、Paid、Settled 或 Rejected。Receivable、Paid 和 Settled 由 SQL Accounting 自动设置，请勿手动输入。",
+  "col.claimid.name": "报销编号",
+  "col.claimid.desc": "与此记录关联的已批准、已付款或已结清的 Claim Manager 编号（可多选）。自动从 Claim Manager 提取只读成本。",
+  "col.boughtclaimid.name": "购买报销编号",
+  "col.boughtclaimid.desc": "与此车辆购买关联的已批准、已付款或已结清的 Claim Manager Out 编号。自动设置购买价格。",
+  "col.soldclaimid.name": "出售报销编号",
+  "col.soldclaimid.desc": "与此车辆销售关联的已批准、已付款或已结清的 Claim Manager In 编号。自动设置售出价格。",
+  "col.otherclaimcost.name": "其他报销成本",
+  "col.otherclaimcost.desc": "此车辆在 906/960 总账科目之外、未关联的已批准、已付款或已结清的 Claim Manager Out 成本。只读。"
 }

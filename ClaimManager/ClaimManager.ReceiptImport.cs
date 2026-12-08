@@ -306,7 +306,7 @@ internal static class ClaimReceiptImporter
                         ?? throw new InvalidOperationException("Unsupported file type. Use a PDF, JPG, PNG or WEBP file.");
                     byte[] bytes = await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false);
                     AppLogger.Info($"[ClaimReceiptImport] [{i + 1}/{total}] Sending '{fileName}' ({bytes.Length:N0} bytes, {mime}) to Gemini model '{model}'.");
-                    jsons[i] = await GeminiClient.ExtractJsonFromDocumentAsync(apiKey, model, bytes, mime, "Extract receipts.", systemInstruction, responseSchema, maxOutputTokens: 4096, ct: ct).ConfigureAwait(false);
+                    jsons[i] = await GeminiClient.ExtractJsonFromDocumentAsync(apiKey, model, bytes, mime, "Extract receipts.", systemInstruction, responseSchema, maxOutputTokens: 8192, ct: ct).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
@@ -576,7 +576,7 @@ internal static class ClaimReceiptImporter
         // ---- Claim type (exact ClaimTypesTable DisplayLabel) ----
         string suggested = ClaimTypeRecord.ExtractGlCode(Str(root, "suggested_claim_type_gl_code"));
         var type = ctx.ClaimTypes.FirstOrDefault(t => string.Equals(t.GlCode, suggested, StringComparison.OrdinalIgnoreCase));
-        if (type != null) { c.ClaimType = type.Description; c.ResolvedGlCode = type.GlCode; }
+        if (type != null) { c.ClaimType = type.Description.Trim(); c.ResolvedGlCode = type.GlCode; }
         else warnings.Add(suggested.Length > 0
             ? $"Suggested Claim Type '{suggested}' is not an active SQL Accounting claim account; please select one."
             : "No Claim Type could be suggested; please select one.");
@@ -592,7 +592,7 @@ internal static class ClaimReceiptImporter
             if (learnedType != null
                 && (type == null || (strong && !string.Equals(learned.TargetValue, initialGl, StringComparison.OrdinalIgnoreCase))))
             {
-                c.ClaimType = learnedType.Description;
+                c.ClaimType = learnedType.Description.Trim();
                 c.ResolvedGlCode = learnedType.GlCode;
                 warnings.RemoveAll(x => x.StartsWith("No Claim Type could be suggested", StringComparison.Ordinal)
                                      || x.StartsWith("Suggested Claim Type", StringComparison.Ordinal));
@@ -609,8 +609,17 @@ internal static class ClaimReceiptImporter
         {
             string key = VehicleGlAccountRecord.NormalizePlateKey(rawPlate);
             string? known = ctx.VehiclePlates.FirstOrDefault(p => VehicleGlAccountRecord.NormalizePlateKey(p) == key);
-            c.VehiclePlate = known ?? RowDelta.NormUpperKey(rawPlate);
-            if (known == null) warnings.Add($"Vehicle '{rawPlate}' is not in the vehicle list; please check the plate.");
+            if (known != null) c.VehiclePlate = known;
+            else if (ctx.VehiclePlates.Count > 0)
+            {
+                c.VehiclePlate = string.Empty;
+                warnings.Add($"Vehicle '{rawPlate}' is not in the vehicle list; left blank — please select a valid Vehicle Plate.");
+            }
+            else
+            {
+                c.VehiclePlate = RowDelta.NormUpperKey(rawPlate);
+                warnings.Add($"Vehicle '{rawPlate}' is not in the vehicle list; please check the plate.");
+            }
         }
         RefreshResolvedGl(c, ctx, warnings);
 

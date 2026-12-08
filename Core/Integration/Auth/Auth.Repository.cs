@@ -690,6 +690,7 @@ public static class AuthRepository
             LogAuditEvent(evt, user.Username, isSwitchUser, defaultUsername);
 
             var session = BuildSession(user, isSwitchUser, defaultUsername);
+            AuthSessionStore.RecordDailyPasswordAuth(machineGuid, user.UserId);
             return new AuthLoginResult { Success = true, Session = session, MustChangePassword = hasNoPassword || user.MustChangePassword };
         }
         catch (Exception ex) when (ServerEnvironment.IsConnectionException(ex))
@@ -718,6 +719,7 @@ public static class AuthRepository
             if (binding == null) return null;
             var user = GetUserById(binding.DefaultUserId);
             if (user == null || !user.IsActive || user.IsAdmin) return null;
+            if (!AuthSessionStore.HasValidDailyPasswordAuth(machineGuid, user.UserId)) return null;
 
             var session = BuildSession(user, false, null);
             TouchDeviceBinding(machineGuid, MachineIdentity.GetMachineName());

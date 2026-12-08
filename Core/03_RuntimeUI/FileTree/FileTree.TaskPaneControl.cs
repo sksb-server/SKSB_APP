@@ -1,0 +1,1294 @@
+namespace SKSB_App.Core.RuntimeUI.FileTree;
+
+using System.Diagnostics;
+using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
+using SKSB_App.Core.Bootstrap.Environment;
+using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Auth;
+using SKSB_App.Core.Integration.Database;
+using SKSB_App.Core.Integration.Files;
+using Timer = System.Windows.Forms.Timer;
+
+[ComVisible(true)]
+[Guid("A4E7B2C1-8D3F-4E9A-B5C6-1F2E3D4C5B6A")]
+public interface IFileTreeTaskPaneControl { }
+
+/// <summary>
+/// Left-docked Server File Tree pane: browse server files, upload (button / drag-drop), trigger AI evaluation.
+/// Pure WinForms + HTTP; never touches Excel COM (callbacks are marshalled by <see cref="FileTreeTaskPaneManager"/>).
+/// </summary>
+[ComVisible(true)]
+[Guid("B8F1C3D2-9E4A-4F0B-C6D7-2A3B4C5D6E7F")]
+[ProgId("SKSB_App.FileTreeTaskPaneControl")]
+[ClassInterface(ClassInterfaceType.None)]
+[ComDefaultInterface(typeof(IFileTreeTaskPaneControl))]
+public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
+{
+    // =========================================================================
+    // 1. STATE & CONTROLS
+    // =========================================================================
+    private const string InboxLabel = "Inbox (Auto)";
+    private const string UploadTargetHint = "Uploads go to Pending Evaluation (auto-sorted by AI)";
+    private const int PollIntervalMs = 4000;
+    private const string DropText = "Drop files, folders, or .zip here";
+
+    private string _managerKey = string.Empty;
+    private Action<string>? _onNavigateToEntity;
+    private Action? _onReloadRequested;
+
+    private readonly Panel _uploadHeader = new();
+    private readonly Button _chevronButton = new();
+    private readonly Panel _uploadBody = new();
+    private readonly Button _uploadFilesButton = new();
+    private readonly Button _uploadFolderButton = new();
+    private readonly Panel _dropZone = new();
+    private readonly Label _dropLabel = new();
+    private readonly Label _targetLabel = new();
+
+    private static readonly Color PaneBack = Color.FromArgb(248, 249, 251);
+    private static readonly Color CardBack = Color.White;
+    private static readonly Color CardBorder = Color.FromArgb(222, 226, 232);
+    private static readonly Color TextPrimary = Color.FromArgb(32, 33, 36);
+    private static readonly Color TextMuted = Color.FromArgb(95, 99, 104);
+    private static readonly Color Accent = Color.FromArgb(26, 115, 232);
+    private static readonly Color AccentSoft = Color.FromArgb(232, 240, 254);
+    private static readonly Color SuccessSoft = Color.FromArgb(230, 244, 234);
+    private static readonly Color SuccessFore = Color.FromArgb(19, 115, 51);
+    private static readonly Color WarnFore = Color.FromArgb(176, 96, 0);
+    private static readonly Color DangerFore = Color.FromArgb(197, 34, 31);
+
+    private readonly Panel _uploadCard = new();
+    private readonly Panel _actionBar = new();
+    private readonly Panel _treeCard = new();
+    private readonly Panel _footer = new();
+    private readonly Button _refreshButton = new();
+    private readonly Button _evaluateButton = new();
+    private readonly ComboBox _filterCombo = new();
+    private readonly TextBox _searchBox = new();
+    private readonly Button _clearSearchButton = new();
+
+    private readonly Label _banner = new();
+    private readonly TreeView _tree = new();
+    private readonly Label _statusLabel = new();
+
+    private readonly Timer _pollTimer = new() { Interval = PollIntervalMs };
+
+    private FileTreeResponse? _lastTree;
+    private DateTime? _lastEvaluatedAtUtc;
+    private bool _uploadExpanded = true;
+    private bool _dropHighlight;
+    private bool _busy;
+    private bool _polling;
+    private bool _pendingReloadBanner;
+    private string? _offlineNotice;
+
+    // fileId -> local editable copy opened via "Edit in Report Generator".
+    private readonly Dictionary<long, string> _editCopies = new();
+    private string? _pendingFocusEntityId;
+    private string? _pendingFocusSubfolderHint;
+    private bool _pendingFocusStealFocus;
+
+    private static readonly string[] Filters = { "All", "New / Evaluating", "Drafts Waiting", "Pre-existing", "Failed" };
+
+    public FileTreeTaskPaneControl()
+    {
+        AutoScaleMode = AutoScaleMode.Dpi;
+        Dock = DockStyle.Fill;
+        BackColor = PaneBack;
+        ForeColor = TextPrimary;
+        Padding = new Padding(Px(8));
+        Font = SystemFonts.MessageBoxFont ?? Font;
+        MinimumSize = new Size(220, 300);
+
+        BuildUploadBar();
+        BuildToolbar();
+        BuildBanner();
+        BuildTree();
+        BuildStatus();
+
+        // Dock order: last added is laid out first -> add fill first, then bottom/top in order of proximity to the edge.
+        Controls.Add(_treeCard);
+        Controls.Add(_footer);
+        Controls.Add(_banner);
+        Controls.Add(_actionBar);
+        Controls.Add(_uploadCard);
+
+        _pollTimer.Tick += async (_, _) => await PollAsync();
+        ApplyReadOnlyState();
+    }
+
+    /// <summary>Binds the pane to a manager and hooks host callbacks; triggers the first load.</summary>
+    public void Configure(string managerKey, Action<string>? onNavigateToEntity, Action? onReloadRequested)
+    {
+        _managerKey = managerKey ?? string.Empty;
+        _onNavigateToEntity = onNavigateToEntity;
+        _onReloadRequested = onReloadRequested;
+        ApplyReadOnlyState();
+    }
+
+    // =========================================================================
+    // 2. UI CONSTRUCTION
+    // =========================================================================
+    private int Px(int v) => (int)Math.Round(v * DeviceDpi / 96.0);
+
+    private void StyleFlat(Button b, Color back, Color fore, Color border, int borderSize, bool bold)
+    {
+        b.FlatStyle = FlatStyle.Flat;
+        b.FlatAppearance.BorderSize = borderSize;
+        b.FlatAppearance.BorderColor = border;
+        b.BackColor = back;
+        b.ForeColor = fore;
+        b.UseVisualStyleBackColor = false;
+        b.Font = bold ? new Font(Font, FontStyle.Bold) : Font;
+        b.Cursor = Cursors.Hand;
+        b.Dock = DockStyle.Fill;
+    }
+
+    private static void PaintBorder(object? sender, PaintEventArgs e)
+    {
+        if (sender is not Control c) return;
+        using var pen = new Pen(CardBorder);
+        e.Graphics.DrawRectangle(pen, 0, 0, c.Width - 1, c.Height - 1);
+    }
+
+    private TableLayoutPanel TwoColumnRow(Control left, Control right, int height)
+    {
+        var row = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            Height = height,
+            ColumnCount = 2,
+            RowCount = 1,
+            BackColor = Color.Transparent,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty
+        };
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        row.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        left.Margin = new Padding(0, 0, Px(3), 0);
+        right.Margin = new Padding(Px(3), 0, 0, 0);
+        row.Controls.Add(left, 0, 0);
+        row.Controls.Add(right, 1, 0);
+        return row;
+    }
+
+    private void BuildUploadBar()
+    {
+        _uploadCard.Dock = DockStyle.Top;
+        _uploadCard.BackColor = CardBack;
+        _uploadCard.Padding = new Padding(1);
+        _uploadCard.Paint += PaintBorder;
+
+        _uploadHeader.Dock = DockStyle.Top;
+        _uploadHeader.Height = Px(32);
+        _uploadHeader.BackColor = CardBack;
+        _uploadHeader.Paint += (_, e) =>
+        {
+            if (!_uploadExpanded) return;
+            using var pen = new Pen(CardBorder);
+            e.Graphics.DrawLine(pen, 0, _uploadHeader.Height - 1, _uploadHeader.Width, _uploadHeader.Height - 1);
+        };
+
+        _chevronButton.Dock = DockStyle.Fill;
+        _chevronButton.FlatStyle = FlatStyle.Flat;
+        _chevronButton.FlatAppearance.BorderSize = 0;
+        _chevronButton.FlatAppearance.MouseOverBackColor = AccentSoft;
+        _chevronButton.FlatAppearance.MouseDownBackColor = AccentSoft;
+        _chevronButton.BackColor = CardBack;
+        _chevronButton.ForeColor = TextPrimary;
+        _chevronButton.UseVisualStyleBackColor = false;
+        _chevronButton.TextAlign = ContentAlignment.MiddleLeft;
+        _chevronButton.Padding = new Padding(Px(6), 0, 0, 1);
+        _chevronButton.Font = new Font(Font, FontStyle.Bold);
+        _chevronButton.Cursor = Cursors.Hand;
+        _chevronButton.Click += (_, _) => SetUploadExpanded(!_uploadExpanded);
+        _uploadHeader.Controls.Add(_chevronButton);
+
+        var helpButton = new Button
+        {
+            Text = "?",
+            Dock = DockStyle.Right,
+            Width = Px(28),
+            FlatStyle = FlatStyle.Flat,
+            BackColor = CardBack,
+            ForeColor = Accent,
+            UseVisualStyleBackColor = false,
+            Font = new Font(Font, FontStyle.Bold),
+            Cursor = Cursors.Hand
+        };
+        helpButton.FlatAppearance.BorderSize = 0;
+        helpButton.FlatAppearance.MouseOverBackColor = AccentSoft;
+        helpButton.FlatAppearance.MouseDownBackColor = AccentSoft;
+        new ToolTip().SetToolTip(helpButton, "How to add projects & upload files");
+        helpButton.Click += (_, _) => ShowHelp();
+        _uploadHeader.Controls.Add(helpButton);
+        helpButton.BringToFront();
+        _chevronButton.BringToFront();
+        helpButton.SendToBack();
+
+        _uploadBody.Dock = DockStyle.Top;
+        _uploadBody.Height = Px(166);
+        _uploadBody.BackColor = CardBack;
+        _uploadBody.Padding = new Padding(Px(8));
+
+        _uploadFilesButton.Text = "Upload Files";
+        _uploadFolderButton.Text = "Upload Folder";
+        StyleFlat(_uploadFilesButton, Accent, Color.White, Accent, 0, true);
+        StyleFlat(_uploadFolderButton, CardBack, TextPrimary, CardBorder, 1, false);
+        _uploadFilesButton.FlatAppearance.MouseOverBackColor = Color.FromArgb(23, 100, 205);
+        _uploadFolderButton.FlatAppearance.MouseOverBackColor = PaneBack;
+        _uploadFilesButton.Click += async (_, _) => await UploadFilesViaDialogAsync(null);
+        _uploadFolderButton.Click += async (_, _) => await UploadFolderViaDialogAsync(null);
+
+        var buttonRow = TwoColumnRow(_uploadFilesButton, _uploadFolderButton, Px(32));
+
+        _targetLabel.Text = UploadTargetHint;
+        _targetLabel.Dock = DockStyle.Bottom;
+        _targetLabel.Height = Px(22);
+        _targetLabel.Padding = new Padding(0, Px(4), 0, 0);
+        _targetLabel.ForeColor = TextMuted;
+        _targetLabel.BackColor = CardBack;
+        _targetLabel.TextAlign = ContentAlignment.MiddleLeft;
+        _targetLabel.AutoEllipsis = true;
+
+        _dropZone.Dock = DockStyle.Fill;
+        _dropZone.BackColor = PaneBack;
+        _dropZone.AllowDrop = true;
+        _dropZone.Padding = new Padding(Px(4));
+        _dropZone.Paint += DropZone_Paint;
+        _dropZone.DragEnter += DropTarget_DragEnter;
+        _dropZone.DragOver += DropTarget_DragEnter;
+        _dropZone.DragLeave += (_, _) => SetDropHighlight(false);
+        _dropZone.DragDrop += async (_, e) => { SetDropHighlight(false); await HandleDropAsync(e, null); };
+
+        _dropLabel.Dock = DockStyle.Fill;
+        _dropLabel.Text = DropText;
+        _dropLabel.TextAlign = ContentAlignment.MiddleCenter;
+        _dropLabel.ForeColor = TextMuted;
+        _dropLabel.BackColor = Color.Transparent;
+        _dropLabel.UseMnemonic = false;
+        _dropLabel.AllowDrop = true;
+        _dropLabel.DragEnter += DropTarget_DragEnter;
+        _dropLabel.DragOver += DropTarget_DragEnter;
+        _dropLabel.DragLeave += (_, _) => SetDropHighlight(false);
+        _dropLabel.DragDrop += async (_, e) => { SetDropHighlight(false); await HandleDropAsync(e, null); };
+        _dropZone.Controls.Add(_dropLabel);
+
+        var gapTop = new Panel { Dock = DockStyle.Top, Height = Px(6), BackColor = CardBack };
+        var gapBottom = new Panel { Dock = DockStyle.Bottom, Height = Px(6), BackColor = CardBack };
+
+        _uploadBody.Controls.Add(_dropZone);
+        _uploadBody.Controls.Add(gapBottom);
+        _uploadBody.Controls.Add(_targetLabel);
+        _uploadBody.Controls.Add(gapTop);
+        _uploadBody.Controls.Add(buttonRow);
+
+        _uploadCard.Controls.Add(_uploadBody);
+        _uploadCard.Controls.Add(_uploadHeader);
+
+        UpdateChevron();
+        UpdateTargetLabel();
+        UpdateUploadCardHeight();
+    }
+
+    private void UpdateUploadCardHeight() =>
+        _uploadCard.Height = Px(32) + (_uploadExpanded ? Px(166) : 0) + 2;
+
+    private void BuildToolbar()
+    {
+        _actionBar.Dock = DockStyle.Top;
+        _actionBar.Height = Px(30) + Px(28) + Px(28) + Px(12);
+        _actionBar.BackColor = PaneBack;
+        _actionBar.Padding = new Padding(0, Px(6), 0, Px(6));
+
+        _refreshButton.Text = "↻ Refresh";
+        _evaluateButton.Text = "✦ Evaluate Pending";
+        StyleFlat(_refreshButton, CardBack, TextPrimary, CardBorder, 1, false);
+        StyleFlat(_evaluateButton, AccentSoft, Accent, Color.FromArgb(195, 217, 252), 1, true);
+        _refreshButton.Click += async (_, _) => await LoadTreeAsync(refresh: true);
+        _evaluateButton.Click += async (_, _) => await EvaluateSelectionAsync();
+        var row1 = TwoColumnRow(_refreshButton, _evaluateButton, Px(30));
+
+        var showLabel = new Label
+        {
+            Text = "Show:",
+            Dock = DockStyle.Left,
+            Width = Px(44),
+            ForeColor = TextMuted,
+            BackColor = PaneBack,
+            TextAlign = ContentAlignment.MiddleLeft
+        };
+        _filterCombo.Dock = DockStyle.Fill;
+        _filterCombo.DropDownStyle = ComboBoxStyle.DropDownList;
+        _filterCombo.FlatStyle = FlatStyle.Flat;
+        _filterCombo.BackColor = CardBack;
+        _filterCombo.ForeColor = TextPrimary;
+        _filterCombo.Items.AddRange(Filters);
+        _filterCombo.SelectedIndex = 0;
+        _filterCombo.SelectedIndexChanged += (_, _) => RebuildTree();
+
+        var row2 = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = Px(28),
+            BackColor = PaneBack,
+            Padding = new Padding(0, Px(4), 0, 0)
+        };
+        row2.Controls.Add(_filterCombo);
+        row2.Controls.Add(showLabel);
+
+        _searchBox.Dock = DockStyle.Fill;
+        _searchBox.BorderStyle = BorderStyle.None;
+        _searchBox.BackColor = CardBack;
+        _searchBox.ForeColor = TextPrimary;
+        _searchBox.PlaceholderText = "Search project or file…";
+
+        _clearSearchButton.Text = "✕";
+        _clearSearchButton.Dock = DockStyle.Right;
+        _clearSearchButton.Width = Px(20);
+        _clearSearchButton.FlatStyle = FlatStyle.Flat;
+        _clearSearchButton.FlatAppearance.BorderSize = 0;
+        _clearSearchButton.BackColor = CardBack;
+        _clearSearchButton.ForeColor = TextMuted;
+        _clearSearchButton.UseVisualStyleBackColor = false;
+        _clearSearchButton.Cursor = Cursors.Hand;
+        _clearSearchButton.TabStop = false;
+        _clearSearchButton.Visible = false;
+
+        _searchBox.TextChanged += (_, _) => { _clearSearchButton.Visible = _searchBox.TextLength > 0; RebuildTree(); };
+        _clearSearchButton.Click += (_, _) => { _searchBox.Clear(); _searchBox.Focus(); };
+
+        var searchHost = new Panel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = CardBack,
+            Padding = new Padding(Px(6), Px(3), Px(2), Px(2))
+        };
+        searchHost.Paint += PaintBorder;
+        searchHost.Controls.Add(_searchBox);
+        searchHost.Controls.Add(_clearSearchButton);
+
+        var row3 = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = Px(28),
+            BackColor = PaneBack,
+            Padding = new Padding(0, Px(4), 0, 0)
+        };
+        row3.Controls.Add(searchHost);
+
+        _actionBar.Controls.Add(row3);
+        _actionBar.Controls.Add(row2);
+        _actionBar.Controls.Add(row1);
+    }
+
+    private void BuildBanner()
+    {
+        _banner.Dock = DockStyle.Top;
+        _banner.Height = Px(30);
+        _banner.Text = "AI evaluation complete — Click here to reload sheet";
+        _banner.TextAlign = ContentAlignment.MiddleCenter;
+        _banner.AutoEllipsis = true;
+        _banner.BackColor = SuccessSoft;
+        _banner.ForeColor = SuccessFore;
+        _banner.Font = new Font(Font, FontStyle.Bold);
+        _banner.BorderStyle = BorderStyle.FixedSingle;
+        _banner.Cursor = Cursors.Hand;
+        _banner.Visible = false;
+        _banner.Click += (_, _) =>
+        {
+            _banner.Visible = false;
+            try { _onReloadRequested?.Invoke(); } catch (Exception ex) { AppLogger.Warn($"[FileTree] Reload callback failed: {ex.Message}"); }
+        };
+    }
+
+    private void BuildTree()
+    {
+        _tree.Dock = DockStyle.Fill;
+        _treeCard.Dock = DockStyle.Fill;
+        _treeCard.BackColor = CardBack;
+        _treeCard.Padding = new Padding(Px(4));
+        _treeCard.Paint += PaintBorder;
+        _treeCard.Controls.Add(_tree);
+
+        _tree.BorderStyle = BorderStyle.None;
+        _tree.BackColor = CardBack;
+        _tree.ForeColor = TextPrimary;
+        _tree.ShowNodeToolTips = true;
+        _tree.HideSelection = false;
+        _tree.ShowLines = false;
+        _tree.ShowRootLines = true;
+        _tree.FullRowSelect = true;
+        _tree.Indent = Px(16);
+        _tree.ItemHeight = Px(24);
+        _tree.AllowDrop = true;
+        _tree.AfterSelect += (_, _) => UpdateTargetLabel();
+        _tree.NodeMouseDoubleClick += async (_, e) =>
+        {
+            if (e.Node?.Tag is FileTreeNodeDto { IsFolder: false } dto) await OpenReadOnlyAsync(dto);
+        };
+        _tree.NodeMouseClick += (_, e) =>
+        {
+            if (e.Button != MouseButtons.Right || e.Node == null) return;
+            _tree.SelectedNode = e.Node;
+            var menu = BuildContextMenu(e.Node);
+            menu.Show(_tree, e.Location);
+        };
+        _tree.DragOver += (_, e) =>
+        {
+            if (!CanAcceptDrop(e)) { e.Effect = DragDropEffects.None; return; }
+            var node = _tree.GetNodeAt(_tree.PointToClient(new Point(e.X, e.Y)));
+            var folderNode = node == null ? null : FolderOf(node);
+            if (folderNode?.Tag is FileTreeNodeDto folderDto && IsYearGroup(folderDto))
+            {
+                e.Effect = DragDropEffects.None;
+                return;
+            }
+            e.Effect = DragDropEffects.Copy;
+            if (folderNode != null) _tree.SelectedNode = folderNode;
+        };
+        _tree.DragEnter += (_, e) => e.Effect = CanAcceptDrop(e) ? DragDropEffects.Copy : DragDropEffects.None;
+        _tree.DragDrop += async (_, e) =>
+        {
+            var node = _tree.GetNodeAt(_tree.PointToClient(new Point(e.X, e.Y)));
+            var folderNode = node == null ? null : FolderOf(node);
+            if (folderNode?.Tag is FileTreeNodeDto folderDto && IsYearGroup(folderDto)) return;
+            await HandleDropAsync(e, (folderNode?.Tag as FileTreeNodeDto)?.RelativePath);
+        };
+    }
+
+    private void BuildStatus()
+    {
+        _footer.Dock = DockStyle.Bottom;
+        _footer.Height = Px(24);
+        _footer.BackColor = PaneBack;
+        _statusLabel.Dock = DockStyle.Fill;
+        _statusLabel.ForeColor = TextMuted;
+        _statusLabel.BackColor = PaneBack;
+        _statusLabel.AutoEllipsis = true;
+        _statusLabel.UseMnemonic = false;
+        _statusLabel.TextAlign = ContentAlignment.MiddleLeft;
+        _statusLabel.Text = "Not loaded";
+        _footer.Controls.Add(_statusLabel);
+    }
+
+    // =========================================================================
+    // 3. UPLOAD BAR STATE
+    // =========================================================================
+    private void SetUploadExpanded(bool expanded)
+    {
+        _uploadExpanded = expanded;
+        _uploadBody.Visible = expanded;
+        UpdateUploadCardHeight();
+        _uploadHeader.Invalidate();
+        UpdateChevron();
+    }
+
+    private void UpdateChevron() =>
+        _chevronButton.Text = (_uploadExpanded ? "▾  " : "▸  ") + "Upload Files / Folder";
+
+    private void SetDropHighlight(bool on)
+    {
+        if (_dropHighlight == on) return;
+        _dropHighlight = on;
+        _dropZone.BackColor = on ? AccentSoft : PaneBack;
+        _dropZone.Invalidate();
+    }
+
+    private void DropZone_Paint(object? sender, PaintEventArgs e)
+    {
+        var r = _dropZone.ClientRectangle;
+        r.Width -= 1; r.Height -= 1;
+        using var pen = new Pen(_dropHighlight ? Accent : CardBorder, 1.5f) { DashStyle = DashStyle.Dash };
+        e.Graphics.DrawRectangle(pen, r);
+    }
+
+    private static bool IsReadOnly()
+    {
+        try { return AuthContext.IsCurrentWorkbookReadOnly; } catch { return false; }
+    }
+
+    private bool CanAcceptDrop(DragEventArgs e) =>
+        !IsReadOnly() && !_busy && e.Data?.GetDataPresent(DataFormats.FileDrop) == true;
+
+    private void DropTarget_DragEnter(object? sender, DragEventArgs e)
+    {
+        if (CanAcceptDrop(e))
+        {
+            e.Effect = DragDropEffects.Copy;
+            SetDropHighlight(true);
+        }
+        else
+        {
+            e.Effect = DragDropEffects.None;
+        }
+    }
+
+    private void ApplyReadOnlyState()
+    {
+        bool ro = IsReadOnly();
+        _uploadFilesButton.Enabled = !ro;
+        _uploadFolderButton.Enabled = !ro;
+        _dropZone.AllowDrop = !ro;
+        _dropLabel.AllowDrop = !ro;
+        _tree.AllowDrop = !ro;
+        _evaluateButton.Enabled = !ro;
+        _dropLabel.Text = ro ? "Read-Only Mode (Browse Only)" : DropText;
+        UpdateTargetLabel();
+    }
+
+    private static TreeNode? FolderOf(TreeNode node)
+    {
+        var n = node;
+        while (n != null)
+        {
+            if (n.Tag is FileTreeNodeDto { IsFolder: true }) return n;
+            n = n.Parent;
+        }
+        return null;
+    }
+
+    private void UpdateTargetLabel()
+    {
+        if (IsReadOnly()) { _targetLabel.Text = "Read-Only Mode (Browse Only)"; return; }
+        if (string.Equals(_managerKey, "vehicle", StringComparison.OrdinalIgnoreCase))
+        {
+            _targetLabel.Text = "Uploads go to Pending Evaluation (auto-parsed & sorted)";
+            return;
+        }
+        _targetLabel.Text = IsClaimMode() ? "Drop onto a project → 05_Claims | Top box → Inbox" : UploadTargetHint;
+    }
+
+    // =========================================================================
+    // 4. TREE LOAD / RENDER
+    // =========================================================================
+    /// <summary>Loads (or reloads) the server tree. Safe to call repeatedly.</summary>
+    public async Task LoadTreeAsync(bool refresh = true)
+    {
+        if (IsDisposed || string.IsNullOrEmpty(_managerKey)) return;
+        ApplyReadOnlyState();
+        try
+        {
+            SetStatus("Loading…");
+            var tree = await FileTreeClient.GetTreeAsync(_managerKey, refresh);
+            if (IsDisposed) return;
+            _lastTree = tree;
+            _offlineNotice = null;
+            RebuildTree();
+            UpdatePollingState();
+        }
+        catch (Exception ex)
+        {
+            if (IsDisposed) return;
+            _offlineNotice = ServerEnvironment.IsOffline ? "Offline — server file tree unavailable" : "Server unavailable: " + ex.Message;
+            AppLogger.Warn($"[FileTree] Load failed: {ex.Message}");
+            _pollTimer.Stop();
+            UpdateStatusText();
+        }
+    }
+
+    private bool PassesFilter(FileTreeNodeDto n) => _filterCombo.SelectedIndex switch
+    {
+        1 => n.TrackingState is "New" or "Evaluating",
+        2 => n.TrackingState == "DraftFolder",
+        3 => n.TrackingState == "PreExisting",
+        4 => n.TrackingState == "Failed",
+        _ => true
+    };
+
+    private bool IsClaimMode() => string.Equals(_managerKey, "claim", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsYearGroup(FileTreeNodeDto dto) =>
+        string.Equals(dto.TrackingState, "YearGroup", StringComparison.OrdinalIgnoreCase) ||
+        (dto.RelativePath ?? string.Empty).StartsWith("__year__/", StringComparison.OrdinalIgnoreCase);
+
+    private static bool MatchesSearchTerms(FileTreeNodeDto n, string[] terms)
+    {
+        if (terms.Length == 0) return true;
+        const StringComparison cmp = StringComparison.OrdinalIgnoreCase;
+        return terms.All(t =>
+            (n.Name ?? string.Empty).Contains(t, cmp) ||
+            (n.LinkedEntityId ?? string.Empty).Contains(t, cmp) ||
+            (n.RelativePath ?? string.Empty).Contains(t, cmp));
+    }
+
+    private bool HasVisibleNode(FileTreeNodeDto n, string[] terms, bool ancestorMatchedSearch)
+    {
+        bool selfSearch = ancestorMatchedSearch || MatchesSearchTerms(n, terms);
+        if (!n.IsFolder) return selfSearch && PassesFilter(n);
+        if (_filterCombo.SelectedIndex <= 0)
+            return selfSearch || n.Children.Any(c => HasVisibleNode(c, terms, false));
+        return (selfSearch && PassesFilter(n)) || n.Children.Any(c => HasVisibleNode(c, terms, selfSearch));
+    }
+
+    private static void ExpandAllWithChildren(TreeNodeCollection nodes)
+    {
+        foreach (TreeNode n in nodes)
+        {
+            if (n.Nodes.Count > 0) { n.Expand(); ExpandAllWithChildren(n.Nodes); }
+        }
+    }
+
+    private void RebuildTree()
+    {
+        if (_lastTree == null) { UpdateStatusText(); return; }
+
+        string[] terms = _searchBox.Text.Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+
+        string? keepPath = (_tree.SelectedNode?.Tag as FileTreeNodeDto)?.RelativePath;
+        var expanded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        CollectExpanded(_tree.Nodes, expanded);
+        bool first = _tree.Nodes.Count == 0;
+
+        _tree.BeginUpdate();
+        try
+        {
+            _tree.Nodes.Clear();
+            foreach (var dto in _lastTree.Nodes.Where(d => HasVisibleNode(d, terms, false)))
+                _tree.Nodes.Add(CreateNode(dto, terms, false));
+
+            TreeNode? toSelect = null;
+            if (terms.Length > 0)
+            {
+                ExpandAllWithChildren(_tree.Nodes);
+                RestoreState(_tree.Nodes, new HashSet<string>(StringComparer.OrdinalIgnoreCase), keepPath, false, ref toSelect);
+            }
+            else RestoreState(_tree.Nodes, expanded, keepPath, first, ref toSelect);
+            if (toSelect != null) _tree.SelectedNode = toSelect;
+        }
+        finally { _tree.EndUpdate(); }
+
+        UpdateTargetLabel();
+        UpdateStatusText();
+
+        if (_pendingFocusEntityId != null) TryApplyPendingFocus();
+    }
+
+    // =========================================================================
+    // 4b. FOCUS ENTITY FOLDER
+    // =========================================================================
+    /// <summary>Selects/expands the folder for <paramref name="entityId"/> (applied once the tree is loaded).</summary>
+    public void FocusEntity(string entityId, string? subfolderHint = null, bool focusTree = false)
+    {
+        entityId = (entityId ?? string.Empty).Trim();
+        if (entityId.Length == 0) return;
+        _pendingFocusEntityId = entityId;
+        _pendingFocusSubfolderHint = subfolderHint;
+        _pendingFocusStealFocus = focusTree;
+        if (_lastTree != null) TryApplyPendingFocus();
+    }
+
+    private static bool IsFolderNode(TreeNode n) => n.Tag is FileTreeNodeDto { IsFolder: true };
+
+    private static IEnumerable<TreeNode> Descendants(TreeNodeCollection nodes)
+    {
+        foreach (TreeNode n in nodes)
+        {
+            yield return n;
+            foreach (var c in Descendants(n.Nodes)) yield return c;
+        }
+    }
+
+    private static bool NameMatchesEntity(string name, string id)
+    {
+        const StringComparison cmp = StringComparison.OrdinalIgnoreCase;
+        return name.Equals(id, cmp) || name.StartsWith(id + " ", cmp) || name.StartsWith(id + "_", cmp)
+            || name.StartsWith(id + "-", cmp) || name.StartsWith(id + " —", cmp);
+    }
+
+    private TreeNode? FindEntityNode(string id)
+    {
+        var all = Descendants(_tree.Nodes).ToList();
+        if (long.TryParse(id, out long fid))
+        {
+            var fileNode = all.FirstOrDefault(n => n.Tag is FileTreeNodeDto d && !d.IsFolder && d.FileId == fid);
+            if (fileNode != null) return fileNode;
+        }
+        var hit =all.FirstOrDefault(n => n.Tag is FileTreeNodeDto { IsFolder: true } d &&
+            string.Equals(d.LinkedEntityId, id, StringComparison.OrdinalIgnoreCase));
+        if (hit != null) return hit;
+
+        hit = all.FirstOrDefault(n => n.Tag is FileTreeNodeDto { IsFolder: true } d && NameMatchesEntity(d.Name ?? string.Empty, id));
+        if (hit != null) return hit;
+
+        var any = all.FirstOrDefault(n => n.Tag is FileTreeNodeDto d &&
+            string.Equals(d.LinkedEntityId, id, StringComparison.OrdinalIgnoreCase));
+        return any == null ? null : FolderOf(any.Tag is FileTreeNodeDto { IsFolder: true } ? any : any.Parent ?? any);
+    }
+
+    private void TryApplyPendingFocus()
+    {
+        string? id = _pendingFocusEntityId;
+        if (string.IsNullOrEmpty(id) || IsDisposed) return;
+
+        var target = FindEntityNode(id);
+        if (target == null)
+        {
+            if (_filterCombo.SelectedIndex != 0)
+            {
+                _filterCombo.SelectedIndex = 0; // triggers RebuildTree(), which retries
+                return;
+            }
+            _pendingFocusEntityId = null;
+            _pendingFocusSubfolderHint = null;
+            _pendingFocusStealFocus = false;
+            SetStatus($"Folder for '{id}' not found in tree yet.");
+            return;
+        }
+
+        string? hint = _pendingFocusSubfolderHint;
+        bool stealFocus = _pendingFocusStealFocus;
+        _pendingFocusStealFocus = false;
+        _pendingFocusEntityId = null;
+        _pendingFocusSubfolderHint = null;
+
+        if (!string.IsNullOrWhiteSpace(hint))
+        {
+            var child = target.Nodes.Cast<TreeNode>().FirstOrDefault(c => c.Tag is FileTreeNodeDto { IsFolder: true } d &&
+                (d.Name ?? string.Empty).Contains(hint, StringComparison.OrdinalIgnoreCase));
+            if (child != null) target = child;
+        }
+
+        for (var p = target.Parent; p != null; p = p.Parent) p.Expand();
+        if (IsFolderNode(target)) target.Expand();
+        _tree.SelectedNode = target;
+        target.EnsureVisible();
+        if (stealFocus) _tree.Focus();
+    }
+
+    private static void CollectExpanded(TreeNodeCollection nodes, HashSet<string> set)
+    {
+        foreach (TreeNode n in nodes)
+        {
+            if (n.IsExpanded && n.Tag is FileTreeNodeDto d) set.Add(d.RelativePath);
+            CollectExpanded(n.Nodes, set);
+        }
+    }
+
+    private static void RestoreState(TreeNodeCollection nodes, HashSet<string> expanded, string? keepPath, bool expandTop, ref TreeNode? sel)
+    {
+        foreach (TreeNode n in nodes)
+        {
+            if (n.Tag is FileTreeNodeDto d)
+            {
+                if (expanded.Contains(d.RelativePath) || (expandTop && n.Parent == null)) n.Expand();
+                if (keepPath != null && string.Equals(d.RelativePath, keepPath, StringComparison.OrdinalIgnoreCase)) sel = n;
+            }
+            RestoreState(n.Nodes, expanded, keepPath, expandTop, ref sel);
+        }
+    }
+
+    private void ShowHelp()
+    {
+        if (string.Equals(_managerKey, "vehicle", StringComparison.OrdinalIgnoreCase))
+        {
+            MessageBox.Show(this,
+                "1. DROP FUEL STATEMENTS\n" +
+                "   Drag & drop fuel statements (PETRONAS SmartPay / Shell Fleet Hub PDFs, CSV/Excel, or .zip) into the dropzone above. Statements are automatically parsed, deduplicated, reconciled (hour-meters, cross-card matching, Odometer Before), and filed under Fuel Statements / <Year>/. Unknown formats fall back to AI.\n\n" +
+                "2. REFRESH EXCEL\n" +
+                "   Click the green reload banner once processing finishes to refresh OdometersTable.\n\n" +
+                "3. FAILED FILES\n" +
+                "   If a file shows [Eval Failed], hover over it for details, then right-click → 'Re-evaluate File with AI' or click '✦ Evaluate Pending'.\n\n" +
+                "4. BROWSING FILES\n" +
+                "   Double-click any file to open it read-only, or right-click → 'Jump to Row in Excel'.",
+                "How to Use Server Files — Vehicle Manager", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        bool project = !string.Equals(_managerKey, "claim", StringComparison.OrdinalIgnoreCase);
+        string title = project ? "How to Use Server Files — Project Manager" : "How to Use Server Files — Claim Manager";
+        string body = project
+            ? "1. FASTEST WAY — UPLOAD PO, FOLDER, OR .ZIP\n" +
+              "   Drag & drop a PO/LOA PDF, a project folder (even with CLAIM & GAMBAR photos), or a OneDrive .zip into the dropzone above. AI reads the PO automatically, creates the project, and files all sibling documents and photos into the right subfolders.\n\n" +
+              "2. MANUAL ENTRY (NO FILE YET)\n" +
+              "   Type the project in Excel and Save (Ctrl+S). Without a file, Status is automatically set to Draft and an empty [Draft] folder is created in this tree. Later, drag the PO/letter onto that Draft folder (or right-click → Upload File(s) Here) to confirm it and unlock Active status.\n\n" +
+              "3. FIXING AI DETAILS OR FAILED FILES\n" +
+              "   • Click the green reload banner once AI finishes, then edit any cell directly in Excel and Save.\n" +
+              "   • If a file shows [Eval Failed], hover over it for details, then right-click → 'Re-evaluate File with AI' (retries in Vision mode) or click '✦ Evaluate Pending'.\n\n" +
+              "4. BROWSING FILES\n" +
+              "   Double-click any file to open a read-only copy, or right-click → 'Jump to Row in Excel'. Files are read-only and upload-only so nothing can be accidentally deleted."
+            : "1. DROP ONTO A PROJECT (RECOMMENDED)\n" +
+              "   Drag & drop receipts/invoices directly onto any Project folder (grouped by Year; use the Search box to filter by project code, name or file). They are filed into that project's 05_Claims folder and AI creates the claim with the Project ID pre-filled.\n\n" +
+              "   Or drop into the top dropzone to send them to the Inbox (auto-sorted by AI).\n\n" +
+              "2. MANUAL ENTRY (NO FILE YET)\n" +
+              "   Type the claim in Excel and Save (Ctrl+S); it is kept as Draft with an empty [Draft] folder here. Drag the receipt onto that Draft folder (or right-click → Upload File(s) Here) to confirm it.\n\n" +
+              "3. FAILED FILES\n" +
+              "   If a file shows [Eval Failed], hover over it for details, then right-click → 'Re-evaluate File with AI' (Vision mode) or click '✦ Evaluate Pending'.\n\n" +
+              "4. BROWSING FILES\n" +
+              "   Double-click any file to open a read-only copy, or right-click → 'Jump to Row in Excel'. Files are upload-only so nothing can be accidentally deleted.";
+        MessageBox.Show(this, body, title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
+    private TreeNode CreateNode(FileTreeNodeDto dto, string[] terms, bool ancestorMatchedSearch)
+    {
+        bool selfSearch = ancestorMatchedSearch || MatchesSearchTerms(dto, terms);
+        bool yearGroup = IsYearGroup(dto);
+        bool claimProject = dto.IsFolder && IsClaimMode() &&
+            string.Equals(dto.LinkedEntityType, "Project", StringComparison.OrdinalIgnoreCase);
+
+        var (suffix, color) = dto.TrackingState switch
+        {
+            "DraftFolder" => ("  [Draft — Waiting for File]", WarnFore),
+            "New" => ("  [New]", SuccessFore),
+            "Evaluating" => ("  [Evaluating...]", Accent),
+            "Linked" => (!string.IsNullOrWhiteSpace(dto.LinkedEntityId) ? $"  [{dto.LinkedEntityId}]" : string.Empty, TextPrimary),
+            "PreExisting" => (string.Empty, TextMuted),
+            "Failed" => ("  [Eval Failed]", DangerFore),
+            _ => (string.Empty, TextPrimary)
+        };
+
+        string icon = "📁 ";
+        if (yearGroup)
+        {
+            suffix = $"  ({dto.Children.Count})";
+            color = TextPrimary;
+        }
+        else if (claimProject && dto.Children.Count > 0 && suffix.Length == 0)
+        {
+            suffix = $"  ({dto.Children.Count})";
+        }
+        if (!dto.IsFolder)
+        {
+            string ext = Path.GetExtension(dto.Name ?? string.Empty).ToLowerInvariant();
+            icon = ext is ".jpg" or ".jpeg" or ".png" or ".webp" or ".heic" ? "🖼 " : "📄 ";
+        }
+
+        var node = new TreeNode(icon + dto.Name + suffix)
+        {
+            Tag = dto,
+            ForeColor = color
+        };
+        if (yearGroup)
+            node.ToolTipText = $"{dto.Name} ({dto.Children.Count} project(s)) — expand and drop receipts onto a project.";
+        else if (claimProject)
+            node.ToolTipText = $"{dto.Name}\nDrop receipts/invoices here to upload directly into 05_Claims.";
+        if (dto.TrackingState == "Failed")
+        {
+            string rawErr = string.IsNullOrWhiteSpace(dto.EvalError) ? "Unknown evaluation error." : dto.EvalError.Trim();
+            node.ToolTipText =
+                "AI evaluation failed. How to proceed:\n" +
+                "1. Right-click this file → 'Re-evaluate File with AI' (retries in high-detail Vision mode), or click '✦ Evaluate Pending'.\n" +
+                "2. If it still fails (e.g. blurry scan or server spike), key the project/claim manually in Excel (it saves as Draft), then drag this file into its [Draft] folder to confirm it.\n\n" +
+                "Technical details (Gemini):\n" + rawErr;
+        }
+        else if (!dto.IsFolder) node.ToolTipText = $"{dto.Name} ({FormatSize(dto.FileSize)})" +
+            (dto.ModifiedAt.HasValue ? $" — {dto.ModifiedAt.Value:yyyy-MM-dd HH:mm}" : string.Empty);
+
+        foreach (var child in dto.Children.Where(c => HasVisibleNode(c, terms, selfSearch)))
+            node.Nodes.Add(CreateNode(child, terms, selfSearch));
+        return node;
+    }
+
+    private static string FormatSize(long bytes) => bytes switch
+    {
+        < 1024 => $"{bytes} B",
+        < 1024 * 1024 => $"{bytes / 1024.0:0.#} KB",
+        _ => $"{bytes / 1024.0 / 1024.0:0.#} MB"
+    };
+
+    private void SetStatus(string text) { if (!IsDisposed) _statusLabel.Text = text; }
+
+    private void UpdateStatusText()
+    {
+        if (IsDisposed) return;
+        if (_offlineNotice != null) { _statusLabel.Text = _offlineNotice; return; }
+        if (_lastTree == null) { _statusLabel.Text = "Not loaded"; return; }
+        _statusLabel.Text =
+            $"New {_lastTree.NewCount} · Evaluating {_lastTree.EvaluatingCount} · Drafts {_lastTree.DraftFoldersCount} · Failed {_lastTree.FailedCount} · {DateTime.Now:HH:mm:ss}";
+    }
+
+    // =========================================================================
+    // 5. CONTEXT MENU & OPEN
+    // =========================================================================
+    private ContextMenuStrip BuildContextMenu(TreeNode node)
+    {
+        var dto = (FileTreeNodeDto)node.Tag;
+        bool ro = IsReadOnly();
+        var menu = new ContextMenuStrip();
+        menu.Closed += (_, _) => BeginInvoke(new Action(menu.Dispose));
+
+        if (!dto.IsFolder)
+        {
+            menu.Items.Add("Open (Read-Only)", null, async (_, _) => await OpenReadOnlyAsync(dto));
+            if (ProjectFileRecord.IsExcelFile(dto.Name ?? string.Empty) && dto.FileId.HasValue && !ro
+                && !string.Equals(_managerKey, "vehicle", StringComparison.OrdinalIgnoreCase))
+            {
+                string? projectCode = ResolveProjectCode(node);
+                menu.Items.Add("Edit in Report Generator", null, async (_, _) => await EditInReportGeneratorAsync(dto, projectCode));
+                if (_editCopies.ContainsKey(dto.FileId.Value))
+                    menu.Items.Add("Save Edits to Server", null, async (_, _) => await SaveEditsToServerAsync(dto));
+            }
+            menu.Items.Add("Download / Save As...", null, async (_, _) => await DownloadSaveAsAsync(dto));
+            menu.Items.Add(new ToolStripSeparator());
+            var reeval = menu.Items.Add("Re-evaluate File with AI", null, async (_, _) => await EvaluateAsync(dto));
+            reeval.Enabled = !ro;
+            if (!string.IsNullOrWhiteSpace(dto.LinkedEntityId))
+            {
+                string id = dto.LinkedEntityId!;
+                menu.Items.Add("Jump to Row in Excel", null, (_, _) =>
+                {
+                    try { _onNavigateToEntity?.Invoke(id); }
+                    catch (Exception ex) { AppLogger.Warn($"[FileTree] Navigate failed: {ex.Message}"); }
+                });
+            }
+        }
+        else
+        {
+            string folder = dto.RelativePath;
+            if (IsYearGroup(dto))
+            {
+                menu.Items.Add("Evaluate Folder with AI", null, async (_, _) => await EvaluateAsync(dto)).Enabled = !ro && dto.Children.Count > 0;
+                menu.Items.Add(new ToolStripSeparator());
+                menu.Items.Add("Refresh", null, async (_, _) => await LoadTreeAsync(true));
+                return menu;
+            }
+            bool claimProject = IsClaimMode() &&
+                string.Equals(dto.LinkedEntityType, "Project", StringComparison.OrdinalIgnoreCase);
+            menu.Items.Add(claimProject ? "Upload Claim File(s) Here" : "Upload File(s) Here", null, async (_, _) => await UploadFilesViaDialogAsync(folder)).Enabled = !ro;
+            menu.Items.Add(claimProject ? "Upload Claim Folder Here" : "Upload Folder Here", null, async (_, _) => await UploadFolderViaDialogAsync(folder)).Enabled = !ro;
+            menu.Items.Add("Evaluate Folder with AI", null, async (_, _) => await EvaluateAsync(dto)).Enabled = !ro;
+            if (string.Equals(_managerKey, "project", StringComparison.OrdinalIgnoreCase))
+            {
+                string? projectCode = ResolveProjectCode(node);
+                if (!string.IsNullOrWhiteSpace(projectCode))
+                    menu.Items.Add("Open in OneDrive", null, async (_, _) => await OpenInOneDriveAsync(projectCode!));
+            }
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("Refresh", null, async (_, _) => await LoadTreeAsync(true));
+        }
+        return menu;
+    }
+
+    private async Task OpenReadOnlyAsync(FileTreeNodeDto dto)
+    {
+        try
+        {
+            SetStatus($"Downloading {dto.Name}…");
+            string path = await FileTreeClient.DownloadToTempReadOnlyAsync(dto.RelativePath, dto.FileId);
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+            UpdateStatusText();
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[FileTree] Open failed: {ex.Message}");
+            SetStatus("Open failed: " + ex.Message);
+        }
+    }
+
+    private static string? ResolveProjectCode(TreeNode node)
+    {
+        for (var n = node; n != null; n = n.Parent)
+            if (n.Tag is FileTreeNodeDto d && !string.IsNullOrWhiteSpace(d.LinkedEntityId)) return d.LinkedEntityId!.Trim();
+        foreach (TreeNode c in node.Nodes)
+            if (c.Tag is FileTreeNodeDto d && !string.IsNullOrWhiteSpace(d.LinkedEntityId)) return d.LinkedEntityId!.Trim();
+        return null;
+    }
+
+    private static string SafeName(string name)
+        => string.Concat(name.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));
+
+    private void ShowActionError(string message, Exception ex)
+    {
+        AppLogger.Warn($"[FileTree] {message}: {ex.Message}");
+        SetStatus($"{message}: {ex.Message}");
+        MessageBox.Show(this, $"{message}.\n\n{ex.Message}", "Server Files", MessageBoxButtons.OK, MessageBoxIcon.Error);
+    }
+
+    private async Task EditInReportGeneratorAsync(FileTreeNodeDto dto, string? projectCode)
+    {
+        if (!dto.FileId.HasValue) return;
+        long fileId = dto.FileId.Value;
+        try
+        {
+            string path = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SKSB_App", "FileEdit",
+                SafeName(string.IsNullOrWhiteSpace(projectCode) ? "General" : projectCode!), fileId.ToString(), SafeName(dto.Name ?? "file.xlsx"));
+
+            bool download = true;
+            if (File.Exists(path) && _editCopies.ContainsKey(fileId))
+            {
+                var choice = MessageBox.Show(this,
+                    "A local edit copy is already open.\n\nYes = re-download the server version (discards unsaved local edits)\nNo = reopen the existing local copy\nCancel = do nothing",
+                    "Edit Copy Exists", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+                if (choice == DialogResult.Cancel) return;
+                download = choice == DialogResult.Yes;
+            }
+
+            SetStatus($"Downloading {dto.Name}…");
+            if (download) await ProjectFileClient.DownloadFileToPathAsync(fileId, path);
+            _editCopies[fileId] = path;
+            LaunchExcelWithReportGenerator(path);
+            SetStatus($"Opened '{dto.Name}' in Report Generator — right-click to Save Edits to Server.");
+        }
+        catch (Exception ex) { ShowActionError($"Could not open '{dto.Name}' for editing", ex); }
+    }
+
+    private static void LaunchExcelWithReportGenerator(string localExcelPath)
+    {
+        string excelPath = string.IsNullOrWhiteSpace(ExcelRegistry.ExcelPath) ? "excel.exe" : ExcelRegistry.ExcelPath;
+
+        string[] candidates =
+        {
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Microsoft", "AddIns", "PhotoReportAddIn.xll"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SKSB_App", "AddIns",
+                ExcelRegistry.OfficeBitness == Bitness.Win32 ? "Report_Generator-AddIn-packed.xll" : "Report_Generator-AddIn64-packed.xll")
+        };
+        string? xll = candidates.FirstOrDefault(File.Exists);
+
+        string args = xll != null ? $"/x \"{localExcelPath}\" \"{xll}\"" : $"/x \"{localExcelPath}\"";
+        Process.Start(new ProcessStartInfo { FileName = excelPath, Arguments = args, UseShellExecute = true });
+    }
+
+    private async Task SaveEditsToServerAsync(FileTreeNodeDto dto)
+    {
+        if (!dto.FileId.HasValue || !_editCopies.TryGetValue(dto.FileId.Value, out string? localPath)) return;
+        long fileId = dto.FileId.Value;
+        string fileName = Path.GetFileName(localPath);
+        try
+        {
+            if (!File.Exists(localPath))
+            {
+                MessageBox.Show(this, $"The local copy of '{fileName}' no longer exists.", "Save Edits to Server", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                _editCopies.Remove(fileId);
+                return;
+            }
+            try { using var probe = File.Open(localPath, FileMode.Open, FileAccess.Read, FileShare.None); }
+            catch (IOException)
+            {
+                MessageBox.Show(this, $"Please save and close '{fileName}' in Excel first, then choose 'Save Edits to Server' again.",
+                    "Save Edits to Server", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            SetStatus($"Saving '{fileName}'…");
+            await ProjectFileClient.UpdateFileContentAsync(fileId, localPath);
+            _editCopies.Remove(fileId);
+            await LoadTreeAsync(true);
+            MessageBox.Show(this, $"'{fileName}' was saved to the server.", "Save Edits to Server", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        catch (Exception ex) { ShowActionError("Could not save edits to the server", ex); }
+    }
+
+    private async Task DownloadSaveAsAsync(FileTreeNodeDto dto)
+    {
+        using var dlg = new SaveFileDialog { FileName = dto.Name, Title = "Download / Save As", OverwritePrompt = true };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        try
+        {
+            SetStatus($"Downloading {dto.Name}…");
+            await FileTreeClient.DownloadToPathAsync(dto.RelativePath, dlg.FileName, dto.FileId, makeReadOnly: false);
+            SetStatus($"Downloaded '{Path.GetFileName(dlg.FileName)}'.");
+        }
+        catch (Exception ex) { ShowActionError($"Could not download '{dto.Name}'", ex); }
+    }
+
+    private async Task OpenInOneDriveAsync(string projectCode)
+    {
+        try
+        {
+            var link = await ProjectFileClient.GetFolderLinkAsync(projectCode, null);
+            if (link == null || string.IsNullOrWhiteSpace(link.OneDriveUrl))
+            {
+                MessageBox.Show(this, "The OneDrive folder is unavailable (offline or not synced yet). Please try again later.",
+                    "Open in OneDrive", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            Process.Start(new ProcessStartInfo(link.OneDriveUrl) { UseShellExecute = true });
+        }
+        catch (Exception ex) { ShowActionError("Could not open OneDrive", ex); }
+    }
+
+    // =========================================================================
+    // 6. UPLOAD
+    // =========================================================================
+    private async Task UploadFilesViaDialogAsync(string? targetFolder)
+    {
+        if (IsReadOnly()) return;
+        using var dlg = new OpenFileDialog { Multiselect = true, Title = "Select file(s) to upload" };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        await UploadAsync(dlg.FileNames.Select(f => (f, Path.GetFileName(f))).ToList(), targetFolder);
+    }
+
+    private async Task UploadFolderViaDialogAsync(string? targetFolder)
+    {
+        if (IsReadOnly()) return;
+        using var dlg = new FolderBrowserDialog { Description = "Select a folder to upload", ShowNewFolderButton = false };
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        await UploadAsync(CollectFolder(dlg.SelectedPath), targetFolder);
+    }
+
+    private static List<(string LocalPath, string RelativePath)> CollectFolder(string root)
+    {
+        string rootName = new DirectoryInfo(root).Name;
+        var list = new List<(string, string)>();
+        foreach (var f in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+        {
+            string rel = Path.GetRelativePath(root, f).Replace('\\', '/');
+            list.Add((f, $"{rootName}/{rel}"));
+        }
+        return list;
+    }
+
+    private async Task HandleDropAsync(DragEventArgs e, string? folder)
+    {
+        if (IsReadOnly() || e.Data?.GetData(DataFormats.FileDrop) is not string[] paths || paths.Length == 0) return;
+        var files = new List<(string LocalPath, string RelativePath)>();
+        foreach (var p in paths)
+        {
+            if (Directory.Exists(p)) files.AddRange(CollectFolder(p));
+            else if (File.Exists(p)) files.Add((p, Path.GetFileName(p)));
+        }
+        await UploadAsync(files, folder);
+    }
+
+    private async Task UploadAsync(IReadOnlyList<(string LocalPath, string RelativePath)> files, string? targetFolder)
+    {
+        if (files.Count == 0 || _busy || string.IsNullOrEmpty(_managerKey)) return;
+        SetBusy(true);
+        try
+        {
+            SetStatus($"Uploading {files.Count} file(s)…");
+            var res = await FileTreeClient.UploadFilesAsync(_managerKey, files, targetFolder);
+            SetStatus($"Uploaded {res.UploadedCount} file(s); {res.QueuedForEvalCount} queued for AI.");
+            await LoadTreeAsync(true);
+            _pendingReloadBanner = res.QueuedForEvalCount > 0;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[FileTree] Upload failed: {ex.Message}");
+            SetStatus("Upload failed: " + ex.Message);
+        }
+        finally { SetBusy(false); }
+    }
+
+    private void SetBusy(bool busy)
+    {
+        _busy = busy;
+        if (IsDisposed) return;
+        bool ro = IsReadOnly();
+        _uploadFilesButton.Enabled = !busy && !ro;
+        _uploadFolderButton.Enabled = !busy && !ro;
+        UseWaitCursor = busy;
+    }
+
+    // =========================================================================
+    // 7. EVALUATION
+    // =========================================================================
+    private async Task EvaluateSelectionAsync()
+    {
+        if (IsReadOnly() || _busy || string.IsNullOrEmpty(_managerKey)) return;
+        SetBusy(true);
+        try
+        {
+            var res = await FileTreeClient.EvaluateAsync(_managerKey, fileIds: null, relativePaths: null, force: true);
+            SetStatus($"Queued {res.QueuedCount} file(s) for AI evaluation.");
+            _pendingReloadBanner = res.QueuedCount > 0;
+            await LoadTreeAsync(true);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[FileTree] Evaluate failed: {ex.Message}");
+            SetStatus("Evaluate failed: " + ex.Message);
+        }
+        finally { SetBusy(false); }
+    }
+
+    private async Task EvaluateAsync(FileTreeNodeDto? target)
+    {
+        if (IsReadOnly() || _busy || _lastTree == null) return;
+        var ids = new List<long>();
+        var paths = new List<string>();
+        if (target == null || string.IsNullOrEmpty(target.RelativePath))
+            CollectPending(_lastTree.Nodes, ids, paths);
+        else
+            CollectAll(target, ids, paths);
+
+        if (ids.Count == 0 && paths.Count == 0) { SetStatus("Nothing to evaluate."); return; }
+
+        SetBusy(true);
+        try
+        {
+            var res = await FileTreeClient.EvaluateAsync(_managerKey, ids, paths, force: true);
+            SetStatus($"Queued {res.QueuedCount} file(s) for AI evaluation.");
+            _pendingReloadBanner = res.QueuedCount > 0;
+            await LoadTreeAsync(true);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[FileTree] Evaluate failed: {ex.Message}");
+            SetStatus("Evaluate failed: " + ex.Message);
+        }
+        finally { SetBusy(false); }
+    }
+
+    private static void CollectPending(IEnumerable<FileTreeNodeDto> nodes, List<long> ids, List<string> paths)
+    {
+        foreach (var n in nodes)
+        {
+            if (!n.IsFolder && n.TrackingState is "New" or "Failed") AddFile(n, ids, paths);
+            CollectPending(n.Children, ids, paths);
+        }
+    }
+
+    private static void CollectAll(FileTreeNodeDto n, List<long> ids, List<string> paths)
+    {
+        if (!n.IsFolder) AddFile(n, ids, paths);
+        foreach (var c in n.Children) CollectAll(c, ids, paths);
+    }
+
+    private static void AddFile(FileTreeNodeDto n, List<long> ids, List<string> paths)
+    {
+        if (n.FileId.HasValue) ids.Add(n.FileId.Value);
+        else paths.Add(n.RelativePath);
+    }
+
+    // =========================================================================
+    // 8. BACKGROUND POLLER
+    // =========================================================================
+    private void UpdatePollingState()
+    {
+        bool pending = _lastTree != null && _lastTree.NewCount + _lastTree.EvaluatingCount > 0;
+        if (pending) { if (!_pollTimer.Enabled) _pollTimer.Start(); }
+        else _pollTimer.Stop();
+    }
+
+    private async Task PollAsync()
+    {
+        if (_polling || IsDisposed || _busy) return;
+        _polling = true;
+        try
+        {
+            var st = await FileTreeClient.GetStatusAsync(_managerKey);
+            if (IsDisposed) return;
+            bool advanced = st.LastEvaluatedAtUtc.HasValue &&
+                            (!_lastEvaluatedAtUtc.HasValue || st.LastEvaluatedAtUtc > _lastEvaluatedAtUtc);
+            bool idle = st.PendingCount + st.ProcessingCount == 0;
+            if (st.LastEvaluatedAtUtc.HasValue) _lastEvaluatedAtUtc = st.LastEvaluatedAtUtc;
+
+            if (idle || advanced)
+            {
+                await LoadTreeAsync(true);
+                if (idle) { _banner.Visible = true; _pendingReloadBanner = false; }
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[FileTree] Status poll failed: {ex.Message}");
+        }
+        finally { _polling = false; }
+    }
+
+    // =========================================================================
+    // 9. DISPOSE
+    // =========================================================================
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _pollTimer.Stop();
+            _pollTimer.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+}

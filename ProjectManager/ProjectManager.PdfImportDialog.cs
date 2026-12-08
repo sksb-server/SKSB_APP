@@ -225,7 +225,10 @@ internal sealed class ProjectPdfImportDialog : Form
 
         void AddRow(string label, Control field)
         {
-            grid.Controls.Add(new Label { Text = label, ForeColor = Slate600, AutoSize = true, Anchor = AnchorStyles.Left | AnchorStyles.Top, Margin = new Padding(0, 9, 8, 6) });
+            var lbl = new Label { Text = label, ForeColor = Slate600, AutoSize = true, Anchor = AnchorStyles.Left | AnchorStyles.Top, Margin = new Padding(0, 9, 8, 6) };
+            if (ReferenceEquals(field, _company)) _companyLabel = lbl;
+            else if (ReferenceEquals(field, _sqlProject)) _sqlProjectLabel = lbl;
+            grid.Controls.Add(lbl);
             field.Width = fieldWidth;
             field.Margin = new Padding(0, 3, 0, 3);
             grid.Controls.Add(field);
@@ -456,6 +459,9 @@ internal sealed class ProjectPdfImportDialog : Form
         CheckConflict();
     }
 
+    private Label? _companyLabel;
+    private Label? _sqlProjectLabel;
+
     private void ApplyCategoryState(bool initial)
     {
         var cat = SelectedCategory;
@@ -484,6 +490,8 @@ internal sealed class ProjectPdfImportDialog : Form
         _company.Enabled = !internalCat;
         _promised.Enabled = !internalCat;
         _sqlProject.Enabled = !internalCat;
+        if (_companyLabel != null) _companyLabel.Text = internalCat ? "Company" : "Company *";
+        if (_sqlProjectLabel != null) _sqlProjectLabel.Text = internalCat ? "SQL Account Project" : "SQL Account Project *";
         if (internalCat)
         {
             _company.SelectedIndex = -1;
@@ -676,8 +684,21 @@ internal sealed class ProjectPdfImportDialog : Form
         var start = DateOnly.FromDateTime(_start.Value.Date);
         var end = DateOnly.FromDateTime(_end.Value.Date);
         if (end <= start) errors.Add("Target End Date must be after the Start Date.");
-        if (!IsInternal && _company.Text.Trim().Length > 0 && company == null)
-            errors.Add($"Company '{_company.Text.Trim()}' is not in the Companies list.");
+        if (!IsInternal && company == null)
+            errors.Add(_company.Text.Trim().Length == 0
+                ? "Company is required for General projects."
+                : $"Company '{_company.Text.Trim()}' is not in the Companies list.");
+        string sqlProject = _sqlProject.Text.Trim();
+        if (!IsInternal)
+        {
+            if (sqlProject.Length == 0) errors.Add("SQL Account Project is required for General projects.");
+            else if (_ctx.SqlAccountProjectCodes.Count > 0)
+            {
+                string? canon = _ctx.SqlAccountProjectCodes.FirstOrDefault(c => string.Equals(c, sqlProject, StringComparison.OrdinalIgnoreCase));
+                if (canon == null) errors.Add($"SQL Account Project '{sqlProject}' is not in the SQL Account Project list.");
+                else sqlProject = canon;
+            }
+        }
         if (!TryMoney(_promised.Text, out decimal promised) || promised < 0m) errors.Add("Promised Return is not a valid amount.");
         if (!TryMoney(_estimated.Text, out decimal estimated) || estimated < 0m) errors.Add("Estimated Cost is not a valid amount.");
 
@@ -699,6 +720,7 @@ internal sealed class ProjectPdfImportDialog : Form
             .Distinct().ToList();
         d.Priority = Enum.TryParse<ProjectPriority>(_priority.SelectedItem as string, ignoreCase: true, out var pr) ? pr : ProjectPriority.Standard;
         d.Status = Enum.TryParse<ProjectStatus>(_status.SelectedItem as string, ignoreCase: true, out var st) ? st : ProjectStatus.Active;
+        if (d.Status == ProjectStatus.Active && end < DateOnly.FromDateTime(DateTime.Today)) d.Status = ProjectStatus.Expired;
 
         if (IsInternal)
         {
@@ -711,7 +733,7 @@ internal sealed class ProjectPdfImportDialog : Form
         {
             d.CompanyID = company?.Id ?? 0;
             d.CompanyName = company?.Name ?? string.Empty;
-            d.SqlAccountProjectCode = _sqlProject.Text.Trim();
+            d.SqlAccountProjectCode = sqlProject;
             d.PromisedReturn = Math.Round(promised, 2);
         }
 

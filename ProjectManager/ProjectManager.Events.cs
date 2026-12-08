@@ -52,6 +52,7 @@ public class Events : ManagerEventsBase<List<ProjectRecord>>
             ProjectFilesCoordinator.FlushPendingUploads(savedList);
             var fresh = ServerSyncCommands.FetchProjectRecords();
             SheetMapper.PopulateWorksheet(fresh ?? savedList);
+            SKSB_App.Core.RuntimeUI.FileTree.FileTreeTaskPaneManager.RefreshActiveIfVisible();
         },
         FetchFromServer = () => ServerSyncCommands.FetchProjectRecords(),
         ValidateOfflinePayload = list => list.Count > 0 && list.TrueForAll(p => !string.IsNullOrWhiteSpace(p.ProjectCode)),
@@ -75,11 +76,15 @@ public class Events : ManagerEventsBase<List<ProjectRecord>>
         SheetMapper.RegisterSummaryHooks();
         DynamicCostToggle.Register();
         ProjectFileActionOverlay.Register();
+        SKSB_App.Core.RuntimeUI.Guide.CellContextInspector.RegisterWorkflowGuideProvider(SheetMapper.GeneralTableName, SheetMapper.BuildRowWorkflowGuide);
+        SKSB_App.Core.RuntimeUI.Guide.CellContextInspector.RegisterWorkflowGuideProvider(SheetMapper.InternalTableName, SheetMapper.BuildRowWorkflowGuide);
     }
 
     public override void AutoClose()
     {
         ProjectFileActionOverlay.Unregister();
+        SKSB_App.Core.RuntimeUI.Guide.CellContextInspector.UnregisterWorkflowGuideProvider(SheetMapper.GeneralTableName);
+        SKSB_App.Core.RuntimeUI.Guide.CellContextInspector.UnregisterWorkflowGuideProvider(SheetMapper.InternalTableName);
         SheetMapper.UnregisterSummaryHooks();
         DynamicCostToggle.Unregister();
         ParameterCells.UnregisterChangeObserver(SheetObserver);

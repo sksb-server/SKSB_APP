@@ -2,6 +2,7 @@
 
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.RuntimeUI.RuleEngine;
 using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Sheet;
@@ -83,7 +84,105 @@ internal static partial class SheetMapper
     // 3. EXTRACT / POPULATE ENTRY POINTS
     // =========================================================================
     internal static (List<ProjectRecord>? Data, List<ValidationIssue> Errors, List<ValidationIssue> Warnings) ExtractProjectRecordsWithDiagnostics()
-        => WorkbookMapper.ExtractMasterAndChildrenWithDiagnostics(Mapping);
+    {
+        var result = WorkbookMapper.ExtractMasterAndChildrenWithDiagnostics(Mapping);
+        var (data, _, warnings) = result;
+        if (data != null && !ServerEnvironment.IsOffline)
+        {
+            try { EnforceDraftUntilFile(data!, warnings); }
+            catch (Exception ex) { AppLogger.Warn($"[ProjectManager] Draft-until-file check skipped: {ex.Message}"); }
+        }
+        return result;
+    }
+
+    private static void EnforceDraftUntilFile(List<ProjectRecord> data, List<ValidationIssue> warnings)
+    {
+        dynamic xlApp = ExcelDnaUtil.Application;
+        object? wb = xlApp.ActiveWorkbook;
+        foreach (var p in data)
+        {
+            if (string.IsNullOrWhiteSpace(p.ProjectCode)) continue;
+            var st = p.ProjectDetails.Status;
+            if (st is ProjectStatus.Draft or ProjectStatus.Cancelled or ProjectStatus.None) continue;
+            if (ProjectFilesCoordinator.GetTotalCount(p.ProjectCode) != 0
+                || ProjectFilesCoordinator.HasAnyPendingUpload(p.ProjectCode)) continue;
+
+            p.ProjectDetails.Status = ProjectStatus.Draft;
+
+            var sheet = p.Category == ProjectCategory.Internal ? InternalSheet : GeneralSheet;
+            int row = 0, col = 0;
+            string sheetName = sheet.DefaultSheetName;
+            if (wb != null && FindProjectCell(wb, sheet, p.ProjectCode, "Status", out string foundSheet, out row, out col))
+                sheetName = foundSheet;
+
+            warnings.Add(new ValidationIssue(ValidationSeverity.Warning, sheetName, sheet.TableName, row, col, "Status",
+                $"Project '{p.ProjectCode}' has no uploaded file — Status was automatically set to Draft until a file is uploaded."));
+        }
+    }
+
+    private static bool FindProjectCell(object wbObj, ProjectSheet sheet, string projectCode, string header,
+        out string sheetName, out int excelRow, out int excelCol, bool activate = false)
+    {
+        sheetName = string.Empty; excelRow = 0; excelCol = 0;
+        dynamic? ws = SheetMapperHelper.ResolveSheetSafely(wbObj, sheet.Aliases, sheet.DefaultSheetName);
+        if (ws == null) return false;
+        sheetName = (string)ws.Name;
+        dynamic table = ws.ListObjects[sheet.TableName];
+        dynamic? body = table.DataBodyRange;
+        if (body == null) return false;
+        if (table.HeaderRowRange.Value2 is not object[,] headers) return false;
+        int lo = headers.GetLowerBound(1), hi = headers.GetUpperBound(1), hr = headers.GetLowerBound(0);
+        int codeIdx = -1, colIdx = -1;
+        for (int c = lo; c <= hi; c++)
+        {
+            string h = Convert.ToString(headers[hr, c])?.Trim() ?? string.Empty;
+            if (codeIdx < 0 && h.Equals("Project Code", StringComparison.OrdinalIgnoreCase)) codeIdx = c - lo + 1;
+            if (colIdx < 0 && h.Equals(header, StringComparison.OrdinalIgnoreCase)) colIdx = c - lo + 1;
+        }
+        if (codeIdx < 0 || colIdx < 0) return false;
+
+        object? raw = body.Columns[codeIdx].Value2;
+        int rowIdx = -1;
+        string target = projectCode.Trim();
+        if (raw is object[,] codes)
+        {
+            int rl = codes.GetLowerBound(0), ru = codes.GetUpperBound(0), cl = codes.GetLowerBound(1);
+            for (int r = rl; r <= ru; r++)
+                if (string.Equals(Convert.ToString(codes[r, cl])?.Trim(), target, StringComparison.OrdinalIgnoreCase)) { rowIdx = r - rl + 1; break; }
+        }
+        else if (string.Equals(Convert.ToString(raw)?.Trim(), target, StringComparison.OrdinalIgnoreCase)) rowIdx = 1;
+        if (rowIdx < 0) return false;
+
+        dynamic cell = body.Cells[rowIdx, colIdx];
+        excelRow = (int)cell.Row;
+        excelCol = (int)cell.Column;
+        if (activate)
+        {
+            ws.Activate();
+            cell.Select();
+        }
+        return true;
+    }
+
+    /// <summary>Activates the sheet holding <paramref name="projectCode"/> and selects its Project Code cell (Excel macro thread).</summary>
+    internal static void SelectProjectRow(string projectCode)
+    {
+        if (string.IsNullOrWhiteSpace(projectCode)) return;
+        ExcelAsyncUtil.QueueAsMacro(() =>
+        {
+            try
+            {
+                dynamic xlApp = ExcelDnaUtil.Application;
+                object? wb = xlApp.ActiveWorkbook;
+                if (wb == null) return;
+                foreach (var sheet in ProjectSheets)
+                {
+                    if (FindProjectCell(wb, sheet, projectCode, "Project Code", out _, out _, out _, activate: true)) return;
+                }
+            }
+            catch (Exception ex) { AppLogger.Warn($"[ProjectManager] SelectProjectRow failed: {ex.Message}"); }
+        });
+    }
 
     internal static void PopulateWorksheet(List<ProjectRecord> records)
         => WorkbookMapper.PopulateMasterAndChildren(Mapping, records);
@@ -140,6 +239,12 @@ internal static partial class SheetMapper
     {
         ProjectFilesCoordinator.RefreshCountsFromServer();
 
+        lock (_renameSync)
+        {
+            _pendingCodeRenames.Clear();
+            _tableRowOriginalCodes.Clear();
+        }
+
         foreach (var sheet in ProjectSheets)
         {
             dynamic? ws = SheetMapperHelper.ResolveSheetSafely(wbObj, sheet.Aliases, sheet.DefaultSheetName);
@@ -162,6 +267,13 @@ internal static partial class SheetMapper
                 ProjectFilesCoordinator.ApplyFileLabels(forSheet);
                 TableMapper.PopulateTableSafe<ProjectRecord>((object)ws, sheet.TableName, forSheet);
                 ProjectFilesCoordinator.StyleProjectFileColumns(ws, sheet.TableName);
+
+                var originals = forSheet.Select(r =>
+                {
+                    string code = RowDelta.NormUpperKey(r.ProjectCode);
+                    return code.Length > 0 && ServerSyncCommands.IsSavedProjectCode(code) ? code : (string?)null;
+                }).ToList();
+                lock (_renameSync) _tableRowOriginalCodes[sheet.TableName] = originals;
             }
             catch (Exception ex)
             {
@@ -183,6 +295,38 @@ internal static partial class SheetMapper
     // 6. SHEET-CHANGE OBSERVER (auto Project Code + category-aware SQL Account Project)
     // =========================================================================
     private const string HdrProjectCode = "Project Code";
+
+    private static string ReadGuideCellText(dynamic table, int rowIdx, string header)
+    {
+        try { return (Convert.ToString(table.ListColumns[header].DataBodyRange.Cells[rowIdx, 1].Text) ?? string.Empty).Trim(); }
+        catch { return string.Empty; }
+    }
+
+    /// <summary>Workflow hint for the active General/Internal project row (how to add projects and confirm Draft). Never throws.</summary>
+    internal static (string Title, string Body)? BuildRowWorkflowGuide(dynamic sheet, dynamic cell, dynamic table, SKSB_App.Core.RuntimeUI.Guide.CellGuideSnapshot snapshot)
+    {
+        try
+        {
+            int rowIdx = Convert.ToInt32(cell.Row) - Convert.ToInt32(table.DataBodyRange.Row) + 1;
+            if (rowIdx < 1) return null;
+
+            string code = ReadGuideCellText(table, rowIdx, HdrProjectCode);
+            string status = ReadGuideCellText(table, rowIdx, "Status");
+
+            if (code.Length == 0)
+                return ("New project",
+                    "Two ways to add a project: (1) Drop a PO/LOA PDF, project folder or .zip into the Server Files pane on the left — AI creates the project automatically. (2) Type it here manually; it is saved as Draft until a file is uploaded.");
+
+            if (string.Equals(status, nameof(ProjectStatus.Draft), StringComparison.OrdinalIgnoreCase)
+                || ProjectFilesCoordinator.GetTotalCount(code) == 0)
+                return ("Draft — waiting for a file",
+                    "Drop the PO / Award Letter onto this project's [Draft] folder in the Server Files pane on the left (or right-click that folder → Upload File(s) Here) to confirm it and switch out of Draft.");
+
+            return ("Project confirmed",
+                "Extra reports, claims or site photos can be added: right-click this project's folder in the Server Files pane on the left → Upload File(s) Here.");
+        }
+        catch { return null; }
+    }
     private const string HdrCategory = "Category";
     private const string HdrSqlAccount = "SQL Account Project";
     private const string HdrCompanyId = "Company ID";
@@ -290,6 +434,8 @@ internal static partial class SheetMapper
             }
             if (changedRows.Count == 0) return;
 
+            TrackInlineProjectCodeRenames(tableName, grid, codeCol, changedRows, changedHeaders);
+
             var codes = CollectKnownProjectCodes((object)ws.Parent, tableName, grid, codeCol);
 
             if (tableName == GeneralTableName)
@@ -344,7 +490,8 @@ internal static partial class SheetMapper
                 string current = grid.Text(r, codeCol).Trim().ToUpperInvariant();
                 string projName = projNameCol > 0 ? grid.Text(r, projNameCol) : string.Empty;
                 DateOnly? start = startCol > 0 ? ParseStartDate(grid.Text(r, startCol)) : null;
-                bool saved = current.Length > 0 && ServerSyncCommands.IsSavedProjectCode(current);
+                bool saved = current.Length > 0
+                    && (ServerSyncCommands.IsSavedProjectCode(current) || IsPendingRenameTarget(current));
                 bool regenerate = false;
                 if (!saved)
                 {
@@ -420,7 +567,7 @@ internal static partial class SheetMapper
             if (current.Length > 0)
             {
                 // Upgrade an unsaved auto-generated numeric fallback once a usable name arrives.
-                if (!nameChanged || ServerSyncCommands.IsSavedProjectCode(current)
+                if (!nameChanged || ServerSyncCommands.IsSavedProjectCode(current) || IsPendingRenameTarget(current)
                     || !IsUpgradableCode(current, InternalPrefix) || ExtractProjectTag(projName).Length == 0) continue;
             }
             else if (!grid.RowHasAnyValue(r)) continue;
@@ -434,6 +581,99 @@ internal static partial class SheetMapper
         }
 
         if (dirty) grid.WriteColumn(codeCol);
+    }
+
+    // -------------------------------------------------------------------------
+    // 7a-2. INLINE PROJECT CODE RENAME TRACKING (original saved code per row until Save)
+    // -------------------------------------------------------------------------
+    private static readonly object _renameSync = new();
+
+    /// <summary>Per table: each body row's original saved Project Code (null for unsaved rows).</summary>
+    private static readonly Dictionary<string, List<string?>> _tableRowOriginalCodes = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Pending inline renames: original saved code -> new (unsaved) code.</summary>
+    private static readonly Dictionary<string, string> _pendingCodeRenames = new(StringComparer.OrdinalIgnoreCase);
+
+    private static void TrackInlineProjectCodeRenames(string tableName, TableGrid grid, int codeCol,
+        SortedSet<int> changedRows, HashSet<string> changedHeaders)
+    {
+        lock (_renameSync)
+        {
+            bool codeChanged = changedHeaders.Contains(HdrProjectCode);
+            if (codeChanged
+                && _tableRowOriginalCodes.TryGetValue(tableName, out var prevOriginals)
+                && prevOriginals.Count == grid.RowCount)
+            {
+                bool isReorder = false;
+                if (changedRows.Count > 1)
+                {
+                    var known = new HashSet<string>(prevOriginals.OfType<string>().Where(c => c.Length > 0), StringComparer.OrdinalIgnoreCase);
+                    isReorder = changedRows
+                        .Select(r => RowDelta.NormUpperKey(grid.Text(r, codeCol)))
+                        .Where(c => c.Length > 0)
+                        .All(c => known.Contains(c) || ServerSyncCommands.IsSavedProjectCode(c) || IsPendingRenameTargetUnlocked(c));
+                }
+
+                if (!isReorder)
+                {
+                    foreach (int r in changedRows)
+                    {
+                        string? orig = prevOriginals[r - 1];
+                        if (string.IsNullOrEmpty(orig)) continue;
+
+                        string cur = RowDelta.NormUpperKey(grid.Text(r, codeCol));
+                        if (cur.Length == 0 || cur.Equals(orig, StringComparison.OrdinalIgnoreCase))
+                            _pendingCodeRenames.Remove(orig);
+                        else if (!ServerSyncCommands.IsSavedProjectCode(cur))
+                            _pendingCodeRenames[orig] = cur;
+                    }
+                    return;
+                }
+            }
+
+            RebuildRowOriginalsUnlocked(tableName, grid, codeCol);
+        }
+    }
+
+    /// <summary>Maps each current row code back to its original saved code (pending rename reverse lookup first).</summary>
+    private static void RebuildRowOriginalsUnlocked(string tableName, TableGrid grid, int codeCol)
+    {
+        var reverse = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in _pendingCodeRenames) reverse[kv.Value] = kv.Key;
+
+        var originals = new List<string?>(grid.RowCount);
+        for (int r = 1; r <= grid.RowCount; r++)
+        {
+            string cur = RowDelta.NormUpperKey(grid.Text(r, codeCol));
+            if (cur.Length == 0) originals.Add(null);
+            else if (reverse.TryGetValue(cur, out var orig)) originals.Add(orig);
+            else originals.Add(ServerSyncCommands.IsSavedProjectCode(cur) ? cur : null);
+        }
+        _tableRowOriginalCodes[tableName] = originals;
+    }
+
+    private static bool IsPendingRenameTargetUnlocked(string code) =>
+        _pendingCodeRenames.Values.Any(v => v.Equals(code, StringComparison.OrdinalIgnoreCase));
+
+    internal static Dictionary<string, string> GetPendingCodeRenamesSnapshot()
+    {
+        lock (_renameSync) return new Dictionary<string, string>(_pendingCodeRenames, StringComparer.OrdinalIgnoreCase);
+    }
+
+    internal static void ClearPendingCodeRenames()
+    {
+        lock (_renameSync)
+        {
+            _pendingCodeRenames.Clear();
+            _tableRowOriginalCodes.Clear();
+        }
+    }
+
+    internal static bool IsPendingRenameTarget(string? code)
+    {
+        string norm = RowDelta.NormUpperKey(code);
+        if (norm.Length == 0) return false;
+        lock (_renameSync) return IsPendingRenameTargetUnlocked(norm);
     }
 
     // -------------------------------------------------------------------------

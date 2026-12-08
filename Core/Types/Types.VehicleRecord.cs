@@ -140,14 +140,25 @@ public record VehicleDetail
     [ExcelColumn("Bought Date")]
     public DateOnly? BoughtDate { get; set; }
 
+    /// <summary>Claim Manager "Out" claim(s) sourcing <see cref="BoughtPrice"/> (canonical "7, 9, 12").</summary>
+    [ExcelColumn("Bought Claim ID")]
+    public string BoughtClaimIds { get; set; } = string.Empty;
+
+    /// <summary>Claim-sourced (sum of linked claims) or read-only legacy DB value.</summary>
     [ExcelColumn("Bought Price")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
     public decimal? BoughtPrice { get; set; }
 
     [ExcelColumn("Sold Date")]
     [ColumnDateGreaterThan("Bought Date", AllowEqual = true)]
     public DateOnly? SoldDate { get; set; }
 
+    /// <summary>Claim Manager "In" claim(s) sourcing <see cref="SoldPrice"/>.</summary>
+    [ExcelColumn("Sold Claim ID")]
+    public string SoldClaimIds { get; set; } = string.Empty;
+
     [ExcelColumn("Sold Price")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
     public decimal? SoldPrice { get; set; }
 
     [ColumnRollup(nameof(VehicleRecord.Insurances), RollupKind.Max, nameof(VehicleInsurance.ExpiryDate))]
@@ -237,8 +248,15 @@ public record VehicleDetail
     [ExcelColumn("Insurance Claim")]
     public decimal? InsuranceClaimAmount { get; set; }
 
+    /// <summary>Unlinked "Out" claims for this plate outside the 906-* / 960-* buckets (All-Time).</summary>
     [JsonIgnore]
-    [ColumnCalculate("[Fuel Cost] + [Service Cost] + [Maintenance Cost] + [Insurance Cost] + [Permit Cost] + [Road Tax and Inspection Cost] + IF([Insurance Claim] > 0, -[Insurance Claim], null)")]
+    [ExcelColumn("Other Claim Cost")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnFormat(ColumnFormatKind.Currency)]
+    public decimal? OtherClaimCost { get; set; }
+
+    [JsonIgnore]
+    [ColumnCalculate("[Fuel Cost] + [Service Cost] + [Maintenance Cost] + [Insurance Cost] + [Permit Cost] + [Road Tax and Inspection Cost] + [Other Claim Cost] + IF([Insurance Claim] > 0, -[Insurance Claim], null)")]
     [ExcelColumn("Total Cost")]
     public decimal? TotalCost { get; set; }
 }
@@ -280,7 +298,11 @@ public abstract record VehicleRenewalRecord : VehicleChildRecord
     [ColumnDateGreaterThan("Renewal Date")]
     public DateOnly ExpiryDate { get; set; } = DateOnly.FromDateTime(DateTime.Today.AddDays(365));
 
+    [ExcelColumn("Claim ID")]
+    public string ClaimIds { get; set; } = string.Empty;
+
     [ExcelColumn("Cost")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
     public decimal? Amount { get; set; }
 
     [ExcelColumn("Remarks")]
@@ -340,9 +362,15 @@ public record Maintenance : VehicleChildRecord
     [ColumnStateGuard(2, StateConditionKind.DateExpired, "In_Progress", "Scheduled", "Date in", SkipIfCurrentEquals = "Cancelled")]
     public MaintenanceStatus MaintenanceStatus { get; set; } = MaintenanceStatus.In_Progress;
 
+    [ExcelColumn("Claim ID")]
+    public string ClaimIds { get; set; } = string.Empty;
+
+    /// <summary>Claim-sourced (sum of linked claims) or read-only legacy DB value.</summary>
     [ExcelColumn("Repair Total Cost")]
-    [ColumnCalculate("[Tyre] + [Brake] + [Clutch] + [Fuel Pump] + [Aircond] + [Wiring] + [Battery] + [Towing] + [Cushion] + [Parts]")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
     public decimal? RepairCost { get; set; }
+
+    // ---- Optional manual breakdown notes (no longer summed into Repair Total Cost) ----
 
     [ExcelColumn("Tyre")]
     public decimal? TyreCost { get; set; }
@@ -426,7 +454,11 @@ public record VehicleService : VehicleChildRecord
     [ColumnDefault(DefaultKind.Literal, literalValue: "Completed")]
     public VehicleServiceStatus Status { get; set; } = VehicleServiceStatus.Completed;
 
+    [ExcelColumn("Claim ID")]
+    public string ClaimIds { get; set; } = string.Empty;
+
     [ExcelColumn("Cost")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
     public decimal? Cost { get; set; }
 
     [ExcelColumn("Remarks")]
@@ -616,7 +648,12 @@ public record InsuranceClaim : VehicleChildRecord
     [ColumnStateGuard(1, StateConditionKind.ColumnNotEmpty, "Settled", "Pending", "Settlement Date", SkipIfCurrentEquals = "Rejected", DisallowForcedValueWhenFalse = true)]
     public InsuranceClaimStatus Status { get; set; } = InsuranceClaimStatus.Pending;
 
+    [ExcelColumn("Claim ID")]
+    public string ClaimIds { get; set; } = string.Empty;
+
+    /// <summary>Claim-sourced (sum of linked "In" claims) or read-only legacy DB value.</summary>
     [ExcelColumn("Claim Amount")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
     public decimal? ClaimAmount { get; set; }
 
     [ExcelColumn("Remarks")]
@@ -680,7 +717,11 @@ public record Inspection : VehicleChildRecord
     [ColumnDateGreaterThan("Date Out")]
     public DateOnly ExpiryDate { get; set; } = DateOnly.FromDateTime(DateTime.Today.AddMonths(6));
 
+    [ExcelColumn("Claim ID")]
+    public string ClaimIds { get; set; } = string.Empty;
+
     [ExcelColumn("Cost")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
     public decimal? Amount { get; set; }
 
     [ExcelColumn("Status")]
@@ -901,7 +942,12 @@ public record VehicleSummaryRow
     [ColumnFormat(ColumnFormatKind.Currency)]
     public decimal? InsuranceClaimAmount { get; set; }
 
-    [ColumnCalculate("[Fuel Cost] + [Service Cost] + [Maintenance Cost] + [Insurance Cost] + [Permit Cost] + [Road Tax and Inspection Cost] + IF([Insurance Claim] > 0, -[Insurance Claim], null)")]
+    [ExcelColumn("Other Claim Cost")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnFormat(ColumnFormatKind.Currency)]
+    public decimal? OtherClaimCost { get; set; }
+
+    [ColumnCalculate("[Fuel Cost] + [Service Cost] + [Maintenance Cost] + [Insurance Cost] + [Permit Cost] + [Road Tax and Inspection Cost] + [Other Claim Cost] + IF([Insurance Claim] > 0, -[Insurance Claim], null)")]
     [ExcelColumn("Total Cost")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
     [ColumnFormat(ColumnFormatKind.Currency)]

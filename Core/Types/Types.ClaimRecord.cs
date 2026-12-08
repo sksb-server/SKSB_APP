@@ -414,3 +414,45 @@ public record ProjectClaimBreakdownRow(
     decimal PendingTotal,
     decimal TotalAmount,
     int ClaimCount);
+
+// =========================================================================
+// 7. VEHICLE CLAIM LINKS (claims_master rows sourcing Vehicle Manager costs)
+// =========================================================================
+
+/// <summary>Approved / Paid / Settled claim attributable to a vehicle (explicit plate or per-vehicle GL sub-account).</summary>
+public record VehicleClaimLinkRow(
+    long ClaimId,
+    string Direction,
+    DateOnly ReceiptDate,
+    string VehiclePlate,
+    string ClaimTypeCode,
+    string ResolvedGlCode,
+    string Description,
+    string VendorName,
+    string ReceiptNo,
+    decimal TotalAmount,
+    string Status);
+
+/// <summary>Parses / canonicalizes multi-select "Claim ID" cells ("#12, 7; 9" -> "7, 9, 12").</summary>
+public static class ClaimIdLinkHelper
+{
+    private static readonly char[] Separators = [',', ';', ' ', '\t', '\r', '\n', '|'];
+
+    /// <summary>Sorted, distinct, positive claim ids from a comma / semicolon / whitespace separated cell.</summary>
+    public static long[] ParseIds(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return [];
+        var ids = new SortedSet<long>();
+        foreach (string part in raw.Split(Separators, StringSplitOptions.RemoveEmptyEntries))
+        {
+            string token = part.Trim().TrimStart('#').Trim();
+            if (token.EndsWith(".0", StringComparison.Ordinal)) token = token[..^2]; // Excel numeric round-trip
+            if (long.TryParse(token, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out long id) && id > 0)
+                ids.Add(id);
+        }
+        return ids.ToArray();
+    }
+
+    /// <summary>Canonical "7, 9, 12" form (empty string when no ids).</summary>
+    public static string NormalizeIds(string? raw) => string.Join(", ", ParseIds(raw));
+}

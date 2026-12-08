@@ -1,6 +1,17 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.4.1",
+        "date":  "2026-12-08",
+        "notes":  [
+                      "Added a docked Server Files side panel in Project, Claim, and Vehicle Managers to browse, upload, and jump to linked records.",
+                      "Schedule Manager now auto-stages monthly Wages, Overtime, and Unpaid Leave into SQL Payroll when saving attendance.",
+                      "Vehicle Manager now links costs directly from Claim Manager claims with automatic per-vehicle GL rollups.",
+                      "Added a Workflow Guide button to each manager\u0027s Excel ribbon with step-by-step guides and business rules.",
+                      "Added safe Project Code renaming with automatic server folder relocation and daily midnight auto-logout with auto-save in Portal."
+                  ]
+    },
+    {
         "version":  "1.4.0",
         "date":  "2026-12-07",
         "notes":  [

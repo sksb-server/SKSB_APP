@@ -929,9 +929,7 @@ public static class LocalizationTextMatcher
             || string.Equals(s.ColumnHeader, "Receipt File", StringComparison.OrdinalIgnoreCase)))
             return "guide.spotlight.ctx.receipt_file";
         if ((Is("GeneralProjectsTable") || Is("InternalProjectsTable"))
-            && (string.Equals(s.ColumnHeader, "Project Letter", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(s.ColumnHeader, "Project Report", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(s.ColumnHeader, "Other Files", StringComparison.OrdinalIgnoreCase)))
+            && string.Equals(s.ColumnHeader, "Files", StringComparison.OrdinalIgnoreCase))
             return "guide.spotlight.ctx.project_file_vault";
         if (s.IsMultiSelect && !s.IsLocked) return "guide.spotlight.ctx.multiselect";
         if (s.SyncedFromSources.Count > 0) return "guide.spotlight.ctx.autosync";

@@ -72,6 +72,7 @@ internal static class ServerSyncCommands
             // 3. Move the baselines to what was just written (only the written rows / board, so concurrent server
             //    edits to rows this workbook never touched are still detected on the next save).
             RefreshBaselinesAfterSave(payload, boardWritten);
+            if (boardWritten) PayrollExporter.QueueAutoSyncMonth(date.Year, date.Month);
             return true;
         }
         catch (ConcurrencyConflictException cex)

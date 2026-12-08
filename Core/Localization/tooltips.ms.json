@@ -285,5 +285,13 @@
   "col.claimsintable.duedate.name": "Tarikh Akhir",
   "col.claimsintable.duedate.desc": "Tarikh akhir bayaran invois pelanggan, disegerak daripada SQL Accounting. Baca sahaja.",
   "col.claimsintable.status.name": "Status",
-  "col.claimsintable.status.desc": "Keadaan semasa aliran masuk ini: Draft, Receivable, Paid, Settled atau Rejected. Receivable, Paid dan Settled ditetapkan secara automatik daripada SQL Accounting - jangan taip secara manual."
+  "col.claimsintable.status.desc": "Keadaan semasa aliran masuk ini: Draft, Receivable, Paid, Settled atau Rejected. Receivable, Paid dan Settled ditetapkan secara automatik daripada SQL Accounting - jangan taip secara manual.",
+  "col.claimid.name": "ID Tuntutan",
+  "col.claimid.desc": "ID Claim Manager berstatus Approved, Paid atau Settled yang dipautkan kepada rekod ini (pilihan berbilang). Menarik kos baca sahaja secara automatik daripada Claim Manager.",
+  "col.boughtclaimid.name": "ID Tuntutan Beli",
+  "col.boughtclaimid.desc": "ID Claim Manager Out berstatus Approved, Paid atau Settled yang dipautkan kepada pembelian kenderaan ini. Menetapkan Harga Beli secara automatik.",
+  "col.soldclaimid.name": "ID Tuntutan Jual",
+  "col.soldclaimid.desc": "ID Claim Manager In berstatus Approved, Paid atau Settled yang dipautkan kepada jualan kenderaan ini. Menetapkan Harga Jual secara automatik.",
+  "col.otherclaimcost.name": "Kos Tuntutan Lain",
+  "col.otherclaimcost.desc": "Kos Claim Manager Out berstatus Approved, Paid atau Settled yang tidak dipautkan bagi kenderaan ini di luar akaun GL 906/960. Baca sahaja."
 }

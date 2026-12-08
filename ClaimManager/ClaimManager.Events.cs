@@ -52,6 +52,7 @@ public class Events : ManagerEventsBase<List<ClaimRecord>>
                 }
                 SheetMapper.PopulateWorksheet(full ?? ServerSyncCommands.FetchClaimRecords());
                 ServerSyncCommands.ShowPendingErpSyncWarningIfAny();
+                SKSB_App.Core.RuntimeUI.FileTree.FileTreeTaskPaneManager.RefreshActiveIfVisible();
                 return;
             }
 
@@ -64,6 +65,7 @@ public class Events : ManagerEventsBase<List<ClaimRecord>>
             if (!SheetMapper.PatchSavedClaimsInSheet(mergedTouched))
                 SheetMapper.PopulateWorksheet(ServerSyncCommands.FetchClaimRecords());
             ServerSyncCommands.ShowPendingErpSyncWarningIfAny();
+            SKSB_App.Core.RuntimeUI.FileTree.FileTreeTaskPaneManager.RefreshActiveIfVisible();
         },
         FetchFromServer = () => ServerSyncCommands.FetchClaimRecords(),
         ValidateOfflinePayload = list => list.Count > 0 && list.TrueForAll(c => c.IsFromSqlAccounting || c.IsSupplierPayment || string.Equals(c.Direction, ClaimDirections.In, StringComparison.OrdinalIgnoreCase) || (c.StaffId > 0 && !string.IsNullOrWhiteSpace(c.ProjectId))),

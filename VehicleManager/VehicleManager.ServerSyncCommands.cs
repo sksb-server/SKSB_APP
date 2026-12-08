@@ -85,16 +85,18 @@ internal static class ServerSyncCommands
         var d = v.VehicleDetail ?? new VehicleDetail();
         return RowDelta.JoinFields(
             RowDelta.NormUpperKey(v.VehiclePlate), d.Type.ToString(), RowDelta.Norm(d.Brand), RowDelta.Norm(d.Model), RowDelta.Norm(d.VIN),
-            RowDelta.Norm(d.BoughtDate), RowDelta.Norm(d.BoughtPrice), RowDelta.Norm(d.SoldDate), RowDelta.Norm(d.SoldPrice),
+            RowDelta.Norm(d.BoughtDate), ClaimIdLinkHelper.NormalizeIds(d.BoughtClaimIds), RowDelta.Norm(d.SoldDate), ClaimIdLinkHelper.NormalizeIds(d.SoldClaimIds),
             RowDelta.Norm(d.CurrentOdometer, OdoDecimals), v.VehicleStatus.ToString());
     }
 
-    /// <summary>Repair Total Cost is a formula over the breakdown costs, so it is covered by them.</summary>
+    // Claim-sourced prices (Bought / Sold Price, Repair Total Cost, Cost, Claim Amount) are read-only: their Claim ID
+    // links are fingerprinted instead, so resolved prices never look like edits.
     private static string MaintenanceFingerprint(Maintenance m) => RowDelta.JoinFields(
         RowDelta.Norm(m.MaintenanceID), RowDelta.NormUpperKey(m.VehiclePlate), m.ServiceType.ToString(),
         RowDelta.Norm(m.DateIn), RowDelta.Norm(m.EstimatedReturn), RowDelta.Norm(m.DateCompleted),
         RowDelta.Norm(m.OdometerIn, OdoDecimals), RowDelta.Norm(m.OdometerOut, OdoDecimals),
         RowDelta.Norm(m.WorkshopName), RowDelta.Norm(m.WorkshopAddress), m.MaintenanceStatus.ToString(),
+        ClaimIdLinkHelper.NormalizeIds(m.ClaimIds),
         RowDelta.Norm(m.TyreCost), RowDelta.Norm(m.BrakeCost), RowDelta.Norm(m.ClutchCost), RowDelta.Norm(m.FuelPumpCost),
         RowDelta.Norm(m.AircondCost), RowDelta.Norm(m.WiringCost), RowDelta.Norm(m.BatteryCost), RowDelta.Norm(m.TowingCost), RowDelta.Norm(m.CushionCost),
         RowDelta.Norm(m.PartsCost), RowDelta.Norm(m.Remarks));
@@ -102,10 +104,10 @@ internal static class ServerSyncCommands
     private static string ServiceFingerprint(VehicleService s) => RowDelta.JoinFields(
         RowDelta.Norm(s.ServiceID), RowDelta.NormUpperKey(s.VehiclePlate), s.ServiceCategory.ToString(), RowDelta.Norm(s.ServiceDate),
         RowDelta.Norm(s.OdometerAtService, OdoDecimals), RowDelta.Norm(s.NextServiceOdometer, OdoDecimals), RowDelta.Norm(s.NextServiceDate),
-        RowDelta.Norm(s.WorkshopName), RowDelta.Norm(s.WorkshopAddress), s.Status.ToString(), RowDelta.Norm(s.Cost), RowDelta.Norm(s.Remarks));
+        RowDelta.Norm(s.WorkshopName), RowDelta.Norm(s.WorkshopAddress), s.Status.ToString(), ClaimIdLinkHelper.NormalizeIds(s.ClaimIds), RowDelta.Norm(s.Remarks));
 
     private static string RenewalFingerprint(VehicleRenewalRecord r) => RowDelta.JoinFields(
-        RowDelta.NormUpperKey(r.VehiclePlate), RowDelta.Norm(r.RenewDate), RowDelta.Norm(r.ExpiryDate), RowDelta.Norm(r.Amount), RowDelta.Norm(r.Remarks));
+        RowDelta.NormUpperKey(r.VehiclePlate), RowDelta.Norm(r.RenewDate), RowDelta.Norm(r.ExpiryDate), ClaimIdLinkHelper.NormalizeIds(r.ClaimIds), RowDelta.Norm(r.Remarks));
 
     private static string RoadTaxFingerprint(RoadTax r) => RowDelta.JoinFields(
         RowDelta.Norm(r.RoadTaxID), RenewalFingerprint(r), r.Status.ToString());
@@ -119,11 +121,11 @@ internal static class ServerSyncCommands
 
     private static string InspectionFingerprint(Inspection i) => RowDelta.JoinFields(
         RowDelta.Norm(i.InspectionID), RowDelta.NormUpperKey(i.VehiclePlate), RowDelta.Norm(i.ScheduleDateIn), RowDelta.Norm(i.DateOut), RowDelta.Norm(i.ExpiryDate),
-        RowDelta.Norm(i.Amount), i.Status.ToString(), RowDelta.Norm(i.Address), RowDelta.Norm(i.Remarks));
+        ClaimIdLinkHelper.NormalizeIds(i.ClaimIds), i.Status.ToString(), RowDelta.Norm(i.Address), RowDelta.Norm(i.Remarks));
 
     private static string InsuranceClaimFingerprint(InsuranceClaim c) => RowDelta.JoinFields(
         RowDelta.Norm(c.ClaimID), RowDelta.NormUpperKey(c.VehiclePlate), RowDelta.Norm(c.ClaimDate), RowDelta.Norm(c.SettlementDate), RowDelta.Norm(c.StaffID),
-        RowDelta.Norm(c.MaintenanceID), RowDelta.Norm(c.WorkshopName), c.Status.ToString(), RowDelta.Norm(c.ClaimAmount), RowDelta.Norm(c.Remarks));
+        RowDelta.Norm(c.MaintenanceID), RowDelta.Norm(c.WorkshopName), c.Status.ToString(), ClaimIdLinkHelper.NormalizeIds(c.ClaimIds), RowDelta.Norm(c.Remarks));
 
     /// <summary>Odometer Before is a rollup of earlier rows (recomputed on every load), so it is not fingerprinted.</summary>
     private static string OdometerFingerprint(OdometerLog o) => RowDelta.JoinFields(
@@ -348,8 +350,20 @@ internal static class ServerSyncCommands
         }
     }
 
-    internal static List<VehicleRecord> FetchVehicleRecords() =>
-        ServerSyncHelper.FetchAuthoritativeList(Module, "VehicleRecord (all vehicle tables)", QueryVehicleRecords);
+    internal static List<VehicleRecord> FetchVehicleRecords()
+    {
+        var list = ServerSyncHelper.FetchAuthoritativeList(Module, "VehicleRecord (all vehicle tables)", QueryVehicleRecords);
+        // Offline fallback (server query never ran): claim cache comes from its snapshot.
+        VehicleClaimLink.EnsureCacheLoaded();
+        return list;
+    }
+
+    /// <summary>Qualifying Claim Manager claims (Approved / Paid / Settled with a vehicle) into the claim-link cache.</summary>
+    private static void RefreshVehicleClaimCache()
+    {
+        try { VehicleClaimLink.RefreshCache(ServerDispatcher.FetchVehicleQualifyingClaims()); }
+        catch (Exception ex) { AppLogger.Warn($"[{Module}] Qualifying vehicle claim fetch failed: {ex.Message}"); }
+    }
 
     /// <summary>Assembles every vehicle (master + all child tables) from PostgreSQL. An empty server returns an empty list.</summary>
     private static List<VehicleRecord> QueryVehicleRecords(PostgreSqlService db)
@@ -416,10 +430,13 @@ internal static class ServerSyncCommands
             // Only reached when the server answered (offline-cache rows must never become a baseline).
             CaptureVehicleBaselines(serverVehicles, failedChildTables);
             OdometerFilesCoordinator.RememberServerRows(serverVehicles);
+            VehicleClaimLink.CaptureLegacyCosts(serverVehicles);
+            RefreshVehicleClaimCache();
             return serverVehicles;
         }
 
         // The server answered successfully but holds no vehicles: the (empty) result is an authoritative baseline.
+        RefreshVehicleClaimCache();
         var empty = new List<VehicleRecord>();
         CaptureVehicleBaselines(empty, failedChildTables);
         OdometerFilesCoordinator.RememberServerRows(empty);
@@ -456,7 +473,9 @@ internal static class ServerSyncCommands
             BoughtDate = ServerSyncHelper.ValidDate(ServerSyncHelper.Col(v, "bought_date")),
             SoldDate = ServerSyncHelper.ValidDate(ServerSyncHelper.Col(v, "sold_date")),
             BoughtPrice = DecN(v, "bought_price"),
-            SoldPrice = DecN(v, "sold_price")
+            SoldPrice = DecN(v, "sold_price"),
+            BoughtClaimIds = ClaimIdLinkHelper.NormalizeIds(Txt(v, "bought_claim_ids")),
+            SoldClaimIds = ClaimIdLinkHelper.NormalizeIds(Txt(v, "sold_claim_ids"))
         },
         Maintenances = new List<Maintenance>(),
         Services = new List<VehicleService>(),
@@ -480,6 +499,7 @@ internal static class ServerSyncCommands
         OdometerIn = OdoN(m, "odometer_in") ?? 0m,
         OdometerOut = OdoN(m, "odometer_out") ?? 0m,
         RepairCost = DecN(m, "repair_cost"),
+        ClaimIds = ClaimIdLinkHelper.NormalizeIds(Txt(m, "claim_ids")),
         WorkshopName = Txt(m, "workshop_name"),
         WorkshopAddress = Txt(m, "workshop_address"),
         MaintenanceStatus = ParseEnum(m, "status", MaintenanceStatus.In_Progress),
@@ -510,6 +530,7 @@ internal static class ServerSyncCommands
         WorkshopAddress = Txt(s, "workshop_address"),
         Status = ParseEnum(s, "status", VehicleServiceStatus.Completed),
         Cost = DecN(s, "cost"),
+        ClaimIds = ClaimIdLinkHelper.NormalizeIds(Txt(s, "claim_ids")),
         Remarks = Txt(s, "remarks"),
         ServerUpdatedAt = RowDelta.ReadUpdatedAt(s)
     };
@@ -521,6 +542,7 @@ internal static class ServerSyncCommands
         RenewDate = DateOr(r, "renew_date", Today),
         ExpiryDate = DateOr(r, "expiry_date", Today.AddYears(1)),
         Amount = DecN(r, "amount"),
+        ClaimIds = ClaimIdLinkHelper.NormalizeIds(Txt(r, "claim_ids")),
         Status = ParseEnum(r, "status", default(RoadTaxStatus)),
         Remarks = Txt(r, "remarks"),
         ServerUpdatedAt = RowDelta.ReadUpdatedAt(r)
@@ -534,6 +556,7 @@ internal static class ServerSyncCommands
         DateOut = DateOr(i, "date_out", Today),
         ExpiryDate = DateOr(i, "expiry_date", Today.AddMonths(6)),
         Amount = DecN(i, "amount"),
+        ClaimIds = ClaimIdLinkHelper.NormalizeIds(Txt(i, "claim_ids")),
         Status = ParseEnum(i, "status", default(InspectionStatus)),
         Address = Txt(i, "address"),
         Remarks = Txt(i, "remarks"),
@@ -548,6 +571,7 @@ internal static class ServerSyncCommands
         RenewDate = DateOr(p, "renew_date", Today),
         ExpiryDate = DateOr(p, "expiry_date", Today.AddYears(1)),
         Amount = DecN(p, "amount"),
+        ClaimIds = ClaimIdLinkHelper.NormalizeIds(Txt(p, "claim_ids")),
         Status = ParseEnum(p, "status", default(VehiclePermitStatus)),
         Remarks = Txt(p, "remarks"),
         ServerUpdatedAt = RowDelta.ReadUpdatedAt(p)
@@ -562,6 +586,7 @@ internal static class ServerSyncCommands
         RenewDate = DateOr(ins, "renew_date", Today),
         ExpiryDate = DateOr(ins, "expiry_date", Today.AddYears(1)),
         Amount = DecN(ins, "amount"),
+        ClaimIds = ClaimIdLinkHelper.NormalizeIds(Txt(ins, "claim_ids")),
         Status = ParseEnum(ins, "status", default(InsuranceStatus)),
         Remarks = Txt(ins, "remarks"),
         InsuranceNumber = Txt(ins, "insurance_number"),
@@ -620,6 +645,7 @@ internal static class ServerSyncCommands
         WorkshopName = Txt(c, "workshop_name"),
         Status = ParseEnum(c, "status", default(InsuranceClaimStatus)),
         ClaimAmount = DecN(c, "claim_amount"),
+        ClaimIds = ClaimIdLinkHelper.NormalizeIds(Txt(c, "claim_ids")),
         Remarks = Txt(c, "remarks"),
         ServerUpdatedAt = RowDelta.ReadUpdatedAt(c)
     };
@@ -803,7 +829,14 @@ internal static class ServerSyncCommands
             return dedicatedNames.Contains(n) || (staffExactMap.TryGetValue(n, out var id) && dedicatedIds.Contains(id));
         }
 
+        // Claim-sourced costs: resolve linked rows, then bucket the plate's unlinked "Out" claims per Receipt Date.
+        var linkClaims = VehicleClaimLink.EnsureCacheLoaded();
+        VehicleClaimLink.ResolveAllVehicleCosts(new List<VehicleRecord> { vehicle }, linkClaims);
+        var unlinkedByDate = VehicleClaimLink.ComputeUnlinkedByDate(vehicle.VehiclePlate ?? string.Empty,
+            VehicleClaimLink.LinkedIdsWithGlobal(vehicle), linkClaims);
+
         var dates = new HashSet<DateOnly>();
+        dates.UnionWith(unlinkedByDate.Keys);
         dates.UnionWith(vehicle.OdometerLogs.Select(o => o.Date));
         dates.UnionWith(vehicle.Maintenances.Select(m => m.DateIn));
         dates.UnionWith(vehicle.Services.Select(s => s.ServiceDate));
@@ -847,10 +880,18 @@ internal static class ServerSyncCommands
             decimal? roadInspect = SumOrNull(vehicle.RoadTaxes.Where(r => r.RenewDate == date).Select(r => r.Amount)
                 .Concat(vehicle.Inspections.Where(i => i.ScheduleDateIn == date).Select(i => i.Amount)));
             decimal? claim = SumOrNull(claims.Select(c => c.ClaimAmount));
+            decimal? otherClaim = null;
+
+            if (unlinkedByDate.TryGetValue(date, out var unlinked))
+            {
+                if (unlinked.Maintenance != 0m) maint = (maint ?? 0m) + unlinked.Maintenance;
+                if (unlinked.RoadTaxAndInspection != 0m) roadInspect = (roadInspect ?? 0m) + unlinked.RoadTaxAndInspection;
+                if (unlinked.OtherClaim != 0m) otherClaim = unlinked.OtherClaim;
+            }
 
             decimal? total = null;
-            if (fuel.HasValue || service.HasValue || maint.HasValue || ins.HasValue || permit.HasValue || roadInspect.HasValue || claim.HasValue)
-                total = (fuel ?? 0m) + (service ?? 0m) + (maint ?? 0m) + (ins ?? 0m) + (permit ?? 0m) + (roadInspect ?? 0m)
+            if (fuel.HasValue || service.HasValue || maint.HasValue || ins.HasValue || permit.HasValue || roadInspect.HasValue || otherClaim.HasValue || claim.HasValue)
+                total = (fuel ?? 0m) + (service ?? 0m) + (maint ?? 0m) + (ins ?? 0m) + (permit ?? 0m) + (roadInspect ?? 0m) + (otherClaim ?? 0m)
                         - ((claim ?? 0m) > 0m ? claim!.Value : 0m);
 
             rows.Add(new VehicleSummaryRow
@@ -867,6 +908,7 @@ internal static class ServerSyncCommands
                 PermitCost = permit,
                 RoadTaxAndInspectionCost = roadInspect,
                 InsuranceClaimAmount = claim,
+                OtherClaimCost = otherClaim,
                 TotalCost = total
             });
         }

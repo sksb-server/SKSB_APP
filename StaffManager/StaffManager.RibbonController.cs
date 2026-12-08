@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using ExcelDna.Integration;
 using ExcelDna.Integration.CustomUI;
 using SKSB_App.Core.Integration.Auth;
+using SKSB_App.Core.RuntimeUI.Guide;
 using SKSB_App.Core.RuntimeUI.Ribbon;
 using SKSB_App.Core.WorkbookSave.Entry;
 
@@ -38,6 +39,41 @@ public class RibbonController : ManagerRibbonBase
                           getSupertip='GetCustomSupertip'
                           onAction='OnPushStaffToTerminalClicked' />
                 </group>";
+
+    // =========================================================================
+    // 1a. WORKFLOW GUIDE
+    // =========================================================================
+    protected override WorkflowGuideSpec? WorkflowGuide => _workflowGuide;
+
+    private static readonly WorkflowGuideSpec _workflowGuide = new(
+        WindowTitle: "Hours & Monthly Payroll Pipeline",
+        Subtitle: "Follow this sequence to keep staff records, attendance hours, and SQL Payroll in sync.",
+        Steps: new[]
+        {
+            new WorkflowGuideStep("Maintain Staff, Wages & Leaves in SQL Payroll",
+                "Add new employees, update monthly/daily rates (MONTHLY / DW-X), mark resignations, and key in approved leaves (AL, MC, UL, HL, etc.) plus Public Holidays in SQL Payroll first."),
+            new WorkflowGuideStep("Load & Sync in Staff Manager",
+                "Open Staff Manager and click Load to pull the latest staff profiles, salary history, and leaves from SQL Payroll into PostgreSQL. Set each person's Department (Worker / Office / Admin), Short Name, and licences, then click Save."),
+            new WorkflowGuideStep("Sync Staff Names to Thumbprint Terminal",
+                "Click Sync Staff Names to Thumbprint in Staff Manager whenever staff join or change names so the biometric terminal matches your Staff IDs."),
+            new WorkflowGuideStep("Map Umbrella Projects in Project Manager",
+                "Ensure every active SKSB project has its SQL Account Project (DP21, CHK, PVT 428, SK, etc.) filled in Project Manager. SQL Payroll tags worked hours and wages using this umbrella code."),
+            new WorkflowGuideStep("Daily Schedule, Punches & Roll-Up (Schedule Manager)",
+                "Assign workers to Day/Night slots on the Daily Schedule board (and enter manual Project Start/End times or premix holes when needed). Click Sync Thumbprint Terminal, approve any WhatsApp/manual entries, then click Roll Up Attendance and Save (Ctrl+S). Every online Save automatically recalculates the full month (1st–last day) and stages Pending Wages (PT_WA), Pending Overtime (PT_OT), and Pending Unpaid Leave (PT_UL) into SQL Payroll in the background."),
+            new WorkflowGuideStep("Review & Process Monthly Salary in SQL Payroll",
+                "Around the 1st of the month, open SQL Payroll → Payroll → Open Pending Payroll to review the auto-staged rows (individual SKSB project codes & dates appear in each row's Description). Click New Payroll → Process so SQL Payroll computes pay rates, EPF, SOCSO, EIS, PCB, HRDF, payslips, and bank GIRO. Once processed, that month is automatically locked against further overwrites."),
+        },
+        RulesHeading: "Quick Payroll Rules Reference",
+        Rules: new[]
+        {
+            new WorkflowGuideRule("Regular Shift & Paid Leaves",
+                "1.0 shift when present on time or on approved paid leave (AL/MC/HL); 0.5 when late or early checkout; 0 when absent or unpaid leave (UL deducted for MONTHLY staff)."),
+            new WorkflowGuideRule("Public Holidays",
+                "Everyone (including DW-X daily workers) gets 1.0 paid shift if unworked. If scheduled & worked on a Public Holiday → 2 × regular shift (PH 3.0 for DW-X, +1.0 DAY for MONTHLY on time; late 0.5 pays 1.0× base). Any OT on a Public Holiday is still 1.5× (HW1.5)."),
+            new WorkflowGuideRule("Overtime & Night Shifts (Workers only)",
+                "Office & Admin never earn OT. Regular OT + premix holes → HW1.5 (1.5×). Night-shift-only day (no day shift) → I - NW 1.5 (1.5×). Extra projects beyond 2 in a day → +0.5 shift (DAY)."),
+        },
+        AccentColor: Color.FromArgb(26, 115, 232));
 
 
     // =========================================================================

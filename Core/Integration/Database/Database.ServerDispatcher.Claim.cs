@@ -420,6 +420,55 @@ LEFT JOIN lookup_sql_claim_types t ON t.gl_code = c.claim_type_code";
         return list;
     }
 
+    /// <summary>
+    /// Approved / Paid / Settled claims attributable to a vehicle (explicit plate or a per-vehicle GL sub-account):
+    /// the source of Vehicle Manager's claim-linked costs. Newest first.
+    /// </summary>
+    public static List<VehicleClaimLinkRow> FetchVehicleQualifyingClaims()
+    {
+        var list = new List<VehicleClaimLinkRow>();
+        Db.ExecuteInTransaction((conn, trans) =>
+        {
+            EnsureClaimSchemaAndSequences(conn, trans);
+            list = conn.Query(@"
+SELECT c.claim_id,
+       COALESCE(NULLIF(TRIM(c.direction), ''), 'Out')                                   AS direction,
+       c.receipt_date,
+       COALESCE(NULLIF(UPPER(TRIM(c.vehicle_plate)), ''), vg.vehicle_plate_norm, '')    AS effective_plate,
+       COALESCE(c.claim_type_code, '')                                                  AS claim_type_code,
+       COALESCE(c.resolved_gl_code, '')                                                 AS resolved_gl_code,
+       COALESCE(c.description, '')                                                      AS description,
+       COALESCE(c.vendor_name, '')                                                      AS vendor_name,
+       COALESCE(c.receipt_no, '')                                                       AS receipt_no,
+       (c.amount + c.tax_amount)                                                        AS total_amount,
+       c.status
+FROM claims_master c
+LEFT JOIN lookup_sql_vehicle_gl_accounts vg ON vg.gl_code = c.resolved_gl_code
+WHERE c.status IN ('Approved', 'Paid', 'Settled')
+  AND (NULLIF(TRIM(c.vehicle_plate), '') IS NOT NULL OR vg.vehicle_plate_norm IS NOT NULL)
+ORDER BY c.receipt_date DESC, c.claim_id DESC;", transaction: trans)
+                .Select(r =>
+                {
+                    object row = r;
+                    return new VehicleClaimLinkRow(
+                        Convert.ToInt64(ServerSyncHelper.Col(row, "claim_id") ?? 0L, CultureInfo.InvariantCulture),
+                        NormalizeClaimDirection(ServerSyncHelper.ColumnText(row, "direction")),
+                        ServerSyncHelper.DateOrDefault(ServerSyncHelper.Col(row, "receipt_date"), DateOnly.FromDateTime(DateTime.Today)),
+                        ServerSyncHelper.ColumnText(row, "effective_plate").Trim().ToUpperInvariant(),
+                        ServerSyncHelper.ColumnText(row, "claim_type_code").Trim(),
+                        ServerSyncHelper.ColumnText(row, "resolved_gl_code").Trim(),
+                        ServerSyncHelper.ColumnText(row, "description"),
+                        ServerSyncHelper.ColumnText(row, "vendor_name"),
+                        ServerSyncHelper.ColumnText(row, "receipt_no"),
+                        ServerSyncHelper.Dec(ServerSyncHelper.Col(row, "total_amount")),
+                        ServerSyncHelper.ColumnText(row, "status").Trim());
+                })
+                .Where(c => c.ClaimId > 0)
+                .ToList();
+        });
+        return list;
+    }
+
     /// <summary>Batch-loads claim_files (all rows, or one claim) onto <paramref name="claims"/> and syncs the legacy receipt fields.</summary>
     private static void AttachFileLinks(IDbConnection conn, IDbTransaction trans, List<ClaimRecord> claims, long? onlyClaimId)
         => AttachFileLinks(conn, trans, claims, onlyClaimId.HasValue ? new[] { onlyClaimId.Value } : null);
@@ -1728,6 +1777,27 @@ SELECT UPPER(TRIM(project_id)) AS project_id, SUM(amount + tax_amount) AS total
 FROM claims_master
 WHERE status IN ('Approved', 'Paid')
   AND direction = 'Out' AND status <> 'Settled'
+GROUP BY UPPER(TRIM(project_id));", transaction: trans))
+            {
+                string key = ServerSyncHelper.ColumnText((object)r, "project_id");
+                if (key.Length > 0) totals[key] = ServerSyncHelper.Dec(ServerSyncHelper.Col((object)r, "total"));
+            }
+        });
+        return totals;
+    }
+
+    /// <summary>Approved + Paid + Receivable inflow totals (amount + tax) per project id (case-insensitive keys).</summary>
+    public static Dictionary<string, decimal> FetchProjectActualReturnTotals()
+    {
+        var totals = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+        Db.ExecuteInTransaction((conn, trans) =>
+        {
+            EnsureClaimSchemaAndSequences(conn, trans);
+            foreach (var r in conn.Query(@"
+SELECT UPPER(TRIM(project_id)) AS project_id, SUM(amount + tax_amount) AS total
+FROM claims_master
+WHERE direction = 'In'
+  AND status IN ('Approved', 'Paid', 'Receivable')
 GROUP BY UPPER(TRIM(project_id));", transaction: trans))
             {
                 string key = ServerSyncHelper.ColumnText((object)r, "project_id");

@@ -62,6 +62,7 @@ public class Events : ManagerEventsBase<List<VehicleRecord>>
             if (fresh != null && OdometerFilesCoordinator.FlushPendingUploads(fresh) > 0)
                 fresh = ServerSyncCommands.FetchVehicleRecords();
             SheetMapper.PopulateWorksheet(fresh ?? savedList);
+            SKSB_App.Core.RuntimeUI.FileTree.FileTreeTaskPaneManager.RefreshActiveIfVisible();
         },
         FetchFromServer = () => ServerSyncCommands.FetchVehicleRecords(),
         ValidateOfflinePayload = list => list.Count > 0 && list.TrueForAll(v => !string.IsNullOrWhiteSpace(v.VehiclePlate)),
@@ -86,6 +87,7 @@ public class Events : ManagerEventsBase<List<VehicleRecord>>
         SheetMapper.RegisterRollupHooks();
         SheetMapper.RegisterSummaryHooks();
         DynamicCostToggle.Register();
+        VehicleClaimLink.Register();
         FuelCardPasswordMask.Register();
         OdometerFileActionOverlay.Register();
     }
@@ -95,6 +97,7 @@ public class Events : ManagerEventsBase<List<VehicleRecord>>
         SheetMapper.UnregisterRollupHooks();
         SheetMapper.UnregisterSummaryHooks();
         DynamicCostToggle.Unregister();
+        VehicleClaimLink.Unregister();
         OdometerFileActionOverlay.Unregister();
         CustomDropdowns.Clear();
         base.AutoClose();

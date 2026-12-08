@@ -6,6 +6,8 @@ using SKSB_App.Core.Diagnostics;
 
 public enum UpdateSaveOutcome { Ok, Blocked }
 
+public enum SaveCloseReason { Update, AutoLogout }
+
 public sealed record UpdateSaveBatchResult(bool AllSucceeded, int SavedCount, string? FailureMessage);
 
 /// <summary>
@@ -39,6 +41,7 @@ public static class UpdateSaveCoordinator
     private static string RequestEventName(int pid) => $"Local\\SKSB_UpdateSave_Req_{pid}";
     private static string AckEventName(int pid) => $"Local\\SKSB_UpdateSave_Ack_{pid}";
     private static string StatusFilePath(int pid) => Path.Combine(Path.GetTempPath(), $"SKSB_UpdateSave_{pid}.status");
+    private static string ReasonFilePath(int pid) => Path.Combine(Path.GetTempPath(), $"SKSB_UpdateSave_{pid}.reason");
 
     private static void TryDeleteFile(string path)
     {
@@ -53,7 +56,7 @@ public static class UpdateSaveCoordinator
     /// thread-pool thread and must marshal to the Excel macro thread itself; it receives the ack callback.
     /// Returns null (never throws) when the events cannot be created.
     /// </summary>
-    public static IDisposable? RegisterManager(Action<Action<UpdateSaveOutcome, string?>> onSaveRequested)
+    public static IDisposable? RegisterManager(Action<SaveCloseReason, Action<UpdateSaveOutcome, string?>> onSaveRequested)
     {
         EventWaitHandle? reqEvent = null;
         EventWaitHandle? ackEvent = null;
@@ -85,7 +88,17 @@ public static class UpdateSaveCoordinator
                         TryDeleteFile(statusPath);
                         try { ack.Reset(); } catch { }
                         AppLogger.Info("[UpdateSave] Updater requested save-and-close.");
-                        onSaveRequested(Ack);
+                        var reason = SaveCloseReason.Update;
+                        string reasonPath = ReasonFilePath(pid);
+                        try
+                        {
+                            if (File.Exists(reasonPath)
+                                && string.Equals(File.ReadAllText(reasonPath).Trim(), "autologout", StringComparison.OrdinalIgnoreCase))
+                                reason = SaveCloseReason.AutoLogout;
+                        }
+                        catch { }
+                        TryDeleteFile(reasonPath);
+                        onSaveRequested(reason, Ack);
                     }
                     catch (Exception ex)
                     {
@@ -132,6 +145,7 @@ public static class UpdateSaveCoordinator
             try { _ack?.Dispose(); } catch { }
             _ack = null;
             TryDeleteFile(_statusPath);
+            TryDeleteFile(ReasonFilePath(Environment.ProcessId));
         }
     }
 
@@ -153,10 +167,14 @@ public static class UpdateSaveCoordinator
     public static async Task<UpdateSaveBatchResult> SaveAndCloseAllManagersAsync(
         Action<string>? onStatus = null,
         Action<string>? onLog = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        SaveCloseReason reason = SaveCloseReason.Update)
     {
         var targets = new List<(Process Proc, EventWaitHandle Req)>();
         int savedCount = 0;
+        bool bestEffort = reason == SaveCloseReason.AutoLogout;
+        TimeSpan ackTimeout = bestEffort ? TimeSpan.FromSeconds(30) : AckTimeout;
+        string? firstFailure = null;
         try
         {
             foreach (var proc in Process.GetProcessesByName("excel"))
@@ -198,13 +216,20 @@ public static class UpdateSaveCoordinator
                     TryDeleteFile(statusPath);
                     try { ack?.Reset(); } catch { }
 
+                    string reasonPath = ReasonFilePath(pid);
+                    if (bestEffort)
+                    {
+                        try { File.WriteAllText(reasonPath, "autologout"); } catch { }
+                    }
+                    else TryDeleteFile(reasonPath);
+
                     onStatus?.Invoke($"Saving open SKSB manager ({i + 1}/{targets.Count})...");
                     req.Set();
 
                     var sw = Stopwatch.StartNew();
                     bool focused = false;
                     bool acked = false;
-                    while (sw.Elapsed < AckTimeout)
+                    while (sw.Elapsed < ackTimeout)
                     {
                         bool gotAck = false;
                         try { gotAck = ack != null && ack.WaitOne(0); } catch { }
@@ -213,7 +238,7 @@ public static class UpdateSaveCoordinator
                             acked = true;
                             break;
                         }
-                        if (!focused && sw.Elapsed >= FocusAfter)
+                        if (!bestEffort && !focused && sw.Elapsed >= FocusAfter)
                         {
                             focused = true;
                             FocusWindow(SafeMainWindow(proc));
@@ -224,6 +249,12 @@ public static class UpdateSaveCoordinator
 
                     if (!acked)
                     {
+                        if (bestEffort)
+                        {
+                            TryDeleteFile(reasonPath);
+                            firstFailure ??= $"Timed out waiting for SKSB manager (PID {pid}) to save for auto-logout.";
+                            continue;
+                        }
                         FocusWindow(SafeMainWindow(proc));
                         return new UpdateSaveBatchResult(false, savedCount,
                             $"Timed out waiting for SKSB manager (PID {pid}) to save. Please finish any open cell edit or dialog in Excel and try updating again.");
@@ -236,6 +267,11 @@ public static class UpdateSaveCoordinator
                     if (status.StartsWith(BlockedPrefix, StringComparison.Ordinal))
                     {
                         string detail = status.Substring(BlockedPrefix.Length);
+                        if (bestEffort)
+                        {
+                            firstFailure ??= detail;
+                            continue;
+                        }
                         FocusWindow(SafeMainWindow(proc));
                         return new UpdateSaveBatchResult(false, savedCount, detail);
                     }
@@ -248,8 +284,13 @@ public static class UpdateSaveCoordinator
                     }
                     if (!HasExited(proc))
                     {
-                        return new UpdateSaveBatchResult(false, savedCount,
-                            $"SKSB manager (PID {pid}) saved but did not close cleanly. Please close Excel and try updating again.");
+                        string msg = $"SKSB manager (PID {pid}) saved but did not close cleanly. Please close Excel and try updating again.";
+                        if (bestEffort)
+                        {
+                            firstFailure ??= msg;
+                            continue;
+                        }
+                        return new UpdateSaveBatchResult(false, savedCount, msg);
                     }
                     savedCount++;
                 }
@@ -259,7 +300,7 @@ public static class UpdateSaveCoordinator
                 }
             }
 
-            return new UpdateSaveBatchResult(true, savedCount, null);
+            return new UpdateSaveBatchResult(firstFailure == null, savedCount, firstFailure);
         }
         finally
         {

@@ -494,6 +494,51 @@ internal static partial class SheetMapper
         }
     }
 
+    /// <summary>Activates the sheet holding the claim and selects its Claim ID cell (marshaled to the macro thread).</summary>
+    internal static void SelectClaimRow(string entityId)
+    {
+        if (!long.TryParse(entityId?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long claimId) || claimId <= 0) return;
+        ExcelAsyncUtil.QueueAsMacro(() =>
+        {
+            try
+            {
+                dynamic xlApp = ExcelDnaUtil.Application;
+                object? wb = xlApp.ActiveWorkbook;
+                if (wb == null) return;
+                foreach (var sheet in new[] { OutSheet, InSheet })
+                {
+                    dynamic? ws = SheetMapperHelper.ResolveSheetSafely(wb, sheet.Aliases, sheet.DefaultSheetName);
+                    if (ws == null) continue;
+                    dynamic table;
+                    try { table = ws.ListObjects[sheet.TableName]; } catch { continue; }
+                    dynamic? body = table.DataBodyRange;
+                    if (body == null) continue;
+                    if (table.HeaderRowRange.Value2 is not object[,] headers) continue;
+                    int lo = headers.GetLowerBound(1), hi = headers.GetUpperBound(1), hr = headers.GetLowerBound(0);
+                    int idIdx = -1;
+                    for (int c = lo; c <= hi; c++)
+                        if (string.Equals(Convert.ToString(headers[hr, c])?.Trim(), HdrClaimId, StringComparison.OrdinalIgnoreCase)) { idIdx = c - lo + 1; break; }
+                    if (idIdx < 0) continue;
+                    object? raw = body.Columns[idIdx].Value2;
+                    int rowIdx = -1;
+                    if (raw is object[,] ids)
+                    {
+                        int rl = ids.GetLowerBound(0), ru = ids.GetUpperBound(0), cl = ids.GetLowerBound(1);
+                        for (int r = rl; r <= ru; r++)
+                            if (long.TryParse(Convert.ToString(ids[r, cl], CultureInfo.InvariantCulture)?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long v) && v == claimId) { rowIdx = r - rl + 1; break; }
+                    }
+                    else if (long.TryParse(Convert.ToString(raw, CultureInfo.InvariantCulture)?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long single) && single == claimId) rowIdx = 1;
+                    if (rowIdx < 0) continue;
+                    dynamic cell = body.Cells[rowIdx, idIdx];
+                    ws.Activate();
+                    cell.Select();
+                    return;
+                }
+            }
+            catch (Exception ex) { AppLogger.Warn($"[ClaimManager] SelectClaimRow failed: {ex.Message}"); }
+        });
+    }
+
     private static void ValidateSheetClaims(ClaimSheet sheet, List<ClaimRecord> claims, ClaimGrid? grid, List<ValidationIssue> errors, List<ValidationIssue> warnings)
     {
         bool hasClaimTypes = ServerSyncCommands.CurrentClaimTypes.Count > 0;
@@ -576,6 +621,21 @@ internal static partial class SheetMapper
                     $"Project '{c.ProjectId}' has no SQL Account Project mapped in Project Manager (required before approving for SQL Accounting sync).");
             if (ServerSyncCommands.IsOpenApInvoice(c) && c.Status == ClaimStatus.Receivable)
                 AddIssue(ValidationSeverity.Error, HdrStatus, "Open supplier invoices can only be Draft, Approved or Rejected.");
+
+            // Strict Draft-until-file: non-ERP claims beyond Draft/Rejected need an uploaded or pending file.
+            if (!ServerEnvironment.IsOffline && !c.IsFromSqlAccounting && !ServerSyncCommands.IsClaimSyncedToErp(c)
+                && c.Status != ClaimStatus.Draft && c.Status != ClaimStatus.Rejected)
+            {
+                bool hasFile = c.ReceiptFileId is > 0 || (c.AttachedFiles is { Count: > 0 })
+                    || (c.ClaimId > 0 && ClaimFilesCoordinator.GetServerFiles(c.ClaimId).Count > 0)
+                    || ClaimFilesCoordinator.GetPendingFor(c.ClaimId, c.ClaimId <= 0 ? ClaimFilesCoordinator.SignatureOf(c) : null).Count > 0;
+                if (!hasFile && (c.ClaimId <= 0 || ServerSyncCommands.IsClaimNewOrModified(c)))
+                {
+                    c.Status = ClaimStatus.Draft;
+                    AddIssue(ValidationSeverity.Warning, HdrStatus,
+                        $"Claim {(c.ClaimId > 0 ? $"#{c.ClaimId}" : "(new)")} has no uploaded file — Status was automatically set to Draft until a file is uploaded.");
+                }
+            }
 
             // Historical SQL Accounting rows (GL_CBDTL / AP_PI / AR_IV) may legitimately lack Project / Staff / Amount.
             if (c.IsFromSqlAccounting) continue;

@@ -68,6 +68,94 @@ public static class SaveEntry
         => TrySaveCore(contract, showSuccessNotification: false, repopulateAfterSave: false, bypassWarnings: false,
             forceOverwrite: false, showIssuesOverride: null, showConflictsOverride: null, isUpdateShutdown: true);
 
+    /// <summary>
+    /// Unattended save for the daily 12 AM force-logout. Never shows a dialog or task pane: validation issues become a
+    /// local draft; otherwise commits online (Release) or falls back to offline storage. Macro thread only.
+    /// </summary>
+    public static bool TrySaveForAutoLogout<T>(SaveContract<T> contract)
+    {
+        if (SheetOperations.IsMasterTemplateFile() || SheetOperations.IsTemplateEditMode) return false;
+        if (AuthContext.IsCurrentWorkbookReadOnly) return true;
+
+        dynamic xlApp = ExcelDnaUtil.Application;
+        bool origUpdating = true;
+        bool origEvents = true;
+        try { origUpdating = (bool)xlApp.ScreenUpdating; } catch { }
+        try { origEvents = (bool)xlApp.EnableEvents; } catch { }
+
+        dynamic? activeWb = null;
+        try { activeWb = xlApp.ActiveWorkbook; } catch { }
+
+        void MarkSaved()
+        {
+            try { if (activeWb != null) activeWb.Saved = true; } catch { }
+        }
+
+        try
+        {
+            try { xlApp.ScreenUpdating = false; } catch { }
+
+            var (data, validationErrors, validationWarnings) = contract.ExtractAndValidate();
+            validationErrors ??= new List<ValidationIssue>();
+            validationWarnings ??= new List<ValidationIssue>();
+            validationWarnings.AddRange(StackedEntryGuard.CollectStackedEditWarnings((object?)activeWb));
+
+            if (data == null || validationErrors.Count > 0 || validationWarnings.Count > 0)
+            {
+                WorkbookDraft.Save<T>((object?)activeWb, contract.ModuleName, validationErrors.Count, validationWarnings.Count);
+                AppLogger.Info($"[{contract.ModuleName}] Auto-logout: saved local draft ({validationErrors.Count} error(s), {validationWarnings.Count} warning(s)).");
+                MarkSaved();
+                return true;
+            }
+
+            if (contract.IsDatasetEmpty(data))
+            {
+                MarkSaved();
+                return true;
+            }
+
+#if !DEBUG
+            try
+            {
+                if (ServerEnvironment.IsOnline && !ServerEnvironment.IsUpdateRequired
+                    && ClientVersionGuard.CheckBeforeMidEditCommit().Status != VersionGateStatus.UpdateRequired)
+                {
+                    var (success, _, _) = CommitToServer(contract, data, forceOverwrite: false);
+                    if (success)
+                    {
+                        NotifyManagerEditedSafe(contract.ModuleName);
+                        OfflineSnapshot.ClearPendingSnapshot<T>();
+                        WorkbookDraft.Clear<T>();
+                        MarkSaved();
+                        AppLogger.Info($"[{contract.ModuleName}] Auto-logout: committed to PostgreSQL.");
+                        return true;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn($"[{contract.ModuleName}] Auto-logout: online commit failed, falling back offline: {ex.Message}");
+            }
+#endif
+
+            contract.SaveOffline(data);
+            WorkbookDraft.Clear<T>();
+            AppLogger.Info($"[{contract.ModuleName}] Auto-logout: saved offline fallback.");
+            MarkSaved();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error($"[{contract.ModuleName}] Auto-logout save failed", ex);
+            return false;
+        }
+        finally
+        {
+            try { xlApp.ScreenUpdating = origUpdating; } catch { }
+            try { xlApp.EnableEvents = origEvents; } catch { }
+        }
+    }
+
     /// <param name="showIssuesOverride">
     /// Replaces the default task-pane presentation when validation blocks the save (used by the close flow so the
     /// pane stays in "closing" mode).

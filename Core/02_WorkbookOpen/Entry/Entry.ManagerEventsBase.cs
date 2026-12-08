@@ -8,6 +8,7 @@ using SKSB_App.Core.Localization;
 using SKSB_App.Core.RuntimeUI.Auth;
 using SKSB_App.Core.RuntimeUI.BugReport;
 using SKSB_App.Core.RuntimeUI.Comments;
+using SKSB_App.Core.RuntimeUI.FileTree;
 using SKSB_App.Core.RuntimeUI.Guide;
 using SKSB_App.Core.RuntimeUI.Progress;
 using SKSB_App.Core.RuntimeUI.Ribbon;
@@ -106,6 +107,7 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
         // Runs synchronously: SynchronizationManager is torn down right after AutoClose returns,
         // so queuing a macro here would fire SyncMacro against a closing host.
         try { _coreEvents.AutoClose(); } catch { }
+        try { FileTreeTaskPaneManager.CloseAll(); } catch { }
         _delayedAutoLoadRan = false;
         UnhookApplicationEvents();
         DisposeUpdateSaveRegistration();
@@ -191,11 +193,11 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
     // 4b. UPDATER SAVE-AND-CLOSE
     // =========================================================================
     /// <summary>Thread-pool callback from the updater's request event; marshals onto the Excel macro thread.</summary>
-    private static void OnUpdateSaveRequested(Action<UpdateSaveOutcome, string?> ack)
+    private static void OnUpdateSaveRequested(SaveCloseReason reason, Action<UpdateSaveOutcome, string?> ack)
     {
         try
         {
-            ExcelAsyncUtil.QueueAsMacro(() => ExecuteSaveAndCloseForUpdate(ack));
+            ExcelAsyncUtil.QueueAsMacro(() => ExecuteSaveAndCloseForUpdate(reason, ack));
         }
         catch (Exception ex)
         {
@@ -204,8 +206,9 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
         }
     }
 
-    private static void ExecuteSaveAndCloseForUpdate(Action<UpdateSaveOutcome, string?> ack)
+    private static void ExecuteSaveAndCloseForUpdate(SaveCloseReason reason, Action<UpdateSaveOutcome, string?> ack)
     {
+        bool autoLogout = reason == SaveCloseReason.AutoLogout;
         if (_isExiting) { ack(UpdateSaveOutcome.Ok, null); return; }
         if (_isUpdateSaving) return;
         _isUpdateSaving = true;
@@ -240,7 +243,7 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
 
             if (SheetOperations.IsMasterTemplateFile() || SheetOperations.IsTemplateEditMode)
             {
-                UpdateSaveCoordinator.FocusWindow(ExcelDnaUtil.WindowHandle);
+                if (!autoLogout) UpdateSaveCoordinator.FocusWindow(ExcelDnaUtil.WindowHandle);
                 ack(UpdateSaveOutcome.Blocked, $"{contract.ModuleName} is open in Template Edit mode. Please save and close it manually before updating.");
                 return;
             }
@@ -252,23 +255,23 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
                 return;
             }
 
-            bool saved = SaveEntry.TrySaveForUpdate(contract);
+            bool saved = autoLogout ? SaveEntry.TrySaveForAutoLogout(contract) : SaveEntry.TrySaveForUpdate(contract);
             if (saved)
             {
-                AppLogger.Info($"[{contract.ModuleName}] Update shutdown: saved, closing workbook.");
+                AppLogger.Info($"[{contract.ModuleName}] {(autoLogout ? "Auto-logout" : "Update")} shutdown: saved, closing workbook.");
                 ack(UpdateSaveOutcome.Ok, null);
                 ForceCloseWorkbook(wbObj);
             }
             else
             {
-                UpdateSaveCoordinator.FocusWindow(ExcelDnaUtil.WindowHandle);
+                if (!autoLogout) UpdateSaveCoordinator.FocusWindow(ExcelDnaUtil.WindowHandle);
                 ack(UpdateSaveOutcome.Blocked, $"{contract.ModuleName} could not be saved automatically. Please review any validation errors, conflicts, or prompts in Excel.");
             }
         }
         catch (Exception ex)
         {
             AppLogger.Error("[UpdateSave] Save-and-close for update failed", ex);
-            try { UpdateSaveCoordinator.FocusWindow(ExcelDnaUtil.WindowHandle); } catch { }
+            if (!autoLogout) { try { UpdateSaveCoordinator.FocusWindow(ExcelDnaUtil.WindowHandle); } catch { } }
             ack(UpdateSaveOutcome.Blocked, $"{_instance?.Contract.ModuleName ?? "Manager"}: {ex.Message}");
         }
         finally
@@ -481,12 +484,20 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
                 AppLogger.Warn($"[{contract.ModuleName}] Auto-open Cell Guide failed: {ex.Message}");
             }
 
+            try
+            {
+                ManagerRibbonBase.OpenDefaultFileTreeIfSupported();
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn($"[{contract.ModuleName}] Auto-open File Tree failed: {ex.Message}");
+            }
+
             if (startupResult.ShowDraftIssues) ExcelAsyncUtil.QueueAsMacro(() => SaveEntry.ShowDraftIssues(contract));
 
             var postLoadDialogs = startupResult.PostLoadDialogs;
             bool hasDialogs = postLoadDialogs != null && postLoadDialogs.Count > 0;
             bool runHook = !startupResult.ShowDraftIssues && startupResult.LoadedData;
-            if (hasDialogs || (runHook && contract.OnAfterLoad != null))
             {
                 ExcelAsyncUtil.QueueAsMacro(() =>
                 {
@@ -506,6 +517,14 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
                         }
                     }
                     if (runHook) OfflineSave.RunAfterLoadHook(contract);
+                    try
+                    {
+                        ManagerRibbonBase.ShowWorkflowGuideIfFirstTime(managerKey);
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLogger.Warn($"[{contract.ModuleName}] First-time workflow guide failed: {ex.Message}");
+                    }
                 });
             }
         }

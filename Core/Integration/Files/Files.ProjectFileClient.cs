@@ -132,13 +132,22 @@ public static class ProjectFileClient
         }
     }
 
-    public static async Task<ProjectFileRelocateResult?> RelocateProjectFilesAsync(string projectCode, CancellationToken ct = default)
+    public static async Task<ProjectFileRelocateResult?> RelocateProjectFilesAsync(string projectCode, string? oldProjectCode = null,
+        string? oldCategory = null, DateOnly? oldStartDate = null, string? oldProjectName = null, CancellationToken ct = default)
     {
         if (ServerEnvironment.IsOffline) return null;
         try
         {
             using var req = NewRequest(HttpMethod.Post, $"{BaseUrl}/relocate");
-            req.Content = new StringContent(JsonSerializer.Serialize(new { projectCode }), System.Text.Encoding.UTF8, "application/json");
+            var body = new
+            {
+                projectCode,
+                oldProjectCode,
+                oldCategory,
+                oldStartDate = oldStartDate?.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
+                oldProjectName
+            };
+            req.Content = new StringContent(JsonSerializer.Serialize(body), System.Text.Encoding.UTF8, "application/json");
             using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
             await EnsureSuccessAsync(resp, "relocate").ConfigureAwait(false);
             var json = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);

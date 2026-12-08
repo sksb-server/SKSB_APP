@@ -10,6 +10,7 @@ public static class AuthSessionStore
 {
     public const string OfflineCacheFileName = "auth_cache.dat";
     public const string ActiveSessionFileName = "auth_session.dat";
+    public const string DailyAuthFileName = "auth_daily.dat";
     public const string LastUsernameFileName = "last_username.txt";
 
     private static readonly object _ioLock = new();
@@ -92,6 +93,49 @@ public static class AuthSessionStore
         if (json == null) return null;
         try { return JsonSerializer.Deserialize<AuthSessionSnapshot>(json, _json); }
         catch { return null; }
+    }
+
+    // =========================================================================
+    // 1b. DAILY PASSWORD AUTH (forces one password entry per local calendar day)
+    // =========================================================================
+    private sealed class DailyPasswordAuthRecord
+    {
+        public string MachineGuid { get; set; } = string.Empty;
+        public int UserId { get; set; }
+        public string LocalDate { get; set; } = string.Empty;
+    }
+
+    public static void RecordDailyPasswordAuth(string machineGuid, int userId, DateOnly? localDate = null)
+    {
+        if (string.IsNullOrWhiteSpace(machineGuid) || userId <= 0) return;
+        var rec = new DailyPasswordAuthRecord
+        {
+            MachineGuid = machineGuid,
+            UserId = userId,
+            LocalDate = (localDate ?? DateOnly.FromDateTime(DateTime.Today)).ToString("yyyy-MM-dd")
+        };
+        WriteProtected(Path.Combine(DataDir, DailyAuthFileName), JsonSerializer.Serialize(rec, _json));
+    }
+
+    public static bool HasValidDailyPasswordAuth(string expectedMachineGuid, int expectedUserId, DateOnly? today = null)
+    {
+        string? json = ReadProtected(Path.Combine(DataDir, DailyAuthFileName));
+        if (json == null) return false;
+        try
+        {
+            var rec = JsonSerializer.Deserialize<DailyPasswordAuthRecord>(json, _json);
+            if (rec == null) return false;
+            return string.Equals(rec.MachineGuid, expectedMachineGuid, StringComparison.OrdinalIgnoreCase)
+                && rec.UserId == expectedUserId
+                && rec.LocalDate == (today ?? DateOnly.FromDateTime(DateTime.Today)).ToString("yyyy-MM-dd");
+        }
+        catch { return false; }
+    }
+
+    public static void ClearDailyPasswordAuth()
+    {
+        string path = Path.Combine(DataDir, DailyAuthFileName);
+        try { lock (_ioLock) { if (File.Exists(path)) File.Delete(path); } } catch { }
     }
 
     // =========================================================================

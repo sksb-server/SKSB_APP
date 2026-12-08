@@ -24,6 +24,9 @@ public sealed class UserPreferencesData
     /// <summary>App version whose update notification the user dismissed locally.</summary>
     public string? DismissedUpdateVersion { get; set; }
 
+    /// <summary>Keys of workflow guides already seen (e.g. "u5:staff", "local:claim").</summary>
+    public List<string> SeenWorkflowGuides { get; set; } = new();
+
     /// <summary>Round-trips keys written by newer versions (e.g. Step 2 guide preferences) so they are never lost.</summary>
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? Extra { get; set; }
@@ -65,6 +68,23 @@ public static class UserPreferences
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "SKSB_App",
         FileName);
+
+    public static bool HasSeenWorkflowGuide(string key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return false;
+        var seen = Load().SeenWorkflowGuides;
+        return seen != null && seen.Contains(key, StringComparer.OrdinalIgnoreCase);
+    }
+
+    public static void MarkWorkflowGuideSeen(string key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return;
+        var prefs = Load();
+        prefs.SeenWorkflowGuides ??= new List<string>();
+        if (prefs.SeenWorkflowGuides.Contains(key, StringComparer.OrdinalIgnoreCase)) return;
+        prefs.SeenWorkflowGuides.Add(key);
+        Save(prefs);
+    }
 
     public static UserPreferencesData Load()
     {

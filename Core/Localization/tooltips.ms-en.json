@@ -285,5 +285,13 @@
   "col.claimsintable.duedate.name": "Due Date",
   "col.claimsintable.duedate.desc": "Tarikh due payment invois customer, sync dari SQL Accounting. Read-only.",
   "col.claimsintable.status.name": "Status",
-  "col.claimsintable.status.desc": "Status semasa inflow ini: Draft, Receivable, Paid, Settled atau Rejected. Receivable, Paid dan Settled auto-set dari SQL Accounting - jangan taip manual."
+  "col.claimsintable.status.desc": "Status semasa inflow ini: Draft, Receivable, Paid, Settled atau Rejected. Receivable, Paid dan Settled auto-set dari SQL Accounting - jangan taip manual.",
+  "col.claimid.name": "Claim ID",
+  "col.claimid.desc": "Approved, Paid or Settled Claim Manager ID(s) linked to this record (multi-select). Auto pull the read-only cost from Claim Manager.",
+  "col.boughtclaimid.name": "Bought Claim ID",
+  "col.boughtclaimid.desc": "Approved, Paid or Settled Claim Manager Out ID(s) linked to this vehicle's purchase. Auto set Bought Price.",
+  "col.soldclaimid.name": "Sold Claim ID",
+  "col.soldclaimid.desc": "Approved, Paid or Settled Claim Manager In ID(s) linked to this vehicle's sale. Auto set Sold Price.",
+  "col.otherclaimcost.name": "Other Claim Cost",
+  "col.otherclaimcost.desc": "Unlinked Approved, Paid or Settled Claim Manager Out costs for this vehicle outside 906/960 GL accounts. Read-only."
 }

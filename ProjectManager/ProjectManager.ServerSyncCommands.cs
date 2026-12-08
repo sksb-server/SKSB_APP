@@ -73,17 +73,63 @@ internal static class ServerSyncCommands
 
             foreach (var p in projects) p.ProjectCode = RowDelta.NormUpperKey(p.ProjectCode);
 
+            // 1a. Inline Project Code renames (old saved code -> new code); renamed rows bypass the Added diff.
+            var codeRenames = ResolveCodeRenames(projects);
+            var renamedNewCodes = codeRenames.ToDictionary(r => r.NewProjectCode, r => r.OldProjectCode, StringComparer.OrdinalIgnoreCase);
+            var projectsForDiff = projects.Where(p => p.ProjectCode.Length > 0 && !renamedNewCodes.ContainsKey(p.ProjectCode));
+
             var payload = new ProjectDeltaPayload
             {
                 Companies = CompanyBaseline.Diff(companies.Where(c => c.CompanyID > 0), c => c.CompanyID, CompanyFingerprint),
-                Projects = ProjectBaseline.Diff(projects.Where(p => p.ProjectCode.Length > 0), p => p.ProjectCode, ProjectFingerprint)
+                Projects = ProjectBaseline.Diff(projectsForDiff, p => p.ProjectCode, ProjectFingerprint),
+                ProjectCodeRenames = codeRenames
             };
 
             AppLogger.Info(
-                $"[ProjectManager.SaveProjectsWithDelta] force={forceOverwrite}, Projects={projects.Count}, Companies={companies.Count}");
+                $"[ProjectManager.SaveProjectsWithDelta] force={forceOverwrite}, Projects={projects.Count}, Companies={companies.Count}, Renames={codeRenames.Count}");
 
-            // 1b. Historical category edits require migrating stored files: confirm before saving.
-            var categoryChanges = DetectSavedCategoryChanges(projects);
+            // 1b. Folder-path changes (rename / category / start date / project name) relocate stored files after commit.
+            var categoryChanges = new List<(string ProjectCode, ProjectCategory OldCategory, ProjectCategory NewCategory)>();
+            var relocateTargets = new List<RelocateTarget>();
+            lock (_savedCodesSync)
+            {
+                foreach (var p in projects)
+                {
+                    if (p.ProjectCode.Length == 0) continue;
+                    bool isRenamed = renamedNewCodes.TryGetValue(p.ProjectCode, out var oldCode);
+                    string baselineCode = isRenamed ? oldCode! : p.ProjectCode;
+                    if (!_savedProjectPathMeta.TryGetValue(baselineCode, out var oldMeta)) continue;
+
+                    if (oldMeta.Category != p.Category)
+                        categoryChanges.Add((p.ProjectCode, oldMeta.Category, p.Category));
+
+                    if (isRenamed
+                        || oldMeta.Category != p.Category
+                        || oldMeta.StartDate != p.ProjectDetails.StartDate
+                        || !string.Equals(oldMeta.ProjectName, p.ProjectDetails.ProjectName ?? string.Empty, StringComparison.Ordinal))
+                        relocateTargets.Add(new RelocateTarget(p.ProjectCode, baselineCode, oldMeta.Category, oldMeta.StartDate, oldMeta.ProjectName));
+                }
+            }
+
+            // 1c. Project Code renames cascade into linked records and the server folder: confirm before saving.
+            if (!forceOverwrite && codeRenames.Count > 0)
+            {
+                var lines = codeRenames.Select(r =>
+                    $"• {r.OldProjectCode} → {r.NewProjectCode} ({ProjectFilesCoordinator.GetTotalCount(r.OldProjectCode)} stored file(s))");
+                string msg =
+                    "You are renaming the Project Code of saved project(s):\n\n" +
+                    string.Join("\n", lines) +
+                    "\n\nThis will update all linked records (files, claims, schedules, attendance, odometer logs) " +
+                    "and rename the project's server folder." +
+                    "\n\nClick Yes to save and rename, or No to cancel saving.";
+                if (!SheetOperations.ConfirmWarningYesNo(msg, "Confirm Project Code Rename"))
+                {
+                    errorMessage = "Save cancelled: project code rename was not confirmed.";
+                    return false;
+                }
+            }
+
+            // 1d. Historical category edits require migrating stored files: confirm before saving.
             if (!forceOverwrite && categoryChanges.Count > 0)
             {
                 var lines = categoryChanges.Select(c =>
@@ -106,6 +152,39 @@ internal static class ServerSyncCommands
 
             // 2. PostgreSQL: single transaction, companies first so project rows can resolve them (rolled back on any conflict).
             ServerDispatcher.PersistProjectDelta(payload, forceOverwrite);
+            SheetMapper.ClearPendingCodeRenames();
+
+            // 2b. Relocate stored files / folders whose path changed (best-effort; the DB save is already committed).
+            //     Runs before 2-pre so a moved Draft folder is relocated rather than duplicated.
+            foreach (var t in relocateTargets)
+            {
+                var reloc = Task.Run(() => ProjectFileClient.RelocateProjectFilesAsync(
+                    t.NewCode, t.OldCode, t.OldCategory.ToString(), t.OldStartDate, t.OldProjectName)).GetAwaiter().GetResult();
+                if (reloc != null && (reloc.MovedCount > 0 || reloc.FolderMoved))
+                    AppLogger.Info($"[ProjectFiles] Relocated '{t.OldCode}' -> '{reloc.ProjectId}': {reloc.MovedCount} file(s), folderMoved={reloc.FolderMoved} -> {reloc.NewCloudPath}");
+            }
+
+            // 2-pre. Draft projects without files get their server folder created (best-effort; never fails Save).
+            if (!ServerEnvironment.IsOffline)
+            {
+                foreach (var p in payload.Projects.Added.Concat(payload.Projects.Modified.Select(m => m.Record)))
+                {
+                    if (p.ProjectDetails.Status != ProjectStatus.Draft || ProjectFilesCoordinator.GetTotalCount(p.ProjectCode) != 0) continue;
+                    try
+                    {
+                        var req = new FileTreeEnsureFolderRequest
+                        {
+                            Manager = "project",
+                            EntityId = p.ProjectCode,
+                            Category = p.Category.ToString(),
+                            StartDate = p.ProjectDetails.StartDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                            ProjectName = p.ProjectDetails.ProjectName
+                        };
+                        Task.Run(() => FileTreeClient.EnsureFolderAsync(req)).GetAwaiter().GetResult();
+                    }
+                    catch (Exception ex) { AppLogger.Warn($"[ProjectManager] Draft folder creation skipped for '{p.ProjectCode}': {ex.Message}"); }
+                }
+            }
 
             // 2a. Self-learning from genuinely new / edited projects (best-effort; never breaks Save).
             try
@@ -119,14 +198,6 @@ internal static class ServerSyncCommands
                 }
             }
             catch (Exception ex) { AppLogger.Warn($"[ProjectManager] Project learning skipped: {ex.Message}"); }
-
-            // 2b. Migrate stored files to the new category folder (best-effort; the DB save is already committed).
-            foreach (var change in categoryChanges)
-            {
-                var reloc = Task.Run(() => ProjectFileClient.RelocateProjectFilesAsync(change.ProjectCode)).GetAwaiter().GetResult();
-                if (reloc != null && reloc.MovedCount > 0)
-                    AppLogger.Info($"[ProjectFiles] Relocated {reloc.MovedCount} file(s) for '{reloc.ProjectId}' -> {reloc.NewCloudPath}");
-            }
 
             // 3. Local offline snapshots (only after the server commit succeeded)
             OfflineSnapshot.Save(projects, writeToDatabase: false);
@@ -160,22 +231,28 @@ internal static class ServerSyncCommands
     private static readonly object _savedCodesSync = new();
     private static HashSet<string> _savedProjectCodes = new(StringComparer.OrdinalIgnoreCase);
 
-    private static Dictionary<string, ProjectCategory> _savedProjectCategories = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Baseline values that determine a project's server folder path (category / start date / name).</summary>
+    private readonly record struct SavedProjectPathMeta(ProjectCategory Category, DateOnly StartDate, string ProjectName);
+
+    private static Dictionary<string, SavedProjectPathMeta> _savedProjectPathMeta = new(StringComparer.OrdinalIgnoreCase);
+
+    private static SavedProjectPathMeta ToPathMeta(ProjectRecord p) =>
+        new(p.Category, p.ProjectDetails.StartDate, p.ProjectDetails.ProjectName ?? string.Empty);
 
     private static void CaptureProjectBaseline(List<ProjectRecord> projects)
     {
         ProjectBaseline.Capture(projects, p => p.ProjectCode, ProjectFingerprint, p => p.ServerUpdatedAt);
         var codes = new HashSet<string>(projects.Select(p => RowDelta.NormUpperKey(p.ProjectCode)).Where(c => c.Length > 0), StringComparer.OrdinalIgnoreCase);
-        var categories = new Dictionary<string, ProjectCategory>(StringComparer.OrdinalIgnoreCase);
+        var meta = new Dictionary<string, SavedProjectPathMeta>(StringComparer.OrdinalIgnoreCase);
         foreach (var p in projects)
         {
             string code = RowDelta.NormUpperKey(p.ProjectCode);
-            if (code.Length > 0) categories[code] = p.Category;
+            if (code.Length > 0) meta[code] = ToPathMeta(p);
         }
         lock (_savedCodesSync)
         {
             _savedProjectCodes = codes;
-            _savedProjectCategories = categories;
+            _savedProjectPathMeta = meta;
         }
     }
 
@@ -187,22 +264,44 @@ internal static class ServerSyncCommands
             lock (_savedCodesSync)
             {
                 _savedProjectCodes.Add(code);
-                _savedProjectCategories[code] = p.Category;
+                _savedProjectPathMeta[code] = ToPathMeta(p);
             }
     }
 
-    private static List<(string ProjectCode, ProjectCategory OldCategory, ProjectCategory NewCategory)> DetectSavedCategoryChanges(IEnumerable<ProjectRecord> projects)
+    private readonly record struct RelocateTarget(string NewCode, string OldCode, ProjectCategory OldCategory, DateOnly OldStartDate, string OldProjectName);
+
+    /// <summary>
+    /// Resolves pending inline code renames that are valid against the sheet rows: the old code is saved and gone
+    /// from the sheet, the new code is on the sheet, unsaved, and targeted by exactly one rename.
+    /// </summary>
+    private static List<ProjectCodeRename> ResolveCodeRenames(List<ProjectRecord> projects)
     {
-        var result = new List<(string, ProjectCategory, ProjectCategory)>();
-        lock (_savedCodesSync)
+        var result = new List<ProjectCodeRename>();
+        var pending = SheetMapper.GetPendingCodeRenamesSnapshot();
+        if (pending.Count == 0) return result;
+
+        var byCode = new Dictionary<string, ProjectRecord>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in projects)
+            if (p.ProjectCode.Length > 0) byCode.TryAdd(p.ProjectCode, p);
+
+        var duplicateTargets = pending.Values
+            .Select(RowDelta.NormUpperKey)
+            .GroupBy(v => v, StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() > 1)
+            .Select(g => g.Key)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var kv in pending)
         {
-            foreach (var p in projects)
-            {
-                string code = RowDelta.NormUpperKey(p.ProjectCode);
-                if (code.Length == 0) continue;
-                if (_savedProjectCategories.TryGetValue(code, out var oldCat) && oldCat != p.Category)
-                    result.Add((code, oldCat, p.Category));
-            }
+            string oldCode = RowDelta.NormUpperKey(kv.Key);
+            string newCode = RowDelta.NormUpperKey(kv.Value);
+            if (oldCode.Length == 0 || newCode.Length == 0 || oldCode == newCode) continue;
+            if (!IsSavedProjectCode(oldCode) || byCode.ContainsKey(oldCode)) continue;
+            if (IsSavedProjectCode(newCode) || duplicateTargets.Contains(newCode)) continue;
+            if (!byCode.TryGetValue(newCode, out var record)) continue;
+
+            ProjectBaseline.TryGetUpdatedAt(oldCode, out var expectedTs);
+            result.Add(new ProjectCodeRename(oldCode, newCode, record, expectedTs));
         }
         return result;
     }
@@ -213,6 +312,15 @@ internal static class ServerSyncCommands
         string normalized = RowDelta.NormUpperKey(code);
         if (normalized.Length == 0) return false;
         lock (_savedCodesSync) return _savedProjectCodes.Contains(normalized);
+    }
+
+    /// <summary>True when the project is absent from the server baseline or its fingerprint differs from it.</summary>
+    internal static bool IsProjectNewOrModified(ProjectRecord p)
+    {
+        if (p == null || string.IsNullOrWhiteSpace(p.ProjectCode)) return false;
+        var delta = ProjectBaseline.Diff(new[] { p }, x => RowDelta.NormUpperKey(x.ProjectCode), ProjectFingerprint);
+        if (!delta.HasBaseline) return true;
+        return delta.Added.Count > 0 || delta.Modified.Count > 0;
     }
 
     /// <summary>Snapshot of the project codes currently in the server baseline.</summary>
@@ -382,6 +490,7 @@ internal static class ServerSyncCommands
                 }
             }
 
+            bool salariesOk = true;
             try
             {
                 foreach (var r in db.Query<dynamic>(
@@ -406,20 +515,42 @@ internal static class ServerSyncCommands
             {
                 if (ServerEnvironment.IsConnectionException(exSal)) throw;
                 AppLogger.Warn($"[{Module}] staff_salaries unavailable; labour cost left as stored: {exSal.Message}");
-                return;
+                salariesOk = false;
             }
 
             var onBoardByDateStaff = new Dictionary<(DateOnly Date, long StaffId), List<string>>();
+            var scheduledProjectsByDatePlate = new Dictionary<(DateOnly Date, string Plate), HashSet<string>>();
+            var scheduleDays = new Dictionary<(string Code, DateOnly Date), (TimeOnly? Start, TimeOnly? End)>();
+            var maxScheduleDate = new Dictionary<string, DateOnly>(StringComparer.OrdinalIgnoreCase);
+            var daysByProject = new Dictionary<string, HashSet<DateOnly>>(StringComparer.OrdinalIgnoreCase);
             foreach (var r in db.Query<dynamic>(
-                @"SELECT schedule_date, project_id, workers
+                @"SELECT schedule_date, project_id, workers, vehicles, actual_start_time, actual_end_time
                   FROM daily_project_schedules
                   WHERE COALESCE(trim(project_id), '') <> ''
-                    AND COALESCE(array_length(workers, 1), 0) > 0
                   ORDER BY schedule_date ASC, shift, slot_index;"))
             {
                 DateOnly date = ServerSyncHelper.DateOrDefault((object?)r.schedule_date, DateOnly.MinValue);
                 string projectId = RowDelta.NormUpperKey((r.project_id as object)?.ToString());
                 if (date == DateOnly.MinValue || projectId.Length == 0) continue;
+
+                if (!maxScheduleDate.TryGetValue(projectId, out var maxD) || date > maxD) maxScheduleDate[projectId] = date;
+                if (!daysByProject.TryGetValue(projectId, out var dset)) daysByProject[projectId] = dset = new HashSet<DateOnly>();
+                dset.Add(date);
+
+                TimeOnly? s = SummaryTime((object?)r.actual_start_time), e = SummaryTime((object?)r.actual_end_time);
+                scheduleDays.TryGetValue((projectId, date), out var cur0);
+                scheduleDays[(projectId, date)] = (
+                    s.HasValue && (!cur0.Start.HasValue || s < cur0.Start) ? s : cur0.Start,
+                    e.HasValue && (!cur0.End.HasValue || e > cur0.End) ? e : cur0.End);
+
+                foreach (string v in SummaryStrings((object?)r.vehicles))
+                {
+                    var key = (date, v.ToUpperInvariant());
+                    if (!scheduledProjectsByDatePlate.TryGetValue(key, out var pset))
+                        scheduledProjectsByDatePlate[key] = pset = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    pset.Add(projectId);
+                }
+
                 if ((object?)r.workers is not IEnumerable<string> workers) continue;
                 foreach (string w in workers)
                 {
@@ -434,23 +565,40 @@ internal static class ServerSyncCommands
             }
 
             var labourByProject = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+            var otByProject = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+            var clockByProjectDate = new Dictionary<(string Code, DateOnly Date), (TimeOnly? In, TimeOnly? Out)>();
             int workerDays = 0;
             foreach (var a in db.Query<dynamic>(
                 @"SELECT schedule_date, staff_id, attendance_status,
                          COALESCE(project_check_ins, '') AS project_check_ins,
                          COALESCE(planned_projects, '') AS planned_projects,
                          projects_done,
-                         total_flattened_hours
-                  FROM daily_attendances
-                  WHERE total_flattened_hours > 0;"))
+                         total_flattened_hours, ot_hours, additional_ot_hours, clock_in_time, clock_out_time
+                  FROM daily_attendances;"))
             {
                 long staffId = a.staff_id != null ? Convert.ToInt64((object)a.staff_id, CultureInfo.InvariantCulture) : 0;
                 decimal flattenHours = ServerSyncHelper.Dec((object?)a.total_flattened_hours);
                 DateOnly date = ServerSyncHelper.DateOrDefault((object?)a.schedule_date, DateOnly.MinValue);
-                if (staffId <= 0 || flattenHours <= 0m || date == DateOnly.MinValue) continue;
+                if (staffId <= 0 || date == DateOnly.MinValue) continue;
 
                 List<string> dayProjects = ResolveWorkerDayProjects(a, date, staffId, onBoardByDateStaff);
                 if (dayProjects.Count == 0) continue;
+
+                TimeOnly? cin = SummaryTime((object?)a.clock_in_time), cout = SummaryTime((object?)a.clock_out_time);
+                decimal ot = ServerSyncHelper.Dec((object?)a.ot_hours) + ServerSyncHelper.Dec((object?)a.additional_ot_hours);
+                foreach (string code in dayProjects)
+                {
+                    if (!daysByProject.TryGetValue(code, out var dset)) daysByProject[code] = dset = new HashSet<DateOnly>();
+                    dset.Add(date);
+                    clockByProjectDate.TryGetValue((code, date), out var cc);
+                    clockByProjectDate[(code, date)] = (
+                        cin.HasValue && (!cc.In.HasValue || cin < cc.In) ? cin : cc.In,
+                        cout.HasValue && (!cc.Out.HasValue || cout > cc.Out) ? cout : cc.Out);
+                    if (ot > 0m)
+                        otByProject[code] = otByProject.TryGetValue(code, out decimal o0) ? o0 + ot / dayProjects.Count : ot / dayProjects.Count;
+                }
+
+                if (!salariesOk || flattenHours <= 0m) continue;
                 if (!staffById.TryGetValue(staffId, out var staff)) continue;
 
                 decimal hourly = staff.GetEffectiveSalary(date)?.GetHourlyRateExact() ?? 0m;
@@ -462,14 +610,45 @@ internal static class ServerSyncCommands
                 workerDays++;
             }
 
+            // Site/project clock duration per (project, date), floored to 0.5h (matches ProjectSummaryTable).
+            var hoursByProject = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+            var allKeys = new HashSet<(string Code, DateOnly Date)>(scheduleDays.Keys);
+            allKeys.UnionWith(clockByProjectDate.Keys);
+            foreach (var key in allKeys)
+            {
+                scheduleDays.TryGetValue(key, out var sd);
+                TimeOnly? start = sd.Start, end = sd.End;
+                if (start == null && end == null && clockByProjectDate.TryGetValue(key, out var cc))
+                {
+                    start = cc.In;
+                    end = cc.Out;
+                }
+                if (!start.HasValue || !end.HasValue) continue;
+                decimal hrs = (decimal)(end.Value.ToTimeSpan() - start.Value.ToTimeSpan()).TotalHours;
+                if (end.Value < start.Value) hrs += 24m;
+                hrs = Math.Floor(hrs * 2m) / 2m;
+                if (hrs > 0m) hoursByProject[key.Code] = hoursByProject.TryGetValue(key.Code, out decimal h0) ? h0 + hrs : hrs;
+            }
+
             foreach (var p in projects)
             {
                 string code = RowDelta.NormUpperKey(p.ProjectCode);
-                p.ProjectDetails.LabourCost = labourByProject.TryGetValue(code, out decimal total)
-                    ? decimal.Round(total, 2, MidpointRounding.AwayFromZero)
-                    : null;
+                var d = p.ProjectDetails;
+                if (salariesOk)
+                    d.LabourCost = labourByProject.TryGetValue(code, out decimal total) && total > 0m
+                        ? decimal.Round(total, 2, MidpointRounding.AwayFromZero)
+                        : null;
+                if (d.Status == ProjectStatus.Completed && maxScheduleDate.TryGetValue(code, out var maxDate))
+                    d.ActualEndDate = maxDate;
+                int days = daysByProject.TryGetValue(code, out var ds) ? ds.Count : 0;
+                d.DaysWorked = days > 0 ? days : null;
+                d.TotalHours = hoursByProject.TryGetValue(code, out decimal th) && th > 0m ? th : null;
+                decimal otTotal = otByProject.TryGetValue(code, out decimal ot2) ? decimal.Round(ot2, 2, MidpointRounding.AwayFromZero) : 0m;
+                d.TotalOvertimeHours = otTotal > 0m ? otTotal : null;
             }
-            AppLogger.Info($"[{Module}] Derived labour cost: {workerDays} worker-day(s) across {labourByProject.Count} project(s).");
+            AppLogger.Info($"[{Module}] Derived schedule/attendance metrics: {workerDays} costed worker-day(s) across {daysByProject.Count} project(s).");
+
+            ApplyDerivedVehicleMetrics(db, projects, scheduledProjectsByDatePlate);
         }
         catch (Exception ex)
         {
@@ -479,19 +658,86 @@ internal static class ServerSyncCommands
     }
 
     // =========================================================================
-    // 2b. DERIVED CLAIM COST (Claim Manager claims_master totals)
+    // 2a2. DERIVED VEHICLE METRICS (direct tag + same-day split across scheduled projects)
+    // =========================================================================
+    private static void ApplyDerivedVehicleMetrics(PostgreSqlService db, List<ProjectRecord> projects,
+        Dictionary<(DateOnly Date, string Plate), HashSet<string>> scheduledProjectsByDatePlate)
+    {
+        try
+        {
+            var hourMeterPlates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var v in ServerSyncHelper.LoadVehiclePlateDirectory(Module))
+                if (Enum.TryParse<VehicleType>(v.Type, true, out var vt) && VehicleRecord.IsHourMeterType(vt))
+                    hourMeterPlates.Add(v.Plate);
+
+            var odo = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+            var fuel = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+            void Add(Dictionary<string, decimal> d, string code, decimal v) =>
+                d[code] = d.TryGetValue(code, out decimal c) ? c + v : v;
+
+            foreach (var o in db.Query<dynamic>(
+                "SELECT date, vehicle_plate, odometer_before, current_odometer, amount, COALESCE(project, '') AS project FROM vehicle_odometers;"))
+            {
+                DateOnly date = ServerSyncHelper.DateOrDefault((object?)o.date, DateOnly.MinValue);
+                string plate = ((string?)(o.vehicle_plate ?? string.Empty)).Trim().ToUpperInvariant();
+                string project = RowDelta.NormUpperKey((o.project as object)?.ToString());
+                decimal before = ServerSyncHelper.Dec((object?)o.odometer_before);
+                decimal current = ServerSyncHelper.Dec((object?)o.current_odometer);
+                decimal delta = (before > 0m && current > before)
+                    ? Math.Min(current - before, hourMeterPlates.Contains(plate) ? 50m : 1000m) : 0m;
+                decimal amount = ServerSyncHelper.Dec((object?)o.amount);
+
+                if (project.Length > 0)
+                {
+                    Add(odo, project, delta);
+                    Add(fuel, project, amount);
+                }
+                else if (date != DateOnly.MinValue
+                    && scheduledProjectsByDatePlate.TryGetValue((date, plate), out var projs) && projs.Count > 0)
+                {
+                    foreach (string code in projs)
+                    {
+                        Add(odo, code, delta / projs.Count);
+                        Add(fuel, code, amount / projs.Count);
+                    }
+                }
+            }
+
+            foreach (var p in projects)
+            {
+                string code = RowDelta.NormUpperKey(p.ProjectCode);
+                decimal od = odo.TryGetValue(code, out decimal o1) ? decimal.Round(o1, 1, MidpointRounding.AwayFromZero) : 0m;
+                decimal fu = fuel.TryGetValue(code, out decimal f1) ? decimal.Round(f1, 2, MidpointRounding.AwayFromZero) : 0m;
+                p.ProjectDetails.TotalOdometer = od > 0m ? od : null;
+                p.ProjectDetails.FuelCost = fu > 0m ? fu : null;
+            }
+            AppLogger.Info($"[{Module}] Derived vehicle metrics across {odo.Count} project(s).");
+        }
+        catch (Exception ex)
+        {
+            if (ServerEnvironment.IsConnectionException(ex)) throw;
+            AppLogger.Warn($"[{Module}] Derived vehicle metrics skipped: {ex.Message}");
+        }
+    }
+
+    // =========================================================================
+    // 2b. DERIVED CLAIM COST / ACTUAL RETURN (Claim Manager claims_master totals)
     // =========================================================================
     private static void ApplyDerivedClaimCosts(List<ProjectRecord> projects)
     {
         try
         {
             var claimTotals = ServerDispatcher.FetchProjectClaimTotals();
+            var returnTotals = ServerDispatcher.FetchProjectActualReturnTotals();
             foreach (var project in projects)
             {
                 string code = RowDelta.NormUpperKey(project.ProjectCode);
                 project.ProjectDetails.ClaimCost = claimTotals.TryGetValue(code, out var total) && total != 0m
                     ? decimal.Round(total, 2, MidpointRounding.AwayFromZero)
                     : null;
+                project.ProjectDetails.ActualReturn = returnTotals.TryGetValue(code, out var ret)
+                    ? decimal.Round(ret, 2, MidpointRounding.AwayFromZero)
+                    : 0m;
             }
             AppLogger.Info($"[{Module}] Derived claim cost across {claimTotals.Count} project(s).");
         }
@@ -551,7 +797,8 @@ internal static class ServerSyncCommands
                 PromisedReturn = Dec(p.promised_return),
                 ActualReturn = Dec(p.actual_return),
                 Remarks = Str(p.remarks),
-                DaysWorked = p.days_worked != null ? Convert.ToInt32(p.days_worked) : 0,
+                DaysWorked = p.days_worked != null ? Convert.ToInt32(p.days_worked) : (int?)null,
+                TotalHours = DecN(Col((object)p, "total_hours")),
                 TotalOvertimeHours = DecN(Col((object)p, "total_overtime_hours")),
                 TotalOdometer = DecN(p.total_odometer),
                 FuelCost = DecN(p.fuel_cost),
@@ -749,6 +996,42 @@ internal static class ServerSyncCommands
             {
                 if (ServerEnvironment.IsConnectionException(ex)) throw;
                 AppLogger.Warn($"[{Module}] Project summary: odometer lookup skipped: {ex.Message}");
+            }
+
+            // 5b. Untagged odometer rows are split evenly across every project the plate was scheduled on that day.
+            if (odoRows.Any(o => o.Project.Length == 0))
+            {
+                try
+                {
+                    var projectsByDatePlate = new Dictionary<(DateOnly, string), HashSet<string>>();
+                    foreach (var r in db.Query<dynamic>(
+                        @"SELECT schedule_date, project_id, vehicles FROM daily_project_schedules
+                          WHERE schedule_date = ANY(@Dates) AND COALESCE(trim(project_id), '') <> '';",
+                        new { Dates = dateArr }))
+                    {
+                        DateOnly d = ServerSyncHelper.DateOrDefault((object?)r.schedule_date, DateOnly.MinValue);
+                        string pid = RowDelta.NormUpperKey((r.project_id as object)?.ToString());
+                        if (d == DateOnly.MinValue || pid.Length == 0) continue;
+                        foreach (string v in SummaryStrings((object?)r.vehicles))
+                        {
+                            var key = (d, v.Trim().ToUpperInvariant());
+                            if (!projectsByDatePlate.TryGetValue(key, out var set))
+                                projectsByDatePlate[key] = set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            set.Add(pid);
+                        }
+                    }
+                    for (int i = 0; i < odoRows.Count; i++)
+                    {
+                        var o = odoRows[i];
+                        if (o.Project.Length == 0 && projectsByDatePlate.TryGetValue((o.Date, o.Plate), out var set) && set.Count > 1)
+                            odoRows[i] = (o.Date, o.Plate, o.Project, o.Delta / set.Count, o.Amount / set.Count);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    if (ServerEnvironment.IsConnectionException(ex)) throw;
+                    AppLogger.Warn($"[{Module}] Project summary: odometer split skipped: {ex.Message}");
+                }
             }
 
             // 6. Assemble one row per date.

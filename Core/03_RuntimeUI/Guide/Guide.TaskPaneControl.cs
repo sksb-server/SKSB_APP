@@ -1105,9 +1105,7 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
                 }
                 else if ((string.Equals(_snapshot.TableName, "GeneralProjectsTable", StringComparison.OrdinalIgnoreCase)
                         || string.Equals(_snapshot.TableName, "InternalProjectsTable", StringComparison.OrdinalIgnoreCase))
-                    && (string.Equals(_snapshot.ColumnHeader, "Project Letter", StringComparison.OrdinalIgnoreCase)
-                        || string.Equals(_snapshot.ColumnHeader, "Project Report", StringComparison.OrdinalIgnoreCase)
-                        || string.Equals(_snapshot.ColumnHeader, "Other Files", StringComparison.OrdinalIgnoreCase)))
+                    && string.Equals(_snapshot.ColumnHeader, "Files", StringComparison.OrdinalIgnoreCase))
                 {
                     trigger = "project_file_vault";
                     builtInKey = "guide.spotlight.ctx.project_file_vault";

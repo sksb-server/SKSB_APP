@@ -267,7 +267,7 @@ internal sealed class ClaimReceiptImportDialog : Form
         AddRow("GL Code", _resolvedGl);
 
         _vendor = new TextBox { Text = c.VendorName };
-        AddRow("Vendor / Merchant", _vendor);
+        AddRow("Vendor / Merchant *", _vendor);
         _receiptNo = new TextBox { Text = c.ReceiptNo };
         AddRow("Receipt / Inv No", _receiptNo);
         _description = new TextBox { Text = c.Description };
@@ -557,8 +557,21 @@ internal sealed record StaffItem(long Id, string Name)
 
         if (_result.Files.Count == 0) errors.Add("At least one file must be attached.");
         if (project.Length == 0) errors.Add("Project ID is required.");
-        else if (_ctx.ProjectIds.Count > 0 && !_ctx.ProjectIds.Contains(project, StringComparer.OrdinalIgnoreCase))
-            errors.Add($"Project ID '{project}' is not in the project list.");
+        else if (_ctx.ProjectIds.Count > 0)
+        {
+            string? canonProject = _ctx.ProjectIds.FirstOrDefault(p => string.Equals(p, project, StringComparison.OrdinalIgnoreCase));
+            if (canonProject == null) errors.Add($"Project ID '{project}' is not in the project list.");
+            else project = canonProject;
+        }
+        string vendor = _vendor.Text.Trim();
+        if (vendor.Length == 0) errors.Add("Vendor / Merchant is required.");
+        if (plate.Length > 0 && _ctx.VehiclePlates.Count > 0)
+        {
+            string plateKey = VehicleGlAccountRecord.NormalizePlateKey(plate);
+            string? matchedPlate = _ctx.VehiclePlates.FirstOrDefault(p => VehicleGlAccountRecord.NormalizePlateKey(p) == plateKey);
+            if (matchedPlate == null) errors.Add($"Vehicle Plate '{plate}' is not in the vehicle list.");
+            else plate = matchedPlate;
+        }
         if (staff == null) errors.Add("Main Staff is required.");
         if (type.Length == 0) errors.Add("Claim Type is required.");
         else if (ServerSyncCommands.RequiresVehiclePlate(type) && plate.Length == 0)
@@ -579,10 +592,10 @@ internal sealed record StaffItem(long Id, string Name)
         c.ProjectId = project;
         c.StaffId = staff!.Id;
         c.StaffName = staff.Name;
-        c.ClaimType = selectedType!.Description;
+        c.ClaimType = selectedType!.Description.Trim();
         c.ResolvedGlCode = selectedType.GlCode;
         c.VehiclePlate = plate;
-        c.VendorName = _vendor.Text.Trim();
+        c.VendorName = vendor;
         c.ReceiptNo = _receiptNo.Text.Trim();
         c.Description = _description.Text.Trim();
         c.Amount = Math.Round(amount, 2);

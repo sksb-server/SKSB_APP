@@ -10,6 +10,7 @@ using SKSB_App.Core.RuntimeUI.Auth;
 using SKSB_App.Core.RuntimeUI.BugReport;
 using SKSB_App.Core.RuntimeUI.Comments;
 using SKSB_App.Core.RuntimeUI.DropDown;
+using SKSB_App.Core.RuntimeUI.FileTree;
 using SKSB_App.Core.RuntimeUI.Guide;
 using SKSB_App.Core.RuntimeUI.Progress;
 using SKSB_App.Core.RuntimeUI.Ribbon;
@@ -111,6 +112,7 @@ public class EventsAutoOpen : IExcelAddIn
         ValidationTaskPaneManager.CloseAll();
         GuideTaskPaneManager.CloseAll();
         try { CommentsTaskPaneManager.CloseAll(); } catch { }
+        try { FileTreeTaskPaneManager.CloseAll(); } catch { }
         try { ReadOnlyBannerManager.CloseAll(); } catch { }
         _lastSelectedTableName = null;
         AutoBugReporter.UninstallForExcelAddIn();

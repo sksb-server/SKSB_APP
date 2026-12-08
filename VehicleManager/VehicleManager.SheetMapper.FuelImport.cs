@@ -30,6 +30,64 @@ internal static partial class SheetMapper
         return $"{log.Date:yyyyMMdd}_{(log.Time ?? string.Empty).Trim()}_{(log.ReceiptNumber ?? string.Empty).Trim()}_{log.Amount:F2}_{log.FuelAmount:F2}_{log.PriceAtFueling:F2}_{id}";
     }
 
+    /// <summary>Selects the first Odometers row whose source file matches the server fileId (File Tree navigation).</summary>
+    internal static void SelectOdometerBySourceFile(string entityId)
+    {
+        if (!long.TryParse((entityId ?? string.Empty).Trim(), out long fileId) || fileId <= 0) return;
+        ExcelAsyncUtil.QueueAsMacro(() =>
+        {
+            try
+            {
+                dynamic xlApp = ExcelDnaUtil.Application;
+                dynamic? wb = xlApp.ActiveWorkbook;
+                if (wb == null) return;
+                dynamic? wsOdo = SheetMapperHelper.ResolveSheetSafely((object)wb, OdometerAliases, "Odometers");
+                if (wsOdo == null) return;
+
+                dynamic? lo = null;
+                try { lo = wsOdo.ListObjects["OdometersTable"]; } catch { }
+                if (lo == null) return;
+                dynamic? body = lo.DataBodyRange;
+                if (body == null) return;
+
+                int rows = (int)body.Rows.Count;
+                int colCount = (int)lo.Range.Columns.Count;
+                int firstCol = (int)lo.Range.Column;
+                int bodyTop = (int)body.Row;
+
+                object[,] hdr = TableMapper.GetRange2DValues((object)lo.HeaderRowRange, 1, colCount);
+                int idCol = -1, srcCol = -1, plateCol = -1;
+                string idKey = TableMapper.NormalizeHeader("Fuel Transaction ID");
+                string srcKey = TableMapper.NormalizeHeader(OdometerFilesCoordinator.SourceFileHeader);
+                string plateKey = TableMapper.NormalizeHeader("Vehicle Plate");
+                for (int c = 1; c <= colCount; c++)
+                {
+                    string h = TableMapper.NormalizeHeader(hdr[1, c]?.ToString() ?? string.Empty);
+                    if (h == idKey) idCol = c;
+                    else if (h == srcKey) srcCol = c;
+                    else if (h == plateKey) plateCol = c;
+                }
+                if (idCol < 0) return;
+
+                object[,] ids = TableMapper.GetRange2DValues((object)body, rows, colCount);
+                for (int r = 1; r <= rows; r++)
+                {
+                    long odoId = TableMapper.ConvertValue(ids[r, idCol], typeof(long)) is long l ? l : 0;
+                    if (odoId <= 0) continue;
+                    long? serverFileId = OdometerFilesCoordinator.GetServerFile(odoId).FileId;
+                    if (serverFileId != fileId && odoId != fileId) continue;
+
+                    int targetCol = srcCol > 0 ? srcCol : plateCol > 0 ? plateCol : 1;
+                    dynamic cell = wsOdo.Cells[bodyTop + r - 1, firstCol + targetCol - 1];
+                    wsOdo.Activate();
+                    cell.Select();
+                    return;
+                }
+            }
+            catch (Exception ex) { AppLogger.Warn($"[VehicleManager] SelectOdometerBySourceFile failed: {ex.Message}"); }
+        });
+    }
+
     internal static (int ImportedCount, int SkippedCount, decimal TotalAmount, string ProviderName) ImportFuelStatement(string filePath)
     {
         dynamic xlApp = ExcelDnaUtil.Application;

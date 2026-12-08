@@ -14,6 +14,7 @@ using SKSB_App.Core.RuntimeUI.BugReport;
 using SKSB_App.Core.RuntimeUI.Comments;
 using SKSB_App.Core.RuntimeUI.Dictionary;
 using SKSB_App.Core.RuntimeUI.DropDown;
+using SKSB_App.Core.RuntimeUI.FileTree;
 using SKSB_App.Core.RuntimeUI.Guide;
 using SKSB_App.Core.RuntimeUI.Progress;
 using SKSB_App.Core.RuntimeUI.RuleEngine;
@@ -64,6 +65,9 @@ public abstract class ManagerRibbonBase : ExcelRibbon
     /// <summary>Extra module-specific groups, inserted between the persistence and row management groups.</summary>
     protected virtual string GetCustomGroupsXml() => string.Empty;
 
+    /// <summary>Optional workflow guide; when non-null a "Workflow Guide" button group appears on the Manager tab.</summary>
+    protected virtual WorkflowGuideSpec? WorkflowGuide => null;
+
     protected virtual bool ShowRowManagementGroup => true;
 
     /// <summary>When false, an empty fetch result shows <see cref="EmptyLoadMessage"/> instead of populating.</summary>
@@ -88,6 +92,7 @@ public abstract class ManagerRibbonBase : ExcelRibbon
               <tab id='{TabId}' getLabel='GetTabLabel'>
                 {PersistenceGroupXml}
                 {GetCustomGroupsXml()}
+                {(WorkflowGuide != null ? BuildWorkflowGuideGroupXml() : string.Empty)}
                 {BuildCommentsGroupXml()}
               </tab>
               <tab id='tabSksbApp' getLabel='GetAppTabLabel'>
@@ -224,6 +229,20 @@ public abstract class ManagerRibbonBase : ExcelRibbon
                 </group>";
     }
 
+    protected static string BuildWorkflowGuideGroupXml()
+    {
+        return @"
+                <group id='grpWorkflowHelp' getLabel='GetLocalizedLabel'>
+                  <button id='btnWorkflowGuide'
+                          getLabel='GetLocalizedLabel'
+                          size='large'
+                          imageMso='Info'
+                          getScreentip='GetWorkflowGuideScreentip'
+                          getSupertip='GetWorkflowGuideSupertip'
+                          onAction='OnWorkflowGuideClicked' />
+                </group>";
+    }
+
     protected static string BuildCommentsGroupXml()
     {
         return @"
@@ -293,6 +312,8 @@ public abstract class ManagerRibbonBase : ExcelRibbon
         ["btnReportBug"] = "ribbon.support.bug",
         ["btnToggleGuidePanel"] = "ribbon.support.guide",
         ["btnCollectiveDictionary"] = "ribbon.support.dictionary",
+        ["grpWorkflowHelp"] = "ribbon.workflowGuide.group",
+        ["btnWorkflowGuide"] = "ribbon.workflowGuide",
     };
 
     /// <summary>English text supplied by derived controllers through <see cref="BuildPersistenceGroupXml"/>.</summary>
@@ -350,9 +371,12 @@ public abstract class ManagerRibbonBase : ExcelRibbon
     // =========================================================================
     // 3. PERSISTENCE CALLBACKS
     // =========================================================================
+    private static ManagerRibbonBase? _activeRibbon;
+
     public void OnRibbonLoad(IRibbonUI ribbon)
     {
         RibbonUi = ribbon;
+        _activeRibbon = this;
         _activeTabId = TabId;
         _statusContract = Contract;
         CommentsTaskPaneManager.RibbonInvalidator = InvalidateCommentsControl;
@@ -498,6 +522,48 @@ public abstract class ManagerRibbonBase : ExcelRibbon
     }
 
     // =========================================================================
+    // 3a-2. WORKFLOW GUIDE CALLBACKS
+    // =========================================================================
+    public string GetWorkflowGuideScreentip(IRibbonControl control) => WorkflowGuide?.WindowTitle ?? string.Empty;
+    public string GetWorkflowGuideSupertip(IRibbonControl control) => WorkflowGuide?.Subtitle ?? string.Empty;
+
+    public void OnWorkflowGuideClicked(IRibbonControl control)
+    {
+        var spec = WorkflowGuide;
+        if (spec == null) return;
+        ExcelAsyncUtil.QueueAsMacro(() =>
+        {
+            using var dlg = new WorkflowGuideDialog(spec, lockCloseSeconds: 0);
+            dlg.ShowDialog();
+            UserPreferences.MarkWorkflowGuideSeen(BuildWorkflowGuideSeenKey(ManagerKeys.FromModuleName(Contract.ModuleName)));
+        });
+    }
+
+    private const int FirstTimeWorkflowGuideLockSeconds = 30;
+
+    private static string BuildWorkflowGuideSeenKey(string managerKey)
+    {
+        string userPart = AuthContext.CurrentSession is { UserId: > 0 } s ? $"u{s.UserId}" : "local";
+        return $"{userPart}:{managerKey.Trim().ToLowerInvariant()}";
+    }
+
+    public static void ShowWorkflowGuideIfFirstTime(string managerKey)
+    {
+        if (string.IsNullOrWhiteSpace(managerKey)) return;
+        var spec = _activeRibbon?.WorkflowGuide;
+        if (spec == null) return;
+
+        string seenKey = BuildWorkflowGuideSeenKey(managerKey);
+        if (UserPreferences.HasSeenWorkflowGuide(seenKey)) return;
+
+        SheetOperations.UnfreezeForModal();
+        using var dlg = new WorkflowGuideDialog(spec, lockCloseSeconds: FirstTimeWorkflowGuideLockSeconds);
+        dlg.ShowDialog();
+        if (dlg.CompletedLock)
+            UserPreferences.MarkWorkflowGuideSeen(seenKey);
+    }
+
+    // =========================================================================
     // 3b. CELL GUIDE PANEL CALLBACKS
     // =========================================================================
     public bool GetGuidePanelPressed(IRibbonControl control)
@@ -565,6 +631,61 @@ public abstract class ManagerRibbonBase : ExcelRibbon
     public static void InvalidateCommentsControl()
     {
         try { RibbonUi?.InvalidateControl("btnToggleCommentsPanel"); } catch { }
+    }
+
+    // =========================================================================
+    // 3b-3. SERVER FILE TREE PANEL CALLBACKS
+    // =========================================================================
+    protected virtual string FileTreeManagerKey => string.Empty;
+
+    protected virtual void OnFileTreeNavigateToEntity(string entityId) { }
+
+    public bool GetFileTreePanelPressed(IRibbonControl control)
+    {
+        try { return FileTreeTaskPaneManager.IsVisibleForActiveWorkbook(); }
+        catch { return false; }
+    }
+
+    /// <summary>Opens the left-docked Server File Tree pane by default on startup when the active manager enables it.</summary>
+    public static void OpenDefaultFileTreeIfSupported()
+    {
+        var ribbon = _activeRibbon;
+        if (ribbon == null || string.IsNullOrWhiteSpace(ribbon.FileTreeManagerKey)) return;
+        if (FileTreeTaskPaneManager.IsVisibleForActiveWorkbook()) return;
+        FileTreeTaskPaneManager.SetVisible(
+            ribbon.FileTreeManagerKey,
+            ribbon.Contract.ModuleName,
+            visible: true,
+            ribbon.OnFileTreeNavigateToEntity,
+            () => ribbon.OnLoadClicked(null!));
+    }
+
+    /// <summary>Opens the Server Files pane (if needed) and focuses the folder for <paramref name="entityId"/>.</summary>
+    public static void FocusFileTreeEntity(string entityId, string? subfolderHint = null, bool focusTree = false)
+    {
+        var ribbon = _activeRibbon;
+        if (ribbon == null || string.IsNullOrWhiteSpace(ribbon.FileTreeManagerKey)) return;
+        FileTreeTaskPaneManager.FocusEntity(
+            ribbon.FileTreeManagerKey,
+            ribbon.Contract.ModuleName,
+            entityId,
+            subfolderHint,
+            ribbon.OnFileTreeNavigateToEntity,
+            () => ribbon.OnLoadClicked(null!),
+            focusTree);
+    }
+
+    public void OnToggleFileTreePanelClicked(IRibbonControl control, bool isPressed)
+    {
+        string moduleName = Contract.ModuleName;
+        string managerKey = FileTreeManagerKey;
+        ExcelAsyncUtil.QueueAsMacro(() => FileTreeTaskPaneManager.SetVisible(
+            managerKey, moduleName, isPressed, OnFileTreeNavigateToEntity, () => OnLoadClicked(control)));
+    }
+
+    public static void InvalidateFileTreeToggleControl()
+    {
+        try { RibbonUi?.InvalidateControl("btnToggleFileTree"); } catch { }
     }
 
     // =========================================================================

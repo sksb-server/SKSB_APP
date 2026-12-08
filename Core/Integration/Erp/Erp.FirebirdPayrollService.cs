@@ -55,7 +55,13 @@ public class FirebirdPayrollService
     public const string PrimaryHost = "192.168.35.10";
     public static readonly string[] Hosts = [PrimaryHost];
     public const int Port = 3050;
-    public const string DatabasePath = @"C:\eStream\SQL Payroll\DB\PAY-0002.FDB";
+    public const string ProdDatabasePath = @"C:\eStream\SQL Payroll\DB\PAY-0002.FDB";
+    public const string DebugDatabasePath = @"C:\eStream\SQL Payroll\DB\PAY-DEBUG.FDB";
+#if DEBUG
+    public const string DatabasePath = DebugDatabasePath;
+#else
+    public const string DatabasePath = ProdDatabasePath;
+#endif
     public const string UserId = "SKSB_RO";
     public const string Password = "s5PY8uhqJTYkv3lhaBV5";
     public const int ConnectionTimeoutSeconds = 5;

@@ -25,8 +25,10 @@ internal static class DynamicCostToggle
     private static readonly string[] Components =
     {
         "Fuel Cost", "Service Cost", "Maintenance Cost", "Insurance Cost",
-        "Permit Cost", "Road Tax and Inspection Cost", InsuranceClaimHeader
+        "Permit Cost", "Road Tax and Inspection Cost", OtherClaimHeader, InsuranceClaimHeader
     };
+
+    private const string OtherClaimHeader = "Other Claim Cost";
 
     private static readonly object StateLock = new();
     private static readonly Dictionary<string, HashSet<string>> SelectedByTable = new(StringComparer.OrdinalIgnoreCase);
@@ -281,7 +283,7 @@ internal static class DynamicCostToggle
         bool fuel = sel.Contains("Fuel Cost"), service = sel.Contains("Service Cost"),
              maint = sel.Contains("Maintenance Cost"), ins = sel.Contains("Insurance Cost"),
              permit = sel.Contains("Permit Cost"), road = sel.Contains("Road Tax and Inspection Cost"),
-             claim = sel.Contains(InsuranceClaimHeader);
+             other = sel.Contains(OtherClaimHeader), claim = sel.Contains(InsuranceClaimHeader);
 
         foreach (var row in rows)
         {
@@ -297,6 +299,7 @@ internal static class DynamicCostToggle
             Add(ins, row.InsuranceCost);
             Add(permit, row.PermitCost);
             Add(road, row.RoadTaxAndInspectionCost);
+            Add(other, row.OtherClaimCost);
             if (claim && row.InsuranceClaimAmount is > 0m)
                 total = (total ?? 0m) - row.InsuranceClaimAmount.Value;
 

@@ -285,5 +285,13 @@
   "col.claimsintable.duedate.name": "Tanggal Jatuh Tempo",
   "col.claimsintable.duedate.desc": "Tanggal jatuh tempo pembayaran faktur pelanggan, disinkronkan dari SQL Accounting. Hanya baca.",
   "col.claimsintable.status.name": "Status",
-  "col.claimsintable.status.desc": "Status terkini arus masuk ini: Draft, Receivable, Paid, Settled atau Rejected. Receivable, Paid dan Settled diatur otomatis dari SQL Accounting - jangan diketik manual."
+  "col.claimsintable.status.desc": "Status terkini arus masuk ini: Draft, Receivable, Paid, Settled atau Rejected. Receivable, Paid dan Settled diatur otomatis dari SQL Accounting - jangan diketik manual.",
+  "col.claimid.name": "ID Klaim",
+  "col.claimid.desc": "ID Claim Manager yang Approved, Paid, atau Settled dan terhubung dengan catatan ini (multi-pilih). Mengambil biaya hanya-baca dari Claim Manager secara otomatis.",
+  "col.boughtclaimid.name": "ID Klaim Beli",
+  "col.boughtclaimid.desc": "ID Claim Manager Out yang Approved, Paid, atau Settled dan terhubung dengan pembelian kendaraan ini. Mengatur Harga Beli secara otomatis.",
+  "col.soldclaimid.name": "ID Klaim Jual",
+  "col.soldclaimid.desc": "ID Claim Manager In yang Approved, Paid, atau Settled dan terhubung dengan penjualan kendaraan ini. Mengatur Harga Jual secara otomatis.",
+  "col.otherclaimcost.name": "Biaya Klaim Lain",
+  "col.otherclaimcost.desc": "Biaya Claim Manager Out yang Approved, Paid, atau Settled dan tidak terhubung untuk kendaraan ini di luar akun GL 906/960. Hanya baca."
 }

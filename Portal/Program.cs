@@ -155,13 +155,20 @@ static class Program
 #endif
         // Login gate: Portal is never shown until a login is accepted.
         SKSB_App.Core.Integration.Database.ClientVersionGuard.RegisterLauncherPath(ParseLauncherPath(args));
-        var initialAuth = PortalForm.ResolveInitialSession(startInBackground);
-        if (initialAuth == null) return 0;
+        bool bg = startInBackground;
+        while (true)
+        {
+            var initialAuth = PortalForm.ResolveInitialSession(bg);
+            if (initialAuth == null) return 0;
 #if DEBUG
-        Application.Run(new PortalForm(initialAuth, startInBackground, showEvent, shutdownEvent));
+            using var form = new PortalForm(initialAuth, bg, showEvent, shutdownEvent);
 #else
-        Application.Run(new PortalForm(initialAuth, startInBackground, showEvent));
+            using var form = new PortalForm(initialAuth, bg, showEvent);
 #endif
+            Application.Run(form);
+            if (!form.RelaunchLoginOnExit) break;
+            bg = false;
+        }
         return 0;
     }
 

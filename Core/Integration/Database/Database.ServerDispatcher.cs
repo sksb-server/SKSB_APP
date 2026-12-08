@@ -173,6 +173,18 @@ ALTER TABLE vehicle_insurances ALTER COLUMN amount DROP DEFAULT;
 ALTER TABLE vehicle_insurance_claims ALTER COLUMN claim_amount DROP NOT NULL;
 ALTER TABLE vehicle_insurance_claims ALTER COLUMN claim_amount DROP DEFAULT;", transaction: trans);
 
+        // Claim-sourced costing: multi-select Claim Manager links (canonical "7, 9, 12").
+        conn.Execute(@"
+ALTER TABLE vehicle_master ADD COLUMN IF NOT EXISTS bought_claim_ids TEXT NOT NULL DEFAULT '';
+ALTER TABLE vehicle_master ADD COLUMN IF NOT EXISTS sold_claim_ids TEXT NOT NULL DEFAULT '';
+ALTER TABLE vehicle_maintenance ADD COLUMN IF NOT EXISTS claim_ids TEXT NOT NULL DEFAULT '';
+ALTER TABLE vehicle_services ADD COLUMN IF NOT EXISTS claim_ids TEXT NOT NULL DEFAULT '';
+ALTER TABLE vehicle_road_taxes ADD COLUMN IF NOT EXISTS claim_ids TEXT NOT NULL DEFAULT '';
+ALTER TABLE vehicle_inspections ADD COLUMN IF NOT EXISTS claim_ids TEXT NOT NULL DEFAULT '';
+ALTER TABLE vehicle_permits ADD COLUMN IF NOT EXISTS claim_ids TEXT NOT NULL DEFAULT '';
+ALTER TABLE vehicle_insurances ADD COLUMN IF NOT EXISTS claim_ids TEXT NOT NULL DEFAULT '';
+ALTER TABLE vehicle_insurance_claims ADD COLUMN IF NOT EXISTS claim_ids TEXT NOT NULL DEFAULT '';", transaction: trans);
+
         foreach (var table in VehicleConcurrencyTables)
             conn.Execute($"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP;", transaction: trans);
 
@@ -211,6 +223,8 @@ ALTER TABLE vehicle_insurance_claims ALTER COLUMN claim_amount DROP DEFAULT;", t
             BoughtPrice = d.BoughtPrice,
             SoldDate = ToDbDateN(d.SoldDate),
             SoldPrice = d.SoldPrice,
+            BoughtClaimIds = ClaimIdLinkHelper.NormalizeIds(d.BoughtClaimIds),
+            SoldClaimIds = ClaimIdLinkHelper.NormalizeIds(d.SoldClaimIds),
             Status = v.VehicleStatus.ToString(),
             ExpectedUpdatedAt = ToConcurrencyToken(expectedUpdatedAt)
         };
@@ -227,6 +241,7 @@ ALTER TABLE vehicle_insurance_claims ALTER COLUMN claim_amount DROP DEFAULT;", t
         OdometerIn = RoundOdo(m.OdometerIn),
         OdometerOut = RoundOdo(m.OdometerOut),
         RepairCost = m.RepairCost,
+        ClaimIds = ClaimIdLinkHelper.NormalizeIds(m.ClaimIds),
         WorkshopName = m.WorkshopName ?? string.Empty,
         WorkshopAddress = m.WorkshopAddress ?? string.Empty,
         Status = m.MaintenanceStatus.ToString(),
@@ -257,6 +272,7 @@ ALTER TABLE vehicle_insurance_claims ALTER COLUMN claim_amount DROP DEFAULT;", t
         WorkshopAddress = s.WorkshopAddress ?? string.Empty,
         Status = s.Status.ToString(),
         Cost = s.Cost,
+        ClaimIds = ClaimIdLinkHelper.NormalizeIds(s.ClaimIds),
         Remarks = s.Remarks ?? string.Empty,
         ExpectedUpdatedAt = ToConcurrencyToken(expectedUpdatedAt)
     };
@@ -269,6 +285,7 @@ ALTER TABLE vehicle_insurance_claims ALTER COLUMN claim_amount DROP DEFAULT;", t
         DateOut = ToDbDate(i.DateOut),
         ExpiryDate = ToDbDate(i.ExpiryDate),
         Amount = i.Amount,
+        ClaimIds = ClaimIdLinkHelper.NormalizeIds(i.ClaimIds),
         Status = i.Status.ToString(),
         Address = i.Address ?? string.Empty,
         Remarks = i.Remarks ?? string.Empty,
@@ -283,6 +300,7 @@ ALTER TABLE vehicle_insurance_claims ALTER COLUMN claim_amount DROP DEFAULT;", t
         RenewDate = ToDbDate(rt.RenewDate),
         ExpiryDate = ToDbDate(rt.ExpiryDate),
         Amount = rt.Amount,
+        ClaimIds = ClaimIdLinkHelper.NormalizeIds(rt.ClaimIds),
         Status = rt.Status.ToString(),
         Remarks = rt.Remarks ?? string.Empty,
         ExpectedUpdatedAt = ToConcurrencyToken(expectedUpdatedAt)
@@ -297,6 +315,7 @@ ALTER TABLE vehicle_insurance_claims ALTER COLUMN claim_amount DROP DEFAULT;", t
         RenewDate = ToDbDate(p.RenewDate),
         ExpiryDate = ToDbDate(p.ExpiryDate),
         Amount = p.Amount,
+        ClaimIds = ClaimIdLinkHelper.NormalizeIds(p.ClaimIds),
         Status = p.Status.ToString(),
         Remarks = p.Remarks ?? string.Empty,
         ExpectedUpdatedAt = ToConcurrencyToken(expectedUpdatedAt)
@@ -313,6 +332,7 @@ ALTER TABLE vehicle_insurance_claims ALTER COLUMN claim_amount DROP DEFAULT;", t
         RenewDate = ToDbDate(ins.RenewDate),
         ExpiryDate = ToDbDate(ins.ExpiryDate),
         Amount = ins.Amount,
+        ClaimIds = ClaimIdLinkHelper.NormalizeIds(ins.ClaimIds),
         Status = ins.Status.ToString(),
         Remarks = ins.Remarks ?? string.Empty,
         ExpectedUpdatedAt = ToConcurrencyToken(expectedUpdatedAt)
@@ -330,6 +350,7 @@ ALTER TABLE vehicle_insurance_claims ALTER COLUMN claim_amount DROP DEFAULT;", t
         WorkshopName = c.WorkshopName ?? string.Empty,
         Status = c.Status.ToString(),
         ClaimAmount = c.ClaimAmount,
+        ClaimIds = ClaimIdLinkHelper.NormalizeIds(c.ClaimIds),
         Remarks = c.Remarks ?? string.Empty,
         ExpectedUpdatedAt = ToConcurrencyToken(expectedUpdatedAt)
     };
@@ -403,6 +424,13 @@ ALTER TABLE vehicle_insurance_claims ALTER COLUMN claim_amount DROP DEFAULT;", t
     /// <see cref="VehicleTableSql.InsertNewId"/> (server-assigned PK).
     /// </summary>
     private static VehicleTableSql BuildVehicleTableSql(string table, string keyColumn, string? sequence, params string[] columns)
+        => BuildVehicleTableSqlPreserving(table, keyColumn, sequence, Array.Empty<string>(), columns);
+
+    /// <summary>
+    /// As <see cref="BuildVehicleTableSql"/>, but <paramref name="insertOnlyColumns"/> are written on INSERT only and
+    /// never overwritten on UPDATE (read-only legacy claim-sourced price columns stay as the DB fallback).
+    /// </summary>
+    private static VehicleTableSql BuildVehicleTableSqlPreserving(string table, string keyColumn, string? sequence, string[] insertOnlyColumns, params string[] columns)
     {
         string keyParam = "@" + SnakeToPascal(keyColumn);
         string columnList = string.Join(", ", columns);
@@ -410,15 +438,16 @@ ALTER TABLE vehicle_insurance_claims ALTER COLUMN claim_amount DROP DEFAULT;", t
         string insertHead = $"INSERT INTO {table} ({keyColumn}, {columnList}, updated_at) VALUES (";
         string insertTail = $", {valueList}, clock_timestamp())";
         string insert = insertHead + keyParam + insertTail;
+        var updatable = columns.Where(c => !insertOnlyColumns.Contains(c, StringComparer.OrdinalIgnoreCase)).ToArray();
 
         return new VehicleTableSql(
             InsertNewId: sequence == null ? string.Empty : $"{insertHead}nextval('{sequence}'){insertTail};",
             Upsert: $"{insert} ON CONFLICT ({keyColumn}) DO UPDATE SET " +
-                    string.Join(", ", columns.Select(c => $"{c} = EXCLUDED.{c}")) +
+                    string.Join(", ", updatable.Select(c => $"{c} = EXCLUDED.{c}")) +
                     $", updated_at = GREATEST(clock_timestamp(), {table}.updated_at + INTERVAL '1 millisecond');",
             InsertIfAbsent: $"{insert} ON CONFLICT ({keyColumn}) DO NOTHING;",
             ConditionalUpdate: $"UPDATE {table} SET " +
-                    string.Join(", ", columns.Select(c => $"{c} = @{SnakeToPascal(c)}")) +
+                    string.Join(", ", updatable.Select(c => $"{c} = @{SnakeToPascal(c)}")) +
                     ", updated_at = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond') " +
                     $"WHERE {keyColumn} = {keyParam} AND ABS(EXTRACT(EPOCH FROM (updated_at - @ExpectedUpdatedAt))) < 0.001;");
     }
@@ -428,13 +457,17 @@ INSERT INTO vehicle_master (
     vehicle_plate, vin, vehicle_type, brand, model,
     road_tax_expiry, inspection_expiry, current_odometer,
     bought_date, bought_price, sold_date, sold_price,
+    bought_claim_ids, sold_claim_ids,
     status, updated_at
 ) VALUES (
     @VehiclePlate, @Vin, @VehicleType, @Brand, @Model,
     @RoadTaxExpiry, @InspectionExpiry, @CurrentOdometer,
     @BoughtDate, @BoughtPrice, @SoldDate, @SoldPrice,
+    @BoughtClaimIds, @SoldClaimIds,
     @Status, clock_timestamp()
 )";
+
+    // bought_price / sold_price are claim-sourced in the sheet: written on INSERT only; UPDATE never clobbers the legacy DB value.
 
     private static readonly VehicleTableSql VehicleMasterSql = new(
         InsertNewId: string.Empty,
@@ -448,9 +481,9 @@ ON CONFLICT (vehicle_plate) DO UPDATE SET
     inspection_expiry = EXCLUDED.inspection_expiry,
     current_odometer  = CASE WHEN EXCLUDED.current_odometer > 0 THEN EXCLUDED.current_odometer ELSE vehicle_master.current_odometer END,
     bought_date       = EXCLUDED.bought_date,
-    bought_price      = EXCLUDED.bought_price,
     sold_date         = EXCLUDED.sold_date,
-    sold_price        = EXCLUDED.sold_price,
+    bought_claim_ids  = EXCLUDED.bought_claim_ids,
+    sold_claim_ids    = EXCLUDED.sold_claim_ids,
     status            = EXCLUDED.status,
     updated_at        = GREATEST(clock_timestamp(), vehicle_master.updated_at + INTERVAL '1 millisecond');",
         InsertIfAbsent: SqlVehicleMasterInsert + @"
@@ -465,47 +498,48 @@ UPDATE vehicle_master SET
     inspection_expiry = @InspectionExpiry,
     current_odometer  = CASE WHEN @CurrentOdometer > 0 THEN @CurrentOdometer ELSE current_odometer END,
     bought_date       = @BoughtDate,
-    bought_price      = @BoughtPrice,
     sold_date         = @SoldDate,
-    sold_price        = @SoldPrice,
+    bought_claim_ids  = @BoughtClaimIds,
+    sold_claim_ids    = @SoldClaimIds,
     status            = @Status,
     updated_at        = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond')
 WHERE vehicle_plate = @VehiclePlate
   AND ABS(EXTRACT(EPOCH FROM (updated_at - @ExpectedUpdatedAt))) < 0.001;");
 
-    private static readonly VehicleTableSql MaintenanceSql = BuildVehicleTableSql(
-        "vehicle_maintenance", "maintenance_id", "vehicle_maintenance_maintenance_id_seq",
+    // Claim-sourced price columns (repair_cost / cost / amount / claim_amount) are INSERT-only: legacy DB values are preserved on UPDATE.
+    private static readonly VehicleTableSql MaintenanceSql = BuildVehicleTableSqlPreserving(
+        "vehicle_maintenance", "maintenance_id", "vehicle_maintenance_maintenance_id_seq", ["repair_cost"],
         "vehicle_plate", "service_type", "date_in", "estimated_return", "date_completed", "odometer_in", "odometer_out",
-        "repair_cost", "workshop_name", "workshop_address", "status", "remarks",
+        "repair_cost", "claim_ids", "workshop_name", "workshop_address", "status", "remarks",
         "tyre_cost", "brake_cost", "clutch_cost", "fuel_pump_cost",
         "aircond_cost", "wiring_cost", "battery_cost", "towing_cost", "cushion_cost", "parts_cost");
 
-    private static readonly VehicleTableSql ServiceSql = BuildVehicleTableSql(
-        "vehicle_services", "service_id", "vehicle_services_service_id_seq",
+    private static readonly VehicleTableSql ServiceSql = BuildVehicleTableSqlPreserving(
+        "vehicle_services", "service_id", "vehicle_services_service_id_seq", ["cost"],
         "vehicle_plate", "service_category", "service_date", "odometer_at_service", "next_service_odometer",
-        "next_service_date", "workshop_name", "workshop_address", "status", "cost", "remarks");
+        "next_service_date", "workshop_name", "workshop_address", "status", "cost", "claim_ids", "remarks");
 
-    private static readonly VehicleTableSql InspectionSql = BuildVehicleTableSql(
-        "vehicle_inspections", "inspection_id", "vehicle_inspections_inspection_id_seq",
-        "vehicle_plate", "schedule_date_in", "date_out", "expiry_date", "amount", "status", "address", "remarks");
+    private static readonly VehicleTableSql InspectionSql = BuildVehicleTableSqlPreserving(
+        "vehicle_inspections", "inspection_id", "vehicle_inspections_inspection_id_seq", ["amount"],
+        "vehicle_plate", "schedule_date_in", "date_out", "expiry_date", "amount", "claim_ids", "status", "address", "remarks");
 
-    private static readonly VehicleTableSql RoadTaxSql = BuildVehicleTableSql(
-        "vehicle_road_taxes", "road_tax_id", "vehicle_road_taxes_road_tax_id_seq",
-        "vehicle_plate", "vehicle_type", "renew_date", "expiry_date", "amount", "status", "remarks");
+    private static readonly VehicleTableSql RoadTaxSql = BuildVehicleTableSqlPreserving(
+        "vehicle_road_taxes", "road_tax_id", "vehicle_road_taxes_road_tax_id_seq", ["amount"],
+        "vehicle_plate", "vehicle_type", "renew_date", "expiry_date", "amount", "claim_ids", "status", "remarks");
 
-    private static readonly VehicleTableSql PermitSql = BuildVehicleTableSql(
-        "vehicle_permits", "permit_id", "vehicle_permits_permit_id_seq",
-        "vehicle_plate", "vehicle_type", "permit_type", "renew_date", "expiry_date", "amount", "status", "remarks");
+    private static readonly VehicleTableSql PermitSql = BuildVehicleTableSqlPreserving(
+        "vehicle_permits", "permit_id", "vehicle_permits_permit_id_seq", ["amount"],
+        "vehicle_plate", "vehicle_type", "permit_type", "renew_date", "expiry_date", "amount", "claim_ids", "status", "remarks");
 
-    private static readonly VehicleTableSql InsuranceSql = BuildVehicleTableSql(
-        "vehicle_insurances", "insurance_id", "vehicle_insurances_insurance_id_seq",
+    private static readonly VehicleTableSql InsuranceSql = BuildVehicleTableSqlPreserving(
+        "vehicle_insurances", "insurance_id", "vehicle_insurances_insurance_id_seq", ["amount"],
         "vehicle_plate", "vehicle_type", "insurance_company", "insurance_type", "insurance_number",
-        "renew_date", "expiry_date", "amount", "status", "remarks");
+        "renew_date", "expiry_date", "amount", "claim_ids", "status", "remarks");
 
-    private static readonly VehicleTableSql InsuranceClaimSql = BuildVehicleTableSql(
-        "vehicle_insurance_claims", "claim_id", "vehicle_insurance_claims_claim_id_seq",
+    private static readonly VehicleTableSql InsuranceClaimSql = BuildVehicleTableSqlPreserving(
+        "vehicle_insurance_claims", "claim_id", "vehicle_insurance_claims_claim_id_seq", ["claim_amount"],
         "claim_date", "settlement_date", "vehicle_plate", "vehicle_type", "staff_id", "maintenance_id",
-        "workshop_name", "status", "claim_amount", "remarks");
+        "workshop_name", "status", "claim_amount", "claim_ids", "remarks");
 
     private static readonly VehicleTableSql OdometerSql = BuildVehicleTableSql(
         "vehicle_odometers", "odometer_id", "vehicle_odometers_odometer_id_seq",
@@ -1707,9 +1741,9 @@ WHERE odometer_id = @Id;", new { FileId = fileId, FileName = name, Id = odometer
             AddText(diffs, "Model", Text(row, "model"), d.Model);
             AddNum(diffs, "Current Odometer", DecN(row, "current_odometer"), d.CurrentOdometer, 1, money: false);
             AddDate(diffs, "Bought Date", Date(row, "bought_date"), d.BoughtDate);
-            AddNum(diffs, "Bought Price", DecN(row, "bought_price"), d.BoughtPrice, 2, money: true);
+            AddClaimIds(diffs, "Bought Claim ID", row, "bought_claim_ids", d.BoughtClaimIds);
             AddDate(diffs, "Sold Date", Date(row, "sold_date"), d.SoldDate);
-            AddNum(diffs, "Sold Price", DecN(row, "sold_price"), d.SoldPrice, 2, money: true);
+            AddClaimIds(diffs, "Sold Claim ID", row, "sold_claim_ids", d.SoldClaimIds);
             AddParsedEnum(diffs, "Status", Text(row, "status"), local.VehicleStatus);
             return diffs;
         }
@@ -1730,6 +1764,7 @@ WHERE odometer_id = @Id;", new { FileId = fileId, FileName = name, Id = odometer
             AddText(diffs, "Workshop Name", Text(row, "workshop_name"), local.WorkshopName);
             AddText(diffs, "Workshop Address", Text(row, "workshop_address"), local.WorkshopAddress);
             AddParsedEnum(diffs, "Status", Text(row, "status"), local.MaintenanceStatus);
+            AddClaimIds(diffs, "Claim ID", row, "claim_ids", local.ClaimIds);
             AddNum(diffs, "Tyre", DecN(row, "tyre_cost"), local.TyreCost, 2, money: true);
             AddNum(diffs, "Brake", DecN(row, "brake_cost"), local.BrakeCost, 2, money: true);
             AddNum(diffs, "Clutch", DecN(row, "clutch_cost"), local.ClutchCost, 2, money: true);
@@ -1759,7 +1794,7 @@ WHERE odometer_id = @Id;", new { FileId = fileId, FileName = name, Id = odometer
             AddText(diffs, "Workshop Name", Text(row, "workshop_name"), local.WorkshopName);
             AddText(diffs, "Workshop Address", Text(row, "workshop_address"), local.WorkshopAddress);
             AddParsedEnum(diffs, "Status", Text(row, "status"), local.Status);
-            AddNum(diffs, "Cost", DecN(row, "cost"), local.Cost, 2, money: true);
+            AddClaimIds(diffs, "Claim ID", row, "claim_ids", local.ClaimIds);
             AddText(diffs, "Remarks", Text(row, "remarks"), local.Remarks);
             return diffs;
         }
@@ -1811,7 +1846,7 @@ WHERE odometer_id = @Id;", new { FileId = fileId, FileName = name, Id = odometer
             AddDate(diffs, "Schedule Date In", Date(row, "schedule_date_in"), local.ScheduleDateIn);
             AddDate(diffs, "Date Out", Date(row, "date_out"), local.DateOut);
             AddDate(diffs, "Expiry Date", Date(row, "expiry_date"), local.ExpiryDate);
-            AddNum(diffs, "Cost", DecN(row, "amount"), local.Amount, 2, money: true);
+            AddClaimIds(diffs, "Claim ID", row, "claim_ids", local.ClaimIds);
             AddParsedEnum(diffs, "Status", Text(row, "status"), local.Status);
             AddText(diffs, "Address", Text(row, "address"), local.Address);
             AddText(diffs, "Remarks", Text(row, "remarks"), local.Remarks);
@@ -1833,7 +1868,7 @@ WHERE odometer_id = @Id;", new { FileId = fileId, FileName = name, Id = odometer
             Add(diffs, "Maintenance ID", ShowId(maint), ShowId(local.MaintenanceID), maint == 0 ? null : (object)maint);
             AddText(diffs, "Workshop Name", Text(row, "workshop_name"), local.WorkshopName);
             AddParsedEnum(diffs, "Status", Text(row, "status"), local.Status);
-            AddNum(diffs, "Claim Amount", DecN(row, "claim_amount"), local.ClaimAmount, 2, money: true);
+            AddClaimIds(diffs, "Claim ID", row, "claim_ids", local.ClaimIds);
             AddText(diffs, "Remarks", Text(row, "remarks"), local.Remarks);
             return diffs;
         }
@@ -1911,9 +1946,13 @@ WHERE odometer_id = @Id;", new { FileId = fileId, FileName = name, Id = odometer
             AddText(diffs, "Vehicle Plate", Text(row, "vehicle_plate"), NormalizePlate(local.VehiclePlate));
             AddDate(diffs, "Renewal Date", Date(row, "renew_date"), local.RenewDate);
             AddDate(diffs, "Expiry Date", Date(row, "expiry_date"), local.ExpiryDate);
-            AddNum(diffs, "Cost", DecN(row, "amount"), local.Amount, 2, money: true);
+            AddClaimIds(diffs, "Claim ID", row, "claim_ids", local.ClaimIds);
             AddText(diffs, "Remarks", Text(row, "remarks"), local.Remarks);
         }
+
+        /// <summary>Diffs a multi-select Claim ID cell in canonical form (read-only prices are never diffed).</summary>
+        private static void AddClaimIds(List<FieldConflict> diffs, string header, IDictionary<string, object> row, string column, string? local) =>
+            AddText(diffs, header, ClaimIdLinkHelper.NormalizeIds(Text(row, column)), ClaimIdLinkHelper.NormalizeIds(local));
 
         private static void AddDate(List<FieldConflict> diffs, string header, DateOnly? server, DateOnly? local) =>
             Add(diffs, header, ShowDate(server), ShowDate(local), ExcelDate(server));
@@ -2113,6 +2152,7 @@ WHERE odometer_id = @Id;", new { FileId = fileId, FileName = name, Id = odometer
         public decimal ActualReturn { get; init; }
         public string Remarks { get; init; } = string.Empty;
         public int? DaysWorked { get; init; }
+        public decimal? TotalHours { get; init; }
         public decimal? TotalOvertimeHours { get; init; }
         public decimal? TotalOdometer { get; init; }
         public decimal? FuelCost { get; init; }
@@ -2159,6 +2199,7 @@ WHERE odometer_id = @Id;", new { FileId = fileId, FileName = name, Id = odometer
             ActualReturn = d.ActualReturn,
             Remarks = d.Remarks ?? string.Empty,
             DaysWorked = d.DaysWorked,
+            TotalHours = d.TotalHours,
             TotalOvertimeHours = d.TotalOvertimeHours,
             TotalOdometer = d.TotalOdometer,
             FuelCost = d.FuelCost,
@@ -2196,12 +2237,12 @@ WHERE odometer_id = @Id;", new { FileId = fileId, FileName = name, Id = odometer
 INSERT INTO project_master (
     project_id, category, reference_no, project_type, priority, status, company_id, company_name, staff_id, pic,
     district, address, start_date, target_end_date, actual_end_date, estimated_cost, promised_return, actual_return,
-    remarks, days_worked, total_overtime_hours, total_odometer, fuel_cost, labour_cost, claim_cost,
+    remarks, days_worked, total_hours, total_overtime_hours, total_odometer, fuel_cost, labour_cost, claim_cost,
     actual_project_cost, profit_margin, sql_account_project_code, project_name, updated_at
 ) VALUES (
     @ProjectId, @Category, @ReferenceNo, @ProjectType, @Priority, @Status, @CompanyId, @CompanyName, @StaffId, @Pic,
     @District, @Address, @StartDate, @TargetEndDate, @ActualEndDate, @EstimatedCost, @PromisedReturn, @ActualReturn,
-    @Remarks, @DaysWorked, @TotalOvertimeHours, @TotalOdometer, @FuelCost, @LabourCost, @ClaimCost,
+    @Remarks, @DaysWorked, @TotalHours, @TotalOvertimeHours, @TotalOdometer, @FuelCost, @LabourCost, @ClaimCost,
     @ActualProjectCost, @ProfitMargin, @SqlAccountProjectCode, @ProjectName, clock_timestamp()
 )";
 
@@ -2227,6 +2268,7 @@ ON CONFLICT (project_id) DO UPDATE SET
     actual_return       = EXCLUDED.actual_return,
     remarks             = EXCLUDED.remarks,
     days_worked         = EXCLUDED.days_worked,
+    total_hours         = EXCLUDED.total_hours,
     total_overtime_hours = EXCLUDED.total_overtime_hours,
     total_odometer      = EXCLUDED.total_odometer,
     fuel_cost           = EXCLUDED.fuel_cost,
@@ -2262,6 +2304,7 @@ UPDATE project_master SET
     actual_return       = @ActualReturn,
     remarks             = @Remarks,
     days_worked         = @DaysWorked,
+    total_hours         = @TotalHours,
     total_overtime_hours = @TotalOvertimeHours,
     total_odometer      = @TotalOdometer,
     fuel_cost           = @FuelCost,
@@ -2273,6 +2316,88 @@ UPDATE project_master SET
     updated_at         = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond')
 WHERE project_id = @ProjectId
   AND ABS(EXTRACT(EPOCH FROM (updated_at - @ExpectedUpdatedAt))) < 0.001;";
+
+    /// <summary>Renames <c>project_id</c> (@OldProjectId -> @ProjectId) and writes all other project columns.</summary>
+    private const string SqlProjectRenameUpdate = @"
+UPDATE project_master SET
+    project_id          = @ProjectId,
+    category            = @Category,
+    project_name        = @ProjectName,
+    reference_no        = @ReferenceNo,
+    project_type        = @ProjectType,
+    priority            = @Priority,
+    status              = @Status,
+    company_id          = @CompanyId,
+    company_name        = @CompanyName,
+    staff_id            = @StaffId,
+    pic                 = @Pic,
+    district            = @District,
+    address             = @Address,
+    start_date          = @StartDate,
+    target_end_date     = @TargetEndDate,
+    actual_end_date     = @ActualEndDate,
+    estimated_cost      = @EstimatedCost,
+    promised_return     = @PromisedReturn,
+    actual_return       = @ActualReturn,
+    remarks             = @Remarks,
+    days_worked         = @DaysWorked,
+    total_hours         = @TotalHours,
+    total_overtime_hours = @TotalOvertimeHours,
+    total_odometer      = @TotalOdometer,
+    fuel_cost           = @FuelCost,
+    labour_cost         = @LabourCost,
+    claim_cost          = @ClaimCost,
+    actual_project_cost = @ActualProjectCost,
+    profit_margin       = @ProfitMargin,
+    sql_account_project_code = @SqlAccountProjectCode,
+    updated_at         = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond')
+WHERE UPPER(project_id) = @OldProjectId";
+
+    private const string SqlProjectRenameConditionalClause = @"
+  AND ABS(EXTRACT(EPOCH FROM (updated_at - @ExpectedUpdatedAt))) < 0.001";
+
+    /// <summary>
+    /// Cascades a project code rename (@OldCode -> @NewCode) into an optional table. Keys are the table names that
+    /// must exist (checked via <c>to_regclass</c>) before the statement runs.
+    /// </summary>
+    private static readonly (string Table, string Sql)[] SqlProjectRenameCascade =
+    {
+        ("project_files", "UPDATE project_files SET project_id = @NewCode, updated_at = CURRENT_TIMESTAMP WHERE UPPER(project_id) = @OldCode;"),
+        ("claims_master", "UPDATE claims_master SET project_id = @NewCode, updated_at = CURRENT_TIMESTAMP WHERE UPPER(project_id) = @OldCode;"),
+        ("daily_project_schedules", "UPDATE daily_project_schedules SET project_id = @NewCode, updated_at = CURRENT_TIMESTAMP WHERE UPPER(project_id) = @OldCode;"),
+        ("attendance_entries", "UPDATE attendance_entries SET project_id = @NewCode WHERE UPPER(project_id) = @OldCode;"),
+        ("vehicle_odometers", "UPDATE vehicle_odometers SET project = @NewCode WHERE UPPER(TRIM(COALESCE(project, ''))) = @OldCode;"),
+        ("daily_attendances", @"
+UPDATE daily_attendances
+SET projects_done = ARRAY(SELECT CASE WHEN UPPER(TRIM(x)) = @OldCode THEN @NewCode ELSE x END FROM unnest(projects_done) WITH ORDINALITY AS t(x, ord) ORDER BY ord)
+WHERE EXISTS (SELECT 1 FROM unnest(projects_done) AS x WHERE UPPER(TRIM(x)) = @OldCode);"),
+        ("daily_attendances", @"
+UPDATE daily_attendances
+SET planned_projects = (
+    SELECT string_agg(CASE WHEN UPPER(TRIM(tok)) = @OldCode THEN @NewCode ELSE tok END, ',' ORDER BY ord)
+    FROM unnest(string_to_array(planned_projects, ',')) WITH ORDINALITY AS t(tok, ord))
+WHERE EXISTS (SELECT 1 FROM unnest(string_to_array(COALESCE(planned_projects, ''), ',')) AS tok WHERE UPPER(TRIM(tok)) = @OldCode);"),
+        ("daily_attendances", @"
+UPDATE daily_attendances
+SET project_check_ins = (
+    SELECT string_agg(CASE WHEN UPPER(TRIM(tok)) = @OldCode THEN @NewCode ELSE tok END, ',' ORDER BY ord)
+    FROM unnest(string_to_array(project_check_ins, ',')) WITH ORDINALITY AS t(tok, ord))
+WHERE EXISTS (SELECT 1 FROM unnest(string_to_array(COALESCE(project_check_ins, ''), ',')) AS tok WHERE UPPER(TRIM(tok)) = @OldCode);"),
+        ("daily_schedule_settings", @"
+UPDATE daily_schedule_settings
+SET dismissed_projects = ARRAY(SELECT CASE WHEN UPPER(TRIM(x)) = @OldCode THEN @NewCode ELSE x END FROM unnest(dismissed_projects) WITH ORDINALITY AS t(x, ord) ORDER BY ord)
+WHERE EXISTS (SELECT 1 FROM unnest(dismissed_projects) AS x WHERE UPPER(TRIM(x)) = @OldCode);"),
+    };
+
+    private static bool TableExists(System.Data.IDbConnection conn, System.Data.IDbTransaction trans, string name) =>
+        conn.ExecuteScalar<bool>("SELECT to_regclass(@Name) IS NOT NULL;", new { Name = name }, trans);
+
+    private static DynamicParameters ToProjectRenameRow(ProjectCodeRename rename, string oldCode)
+    {
+        var prm = new DynamicParameters(ToProjectRow(rename.Record, rename.ExpectedUpdatedAt));
+        prm.Add("OldProjectId", oldCode);
+        return prm;
+    }
 
     private const string SqlCompanyInsert = @"
         INSERT INTO company_master (company_id, legal_company_name, short_company_name, default_sql_account_project, updated_at)
@@ -2309,6 +2434,7 @@ WHERE project_id = @ProjectId
     /// </summary>
     public static void PersistProjectDelta(ProjectDeltaPayload delta, bool forceOverwrite = false)
     {
+        int renamedCount = 0;
         Db.ExecuteInTransaction((conn, trans) =>
         {
             EnsureCompanySchema(conn, trans);
@@ -2377,6 +2503,47 @@ WHERE project_id = @ProjectId
                     FieldDiffs: ConflictDiff.ForProject(conn, trans, p)));
             }
 
+            // b0. Inline project code renames (before Added/Modified so the renamed row is never re-inserted).
+            renamedCount = 0;
+            foreach (var rename in delta.ProjectCodeRenames)
+            {
+                string oldCode = NormalizeProjectCode(rename.OldProjectCode);
+                string newCode = NormalizeProjectCode(rename.NewProjectCode);
+                if (oldCode.Length == 0 || newCode.Length == 0 || oldCode == newCode) continue;
+
+                if (conn.ExecuteScalar<long>("SELECT COUNT(1) FROM project_master WHERE UPPER(project_id) = @NewCode;", new { NewCode = newCode }, trans) > 0)
+                {
+                    AddProjectConflict(rename.Record, "already exists on the server (cannot rename into an existing project code).", null);
+                    continue;
+                }
+
+                bool conditional = !forceOverwrite && rename.ExpectedUpdatedAt.HasValue;
+                string sql = SqlProjectRenameUpdate + (conditional ? SqlProjectRenameConditionalClause : string.Empty) + ";";
+                if (conn.Execute(sql, ToProjectRenameRow(rename, oldCode), trans) == 0)
+                {
+                    var serverTs = ServerUpdatedAt("SELECT updated_at FROM project_master WHERE UPPER(project_id) = @OldCode;", new { OldCode = oldCode });
+                    conflicts.Add(new ConcurrencyConflict("project_master", $"Project {oldCode}",
+                        serverTs.HasValue
+                            ? $"Project {oldCode} was modified on the server (cannot rename to {newCode})."
+                            : $"Project {oldCode} no longer exists on the server (cannot rename to {newCode}).",
+                        rename.ExpectedUpdatedAt, serverTs,
+                        ExcelTableName: ProjectExcelTable(rename.Record.Category),
+                        KeyColumnHeader: "Project Code",
+                        RawKeyValue: newCode));
+                    continue;
+                }
+
+                var cascadeArgs = new { OldCode = oldCode, NewCode = newCode };
+                var tableExists = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+                foreach (var (table, cascadeSql) in SqlProjectRenameCascade)
+                {
+                    if (!tableExists.TryGetValue(table, out bool exists))
+                        tableExists[table] = exists = TableExists(conn, trans, table);
+                    if (exists) conn.Execute(cascadeSql, cascadeArgs, trans);
+                }
+                renamedCount++;
+            }
+
             foreach (var p in delta.Projects.Added.Where(IsValidProject))
             {
                 if (forceOverwrite)
@@ -2408,7 +2575,8 @@ WHERE project_id = @ProjectId
 
         AppLogger.Info($"[ServerDispatcher] Project delta saved (force={forceOverwrite}): " +
             $"companies +{delta.Companies.Added.Count}/~{delta.Companies.Modified.Count}/fallback {delta.Companies.FallbackUpsert.Count}/={delta.Companies.UnchangedCount}; " +
-            $"projects +{delta.Projects.Added.Count}/~{delta.Projects.Modified.Count}/fallback {delta.Projects.FallbackUpsert.Count}/={delta.Projects.UnchangedCount}.");
+            $"projects +{delta.Projects.Added.Count}/~{delta.Projects.Modified.Count}/fallback {delta.Projects.FallbackUpsert.Count}/={delta.Projects.UnchangedCount}; " +
+            $"renames {renamedCount}/{delta.ProjectCodeRenames.Count}.");
     }
 
     // -------------------------------------------------------------------------
@@ -2456,6 +2624,7 @@ ALTER TABLE project_master ADD COLUMN IF NOT EXISTS promised_return     NUMERIC(
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS actual_return       NUMERIC(14,2) DEFAULT 0;
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS remarks             TEXT          DEFAULT '';
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS days_worked         INT           DEFAULT 0;
+ALTER TABLE project_master ADD COLUMN IF NOT EXISTS total_hours          NUMERIC(14,2) DEFAULT 0;
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS total_overtime_hours NUMERIC(14,2) DEFAULT 0;
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS total_odometer      NUMERIC(14,1) DEFAULT 0;
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS fuel_cost           NUMERIC(14,2) DEFAULT 0;

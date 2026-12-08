@@ -139,6 +139,21 @@ public sealed class TableBaseline<TKey> where TKey : notnull
         }
     }
 
+    /// <summary>Returns the baseline server <c>updated_at</c> for <paramref name="key"/>, if the row is in the baseline.</summary>
+    public bool TryGetUpdatedAt(TKey key, out DateTime? updatedAt)
+    {
+        lock (_sync)
+        {
+            if (_rows.TryGetValue(key, out var entry))
+            {
+                updatedAt = entry.UpdatedAt;
+                return true;
+            }
+            updatedAt = null;
+            return false;
+        }
+    }
+
     /// <summary>Replaces (or adds) a single row's baseline, e.g. after the user accepted the server's copy of it.</summary>
     public void UpsertEntry(TKey key, string fingerprint, DateTime? updatedAt)
     {
@@ -308,7 +323,10 @@ public sealed class ProjectDeltaPayload
 {
     public TableDelta<CompanyRecord> Companies { get; init; } = new();
     public TableDelta<ProjectRecord> Projects { get; init; } = new();
+    public List<ProjectCodeRename> ProjectCodeRenames { get; init; } = new();
 }
+
+public sealed record ProjectCodeRename(string OldProjectCode, string NewProjectCode, ProjectRecord Record, DateTime? ExpectedUpdatedAt);
 
 public sealed class VehicleDeltaPayload
 {

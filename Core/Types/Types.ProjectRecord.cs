@@ -80,6 +80,7 @@ public enum ProjectPriority
 
 public enum ProjectStatus
 {
+    Draft,
     Planned,
     Active,
     Pending,
@@ -163,10 +164,10 @@ public record ProjectDetails
 
     [ExcelColumn("Status")]
     [ColumnRule("ProjectStatusList", IsRequired = false)]
-    [ColumnDefault(DefaultKind.Literal, literalValue: "Active")]
+    [ColumnDefault(DefaultKind.Literal, literalValue: "Draft")]
     [ColumnStateGuard(1, StateConditionKind.ColumnNotEmpty, "Completed", "Active", "Actual End Date")]
     [ColumnStateGuard(2, StateConditionKind.DateExpired, "Expired", "Active", "Target End Date")]
-    public ProjectStatus Status { get; set; } = ProjectStatus.Active;
+    public ProjectStatus Status { get; set; } = ProjectStatus.Draft;
 
     // Optional column: required on GeneralProjectsTable, absent on InternalProjectsTable.
     // Category-aware 'SQL Account Project' defaults are applied by ProjectManager's sheet-change observer.
@@ -221,6 +222,7 @@ public record ProjectDetails
     public decimal PromisedReturn { get; set; }
 
     [ExcelColumn("Actual Return")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
     public decimal ActualReturn { get; set; }
 
     [ExcelColumn("Remarks")]
@@ -228,21 +230,31 @@ public record ProjectDetails
 
     // ---- Work / cost totals (plain columns; Actual Project Cost and Profit / Margin are calculated below) ----
     [ExcelColumn("Days Worked")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
     public int? DaysWorked { get; set; }
 
+    [ExcelColumn("Total Hours")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public decimal? TotalHours { get; set; }
+
     [ExcelColumn("Total Overtime Hours")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
     public decimal? TotalOvertimeHours { get; set; }
 
     [ExcelColumn("Total Odometer")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
     public decimal? TotalOdometer { get; set; }
 
     [ExcelColumn("Fuel Cost")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
     public decimal? FuelCost { get; set; }
 
     [ExcelColumn("Labour Cost")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
     public decimal? LabourCost { get; set; }
 
     [ExcelColumn("Claim Cost")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
     public decimal? ClaimCost { get; set; }
 
     // ---- Excel formula columns (Z:AA): never written by PopulateTableSafe; mirrored in C# for the database ----
@@ -254,21 +266,11 @@ public record ProjectDetails
     [ExcelColumn("Profit / Margin")]
     public decimal? ProfitMargin { get; set; }
 
-    // ---- Project File Vault action columns (populated from SKSB_Server; never persisted in project_master) ----
+    // ---- Project File Vault action column (opens Server Files pane; never persisted in project_master) ----
     [JsonIgnore]
-    [ExcelColumn("Project Letter")]
+    [ExcelColumn("Files")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
-    public string ProjectLetterFile { get; set; } = string.Empty;
-
-    [JsonIgnore]
-    [ExcelColumn("Project Report")]
-    [ColumnRule(IsRequired = false, IsReadOnly = true)]
-    public string ProjectReportFile { get; set; } = string.Empty;
-
-    [JsonIgnore]
-    [ExcelColumn("Other Files")]
-    [ColumnRule(IsRequired = false, IsReadOnly = true)]
-    public string OtherFilesFile { get; set; } = string.Empty;
+    public string Files { get; set; } = string.Empty;
 }
 
 // =========================================================================

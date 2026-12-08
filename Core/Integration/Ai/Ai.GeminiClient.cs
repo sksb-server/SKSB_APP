@@ -30,6 +30,29 @@ public static class GeminiClient
     /// <summary>Models that rejected <c>thinkingConfig</c> (HTTP 400 mentioning "thinking"); skipped on later calls.</summary>
     private static readonly ConcurrentDictionary<string, bool> _modelsWithoutThinkingBudget = new(StringComparer.OrdinalIgnoreCase);
 
+    private static bool IsThinkingRejection(string msg) =>
+        msg.Contains("thinking", StringComparison.OrdinalIgnoreCase)
+        || msg.Contains("invalid argument", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Builds <c>generationConfig</c>; Gemini 3/4 use <c>thinkingLevel</c> and no longer accepts <c>temperature</c>.</summary>
+    private static JsonObject BuildGenerationConfig(string modelName, JsonObject? responseSchema, int maxOutputTokens, bool withThinkingCfg)
+    {
+        bool usesThinkingLevel = modelName.StartsWith("gemini-4", StringComparison.OrdinalIgnoreCase)
+            || modelName.StartsWith("gemini-3", StringComparison.OrdinalIgnoreCase);
+        var gen = new JsonObject
+        {
+            ["maxOutputTokens"] = maxOutputTokens,
+            ["responseMimeType"] = "application/json"
+        };
+        if (!usesThinkingLevel) gen["temperature"] = 0;
+        if (responseSchema != null) gen["responseSchema"] = responseSchema.DeepClone();
+        if (withThinkingCfg)
+            gen["thinkingConfig"] = usesThinkingLevel
+                ? new JsonObject { ["thinkingLevel"] = "low" }
+                : new JsonObject { ["thinkingBudget"] = 0 };
+        return gen;
+    }
+
     /// <summary>MIME type for a supported AI-import file extension (.pdf / .jpg / .jpeg / .png / .webp); null otherwise.</summary>
     public static string? GetDocumentMimeType(string path) => Path.GetExtension(path ?? string.Empty).ToLowerInvariant() switch
     {
@@ -42,16 +65,16 @@ public static class GeminiClient
 
     /// <summary>Sends <paramref name="pdfBytes"/> + <paramref name="prompt"/> and returns the model's JSON text.</summary>
     public static Task<string> ExtractJsonFromPdfAsync(string apiKey, string model, byte[] pdfBytes, string prompt, CancellationToken ct = default)
-        => ExtractJsonFromDocumentAsync(apiKey, model, pdfBytes, "application/pdf", prompt, null, null, 4096, ct);
+        => ExtractJsonFromDocumentAsync(apiKey, model, pdfBytes, "application/pdf", prompt, null, null, 8192, ct);
 
     /// <summary>PDF extraction with a separate system instruction, response schema and output-token cap.</summary>
     public static Task<string> ExtractJsonFromPdfAsync(string apiKey, string model, byte[] pdfBytes, string prompt,
-        string? systemInstruction, JsonObject? responseSchema = null, int maxOutputTokens = 4096, CancellationToken ct = default)
-        => ExtractJsonFromDocumentAsync(apiKey, model, pdfBytes, "application/pdf", prompt, systemInstruction, responseSchema, maxOutputTokens, ct);
+        string? systemInstruction, JsonObject? responseSchema = null, int maxOutputTokens = 8192, CancellationToken ct = default)
+        =>ExtractJsonFromDocumentAsync(apiKey, model, pdfBytes, "application/pdf", prompt, systemInstruction, responseSchema, maxOutputTokens, ct);
 
     /// <summary>Backward-compatible overload (no system instruction / schema).</summary>
     public static Task<string> ExtractJsonFromDocumentAsync(string apiKey, string model, byte[] fileBytes, string mimeType, string prompt, CancellationToken ct = default)
-        => ExtractJsonFromDocumentAsync(apiKey, model, fileBytes, mimeType, prompt, null, null, 4096, ct);
+        => ExtractJsonFromDocumentAsync(apiKey, model, fileBytes, mimeType, prompt, null, null, 8192, ct);
 
     /// <summary>
     /// Sends a PDF or image (<c>application/pdf</c>, <c>image/jpeg</c>, <c>image/png</c>, <c>image/webp</c>; max 20 MB)
@@ -59,7 +82,7 @@ public static class GeminiClient
     /// sent in the trusted <c>systemInstruction</c> role; only the untrusted file and a minimal user text go in <c>contents</c>.
     /// </summary>
     public static async Task<string> ExtractJsonFromDocumentAsync(string apiKey, string model, byte[] fileBytes, string mimeType, string prompt,
-        string? systemInstruction, JsonObject? responseSchema = null, int maxOutputTokens = 4096, CancellationToken ct = default)
+        string? systemInstruction, JsonObject? responseSchema = null, int maxOutputTokens = 8192, CancellationToken ct = default)
     {
         string mime = (mimeType ?? string.Empty).Trim().ToLowerInvariant();
         if (mime == "image/jpg") mime = "image/jpeg";
@@ -88,14 +111,7 @@ public static class GeminiClient
 
         string BuildBody(bool withThinkingCfg)
         {
-            var gen = new JsonObject
-            {
-                ["temperature"] = 0,
-                ["maxOutputTokens"] = maxOutputTokens,
-                ["responseMimeType"] = "application/json"
-            };
-            if (responseSchema != null) gen["responseSchema"] = responseSchema.DeepClone();
-            if (withThinkingCfg) gen["thinkingConfig"] = new JsonObject { ["thinkingBudget"] = 0 };
+            var gen = BuildGenerationConfig(modelName, responseSchema, maxOutputTokens, withThinkingCfg);
 
             var body = new JsonObject
             {
@@ -144,7 +160,7 @@ public static class GeminiClient
         bool useThinkingCfg = !_modelsWithoutThinkingBudget.ContainsKey(modelName);
         var res = await SendAsync(useThinkingCfg).ConfigureAwait(false);
         if (!res.Ok && res.Status == 400 && useThinkingCfg
-            && TryReadErrorMessage(res.Text).Contains("thinking", StringComparison.OrdinalIgnoreCase))
+            && IsThinkingRejection(TryReadErrorMessage(res.Text)))
         {
             _modelsWithoutThinkingBudget[modelName] = true;
             res = await SendAsync(false).ConfigureAwait(false);
@@ -179,14 +195,7 @@ public static class GeminiClient
 
         string BuildBody(bool withThinkingCfg)
         {
-            var gen = new JsonObject
-            {
-                ["temperature"] = 0,
-                ["maxOutputTokens"] = maxOutputTokens,
-                ["responseMimeType"] = "application/json"
-            };
-            if (responseSchema != null) gen["responseSchema"] = responseSchema.DeepClone();
-            if (withThinkingCfg) gen["thinkingConfig"] = new JsonObject { ["thinkingBudget"] = 0 };
+            var gen = BuildGenerationConfig(modelName, responseSchema, maxOutputTokens, withThinkingCfg);
 
             var body = new JsonObject
             {
@@ -231,7 +240,7 @@ public static class GeminiClient
         bool useThinkingCfg = !_modelsWithoutThinkingBudget.ContainsKey(modelName);
         var res = await SendAsync(useThinkingCfg).ConfigureAwait(false);
         if (!res.Ok && res.Status == 400 && useThinkingCfg
-            && TryReadErrorMessage(res.Text).Contains("thinking", StringComparison.OrdinalIgnoreCase))
+            && IsThinkingRejection(TryReadErrorMessage(res.Text)))
         {
             _modelsWithoutThinkingBudget[modelName] = true;
             res = await SendAsync(false).ConfigureAwait(false);
@@ -354,6 +363,7 @@ public static class GeminiClient
             var sb = new StringBuilder();
             foreach (var part in parts.EnumerateArray())
             {
+                if (part.TryGetProperty("thought", out var th) && th.ValueKind == JsonValueKind.True) continue;
                 if (part.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String)
                     sb.Append(t.GetString());
             }

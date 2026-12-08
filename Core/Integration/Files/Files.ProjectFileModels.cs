@@ -34,6 +34,7 @@ public sealed class ProjectFileRelocateResult
     public string ProjectId { get; set; } = string.Empty;
     public int MovedCount { get; set; }
     public string NewCloudPath { get; set; } = string.Empty;
+    public bool FolderMoved { get; set; }
 }
 
 public sealed class ProjectFileRecord

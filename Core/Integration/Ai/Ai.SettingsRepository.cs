@@ -13,7 +13,7 @@ using SKSB_App.Core.Integration.Database;
 /// </summary>
 public static class AiSettingsRepository
 {
-    public const string DefaultGeminiModel = "gemini-3.5-flash";
+    public const string DefaultGeminiModel = "gemini-4-hydrogen";
     private const string KeyApiKey = "gemini_api_key";
     private const string KeyModel = "gemini_model";
 

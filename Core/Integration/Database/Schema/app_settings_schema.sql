@@ -14,6 +14,6 @@ CREATE TABLE IF NOT EXISTS app.settings (
 INSERT INTO app.settings (setting_key, setting_value, description)
 VALUES
     ('gemini_api_key', '', 'Google Gemini API key for AI document extraction'),
-    ('gemini_model', 'gemini-3.5-flash', 'Default Gemini model for AI document extraction'),
+    ('gemini_model', 'gemini-4-hydrogen', 'Default Gemini model for AI document extraction'),
     ('min_compatible_version', '1.0.0', 'Minimum client version allowed to commit saves to PostgreSQL')
 ON CONFLICT (setting_key) DO NOTHING;
