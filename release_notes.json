@@ -1,6 +1,14 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.5.4",
+        "date":  "2026-12-09",
+        "notes":  [
+                      "Added right-click Assign/Reassign to Vehicle or Project with a searchable picker in Server Files",
+                      "Fixed vertical alignment between expand glyphs and folder names in the Server Files tree"
+                  ]
+    },
+    {
         "version":  "1.5.3",
         "date":  "2026-12-09",
         "notes":  [

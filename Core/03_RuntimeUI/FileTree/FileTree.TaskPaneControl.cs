@@ -451,8 +451,21 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
 
     private void Tree_DrawNode(object? sender, DrawTreeNodeEventArgs e)
     {
-        if (e.Node == null) return;
-        if (!IsSeparator(e.Node)) { e.DrawDefault = true; return; }
+        if (e.Node == null || e.Bounds.IsEmpty) return;
+        if (!IsSeparator(e.Node))
+        {
+            e.DrawDefault = false;
+            bool selected = (e.State & TreeNodeStates.Selected) != 0;
+            bool focused = _tree.Focused;
+            Color back = selected ? (focused ? SystemColors.Highlight : AccentSoft) : _tree.BackColor;
+            Color fore = selected ? (focused ? SystemColors.HighlightText : TextPrimary) : (e.Node.ForeColor.IsEmpty ? _tree.ForeColor : e.Node.ForeColor);
+            var textRect = new Rectangle(e.Bounds.Left, e.Bounds.Top, Math.Max(e.Bounds.Width, _tree.ClientSize.Width - e.Bounds.Left), e.Bounds.Height);
+            using (var bgBrush = new SolidBrush(back))
+                e.Graphics.FillRectangle(bgBrush, textRect);
+            TextRenderer.DrawText(e.Graphics, e.Node.Text, e.Node.NodeFont ?? _tree.Font, textRect, fore,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+            return;
+        }
         e.DrawDefault = false;
         using (var bg = new SolidBrush(_tree.BackColor))
             e.Graphics.FillRectangle(bg, new Rectangle(0, e.Bounds.Top, _tree.ClientSize.Width, e.Bounds.Height));
@@ -1059,6 +1072,10 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
             }
             menu.Items.Add("Download / Save As...", null, async (_, _) => await DownloadSaveAsAsync(dto));
             menu.Items.Add(new ToolStripSeparator());
+            string targetNoun = IsVehicleMode() ? "Vehicle" : "Project";
+            string assignLabel = IsUnassignedFile(dto) ? $"Assign to {targetNoun}..." : $"Reassign to {targetNoun}...";
+            var assignItem = menu.Items.Add(assignLabel, null, async (_, _) => await AssignFileAsync(dto));
+            assignItem.Enabled = !ro && !_busy;
             var reeval = menu.Items.Add("Re-evaluate File with AI", null, async (_, _) => await EvaluateAsync(dto));
             reeval.Enabled = !ro;
             if (!string.IsNullOrWhiteSpace(dto.LinkedEntityId))
@@ -1347,6 +1364,154 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
             SetStatus("Evaluate failed: " + ex.Message);
         }
         finally { SetBusy(false); }
+    }
+
+    // =========================================================================
+    // 7b. ASSIGN / REASSIGN
+    // =========================================================================
+    private bool IsVehicleMode() => string.Equals(_managerKey, "vehicle", StringComparison.OrdinalIgnoreCase);
+
+    private bool IsUnassignedFile(FileTreeNodeDto dto)
+    {
+        if (dto.IsFolder) return false;
+        string rel = (dto.RelativePath ?? string.Empty).Trim().Replace('\\', '/');
+        string linked = (dto.LinkedEntityId ?? string.Empty).Trim();
+        return rel.StartsWith("_Inbox/", StringComparison.OrdinalIgnoreCase)
+            || rel.StartsWith("Vehicles/UNASSIGNED/", StringComparison.OrdinalIgnoreCase)
+            || linked.Length == 0
+            || linked.Equals("UNASSIGNED", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(dto.TrackingState, "Failed", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private async Task AssignFileAsync(FileTreeNodeDto dto)
+    {
+        if (IsReadOnly() || _busy || string.IsNullOrEmpty(_managerKey)) return;
+        List<FileTreeAssignTargetDto>? targets;
+        SetBusy(true);
+        try { targets = await FileTreeClient.GetAssignTargetsAsync(_managerKey); }
+        catch (Exception ex)
+        {
+            SetBusy(false);
+            ShowActionError($"Could not load {(IsVehicleMode() ? "vehicles" : "projects")}", ex);
+            return;
+        }
+        SetBusy(false);
+
+        if (targets == null || targets.Count == 0)
+        {
+            MessageBox.Show(this, $"No {(IsVehicleMode() ? "vehicles" : "projects")} found on server.", "Assign File",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        string? chosenId = ShowAssignPickerDialog(dto.Name, IsVehicleMode() ? "Vehicle" : "Project", targets);
+        if (string.IsNullOrWhiteSpace(chosenId)) return;
+
+        SetBusy(true);
+        try
+        {
+            SetStatus($"Assigning '{dto.Name}' to {chosenId}…");
+            var res = await FileTreeClient.AssignFileAsync(_managerKey, dto.FileId, dto.RelativePath, chosenId);
+            await LoadTreeAsync(true);
+            if (!string.IsNullOrWhiteSpace(res.TargetId)) FocusEntity(res.TargetId);
+            SetStatus($"Assigned '{dto.Name}' to {res.TargetId}.");
+        }
+        catch (Exception ex) { ShowActionError($"Could not assign '{dto.Name}'", ex); }
+        finally { SetBusy(false); }
+    }
+
+    private string? ShowAssignPickerDialog(string fileName, string targetNoun, List<FileTreeAssignTargetDto> targets)
+    {
+        using var form = new Form
+        {
+            StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false,
+            MinimizeBox = false,
+            ShowInTaskbar = false,
+            Size = new Size(Px(420), Px(440)),
+            Text = $"Assign to {targetNoun}",
+            BackColor = Color.White,
+            Font = Font
+        };
+        var lbl = new Label
+        {
+            Text = $"Assign '{fileName}' to {targetNoun}:",
+            Dock = DockStyle.Top,
+            AutoEllipsis = true,
+            Height = Px(28),
+            Padding = new Padding(Px(8), Px(8), Px(8), 0)
+        };
+        var search = new TextBox
+        {
+            Dock = DockStyle.Top,
+            PlaceholderText = $"Type to filter {targetNoun.ToLowerInvariant()}…"
+        };
+        var list = new ListBox { Dock = DockStyle.Fill, IntegralHeight = false };
+        var bar = new Panel { Dock = DockStyle.Bottom, Height = Px(48), BackColor = Color.White };
+        var ok = new Button
+        {
+            Text = "Assign",
+            DialogResult = DialogResult.OK,
+            Enabled = false,
+            FlatStyle = FlatStyle.Flat,
+            BackColor = Accent,
+            ForeColor = Color.White,
+            Size = new Size(Px(90), Px(30)),
+            Location = new Point(Px(200), Px(8))
+        };
+        ok.FlatAppearance.BorderSize = 0;
+        var cancel = new Button
+        {
+            Text = "Cancel",
+            DialogResult = DialogResult.Cancel,
+            Size = new Size(Px(90), Px(30)),
+            Location = new Point(Px(298), Px(8))
+        };
+        bar.Controls.Add(ok);
+        bar.Controls.Add(cancel);
+
+        var shown = new List<FileTreeAssignTargetDto>();
+        void Refilter()
+        {
+            var terms = (search.Text ?? string.Empty).Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            shown = targets.Where(t => terms.All(term =>
+                    (t.Id ?? string.Empty).Contains(term, StringComparison.OrdinalIgnoreCase)
+                    || (t.Label ?? string.Empty).Contains(term, StringComparison.OrdinalIgnoreCase)
+                    || (t.Sublabel ?? string.Empty).Contains(term, StringComparison.OrdinalIgnoreCase)))
+                .ToList();
+            list.BeginUpdate();
+            list.Items.Clear();
+            foreach (var t in shown)
+                list.Items.Add(string.IsNullOrWhiteSpace(t.Sublabel) ? t.Label : $"{t.Label}  —  {t.Sublabel}");
+            if (list.Items.Count > 0) list.SelectedIndex = 0;
+            list.EndUpdate();
+            ok.Enabled = list.SelectedIndex >= 0;
+        }
+        search.TextChanged += (_, _) => Refilter();
+        list.SelectedIndexChanged += (_, _) => ok.Enabled = list.SelectedIndex >= 0;
+        list.DoubleClick += (_, _) =>
+        {
+            if (list.SelectedIndex >= 0) { form.DialogResult = DialogResult.OK; form.Close(); }
+        };
+        search.KeyDown += (_, e) =>
+        {
+            if (e.KeyCode == Keys.Down && list.SelectedIndex < list.Items.Count - 1) { list.SelectedIndex++; e.Handled = true; }
+            else if (e.KeyCode == Keys.Up && list.SelectedIndex > 0) { list.SelectedIndex--; e.Handled = true; }
+        };
+
+        form.Controls.Add(list);
+        form.Controls.Add(search);
+        form.Controls.Add(lbl);
+        form.Controls.Add(bar);
+        form.AcceptButton = ok;
+        form.CancelButton = cancel;
+        form.Shown += (_, _) => search.Focus();
+        Refilter();
+
+        if (form.ShowDialog(this) != DialogResult.OK) return null;
+        int idx = list.SelectedIndex;
+        return idx >= 0 && idx < shown.Count ? shown[idx].Id : null;
     }
 
     private async Task EvaluateAsync(FileTreeNodeDto? target)

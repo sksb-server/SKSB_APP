@@ -155,6 +155,32 @@ public static class FileTreeClient
         return await ReadAsync<FileTreeEvaluateResponse>(resp, "evaluate").ConfigureAwait(false);
     }
 
+    public static async Task<List<FileTreeAssignTargetDto>> GetAssignTargetsAsync(string manager, CancellationToken ct = default)
+    {
+        ServerEnvironment.GuardConnection();
+        using var req = NewRequest(HttpMethod.Get, $"{BaseUrl}/assign-targets?manager={Uri.EscapeDataString(manager)}");
+        using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+        return await ReadAsync<List<FileTreeAssignTargetDto>>(resp, "assign-targets").ConfigureAwait(false);
+    }
+
+    public static async Task<FileTreeAssignResponse> AssignFileAsync(string manager, long? fileId, string relativePath, string targetId, CancellationToken ct = default)
+    {
+        if (AuthContext.IsCurrentWorkbookReadOnly) throw new UnauthorizedAccessException("Assigning files is disabled in Read-Only mode.");
+        ServerEnvironment.GuardConnection();
+        var body = new FileTreeAssignRequest
+        {
+            Manager = manager,
+            FileId = fileId,
+            RelativePath = relativePath ?? string.Empty,
+            TargetId = targetId,
+            AssignedBy = AuthContext.ResolvedUsername
+        };
+        using var req = NewRequest(HttpMethod.Post, $"{BaseUrl}/assign");
+        req.Content = JsonBody(body);
+        using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+        return await ReadAsync<FileTreeAssignResponse>(resp, "assign").ConfigureAwait(false);
+    }
+
     public static async Task<FileTreeStatusResponse> GetStatusAsync(string manager, CancellationToken ct = default)
     {
         ServerEnvironment.GuardConnection();

@@ -92,3 +92,27 @@ public sealed class FileTreeStatusResponse
     public int FailedCount { get; set; }
     public DateTime? LastEvaluatedAtUtc { get; set; }
 }
+
+public sealed class FileTreeAssignTargetDto
+{
+    public string Id { get; set; } = string.Empty;
+    public string Label { get; set; } = string.Empty;
+    public string Sublabel { get; set; } = string.Empty;
+}
+
+public sealed class FileTreeAssignRequest
+{
+    public string Manager { get; set; } = string.Empty;
+    public long? FileId { get; set; }
+    public string RelativePath { get; set; } = string.Empty;
+    public string TargetId { get; set; } = string.Empty;
+    public string? AssignedBy { get; set; }
+}
+
+public sealed class FileTreeAssignResponse
+{
+    public bool Assigned { get; set; }
+    public string TargetId { get; set; } = string.Empty;
+    public string NewRelativePath { get; set; } = string.Empty;
+    public long? FileId { get; set; }
+}
