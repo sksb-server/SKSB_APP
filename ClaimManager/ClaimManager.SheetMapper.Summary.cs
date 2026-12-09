@@ -190,7 +190,7 @@ internal static partial class SheetMapper
                 return;
             }
 
-            string plate = ReadText(HdrVehiclePlate);
+            string plate = ServerSyncCommands.VehiclePlateOf(ReadText(HdrProjectId));
             string resolved = ServerDispatcher.ResolveVehicleGlCode(t.GlCode, plate, ServerSyncCommands.CurrentVehicleGlAccounts).ResolvedCode;
             table.ListColumns[HdrClaimType].DataBodyRange.Cells[rowIdx, 1].Value2 = t.Description;
             table.ListColumns[HdrGlCode].DataBodyRange.Cells[rowIdx, 1].Value2 = resolved;

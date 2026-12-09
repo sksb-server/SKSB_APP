@@ -782,9 +782,19 @@ public abstract class ManagerRibbonBase : ExcelRibbon
 
             if (!online)
             {
-                MessageBox.Show(
-                    Loc.T("ribbon.ping.unreachableBody", err),
-                    Loc.T("ribbon.ping.unreachableTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                if (ServerEnvironment.SimulateOffline)
+                {
+                    MessageBox.Show(
+                        Loc.T("ribbon.ping.unreachableBody", err),
+                        Loc.T("ribbon.ping.unreachableTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+                else
+                {
+                    var (diagTitle, diagBody) = NetworkDiagnostics.FormatLocalized();
+                    MessageBox.Show(
+                        Loc.T("ribbon.ping.unreachableBody", diagBody),
+                        diagTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
                 return;
             }
 

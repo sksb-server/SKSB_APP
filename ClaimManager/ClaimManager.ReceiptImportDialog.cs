@@ -34,7 +34,7 @@ internal sealed class ClaimReceiptImportDialog : Form
     private readonly ComboBox _project;
     private readonly ComboBox _staff;
     private readonly ComboBox _claimType;
-    private readonly ComboBox _plate;
+    private readonly Label _plate;
     private readonly TextBox _vendor;
     private readonly TextBox _receiptNo;
     private readonly TextBox _description;
@@ -57,6 +57,10 @@ internal sealed class ClaimReceiptImportDialog : Form
     private readonly Label _conflictHint;
     private bool _hasConflict;
     private bool _loading = true;
+    private readonly Label _header;
+    private readonly Button _btnSplitLine;
+    private readonly int _index;
+    private int _totalCount;
 
     public ClaimReceiptImportDialog(ClaimReceiptImportResult result, ClaimReceiptImportContext ctx,
         IReadOnlyList<ClaimRecord> batchAccepted, int index, int totalCount, Action<ClaimImportFileItem>? onSplitFile = null)
@@ -92,14 +96,17 @@ internal sealed class ClaimReceiptImportDialog : Form
             Margin = Padding.Empty
         };
 
-        stack.Controls.Add(new Label
+        _index = index;
+        _totalCount = totalCount;
+        _header = new Label
         {
             Text = totalCount > 1 ? $"Review Claim {index} of {totalCount}" : "Review Claim",
             Font = new Font("Segoe UI", 11.5f, FontStyle.Bold),
             ForeColor = Slate900,
             AutoSize = true,
             Margin = new Padding(0, 0, 0, 4)
-        });
+        };
+        stack.Controls.Add(_header);
         stack.Controls.Add(new Label
         {
             Text = $"Will be added as Draft (Source: {ClaimSources.ReceiptImport})",
@@ -177,9 +184,10 @@ internal sealed class ClaimReceiptImportDialog : Form
         var btnAdd = MakeButton("+ Add File…");
         _btnRemove = MakeButton("Remove");
         _btnSplit = MakeButton("Split to New Claim");
+        _btnSplitLine = MakeButton("Split Line");
         _fileDocType = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 120, Margin = new Padding(8, 5, 0, 0) };
         _fileDocType.Items.AddRange(ClaimDocTypes.All.Cast<object>().ToArray());
-        fileButtons.Controls.AddRange(new Control[] { _btnPreview, btnAdd, _btnRemove, _btnSplit, _fileDocType });
+        fileButtons.Controls.AddRange(new Control[] { _btnPreview, btnAdd, _btnRemove, _btnSplit, _btnSplitLine, _fileDocType });
         stack.Controls.Add(fileButtons);
 
         // ---- Conflict panel (hidden until a duplicate is found) ----
@@ -258,10 +266,8 @@ internal sealed class ClaimReceiptImportDialog : Form
             .FirstOrDefault(i => i.GlCode.Length > 0 && string.Equals(i.GlCode, initParent, StringComparison.OrdinalIgnoreCase)) ?? blankType;
         AddRow("Claim Type *", _claimType);
 
-        _plate = new ComboBox { DropDownStyle = ComboBoxStyle.DropDown, AutoCompleteMode = AutoCompleteMode.SuggestAppend, AutoCompleteSource = AutoCompleteSource.ListItems };
-        _plate.Items.AddRange(ctx.VehiclePlates.Cast<object>().ToArray());
-        _plate.Text = c.VehiclePlate;
-        AddRow("Vehicle Plate", _plate);
+        _plate = new Label { AutoSize = true, ForeColor = Slate500 };
+        AddRow("Vehicle Plate (from Project)", _plate);
 
         _resolvedGl = new Label { AutoSize = true, ForeColor = Slate500 };
         AddRow("GL Code", _resolvedGl);
@@ -330,6 +336,7 @@ internal sealed class ClaimReceiptImportDialog : Form
         btnAdd.Click += (_, _) => AddFiles();
         _btnRemove.Click += (_, _) => RemoveSelected();
         _btnSplit.Click += (_, _) => SplitSelected();
+        _btnSplitLine.Click += (_, _) => SplitLine();
         _fileDocType.SelectionChangeCommitted += (_, _) =>
         {
             if (SelectedFile() is { } f && _fileDocType.SelectedItem is string t)
@@ -347,7 +354,7 @@ internal sealed class ClaimReceiptImportDialog : Form
         _vendor.TextChanged += (_, _) => CheckConflict();
         _date.ValueChanged += (_, _) => CheckConflict();
         _claimType.SelectedIndexChanged += (_, _) => UpdateResolvedGl();
-        _plate.TextChanged += (_, _) => UpdateResolvedGl();
+        _project.TextChanged += (_, _) => UpdateResolvedGl();
         UpdateTotal();
         UpdateResolvedGl();
 
@@ -406,6 +413,7 @@ internal sealed record StaffItem(long Id, string Name)
         _btnPreview.Enabled = f != null;
         _btnRemove.Enabled = f != null && _result.Files.Count > 1;
         _btnSplit.Enabled = f != null && _result.Files.Count > 1 && _onSplitFile != null;
+        _btnSplitLine.Enabled = _onSplitFile != null && _result.Files.Any(x => x.IsFinancialPrimary);
         _fileDocType.Enabled = f != null;
         _fileDocType.SelectedItem = f?.DocType;
     }
@@ -461,6 +469,45 @@ internal sealed record StaffItem(long Id, string Name)
         _result.Files.Remove(f);
         _onSplitFile(f);
         RefreshFiles();
+    }
+
+    /// <summary>Clones the primary receipt into a new queued claim (same file) so it can be split across projects.</summary>
+    private void SplitLine()
+    {
+        var src = _result.Files.FirstOrDefault(x => x.IsFinancialPrimary) ?? SelectedFile();
+        if (src == null || _onSplitFile == null) return;
+        var r = _result.Record;
+        var clone = new ClaimImportFileItem
+        {
+            FilePath = src.FilePath,
+            FileName = src.FileName,
+            DocType = src.DocType,
+            IsFinancialPrimary = true,
+            ReferenceNumbers = src.ReferenceNumbers.ToList(),
+            ExtractedRecord = r with
+            {
+                ProjectId = string.Empty,
+                Amount = 0m,
+                TaxAmount = 0m,
+                ReceiptDate = DateOnly.FromDateTime(_date.Value.Date),
+                VendorName = _vendor.Text.Trim(),
+                ReceiptNo = _receiptNo.Text.Trim(),
+                Description = _description.Text.Trim(),
+                StaffId = _staff.SelectedItem is StaffItem si ? si.Id : r.StaffId,
+                StaffName = _staff.SelectedItem is StaffItem si2 ? si2.Name : r.StaffName
+            },
+            Warnings = new List<string> { "Split from combined invoice: select Project ID, Claim Type and Amount." },
+            InitialClaimTypeGl = (_claimType.SelectedItem as ClaimTypeItem)?.GlCode ?? src.InitialClaimTypeGl,
+            InitialTaxCode = _taxCode.SelectedItem as string ?? src.InitialTaxCode,
+            GroupReason = "Manual split line"
+        };
+        _onSplitFile(clone);
+        _totalCount++;
+        _header.Text = $"Review Claim {_index} of {_totalCount}";
+        Text = $"Import Claim Files ({_index} of {_totalCount})";
+        string when = _index + 1 == _totalCount ? "on the next step" : "later in this review queue";
+        MessageBox.Show(this, $"A new split claim was added to the review queue ({_totalCount} total).\n\nSet its Project ID, Claim Type and Amount {when}.",
+            Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
     // -------------------------------------------------------------------------
@@ -536,11 +583,18 @@ internal sealed record StaffItem(long Id, string Name)
     private void UpdateResolvedGl()
     {
         var selType = _claimType.SelectedItem as ClaimTypeItem;
-        var probe = new ClaimRecord { ClaimType = selType?.Description ?? string.Empty, ResolvedGlCode = selType?.GlCode ?? string.Empty, VehiclePlate = _plate.Text.Trim().ToUpperInvariant() };
+        var probe = new ClaimRecord
+        {
+            ClaimType = selType?.Description ?? string.Empty,
+            ResolvedGlCode = selType?.GlCode ?? string.Empty,
+            ProjectId = _project.Text.Trim().ToUpperInvariant(),
+            VehiclePlate = ServerSyncCommands.VehiclePlateOf(_project.Text)
+        };
         ClaimReceiptImporter.RefreshResolvedGl(probe, _ctx, null);
+        _plate.Text = probe.VehiclePlate.Length == 0 ? "—" : probe.VehiclePlate;
         bool needsPlate = ServerSyncCommands.RequiresVehiclePlate(selType?.GlCode);
         _resolvedGl.Text = probe.ResolvedGlCode.Length == 0 ? "—"
-            : needsPlate && probe.VehiclePlate.Length == 0 ? $"{probe.ResolvedGlCode}  (vehicle plate required)"
+            : needsPlate && probe.VehiclePlate.Length == 0 ? $"{probe.ResolvedGlCode}  (vehicle-linked Project ID required)"
             : probe.ResolvedGlCode;
     }
 
@@ -553,7 +607,6 @@ internal sealed record StaffItem(long Id, string Name)
         var staff = _staff.SelectedItem as StaffItem;
         var selectedType = _claimType.SelectedItem as ClaimTypeItem;
         string type = selectedType?.GlCode ?? string.Empty;
-        string plate = _plate.Text.Trim().ToUpperInvariant();
 
         if (_result.Files.Count == 0) errors.Add("At least one file must be attached.");
         if (project.Length == 0) errors.Add("Project ID is required.");
@@ -565,17 +618,11 @@ internal sealed record StaffItem(long Id, string Name)
         }
         string vendor = _vendor.Text.Trim();
         if (vendor.Length == 0) errors.Add("Vendor / Merchant is required.");
-        if (plate.Length > 0 && _ctx.VehiclePlates.Count > 0)
-        {
-            string plateKey = VehicleGlAccountRecord.NormalizePlateKey(plate);
-            string? matchedPlate = _ctx.VehiclePlates.FirstOrDefault(p => VehicleGlAccountRecord.NormalizePlateKey(p) == plateKey);
-            if (matchedPlate == null) errors.Add($"Vehicle Plate '{plate}' is not in the vehicle list.");
-            else plate = matchedPlate;
-        }
+        string plate = ServerSyncCommands.VehiclePlateOf(project);
         if (staff == null) errors.Add("Main Staff is required.");
         if (type.Length == 0) errors.Add("Claim Type is required.");
         else if (ServerSyncCommands.RequiresVehiclePlate(type) && plate.Length == 0)
-            errors.Add("Vehicle Plate is required for this vehicle-linked Claim Type.");
+            errors.Add("This vehicle-linked Claim Type requires a Project ID that has a Vehicle Plate.");
         if (!TryMoney(_amount.Text, out decimal amount)) errors.Add("Amount (Ex-Tax) is not a valid number.");
         else if (amount == 0m) errors.Add("Amount (Ex-Tax) must not be zero.");
         if (!TryMoney(_taxAmount.Text, out decimal tax)) errors.Add("Tax Amount is not a valid number.");

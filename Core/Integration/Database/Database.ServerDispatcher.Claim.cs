@@ -434,7 +434,8 @@ LEFT JOIN lookup_sql_claim_types t ON t.gl_code = c.claim_type_code";
 SELECT c.claim_id,
        COALESCE(NULLIF(TRIM(c.direction), ''), 'Out')                                   AS direction,
        c.receipt_date,
-       COALESCE(NULLIF(UPPER(TRIM(c.vehicle_plate)), ''), vg.vehicle_plate_norm, '')    AS effective_plate,
+       COALESCE(NULLIF(UPPER(TRIM(c.vehicle_plate)), ''), NULLIF(UPPER(TRIM(p.vehicle_plate)), ''), vg.vehicle_plate_norm, '') AS effective_plate,
+       UPPER(TRIM(COALESCE(c.project_id, '')))                                          AS project_id,
        COALESCE(c.claim_type_code, '')                                                  AS claim_type_code,
        COALESCE(c.resolved_gl_code, '')                                                 AS resolved_gl_code,
        COALESCE(c.description, '')                                                      AS description,
@@ -444,8 +445,9 @@ SELECT c.claim_id,
        c.status
 FROM claims_master c
 LEFT JOIN lookup_sql_vehicle_gl_accounts vg ON vg.gl_code = c.resolved_gl_code
+LEFT JOIN project_master p ON UPPER(TRIM(p.project_id)) = UPPER(TRIM(c.project_id))
 WHERE c.status IN ('Approved', 'Paid', 'Settled')
-  AND (NULLIF(TRIM(c.vehicle_plate), '') IS NOT NULL OR vg.vehicle_plate_norm IS NOT NULL)
+  AND (NULLIF(TRIM(c.vehicle_plate), '') IS NOT NULL OR NULLIF(TRIM(p.vehicle_plate), '') IS NOT NULL OR vg.vehicle_plate_norm IS NOT NULL)
 ORDER BY c.receipt_date DESC, c.claim_id DESC;", transaction: trans)
                 .Select(r =>
                 {
@@ -461,7 +463,8 @@ ORDER BY c.receipt_date DESC, c.claim_id DESC;", transaction: trans)
                         ServerSyncHelper.ColumnText(row, "vendor_name"),
                         ServerSyncHelper.ColumnText(row, "receipt_no"),
                         ServerSyncHelper.Dec(ServerSyncHelper.Col(row, "total_amount")),
-                        ServerSyncHelper.ColumnText(row, "status").Trim());
+                        ServerSyncHelper.ColumnText(row, "status").Trim(),
+                        ServerSyncHelper.ColumnText(row, "project_id").Trim().ToUpperInvariant());
                 })
                 .Where(c => c.ClaimId > 0)
                 .ToList();

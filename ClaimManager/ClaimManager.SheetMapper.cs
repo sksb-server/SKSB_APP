@@ -57,7 +57,6 @@ internal static partial class SheetMapper
     private const string HdrProjectId = "Project ID";
     private const string HdrPaymentAccount = "Payment Account";
     private const string HdrClaimType = "Claim Type";
-    private const string HdrVehiclePlate = "Vehicle Plate";
     private const string HdrGlCode = "GL Code";
     private const string HdrAmount = "Amount (Ex-Tax)";
     private const string HdrTaxCode = "Tax Code";
@@ -360,9 +359,9 @@ internal static partial class SheetMapper
             if (Is(flow, ClaimFlowTypes.PettyCash) || (flow.Length == 0 && !inSheet))
                 return Is(status, nameof(ClaimStatus.Approved))
                     ? ("Petty Cash — Approved",
-                        "Ready for SQL Accounting — click 'Sync to SQL Accounting' on the Ribbon to copy for Cash Book PV import (auto-marks Paid once imported).")
+                        "Ready for SQL Accounting — press 'Save to System' (Ctrl+S) to auto-post the PV to SQL Accounting (auto-marks Paid).")
                     : ("Petty Cash — Draft",
-                        "Fill in the receipt details, attach the receipt, and set Status to 'Approved'; then use 'Sync to SQL Accounting' on the Ribbon to paste-import the PV (auto-marks Paid once imported).");
+                        "Fill in the receipt details, attach the receipt, and set Status to 'Approved'; then press 'Save to System' (Ctrl+S) to auto-post the PV to SQL Accounting (auto-marks Paid).");
 
             if (inSheet && !fromErp)
                 return (flow.Length == 0 ? "Money In" : flow,
@@ -394,7 +393,6 @@ internal static partial class SheetMapper
                 if (c.StaffId <= 0) c.StaffId = bl.StaffId;
                 if (string.IsNullOrWhiteSpace(c.StaffName)) c.StaffName = bl.StaffName;
                 if (string.IsNullOrWhiteSpace(c.OtherStaffs)) c.OtherStaffs = bl.OtherStaffs;
-                if (string.IsNullOrWhiteSpace(c.VehiclePlate)) c.VehiclePlate = bl.VehiclePlate;
                 if (string.IsNullOrWhiteSpace(c.PvNo)) c.PvNo = bl.PvNo;
                 if (string.IsNullOrWhiteSpace(c.ApprovedBy)) c.ApprovedBy = bl.ApprovedBy;
                 if (!c.ApprovedDate.HasValue) c.ApprovedDate = bl.ApprovedDate;
@@ -402,6 +400,13 @@ internal static partial class SheetMapper
         }
 
         c.ProjectId = RowDelta.NormUpperKey(c.ProjectId);
+        // Vehicle Plate is derived from project_master via Project ID; ERP-imported (GL sub-account) plates are preserved.
+        string derivedPlate = ServerSyncCommands.VehiclePlateOf(c.ProjectId);
+        if (derivedPlate.Length > 0) c.VehiclePlate = derivedPlate;
+        else if (c.ClaimId > 0 && ServerSyncCommands.TryGetBaselineClaim(c.ClaimId) is { } plateBl
+                 && (plateBl.IsFromSqlAccounting
+                     || string.Equals(c.ProjectId, RowDelta.NormUpperKey(plateBl.ProjectId), StringComparison.OrdinalIgnoreCase)))
+            c.VehiclePlate = plateBl.VehiclePlate;
         c.VehiclePlate = RowDelta.NormUpperKey(c.VehiclePlate);
         c.ClaimType = (c.ClaimType ?? string.Empty).Trim();
         c.ResolvedGlCode = (c.ResolvedGlCode ?? string.Empty).Trim();
@@ -688,14 +693,14 @@ internal static partial class SheetMapper
             {
                 if (string.IsNullOrWhiteSpace(c.VehiclePlate))
                 {
-                    AddIssue(ValidationSeverity.Error, HdrVehiclePlate,
-                        $"'Vehicle Plate' is required for Claim Type '{code}' (vehicle-linked GL account).");
+                    AddIssue(ValidationSeverity.Error, HdrProjectId,
+                        $"Claim type '{code}' requires a vehicle-linked Project ID (a Project with a Vehicle Plate in Project Manager).");
                 }
                 else
                 {
                     var (resolved, fallback) = ServerDispatcher.ResolveVehicleGlCode(code, c.VehiclePlate, vehicleGl);
                     if (fallback)
-                        AddIssue(ValidationSeverity.Warning, HdrVehiclePlate,
+                        AddIssue(ValidationSeverity.Warning, HdrProjectId,
                             $"Vehicle '{c.VehiclePlate}' has no SQL Accounting 906-xxx / 926-xxx sub-account under '{code}'; " +
                             $"the claim will post to the parent account '{resolved}'.");
                 }
@@ -819,7 +824,7 @@ internal static partial class SheetMapper
             ServerSyncCommands.EnsureLookupCaches();
             var vehicleGl = ServerSyncCommands.CurrentVehicleGlAccounts;
 
-            int typeCol = grid.Col(HdrClaimType), plateCol = grid.Col(HdrVehiclePlate), glCol = grid.Col(HdrGlCode);
+            int typeCol = grid.Col(HdrClaimType), projectCol = grid.Col(HdrProjectId), glCol = grid.Col(HdrGlCode);
             int amtCol = grid.Col(HdrAmount), taxCodeCol = grid.Col(HdrTaxCode), taxAmtCol = grid.Col(HdrTaxAmount);
             int statusCol = grid.Col(HdrStatus), apprByCol = grid.Col(HdrApprovedBy), apprDateCol = grid.Col(HdrApprovedDate);
 
@@ -829,7 +834,7 @@ internal static partial class SheetMapper
             bool pmChanged = changedHeaders.Contains(HdrPaymentAccount);
             bool glCodeChanged = changedHeaders.Contains(HdrGlCode);
             bool typeChanged = changedHeaders.Contains(HdrClaimType);
-            bool plateChanged = changedHeaders.Contains(HdrVehiclePlate);
+            bool plateChanged = changedHeaders.Contains(HdrProjectId);
             bool taxChanged = changedHeaders.Contains(HdrTaxCode) || changedHeaders.Contains(HdrAmount);
 
             if (changedHeaders.Any(h => !string.Equals(h, HdrRemarks, StringComparison.OrdinalIgnoreCase)))
@@ -895,7 +900,6 @@ internal static partial class SheetMapper
                         Put(HdrClaimType, TextVal(baseline.ClaimType));
                         Put(HdrGlCode, TextVal(baseline.ResolvedGlCode));
                     }
-                    Put(HdrVehiclePlate, TextVal(baseline.VehiclePlate));
                     Put("Description", TextVal(baseline.Description));
                     Put("Vendor / Merchant", TextVal(baseline.VendorName));
                     Put("Receipt / Inv No", TextVal(baseline.ReceiptNo));
@@ -935,7 +939,13 @@ internal static partial class SheetMapper
                 {
                     string curGl = grid.Text(r, glCol);
                     string curType = grid.Text(r, typeCol);
-                    string plate = plateCol > 0 ? grid.Text(r, plateCol) : string.Empty;
+                    string plate = projectCol > 0 ? ServerSyncCommands.VehiclePlateOf(grid.Text(r, projectCol)) : string.Empty;
+                    if (plate.Length == 0)
+                    {
+                        long rowClaimId = TableMapper.ConvertValue(grid.Raw(r, grid.Col(HdrClaimId)), typeof(long)) is long rid ? rid : 0L;
+                        if (rowClaimId > 0 && ServerSyncCommands.TryGetBaselineClaim(rowClaimId) is { IsFromSqlAccounting: true } erpBl)
+                            plate = erpBl.VehiclePlate ?? string.Empty;
+                    }
                     string? newGl = null, newType = null;
 
                     if (typeChanged && curType.Length == 0 && !(glCodeChanged && curGl.Length > 0))
@@ -1025,7 +1035,7 @@ internal static partial class SheetMapper
         if (approvedSupplier)
             SheetOperations.ShowStatusConfirmation("Approved — settle via Supplier Payment in SQL Accounting (Status will auto-update to Paid on next sync).");
         else if (approvedPetty)
-            SheetOperations.ShowStatusConfirmation("Approved — click 'Sync to SQL Accounting' on the Ribbon to copy for PV import.");
+            SheetOperations.ShowStatusConfirmation("Approved — press 'Save to System' (Ctrl+S) to auto-post the PV to SQL Accounting.");
 
         if (syncedEdits.Count > 0)
         {

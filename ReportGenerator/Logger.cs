@@ -10,12 +10,7 @@ internal static class Logger
 {
     public static void Log(string message) => AppLogger.Info(message);
 
-    public static void LogException(string context, Exception ex)
-    {
-        AppLogger.Error($"{context}: {ex.GetType().Name} - {ex.Message}{Environment.NewLine}{ex.StackTrace}");
-        if (ex.InnerException != null)
-            AppLogger.Error($"{context} [inner]: {ex.InnerException.GetType().Name} - {ex.InnerException.Message}");
-    }
+    public static void LogException(string context, Exception ex) => AppLogger.Error(context, ex);
 
     public static void OpenLog()
     {

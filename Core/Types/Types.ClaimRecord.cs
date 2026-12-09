@@ -245,8 +245,7 @@ public record ClaimRecord
     [ColumnRule("ClaimTypeList", IsRequired = false)]
     public string ClaimType { get; set; } = string.Empty;
 
-    [ExcelColumn("Vehicle Plate")]
-    [ColumnRule("VehiclePlateList", IsRequired = false, Transform = TransformKind.UpperCase)]
+    /// <summary>Persisted / derived (project_master.vehicle_plate via Project ID, or ERP GL sub-account); not a sheet column.</summary>
     public string VehiclePlate { get; set; } = string.Empty;
 
     [ExcelColumn("Description")]
@@ -431,7 +430,8 @@ public record VehicleClaimLinkRow(
     string VendorName,
     string ReceiptNo,
     decimal TotalAmount,
-    string Status);
+    string Status,
+    string ProjectId = "");
 
 /// <summary>Parses / canonicalizes multi-select "Claim ID" cells ("#12, 7; 9" -> "7, 9, 12").</summary>
 public static class ClaimIdLinkHelper

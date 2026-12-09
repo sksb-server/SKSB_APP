@@ -59,8 +59,13 @@ public class Events : ManagerEventsBase<List<VehicleRecord>>
         RefreshAfterSave = savedList =>
         {
             var fresh = ServerSyncCommands.FetchVehicleRecords();
-            if (fresh != null && OdometerFilesCoordinator.FlushPendingUploads(fresh) > 0)
-                fresh = ServerSyncCommands.FetchVehicleRecords();
+            if (fresh != null)
+            {
+                int linkedOdo = OdometerFilesCoordinator.FlushPendingUploads(fresh);
+                int linkedCompliance = ComplianceFilesCoordinator.FlushPendingUploads(fresh);
+                if (linkedOdo + linkedCompliance > 0)
+                    fresh = ServerSyncCommands.FetchVehicleRecords();
+            }
             SheetMapper.PopulateWorksheet(fresh ?? savedList);
             SKSB_App.Core.RuntimeUI.FileTree.FileTreeTaskPaneManager.RefreshActiveIfVisible();
         },

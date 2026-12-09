@@ -437,6 +437,7 @@ internal static class Roster
 
         if (v.Status == VehicleStatus.Suspended) issues.Add(("suspended", "Vehicle is Suspended"));
         if (v.Status == VehicleStatus.Reserved) issues.Add(("reserved", "Vehicle is Reserved"));
+        if (v.Status == VehicleStatus.Draft) issues.Add(("draft", "Vehicle is Draft (missing VOC / Geran)"));
 
         var shop = v.Maintenances.FirstOrDefault(m => m.Status != MaintenanceStatus.Cancelled &&
             ((m.DateCompleted.HasValue && m.DateIn <= date && date <= m.DateCompleted.Value) ||

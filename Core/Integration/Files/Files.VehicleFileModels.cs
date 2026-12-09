@@ -4,10 +4,18 @@ public static class VehicleFileCategory
 {
     public const string FuelStatement = "Fuel_Statement";
     public const string Other = "Other";
+    public const string Insurance = "Insurance";
+    public const string Permits = "Permits";
+    public const string RoadTax = "Road_Tax";
+    public const string Inspections = "Inspections";
 
     public static string GetDisplayLabel(string category) => category switch
     {
         FuelStatement => "Fuel Statements",
+        Insurance => "Insurance",
+        Permits => "Permits",
+        RoadTax => "Road Tax",
+        Inspections => "Inspections",
         _ => "Other Files"
     };
 }

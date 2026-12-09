@@ -1,6 +1,7 @@
 ﻿namespace SKSB_App.Core.WorkbookSave.Entry;
 
 using System.Drawing.Drawing2D;
+using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Localization;
 
 public enum ExitResolution
@@ -82,9 +83,22 @@ public class ExitConflictDialog : Form
             AutoSizeMode = AutoSizeMode.GrowAndShrink
         };
 
+        string titleText = isDebugPrompt ? Loc.T("exitConflict.titleDebug") : Loc.T("exitConflict.title");
+        string bodyError = errorMessage;
+        if (!isDebugPrompt && !ServerEnvironment.SimulateOffline)
+        {
+            var diag = NetworkDiagnostics.Diagnose();
+            if (ServerEnvironment.IsOffline || diag.Cause != OfflineCause.ServiceUnavailable)
+            {
+                var (diagTitle, diagBody) = NetworkDiagnostics.FormatLocalized(diag);
+                titleText = diagTitle;
+                bodyError = diagBody;
+            }
+        }
+
         var lblTitle = new Label
         {
-            Text = isDebugPrompt ? Loc.T("exitConflict.titleDebug") : Loc.T("exitConflict.title"),
+            Text = titleText,
             Font = new Font("Segoe UI", 11.5f, FontStyle.Bold),
             ForeColor = Color.FromArgb(30, 41, 59),
             AutoSize = true,
@@ -99,7 +113,7 @@ public class ExitConflictDialog : Form
         {
             Text = isDebugPrompt
                 ? Loc.T("exitConflict.bodyDebug")
-                : Loc.T("exitConflict.body", errorMessage, actionPrompt),
+                : Loc.T("exitConflict.body", bodyError, actionPrompt),
             Font = new Font("Segoe UI", 9.5f),
             ForeColor = Color.FromArgb(71, 85, 105),
             AutoSize = true,

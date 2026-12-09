@@ -64,6 +64,9 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
     private readonly Panel _footer = new();
     private readonly Button _refreshButton = new();
     private readonly Button _evaluateButton = new();
+    private readonly Button _oneDriveButton = new();
+    private readonly ToolTip _toolbarTips = new();
+    private TableLayoutPanel _toolbarRow1 = null!;
     private readonly ComboBox _filterCombo = new();
     private readonly TextBox _searchBox = new();
     private readonly Button _clearSearchButton = new();
@@ -304,12 +307,35 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         _actionBar.Padding = new Padding(0, Px(6), 0, Px(6));
 
         _refreshButton.Text = "↻ Refresh";
-        _evaluateButton.Text = "✦ Evaluate Pending";
+        _evaluateButton.Text = "✦ Evaluate";
+        _oneDriveButton.Text = "☁ OneDrive";
         StyleFlat(_refreshButton, CardBack, TextPrimary, CardBorder, 1, false);
+        StyleFlat(_oneDriveButton, CardBack, TextPrimary, CardBorder, 1, false);
         StyleFlat(_evaluateButton, AccentSoft, Accent, Color.FromArgb(195, 217, 252), 1, true);
         _refreshButton.Click += async (_, _) => await LoadTreeAsync(refresh: true);
+        _oneDriveButton.Click += async (_, _) => await OpenRootInOneDriveAsync();
         _evaluateButton.Click += async (_, _) => await EvaluateSelectionAsync();
-        var row1 = TwoColumnRow(_refreshButton, _evaluateButton, Px(30));
+        _toolbarTips.SetToolTip(_oneDriveButton, "Open server files root folder in OneDrive");
+        _toolbarTips.SetToolTip(_evaluateButton, "Evaluate pending files with AI");
+        _toolbarRow1 = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            Height = Px(30),
+            ColumnCount = 3,
+            RowCount = 1,
+            BackColor = Color.Transparent,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty
+        };
+        for (int i = 0; i < 3; i++) _toolbarRow1.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
+        _toolbarRow1.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        _refreshButton.Margin = new Padding(0, 0, Px(3), 0);
+        _oneDriveButton.Margin = new Padding(Px(3), 0, Px(3), 0);
+        _evaluateButton.Margin = new Padding(Px(3), 0, 0, 0);
+        _toolbarRow1.Controls.Add(_refreshButton, 0, 0);
+        _toolbarRow1.Controls.Add(_oneDriveButton, 1, 0);
+        _toolbarRow1.Controls.Add(_evaluateButton, 2, 0);
+        var row1 = _toolbarRow1;
 
         var showLabel = new Label
         {
@@ -424,7 +450,7 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         _tree.Indent = Px(16);
         _tree.ItemHeight = Px(24);
         _tree.AllowDrop = true;
-        _tree.AfterSelect += (_, _) => UpdateTargetLabel();
+        _tree.AfterSelect += (_, _) => { UpdateTargetLabel(); UpdateOneDriveButtonState(); };
         _tree.NodeMouseDoubleClick += async (_, e) =>
         {
             if (e.Node?.Tag is FileTreeNodeDto { IsFolder: false } dto) await OpenReadOnlyAsync(dto);
@@ -536,7 +562,44 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         _tree.AllowDrop = !ro;
         _evaluateButton.Enabled = !ro;
         _dropLabel.Text = ro ? "Read-Only Mode (Browse Only)" : DropText;
+        _uploadCard.Visible = !ro;
+        _evaluateButton.Visible = !ro;
+        if (_toolbarRow1 != null)
+        {
+            var styles = _toolbarRow1.ColumnStyles;
+            if (ro)
+            {
+                styles[0] = new ColumnStyle(SizeType.Percent, 50);
+                styles[1] = new ColumnStyle(SizeType.Percent, 50);
+                styles[2] = new ColumnStyle(SizeType.Absolute, 0);
+                _oneDriveButton.Margin = new Padding(Px(3), 0, 0, 0);
+            }
+            else
+            {
+                styles[0] = new ColumnStyle(SizeType.Percent, 33.33f);
+                styles[1] = new ColumnStyle(SizeType.Percent, 33.33f);
+                styles[2] = new ColumnStyle(SizeType.Percent, 33.33f);
+                _oneDriveButton.Margin = new Padding(Px(3), 0, Px(3), 0);
+            }
+        }
         UpdateTargetLabel();
+        UpdateOneDriveButtonState();
+    }
+
+    private static bool CanOpenInOneDrive(FileTreeNodeDto? dto)
+    {
+        if (dto == null || string.IsNullOrWhiteSpace(dto.RelativePath) || IsYearGroup(dto)) return false;
+        string rel = dto.RelativePath.Trim().Replace('\\', '/').TrimStart('/');
+        if (rel.Length == 0) return false;
+        if (rel.Equals("_Inbox", StringComparison.OrdinalIgnoreCase) ||
+            rel.StartsWith("_Inbox/", StringComparison.OrdinalIgnoreCase)) return false;
+        return true;
+    }
+
+    private void UpdateOneDriveButtonState()
+    {
+        if (IsDisposed) return;
+        _oneDriveButton.Enabled = !_busy;
     }
 
     private static TreeNode? FolderOf(TreeNode node)
@@ -661,6 +724,7 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         finally { _tree.EndUpdate(); }
 
         UpdateTargetLabel();
+        UpdateOneDriveButtonState();
         UpdateStatusText();
 
         if (_pendingFocusEntityId != null) TryApplyPendingFocus();
@@ -860,9 +924,13 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
             ForeColor = color
         };
         if (yearGroup)
-            node.ToolTipText = $"{dto.Name} ({dto.Children.Count} project(s)) — expand and drop receipts onto a project.";
+            node.ToolTipText = IsReadOnly()
+                ? $"{dto.Name} ({dto.Children.Count} project(s))"
+                : $"{dto.Name} ({dto.Children.Count} project(s)) — expand and drop receipts onto a project.";
         else if (claimProject)
-            node.ToolTipText = $"{dto.Name}\nDrop receipts/invoices here to upload directly into 05_Claims.";
+            node.ToolTipText = IsReadOnly()
+                ? dto.Name
+                : $"{dto.Name}\nDrop receipts/invoices here to upload directly into 05_Claims.";
         if (dto.TrackingState == "Failed")
         {
             string rawErr = string.IsNullOrWhiteSpace(dto.EvalError) ? "Unknown evaluation error." : dto.EvalError.Trim();
@@ -911,6 +979,8 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         if (!dto.IsFolder)
         {
             menu.Items.Add("Open (Read-Only)", null, async (_, _) => await OpenReadOnlyAsync(dto));
+            if (CanOpenInOneDrive(dto))
+                menu.Items.Add("Open in OneDrive", null, async (_, _) => await OpenNodeInOneDriveAsync(dto));
             if (ProjectFileRecord.IsExcelFile(dto.Name ?? string.Empty) && dto.FileId.HasValue && !ro
                 && !string.Equals(_managerKey, "vehicle", StringComparison.OrdinalIgnoreCase))
             {
@@ -948,12 +1018,8 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
             menu.Items.Add(claimProject ? "Upload Claim File(s) Here" : "Upload File(s) Here", null, async (_, _) => await UploadFilesViaDialogAsync(folder)).Enabled = !ro;
             menu.Items.Add(claimProject ? "Upload Claim Folder Here" : "Upload Folder Here", null, async (_, _) => await UploadFolderViaDialogAsync(folder)).Enabled = !ro;
             menu.Items.Add("Evaluate Folder with AI", null, async (_, _) => await EvaluateAsync(dto)).Enabled = !ro;
-            if (string.Equals(_managerKey, "project", StringComparison.OrdinalIgnoreCase))
-            {
-                string? projectCode = ResolveProjectCode(node);
-                if (!string.IsNullOrWhiteSpace(projectCode))
-                    menu.Items.Add("Open in OneDrive", null, async (_, _) => await OpenInOneDriveAsync(projectCode!));
-            }
+            if (CanOpenInOneDrive(dto))
+                menu.Items.Add("Open in OneDrive", null, async (_, _) => await OpenNodeInOneDriveAsync(dto));
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Refresh", null, async (_, _) => await LoadTreeAsync(true));
         }
@@ -1083,20 +1149,40 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         catch (Exception ex) { ShowActionError($"Could not download '{dto.Name}'", ex); }
     }
 
-    private async Task OpenInOneDriveAsync(string projectCode)
+    private async Task OpenRootInOneDriveAsync()
     {
+        string rootRel = string.Equals(_managerKey, "vehicle", StringComparison.OrdinalIgnoreCase) ? "Vehicles" : string.Empty;
+        string label = string.IsNullOrEmpty(rootRel) ? "OneDrive root folder" : "OneDrive Vehicles folder";
+        await OpenPathInOneDriveAsync(rootRel, label);
+    }
+
+    private async Task OpenNodeInOneDriveAsync(FileTreeNodeDto dto)
+        => await OpenPathInOneDriveAsync(dto.RelativePath, dto.Name);
+
+    private async Task OpenPathInOneDriveAsync(string relativePath, string displayName)
+    {
+        if (_busy) return;
+        SetBusy(true);
         try
         {
-            var link = await ProjectFileClient.GetFolderLinkAsync(projectCode, null);
+            SetStatus($"Opening '{displayName}' in OneDrive…");
+            var link = await FileTreeClient.GetOneDriveLinkAsync(relativePath);
             if (link == null || string.IsNullOrWhiteSpace(link.OneDriveUrl))
             {
-                MessageBox.Show(this, "The OneDrive folder is unavailable (offline or not synced yet). Please try again later.",
+                UpdateStatusText();
+                MessageBox.Show(this, "This item is not available in OneDrive yet (offline or waiting for the next sync). Please try again in a few minutes.",
                     "Open in OneDrive", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
             Process.Start(new ProcessStartInfo(link.OneDriveUrl) { UseShellExecute = true });
+            UpdateStatusText();
         }
-        catch (Exception ex) { ShowActionError("Could not open OneDrive", ex); }
+        catch (Exception ex)
+        {
+            UpdateStatusText();
+            ShowActionError("Could not open OneDrive", ex);
+        }
+        finally { SetBusy(false); }
     }
 
     // =========================================================================
@@ -1170,6 +1256,7 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         _uploadFilesButton.Enabled = !busy && !ro;
         _uploadFolderButton.Enabled = !busy && !ro;
         UseWaitCursor = busy;
+        UpdateOneDriveButtonState();
     }
 
     // =========================================================================

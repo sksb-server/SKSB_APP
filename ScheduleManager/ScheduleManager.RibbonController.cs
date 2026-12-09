@@ -39,23 +39,25 @@ public class RibbonController : ManagerRibbonBase
 
     private static readonly WorkflowGuideSpec _workflowGuide = new(
         WindowTitle: "Daily Dispatch, Attendance & Payroll Guide",
-        Subtitle: "Follow this daily sequence to dispatch crews, reconcile punches, and auto-stage monthly hours into SQL Payroll.",
+        Subtitle: "One-time setup on the Preference sheets (Skills -> Teams -> Worker Preferences -> Project Requirements), then follow this 5-step daily sequence to dispatch crews, reconcile punches, and auto-stage monthly hours into SQL Payroll.",
         Steps: new[]
         {
-            new WorkflowGuideStep("Navigate to the Working Day",
-                "Use Previous Day, Today, or Next Day in the ribbon to load the target date. Editing past dates is guarded by PastRecordGuard, and staff active status / license validity are evaluated as of the selected Schedule Date."),
-            new WorkflowGuideStep("Assign Workers on the Daily Schedule Board",
-                "Assign workers to Day and Night project slots (enter manual Project Start/End times or premix holes when needed). Duplicate worker assignments on the same slot block saving until resolved. Use Print Schedule to export a clean PDF for site supervisors."),
-            new WorkflowGuideStep("Sync Thumbprint Terminal & Review Entries",
-                "Click Sync Thumbprint Terminal to pull biometric punches from the ZKTeco device into Attendance Entries. Review and approve any WhatsApp or manual attendance entries for the day."),
+            new WorkflowGuideStep("Select the Working Day",
+                "Click Previous Day, Today, or Next Day in the Ribbon (or change the date in cells A2/B2). Editing past dates is guarded by PastRecordGuard, and staff active status / license validity are evaluated as of the selected Schedule Date."),
+            new WorkflowGuideStep("Assign Workers/Teams & Vehicles on the Daily Schedule",
+                "Assign workers/teams and vehicles to Day and Night project slots (enter manual Project Start/End times or premix holes when needed). Duplicate worker assignments on the same slot block saving until resolved. Optionally click Print Schedule for a clean PDF for site supervisors."),
+            new WorkflowGuideStep("Sync Thumbprint Terminal & Review Attendance Entries",
+                "Click Sync Thumbprint Terminal to pull biometric punches into Attendance Entries. Approve WhatsApp rows, void bad punches by setting Is Approved = FALSE, and add an Override Reason on every Manual override."),
             new WorkflowGuideStep("Roll Up Attendance",
-                "Click Roll Up Attendance to compute shifts, late/early-out half-shifts, overtime (HW1.5), night-shift (I - NW 1.5), Public Holiday multipliers, and extra-project bonuses into the Daily Attendance table."),
+                "Click Roll Up Attendance to compute shifts, late/early-out half-shifts, overtime (HW1.5), night-shift (I - NW 1.5), Public Holiday multipliers, and extra-project bonuses into the Daily Attendance table. Check any amber ⚠ fallback rows."),
             new WorkflowGuideStep("Save (Ctrl+S) to Commit & Stage SQL Payroll",
                 "Click Save (Ctrl+S) to validate and commit the day's schedule and attendance. Every online Save automatically recalculates the full month (1st–last day) and stages Pending Wages (PT_WA), Pending Overtime (PT_OT), and Pending Unpaid Leave (PT_UL) into SQL Payroll in the background."),
         },
         RulesHeading: "Quick Attendance & Payroll Rules",
         Rules: new[]
         {
+            new WorkflowGuideRule("One-Time Preference Setup",
+                "Fill the Preference sheets once, in order: Skills -> Teams -> Worker Preferences -> Project Requirements. Revisit only when skills, teams, or project needs change."),
             new WorkflowGuideRule("Regular Shift & Paid Leaves",
                 "1.0 shift when present on time or on approved paid leave (AL/MC/HL); 0.5 when late or early checkout; 0 when absent or unpaid leave (UL deducted for MONTHLY staff)."),
             new WorkflowGuideRule("Public Holidays",

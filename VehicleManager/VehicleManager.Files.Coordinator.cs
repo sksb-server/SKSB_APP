@@ -271,10 +271,21 @@ internal static class OdometerFilesCoordinator
         error = string.Empty;
         string plate = VehiclePlateHelper.NormalizePlate(vehiclePlate);
 
-        VehicleFileRecord rec = existingFileId is > 0
-            ? Task.Run(() => VehicleFileClient.UpdateFileContentAsync(existingFileId.Value, localPath)).GetAwaiter().GetResult()
-            : Task.Run(() => VehicleFileClient.UploadFileAsync(VehicleFileCategory.FuelStatement, localPath,
-                vehiclePlate: plate, source: source, documentDate: date)).GetAwaiter().GetResult();
+        VehicleFileRecord rec;
+        try
+        {
+            rec = existingFileId is > 0
+                ? Task.Run(() => VehicleFileClient.UpdateFileContentAsync(existingFileId.Value, localPath)).GetAwaiter().GetResult()
+                : Task.Run(() => VehicleFileClient.UploadFileAsync(VehicleFileCategory.FuelStatement, localPath,
+                    vehiclePlate: plate, source: source, documentDate: date)).GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            var root = ex is AggregateException ae ? ae.GetBaseException() : ex;
+            AppLogger.Warn($"[OdometerFiles] Upload/link failed for fuel row {odometerId}: {root.Message}");
+            error = root.Message;
+            return false;
+        }
 
         string name = !string.IsNullOrWhiteSpace(rec.DisplayName) ? rec.DisplayName
             : !string.IsNullOrWhiteSpace(rec.OriginalName) ? rec.OriginalName : Path.GetFileName(localPath);

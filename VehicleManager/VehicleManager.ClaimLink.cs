@@ -24,6 +24,7 @@ internal static class VehicleClaimLink
     private static readonly object CacheLock = new();
     private static List<VehicleClaimLinkRow> _claims = new();
     private static Dictionary<long, VehicleClaimLinkRow> _byId = new();
+    private static Dictionary<string, List<VehicleClaimLinkRow>> _byProject = new(StringComparer.OrdinalIgnoreCase);
     private static bool _cacheLoaded;
 
     /// <summary>Union of claim ids linked anywhere in the last full resolution (guards per-vehicle double counting).</summary>
@@ -42,10 +43,12 @@ internal static class VehicleClaimLink
         var list = claims ?? new List<VehicleClaimLinkRow>();
         var byId = new Dictionary<long, VehicleClaimLinkRow>();
         foreach (var c in list) byId[c.ClaimId] = c;
+        var byProject = IndexByProject(list);
         lock (CacheLock)
         {
             _claims = list;
             _byId = byId;
+            _byProject = byProject;
             _cacheLoaded = true;
         }
         try { OfflineSnapshot.Save(list, writeToDatabase: false); }
@@ -72,10 +75,12 @@ internal static class VehicleClaimLink
         var loaded = list ?? new List<VehicleClaimLinkRow>();
         var byId = new Dictionary<long, VehicleClaimLinkRow>();
         foreach (var c in loaded) byId[c.ClaimId] = c;
+        var loadedByProject = IndexByProject(loaded);
         lock (CacheLock)
         {
             _claims = loaded;
             _byId = byId;
+            _byProject = loadedByProject;
             _cacheLoaded = true;
             return _claims;
         }
@@ -143,20 +148,67 @@ internal static class VehicleClaimLink
         return d;
     }
 
-    /// <summary>Every claim id linked anywhere on <paramref name="v"/> (master + 7 child tables).</summary>
-    internal static HashSet<long> CollectLinkedIds(VehicleRecord v)
+    private static Dictionary<string, List<VehicleClaimLinkRow>> IndexByProject(IEnumerable<VehicleClaimLinkRow>? claims)
     {
+        var d = new Dictionary<string, List<VehicleClaimLinkRow>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var c in claims ?? Enumerable.Empty<VehicleClaimLinkRow>())
+        {
+            string key = (c.ProjectId ?? string.Empty).Trim();
+            if (key.Length == 0) continue;
+            if (!d.TryGetValue(key, out var list)) d[key] = list = new List<VehicleClaimLinkRow>();
+            list.Add(c);
+        }
+        return d;
+    }
+
+    /// <summary>Qualifying claims in <paramref name="direction"/> targeting <paramref name="projectCode"/> (empty when none).</summary>
+    private static List<VehicleClaimLinkRow> ProjectClaims(string? projectCode, string direction, IReadOnlyDictionary<string, List<VehicleClaimLinkRow>> byProject)
+    {
+        string key = (projectCode ?? string.Empty).Trim();
+        if (key.Length == 0 || !byProject.TryGetValue(key, out var all)) return new List<VehicleClaimLinkRow>();
+        return all.Where(c => IsDirection(c, direction)).ToList();
+    }
+
+    /// <summary>Project-code claims first (ProjectCode non-empty and matched), else legacy Claim ID matches.</summary>
+    private static decimal? ResolveRow(string? projectCode, string? legacyIds, string direction, decimal? legacy,
+        IReadOnlyDictionary<long, VehicleClaimLinkRow> byId, IReadOnlyDictionary<string, List<VehicleClaimLinkRow>> byProject)
+    {
+        var matched = ProjectClaims(projectCode, direction, byProject);
+        return matched.Count > 0 ? matched.Sum(c => c.TotalAmount) : Resolve(legacyIds, direction, legacy, byId);
+    }
+
+    /// <summary>Claims backing a child row: ProjectCode-matched claims first, else legacy ClaimIds-matched claims.</summary>
+    internal static List<VehicleClaimLinkRow> GetClaimsForRow(string? projectCode, string? legacyClaimIds, string direction)
+    {
+        EnsureCacheLoaded();
+        Dictionary<long, VehicleClaimLinkRow> byId;
+        Dictionary<string, List<VehicleClaimLinkRow>> byProject;
+        lock (CacheLock) { byId = _byId; byProject = _byProject; }
+
+        var matched = ProjectClaims(projectCode, direction, byProject);
+        if (matched.Count > 0) return matched;
+        var legacy = new List<VehicleClaimLinkRow>();
+        foreach (long id in ClaimIdLinkHelper.ParseIds(legacyClaimIds))
+            if (byId.TryGetValue(id, out var c) && IsDirection(c, direction)) legacy.Add(c);
+        return legacy;
+    }
+
+    /// <summary>Every claim id linked anywhere on <paramref name="v"/> (master + 7 child tables, by Claim ID and by Project Code).</summary>
+    internal static HashSet<long> CollectLinkedIds(VehicleRecord v, IReadOnlyDictionary<string, List<VehicleClaimLinkRow>>? byProject = null)
+    {
+        if (byProject == null) lock (CacheLock) byProject = _byProject;
         var set = new HashSet<long>();
         void Add(string? raw) { foreach (long id in ClaimIdLinkHelper.ParseIds(raw)) set.Add(id); }
+        void AddProject(string? code, string direction) { foreach (var c in ProjectClaims(code, direction, byProject)) set.Add(c.ClaimId); }
         Add(v.VehicleDetail?.BoughtClaimIds);
         Add(v.VehicleDetail?.SoldClaimIds);
-        foreach (var x in v.Maintenances ?? new()) Add(x.ClaimIds);
-        foreach (var x in v.Services ?? new()) Add(x.ClaimIds);
-        foreach (var x in v.Insurances ?? new()) Add(x.ClaimIds);
-        foreach (var x in v.Permits ?? new()) Add(x.ClaimIds);
-        foreach (var x in v.RoadTaxes ?? new()) Add(x.ClaimIds);
-        foreach (var x in v.Inspections ?? new()) Add(x.ClaimIds);
-        foreach (var x in v.InsuranceClaims ?? new()) Add(x.ClaimIds);
+        foreach (var x in v.Maintenances ?? new()) { Add(x.ClaimIds); AddProject(x.ProjectCode, ClaimDirections.Out); }
+        foreach (var x in v.Services ?? new()) { Add(x.ClaimIds); AddProject(x.ProjectCode, ClaimDirections.Out); }
+        foreach (var x in v.Insurances ?? new()) { Add(x.ClaimIds); AddProject(x.ProjectCode, ClaimDirections.Out); }
+        foreach (var x in v.Permits ?? new()) { Add(x.ClaimIds); AddProject(x.ProjectCode, ClaimDirections.Out); }
+        foreach (var x in v.RoadTaxes ?? new()) { Add(x.ClaimIds); AddProject(x.ProjectCode, ClaimDirections.Out); }
+        foreach (var x in v.Inspections ?? new()) { Add(x.ClaimIds); AddProject(x.ProjectCode, ClaimDirections.Out); }
+        foreach (var x in v.InsuranceClaims ?? new()) { Add(x.ClaimIds); AddProject(x.ProjectCode, ClaimDirections.In); }
         return set;
     }
 
@@ -173,6 +225,7 @@ internal static class VehicleClaimLink
     {
         if (vehicles == null) return;
         var byId = Index(claims);
+        var byProject = IndexByProject(claims);
         var global = new HashSet<long>();
 
         foreach (var v in vehicles)
@@ -182,15 +235,15 @@ internal static class VehicleClaimLink
             d.BoughtPrice = Resolve(d.BoughtClaimIds, ClaimDirections.Out, d.BoughtPrice, byId);
             d.SoldPrice = Resolve(d.SoldClaimIds, ClaimDirections.In, d.SoldPrice, byId);
 
-            foreach (var m in v.Maintenances ?? new()) m.RepairCost = Resolve(m.ClaimIds, ClaimDirections.Out, m.RepairCost, byId);
-            foreach (var s in v.Services ?? new()) s.Cost = Resolve(s.ClaimIds, ClaimDirections.Out, s.Cost, byId);
-            foreach (var i in v.Insurances ?? new()) i.Amount = Resolve(i.ClaimIds, ClaimDirections.Out, i.Amount, byId);
-            foreach (var p in v.Permits ?? new()) p.Amount = Resolve(p.ClaimIds, ClaimDirections.Out, p.Amount, byId);
-            foreach (var r in v.RoadTaxes ?? new()) r.Amount = Resolve(r.ClaimIds, ClaimDirections.Out, r.Amount, byId);
-            foreach (var i in v.Inspections ?? new()) i.Amount = Resolve(i.ClaimIds, ClaimDirections.Out, i.Amount, byId);
-            foreach (var c in v.InsuranceClaims ?? new()) c.ClaimAmount = Resolve(c.ClaimIds, ClaimDirections.In, c.ClaimAmount, byId);
+            foreach (var m in v.Maintenances ?? new()) m.RepairCost = ResolveRow(m.ProjectCode, m.ClaimIds, ClaimDirections.Out, m.RepairCost, byId, byProject);
+            foreach (var s in v.Services ?? new()) s.Cost = ResolveRow(s.ProjectCode, s.ClaimIds, ClaimDirections.Out, s.Cost, byId, byProject);
+            foreach (var i in v.Insurances ?? new()) i.Amount = ResolveRow(i.ProjectCode, i.ClaimIds, ClaimDirections.Out, i.Amount, byId, byProject);
+            foreach (var p in v.Permits ?? new()) p.Amount = ResolveRow(p.ProjectCode, p.ClaimIds, ClaimDirections.Out, p.Amount, byId, byProject);
+            foreach (var r in v.RoadTaxes ?? new()) r.Amount = ResolveRow(r.ProjectCode, r.ClaimIds, ClaimDirections.Out, r.Amount, byId, byProject);
+            foreach (var i in v.Inspections ?? new()) i.Amount = ResolveRow(i.ProjectCode, i.ClaimIds, ClaimDirections.Out, i.Amount, byId, byProject);
+            foreach (var c in v.InsuranceClaims ?? new()) c.ClaimAmount = ResolveRow(c.ProjectCode, c.ClaimIds, ClaimDirections.In, c.ClaimAmount, byId, byProject);
 
-            global.UnionWith(CollectLinkedIds(v));
+            global.UnionWith(CollectLinkedIds(v, byProject));
         }
 
         if (vehicles.Count > 1)
@@ -291,6 +344,7 @@ internal static class VehicleClaimLink
         {
             _claims = new();
             _byId = new();
+            _byProject = new(StringComparer.OrdinalIgnoreCase);
             _cacheLoaded = false;
             _lastGlobalLinked = new();
         }

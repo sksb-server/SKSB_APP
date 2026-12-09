@@ -1,6 +1,18 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.5.0",
+        "date":  "2026-12-09",
+        "notes":  [
+                      "Vehicle Manager: attach \u0026 track source files for vehicles, insurance, permits, road tax \u0026 inspections",
+                      "Vehicle \u0026 Claim Manager: automatic vehicle project codes link claims to vehicle costs without retyping plates",
+                      "Claim Manager: split combined receipts into multiple project lines directly in the import dialog",
+                      "Project Manager: smarter AI PDF/screenshot import (including Air Selangor iJob mobile work orders)",
+                      "Server Files panel: open any folder or file directly in OneDrive",
+                      "Clearer network \u0026 offline diagnostics plus automatic error reporting across all apps"
+                  ]
+    },
+    {
         "version":  "1.4.1",
         "date":  "2026-12-08",
         "notes":  [

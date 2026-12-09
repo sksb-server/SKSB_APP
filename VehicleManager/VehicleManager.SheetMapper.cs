@@ -1,6 +1,9 @@
 ﻿namespace SKSB_App.VehicleManager;
 
+using ExcelDna.Integration;
+using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Types;
+using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
 using SKSB_App.Core.WorkbookSave.Validation;
 
@@ -87,6 +90,24 @@ internal static partial class SheetMapper
                 if (wsOdo != null) OdometerFilesCoordinator.StyleSourceFileColumn(wsOdo, "OdometersTable");
             }
             catch (Exception ex) { SKSB_App.Core.Diagnostics.AppLogger.Warn($"[OdometerFiles] Source File styling skipped: {ex.Message}"); }
+
+            try
+            {
+                dynamic? wsMaster = SheetMapperHelper.ResolveSheetSafely((object)wb, AllVehicleAliases, MasterSheetName);
+                if (wsMaster != null) ComplianceFilesCoordinator.StyleSourceFileColumn(wsMaster, MasterTableName);
+            }
+            catch (Exception ex) { SKSB_App.Core.Diagnostics.AppLogger.Warn($"[ComplianceFiles] {MasterTableName} Source File styling skipped: {ex.Message}"); }
+
+            foreach (var info in ComplianceFilesCoordinator.Tables)
+            {
+                try
+                {
+                    var aliases = AliasesForTable(info.ExcelTable);
+                    dynamic? ws = SheetMapperHelper.ResolveSheetSafely((object)wb, aliases, aliases[0]);
+                    if (ws != null) ComplianceFilesCoordinator.StyleSourceFileColumn(ws, info.ExcelTable);
+                }
+                catch (Exception ex) { SKSB_App.Core.Diagnostics.AppLogger.Warn($"[ComplianceFiles] {info.ExcelTable} Source File styling skipped: {ex.Message}"); }
+            }
         },
 
         ApplyMasterCalculations = ApplyVehicleCalculations,
@@ -154,16 +175,284 @@ internal static partial class SheetMapper
     // 2. MASTER EXTRACTION & POPULATE PIPELINES
     // =========================================================================
     internal static (List<VehicleRecord>? Data, List<ValidationIssue> Errors, List<ValidationIssue> Warnings) ExtractVehicleRecordsWithDiagnostics()
-        => WorkbookMapper.ExtractMasterAndChildrenWithDiagnostics(Mapping);
+    {
+        var result = WorkbookMapper.ExtractMasterAndChildrenWithDiagnostics(Mapping);
+        if (result.Data != null)
+        {
+            try { EnforceVehicleMasterDraftUntilFile(result.Data, result.Warnings); }
+            catch (Exception ex) { SKSB_App.Core.Diagnostics.AppLogger.Warn($"[VehicleManager] Draft gate skipped: {ex.Message}"); }
+            try { AppendProofWarnings(result.Data, result.Warnings); }
+            catch (Exception ex) { SKSB_App.Core.Diagnostics.AppLogger.Warn($"[VehicleManager] Proof warnings skipped: {ex.Message}"); }
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Strict Draft gate: online, a vehicle without a VOC / Geran (server link, pending upload or linked id) is forced to Draft
+    /// (Decommissioned / None / already Draft are left alone) with a non-blocking warning on the Status cell.
+    /// </summary>
+    private static void EnforceVehicleMasterDraftUntilFile(List<VehicleRecord> data, List<ValidationIssue> warnings)
+    {
+        if (ServerEnvironment.IsOffline) return;
+
+        TableIndex? idx = null;
+        Dictionary<string, int>? rowByPlate = null;
+        bool located = false;
+
+        void LocateOnce()
+        {
+            if (located) return;
+            located = true;
+            try
+            {
+                dynamic? wb = ((dynamic)ExcelDnaUtil.Application).ActiveWorkbook;
+                if (wb == null) return;
+                dynamic? ws = SheetMapperHelper.ResolveSheetSafely((object)wb, AllVehicleAliases, MasterSheetName);
+                dynamic? lo = null;
+                if (ws != null) { try { lo = ws.ListObjects[MasterTableName]; } catch { } }
+                dynamic? body = lo?.DataBodyRange;
+                if (ws == null || lo == null || body == null) return;
+                int rows = (int)body.Rows.Count, colCount = (int)lo.Range.Columns.Count;
+                object[,] hdr = TableMapper.GetRange2DValues((object)lo.HeaderRowRange, 1, colCount);
+                var cols = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                for (int c = 1; c <= colCount; c++) cols.TryAdd(TableMapper.NormalizeHeader(hdr[1, c]?.ToString() ?? string.Empty), c);
+                rowByPlate = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                if (cols.TryGetValue(TableMapper.NormalizeHeader("Vehicle Plate"), out int plateCol))
+                {
+                    object[,] grid = TableMapper.GetRange2DValues((object)body, rows, colCount);
+                    for (int r = 1; r <= rows; r++)
+                        rowByPlate.TryAdd(VehiclePlateHelper.NormalizePlate(grid[r, plateCol]?.ToString()), r);
+                }
+                idx = new TableIndex((string)ws.Name, (int)body.Row, (int)lo.Range.Column, cols, new Dictionary<long, int>());
+            }
+            catch (Exception ex) { SKSB_App.Core.Diagnostics.AppLogger.Warn($"[VehicleManager] Draft gate locator skipped: {ex.Message}"); }
+        }
+
+        foreach (var v in data)
+        {
+            if (string.IsNullOrWhiteSpace(v.VehiclePlate)) continue;
+            if (v.VehicleStatus is VehicleStatus.Draft or VehicleStatus.Decommissioned or VehicleStatus.None) continue;
+
+            bool hasVoc = v.VehicleDetail.SourceFileId is > 0
+                || ComplianceFilesCoordinator.GetMasterServerFile(v.VehiclePlate).FileId is > 0
+                || ComplianceFilesCoordinator.HasPendingMaster(v.VehiclePlate);
+            if (hasVoc) continue;
+
+            v.VehicleStatus = VehicleStatus.Draft;
+            string plate = VehiclePlateHelper.NormalizePlate(v.VehiclePlate);
+            LocateOnce();
+            string sheet = idx?.Sheet ?? MasterSheetName;
+            int row = 0, col = 0;
+            if (idx != null && rowByPlate != null && rowByPlate.TryGetValue(plate, out int r)
+                && idx.Cols.TryGetValue(TableMapper.NormalizeHeader("Status"), out int c))
+            {
+                row = idx.BodyTop + r - 1;
+                col = idx.FirstCol + c - 1;
+            }
+            warnings.Add(new ValidationIssue(ValidationSeverity.Warning, sheet, MasterTableName, row, col, "Status",
+                $"Vehicle '{plate}' has no VOC / Geran uploaded — Status was automatically set to Draft until a Source File is attached."));
+        }
+    }
 
     internal static void PopulateWorksheet(List<VehicleRecord> records)
     {
         foreach (var v in records ?? new List<VehicleRecord>())
+        {
+            ComplianceFilesCoordinator.RestoreMasterServerFields(v);
+            v.VehicleDetail.SourceFileDisplay = ComplianceFilesCoordinator.DisplayForMaster(v);
             foreach (var o in v.OdometerLogs ?? new List<OdometerLog>())
             {
                 OdometerFilesCoordinator.RestoreServerFields(o);
                 o.SourceFileDisplay = OdometerFilesCoordinator.DisplayFor(o);
             }
+            foreach (var r in v.Insurances ?? new List<VehicleInsurance>()) RestoreCompliance(r, x => r.SourceFileDisplay = x);
+            foreach (var r in v.Permits ?? new List<VehiclePermit>()) RestoreCompliance(r, x => r.SourceFileDisplay = x);
+            foreach (var r in v.RoadTaxes ?? new List<RoadTax>()) RestoreCompliance(r, x => r.SourceFileDisplay = x);
+            foreach (var r in v.Inspections ?? new List<Inspection>()) RestoreCompliance(r, x => r.SourceFileDisplay = x);
+        }
         WorkbookMapper.PopulateMasterAndChildren(Mapping, records);
+    }
+
+    private static void RestoreCompliance(object row, Action<string> setDisplay)
+    {
+        ComplianceFilesCoordinator.RestoreServerFields(row);
+        setDisplay(ComplianceFilesCoordinator.DisplayFor(row));
+    }
+
+    private static string[] AliasesForTable(string excelTable) => excelTable switch
+    {
+        "InsurancesTable" => InsuranceAliases,
+        "PermitsTable" => PermitAliases,
+        "RoadTaxesTable" => RoadTaxAliases,
+        _ => InspectionAliases
+    };
+
+    // =========================================================================
+    // 3. PROOF WARNINGS (non-blocking; all rows including existing DB rows)
+    // =========================================================================
+    private sealed record TableIndex(string Sheet, int BodyTop, int FirstCol, Dictionary<string, int> Cols, Dictionary<long, int> RowById);
+
+    /// <summary>Resolves sheet / row / column of a row's cell; falls back to (default sheet, 0, 0) when not locatable.</summary>
+    private sealed class ProofLocator
+    {
+        private readonly object? _wb;
+        private readonly Dictionary<string, TableIndex?> _cache = new();
+        public ProofLocator(object? wb) { _wb = wb; }
+
+        public (string Sheet, int Row, int Col) Locate(string table, string[] aliases, string idHeader, long id, string header)
+        {
+            var idx = Get(table, aliases, idHeader);
+            if (idx == null) return (aliases[0], 0, 0);
+            if (id <= 0 || !idx.Cols.TryGetValue(TableMapper.NormalizeHeader(header), out int c) || !idx.RowById.TryGetValue(id, out int r))
+                return (idx.Sheet, 0, 0);
+            return (idx.Sheet, idx.BodyTop + r - 1, idx.FirstCol + c - 1);
+        }
+
+        private TableIndex? Get(string table, string[] aliases, string idHeader)
+        {
+            if (_cache.TryGetValue(table, out var cached)) return cached;
+            TableIndex? built = null;
+            try
+            {
+                if (_wb != null)
+                {
+                    dynamic? ws = SheetMapperHelper.ResolveSheetSafely(_wb, aliases, aliases[0]);
+                    dynamic? lo = null;
+                    if (ws != null) { try { lo = ws.ListObjects[table]; } catch { } }
+                    dynamic? body = lo?.DataBodyRange;
+                    if (ws != null && lo != null && body != null)
+                    {
+                        int rows = (int)body.Rows.Count, colCount = (int)lo.Range.Columns.Count;
+                        object[,] hdr = TableMapper.GetRange2DValues((object)lo.HeaderRowRange, 1, colCount);
+                        var cols = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                        for (int c = 1; c <= colCount; c++)
+                            cols.TryAdd(TableMapper.NormalizeHeader(hdr[1, c]?.ToString() ?? string.Empty), c);
+                        var byId = new Dictionary<long, int>();
+                        if (cols.TryGetValue(TableMapper.NormalizeHeader(idHeader), out int idCol))
+                        {
+                            object[,] grid = TableMapper.GetRange2DValues((object)body, rows, colCount);
+                            for (int r = 1; r <= rows; r++)
+                                if (TableMapper.ConvertValue(grid[r, idCol], typeof(long)) is long l && l > 0) byId.TryAdd(l, r);
+                        }
+                        built = new TableIndex((string)ws.Name, (int)body.Row, (int)lo.Range.Column, cols, byId);
+                    }
+                }
+            }
+            catch (Exception ex) { SKSB_App.Core.Diagnostics.AppLogger.Warn($"[VehicleManager] Proof locator skipped for {table}: {ex.Message}"); }
+            _cache[table] = built;
+            return built;
+        }
+    }
+
+    /// <summary>
+    /// Adds non-blocking warnings for closed / settled rows that lack proof: a Source File (fuel, insurance, permit,
+    /// road tax, inspection) or a linked Claim ID (maintenance, service, insurance claim). Forecast / open states are exempt.
+    /// </summary>
+    private static void AppendProofWarnings(List<VehicleRecord> data, List<ValidationIssue> warnings)
+    {
+        object? wb = null;
+        try { wb = ((dynamic)ExcelDnaUtil.Application).ActiveWorkbook; } catch { }
+        var loc = new ProofLocator(wb);
+        const string SrcHeader = "Source File";
+        const string ClaimHeader = "Claim ID";
+        const string ProjectHeader = "Project Code";
+
+        void Warn(string table, string[] aliases, string idHeader, long id, string header, string message)
+        {
+            var (sheet, row, col) = loc.Locate(table, aliases, idHeader, id, header);
+            warnings.Add(new ValidationIssue(ValidationSeverity.Warning, sheet, table, row, col, header, message));
+        }
+
+        void CheckFile(object rowObj, string table, string[] aliases, string idHeader, long id, string label)
+        {
+            if (!ComplianceFilesCoordinator.TryDescribeForProof(rowObj, out long? fileId, out var db)) return;
+            bool hasFile = fileId is > 0 || ComplianceFilesCoordinator.GetServerFile(db, id).FileId is > 0;
+            if (hasFile || ComplianceFilesCoordinator.HasPendingFor(rowObj)) return;
+            Warn(table, aliases, idHeader, id, SrcHeader, $"{label} has no proof — attach a Source File.");
+        }
+
+        void CheckClaim(string? projectCode, string? claimIds, string direction, string table, string[] aliases, string idHeader, long id, string label)
+        {
+            if (VehicleClaimLink.GetClaimsForRow(projectCode, claimIds, direction).Count > 0) return;
+            var (_, _, col) = loc.Locate(table, aliases, idHeader, id, ProjectHeader);
+            Warn(table, aliases, idHeader, id, col > 0 ? ProjectHeader : ClaimHeader,
+                $"{label} has no linked claim — submit a Claim Manager claim against Project Code '{(string.IsNullOrWhiteSpace(projectCode) ? "(assigned on save)" : projectCode)}'.");
+        }
+
+        // Non-blocking: every claim sourcing a row should be dated within [from - graceBefore, to + graceAfter].
+        void CheckDates(string? projectCode, string? claimIds, string direction, string table, string[] aliases, string idHeader,
+            long id, string label, string header, DateOnly from, DateOnly to, int graceBefore, int graceAfter)
+        {
+            DateOnly lo = from.AddDays(-graceBefore), hi = to.AddDays(graceAfter);
+            foreach (var c in VehicleClaimLink.GetClaimsForRow(projectCode, claimIds, direction))
+            {
+                if (c.ReceiptDate >= lo && c.ReceiptDate <= hi) continue;
+                Warn(table, aliases, idHeader, id, header,
+                    $"{label}: claim #{c.ClaimId} Receipt Date {c.ReceiptDate:dd/MM/yyyy} is outside the expected window {lo:dd/MM/yyyy} – {hi:dd/MM/yyyy}.");
+            }
+        }
+
+        foreach (var v in data)
+        {
+            string plate = VehiclePlateHelper.NormalizePlate(v.VehiclePlate);
+
+            foreach (var r in v.Insurances ?? new List<VehicleInsurance>())
+                if (r.Status is InsuranceStatus.Active or InsuranceStatus.Expired)
+                    CheckFile(r, "InsurancesTable", InsuranceAliases, "Insurance Renewal ID", r.InsuranceID, $"Insurance {plate} ({r.RenewDate:dd/MM/yyyy})");
+            foreach (var r in v.Permits ?? new List<VehiclePermit>())
+                if (r.Status is VehiclePermitStatus.Active or VehiclePermitStatus.Expired)
+                    CheckFile(r, "PermitsTable", PermitAliases, "Permit ID", r.PermitID, $"Permit {plate} ({r.RenewDate:dd/MM/yyyy})");
+            foreach (var r in v.RoadTaxes ?? new List<RoadTax>())
+                if (r.Status is RoadTaxStatus.Active or RoadTaxStatus.Expired)
+                    CheckFile(r, "RoadTaxesTable", RoadTaxAliases, "Road Tax ID", r.RoadTaxID, $"Road tax {plate} ({r.RenewDate:dd/MM/yyyy})");
+            foreach (var r in v.Inspections ?? new List<Inspection>())
+                if (r.Status is InspectionStatus.Completed or InspectionStatus.Expired)
+                    CheckFile(r, "InspectionsTable", InspectionAliases, "Inspection ID", r.InspectionID, $"Inspection {plate} ({r.ScheduleDateIn:dd/MM/yyyy})");
+
+            foreach (var o in v.OdometerLogs ?? new List<OdometerLog>())
+            {
+                if (o.Amount <= 0m) continue;
+                bool hasFile = o.SourceFileId is > 0 || OdometerFilesCoordinator.GetServerFile(o.OdometerID).FileId is > 0;
+                if (hasFile || OdometerFilesCoordinator.HasPendingFor(o.OdometerID, OdometerFilesCoordinator.SignatureOf(o))) continue;
+                Warn("OdometersTable", OdometerAliases, "Fuel Transaction ID", o.OdometerID, SrcHeader,
+                    $"Fuel transaction {plate} ({o.Date:dd/MM/yyyy}) has no proof — attach the fuel statement as Source File.");
+            }
+
+            const string Out = ClaimDirections.Out, In = ClaimDirections.In;
+
+            foreach (var m in v.Maintenances ?? new List<Maintenance>())
+            {
+                if (m.MaintenanceStatus == MaintenanceStatus.Completed)
+                    CheckClaim(m.ProjectCode, m.ClaimIds, Out, "MaintenancesTable", MaintenanceAliases, "Maintenance ID", m.MaintenanceID, $"Completed maintenance {plate} #{m.MaintenanceID}");
+                CheckDates(m.ProjectCode, m.ClaimIds, Out, "MaintenancesTable", MaintenanceAliases, "Maintenance ID", m.MaintenanceID,
+                    $"Maintenance {plate} #{m.MaintenanceID}", "Date In", m.DateIn, m.DateCompleted ?? m.EstimatedReturn, 7, 7);
+            }
+            foreach (var s in v.Services ?? new List<VehicleService>())
+            {
+                if (s.Status == VehicleServiceStatus.Completed)
+                    CheckClaim(s.ProjectCode, s.ClaimIds, Out, "ServicesTable", ServiceAliases, "Service ID", s.ServiceID, $"Completed service {plate} #{s.ServiceID}");
+                CheckDates(s.ProjectCode, s.ClaimIds, Out, "ServicesTable", ServiceAliases, "Service ID", s.ServiceID,
+                    $"Service {plate} #{s.ServiceID}", "Service Date", s.ServiceDate, s.ServiceDate, 7, 7);
+            }
+            foreach (var r in v.Insurances ?? new List<VehicleInsurance>())
+                CheckDates(r.ProjectCode, r.ClaimIds, Out, "InsurancesTable", InsuranceAliases, "Insurance Renewal ID", r.InsuranceID,
+                    $"Insurance {plate} #{r.InsuranceID}", "Renewal Date", r.RenewDate, r.RenewDate, 14, 14);
+            foreach (var r in v.Permits ?? new List<VehiclePermit>())
+                CheckDates(r.ProjectCode, r.ClaimIds, Out, "PermitsTable", PermitAliases, "Permit ID", r.PermitID,
+                    $"Permit {plate} #{r.PermitID}", "Renewal Date", r.RenewDate, r.RenewDate, 14, 14);
+            foreach (var r in v.RoadTaxes ?? new List<RoadTax>())
+                CheckDates(r.ProjectCode, r.ClaimIds, Out, "RoadTaxesTable", RoadTaxAliases, "Road Tax ID", r.RoadTaxID,
+                    $"Road tax {plate} #{r.RoadTaxID}", "Renewal Date", r.RenewDate, r.RenewDate, 14, 14);
+            foreach (var i in v.Inspections ?? new List<Inspection>())
+                CheckDates(i.ProjectCode, i.ClaimIds, Out, "InspectionsTable", InspectionAliases, "Inspection ID", i.InspectionID,
+                    $"Inspection {plate} #{i.InspectionID}", "Schedule Date In", i.ScheduleDateIn, i.DateOut, 7, 7);
+            foreach (var c in v.InsuranceClaims ?? new List<InsuranceClaim>())
+            {
+                if (c.Status == InsuranceClaimStatus.Settled)
+                    CheckClaim(c.ProjectCode, c.ClaimIds, In, "InsuranceClaimsTable", InsuranceClaimAliases, "Insurance Claim ID", c.ClaimID, $"Settled insurance claim {plate} #{c.ClaimID}");
+                CheckDates(c.ProjectCode, c.ClaimIds, In, "InsuranceClaimsTable", InsuranceClaimAliases, "Insurance Claim ID", c.ClaimID,
+                    $"Insurance claim {plate} #{c.ClaimID}", "Claim Date", c.ClaimDate, c.SettlementDate ?? c.ClaimDate, 7, 14);
+            }
+        }
     }
 }

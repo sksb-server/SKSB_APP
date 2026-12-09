@@ -695,7 +695,9 @@ public static class AuthRepository
         }
         catch (Exception ex) when (ServerEnvironment.IsConnectionException(ex))
         {
-            return AuthLoginResult.Fail("Server unreachable.");
+            return AuthLoginResult.Fail(ServerEnvironment.SimulateOffline
+                ? "Simulated offline mode active."
+                : NetworkDiagnostics.FormatLocalized().Body);
         }
     }
 

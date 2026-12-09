@@ -8,6 +8,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using System.Threading;
 using ExcelDna.Integration;
+using SKSB_App.Core.RuntimeUI.BugReport;
 // Add-in entry
 
 public class AddIn : IExcelAddIn
@@ -62,6 +63,7 @@ public class AddIn : IExcelAddIn
             return;
         }
 
+        AutoBugReporter.InstallForExcelAddIn("ReportGenerator");
         Logger.Log($"=== AddIn AutoOpen Triggered ({ExcelDnaUtil.XllPath}) ===");
         ReportSessionContext.Load();
 
@@ -133,6 +135,7 @@ public class AddIn : IExcelAddIn
             _isPrimaryInstance = null;
         }
 
+        AutoBugReporter.UninstallForExcelAddIn();
         WorksheetDropTracker.Stop();
         if (_dropSweeperTimer != null)
         {

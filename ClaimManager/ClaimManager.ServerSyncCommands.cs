@@ -28,6 +28,7 @@ internal static class ServerSyncCommands
     private static List<ClaimTypeRecord> _claimTypes = new();
     private static List<VehicleGlAccountRecord> _vehicleGlAccounts = new();
     private static Dictionary<string, string> _projectSqlMap = new(StringComparer.OrdinalIgnoreCase);
+    private static Dictionary<string, string> _projectVehiclePlateMap = new(StringComparer.OrdinalIgnoreCase);
     private static Dictionary<long, string> _staffNameMap = new();
     private static bool _cachesLoaded;
 
@@ -267,6 +268,14 @@ internal static class ServerSyncCommands
 
     /// <summary>project_id (upper) -> sql_account_project_code.</summary>
     internal static IReadOnlyDictionary<string, string> ProjectSqlMap { get { lock (_cacheSync) return _projectSqlMap; } }
+
+    /// <summary>Normalized vehicle plate of <paramref name="projectId"/> (project_master.vehicle_plate), or empty.</summary>
+    internal static string VehiclePlateOf(string? projectId)
+    {
+        string key = RowDelta.NormUpperKey(projectId ?? string.Empty);
+        if (key.Length == 0) return string.Empty;
+        lock (_cacheSync) return _projectVehiclePlateMap.TryGetValue(key, out var plate) ? plate : string.Empty;
+    }
 
     /// <summary>staff_id -> short name (full name when no short name exists).</summary>
     internal static IReadOnlyDictionary<long, string> StaffNameMap { get { lock (_cacheSync) return _staffNameMap; } }
@@ -878,19 +887,23 @@ internal static class ServerSyncCommands
         catch (Exception ex) { AppLogger.Warn($"[{Module}] Staff lookup failed: {ex.Message}"); }
 
         var projectMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var projectPlateMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         try
         {
             var rows = ServerSyncHelper.LookupFromServerOrSnapshot(Module, "project_master",
-                db => db.Query<dynamic>("SELECT project_id, COALESCE(sql_account_project_code, '') AS sql_code FROM project_master ORDER BY project_id;")
-                    .Select(r => (Id: ((object?)r.project_id)?.ToString() ?? string.Empty, Sql: ((object?)r.sql_code)?.ToString() ?? string.Empty))
+                db => db.Query<dynamic>("SELECT project_id, COALESCE(sql_account_project_code, '') AS sql_code, COALESCE(vehicle_plate, '') AS plate FROM project_master ORDER BY project_id;")
+                    .Select(r => (Id: ((object?)r.project_id)?.ToString() ?? string.Empty, Sql: ((object?)r.sql_code)?.ToString() ?? string.Empty, Plate: ((object?)r.plate)?.ToString() ?? string.Empty))
                     .ToList(),
                 () => (OfflineSnapshot.Load<List<ProjectRecord>>() ?? new List<ProjectRecord>())
-                    .Select(p => (Id: p.ProjectCode ?? string.Empty, Sql: p.ProjectDetails?.SqlAccountProjectCode ?? string.Empty))
+                    .Select(p => (Id: p.ProjectCode ?? string.Empty, Sql: p.ProjectDetails?.SqlAccountProjectCode ?? string.Empty, Plate: p.ProjectDetails?.VehiclePlate ?? string.Empty))
                     .ToList());
-            foreach (var (id, sql) in rows)
+            foreach (var (id, sql, plate) in rows)
             {
                 string key = RowDelta.NormUpperKey(id);
-                if (key.Length > 0) projectMap[key] = sql.Trim();
+                if (key.Length == 0) continue;
+                projectMap[key] = sql.Trim();
+                string p = plate.Trim().ToUpperInvariant();
+                if (p.Length > 0) projectPlateMap[key] = p;
             }
         }
         catch (Exception ex) { AppLogger.Warn($"[{Module}] Project lookup failed: {ex.Message}"); }
@@ -904,6 +917,7 @@ internal static class ServerSyncCommands
             _paymentAccounts = paymentAccounts;
             _staffNameMap = staffMap;
             _projectSqlMap = projectMap;
+            _projectVehiclePlateMap = projectPlateMap;
             _claimTypes = types;
             _vehicleGlAccounts = vehicles;
             _cachesLoaded = true;

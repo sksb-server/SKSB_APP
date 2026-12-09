@@ -1094,8 +1094,17 @@ public class PortalForm : Form
             session = AuthSessionStore.LoadOfflineCache(machine);
             if (session == null)
             {
-                MessageBox.Show(Loc.T("portal.user.noAccessOffline"), Loc.T("portal.header"),
-                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                if (ServerEnvironment.SimulateOffline)
+                {
+                    MessageBox.Show(Loc.T("portal.user.noAccessOffline"), Loc.T("portal.header"),
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+                else
+                {
+                    var (diagTitle, diagBody) = NetworkDiagnostics.FormatLocalized();
+                    MessageBox.Show($"{diagBody}\n\n{Loc.T("portal.user.noAccessOfflineNote")}", diagTitle,
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
                 return null;
             }
         }

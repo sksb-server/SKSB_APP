@@ -15,7 +15,7 @@ public enum VehicleType
 
 public enum VehicleStatus
 {
-    Active, Service_Needed, In_Shop, Expired, Reserved, Decommissioned, Suspended, None
+    Draft, Active, Service_Needed, In_Shop, Expired, Reserved, Decommissioned, Suspended, None
 }
 
 public enum ServiceType
@@ -97,11 +97,11 @@ public record VehicleRecord
 
     [ExcelColumn("Status")]
     [ColumnRule("VehicleStatusList", IsWarningOnly = true)]
-    [ColumnDefault(DefaultKind.Literal, literalValue: "Active")]
+    [ColumnDefault(DefaultKind.Literal, literalValue: "Draft")]
     [ColumnStateGuard(1, StateConditionKind.ColumnNotEmpty, "Decommissioned", "Active", "Sold Date", DisallowForcedValueWhenFalse = true)]
-    [ColumnStateGuard(2, StateConditionKind.DateExpired, "Expired", "Active", "Road Tax Expiry", "Inspection Expiry", "Insurance Expiry", "Permit Expiry")]
-    [ColumnStateGuard(3, StateConditionKind.DateExpiredOrNumberReached, "Service_Needed", "Active", "Next Service Date", "Current Odometer", "Next Service Odometer", SkipIfCurrentEquals = "In_Shop,Reserved,Suspended", DisallowForcedValueWhenFalse = true)]
-    public VehicleStatus VehicleStatus { get; set; } = VehicleStatus.Active;
+    [ColumnStateGuard(2, StateConditionKind.DateExpired, "Expired", "Active", "Road Tax Expiry", "Inspection Expiry", "Insurance Expiry", "Permit Expiry", SkipIfCurrentEquals = "Draft")]
+    [ColumnStateGuard(3, StateConditionKind.DateExpiredOrNumberReached, "Service_Needed", "Active", "Next Service Date", "Current Odometer", "Next Service Odometer", SkipIfCurrentEquals = "Draft,In_Shop,Reserved,Suspended", DisallowForcedValueWhenFalse = true)]
+    public VehicleStatus VehicleStatus { get; set; } = VehicleStatus.Draft;
 
     public List<Maintenance> Maintenances { get; set; } = new();
     public List<VehicleService> Services { get; set; } = new();
@@ -259,6 +259,17 @@ public record VehicleDetail
     [ColumnCalculate("[Fuel Cost] + [Service Cost] + [Maintenance Cost] + [Insurance Cost] + [Permit Cost] + [Road Tax and Inspection Cost] + [Other Claim Cost] + IF([Insurance Claim] > 0, -[Insurance Claim], null)")]
     [ExcelColumn("Total Cost")]
     public decimal? TotalCost { get; set; }
+
+    [JsonIgnore]
+    [ExcelColumn("Source File")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string SourceFileDisplay { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    public long? SourceFileId { get; set; }
+
+    [JsonIgnore]
+    public string SourceFileName { get; set; } = string.Empty;
 }
 
 // =========================================================================
@@ -301,12 +312,28 @@ public abstract record VehicleRenewalRecord : VehicleChildRecord
     [ExcelColumn("Claim ID")]
     public string ClaimIds { get; set; } = string.Empty;
 
+    /// <summary>Server-assigned 1:1 Internal Project (project_master.project_id) whose claims price this row.</summary>
+    [ExcelColumn("Project Code")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string ProjectCode { get; set; } = string.Empty;
+
     [ExcelColumn("Cost")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
     public decimal? Amount { get; set; }
 
     [ExcelColumn("Remarks")]
     public string Remarks { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    [ExcelColumn("Source File")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string SourceFileDisplay { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    public long? SourceFileId { get; set; }
+
+    [JsonIgnore]
+    public string SourceFileName { get; set; } = string.Empty;
 }
 
 // =========================================================================
@@ -364,6 +391,11 @@ public record Maintenance : VehicleChildRecord
 
     [ExcelColumn("Claim ID")]
     public string ClaimIds { get; set; } = string.Empty;
+
+    /// <summary>Server-assigned 1:1 Internal Project (project_master.project_id) whose claims price this row.</summary>
+    [ExcelColumn("Project Code")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string ProjectCode { get; set; } = string.Empty;
 
     /// <summary>Claim-sourced (sum of linked claims) or read-only legacy DB value.</summary>
     [ExcelColumn("Repair Total Cost")]
@@ -456,6 +488,11 @@ public record VehicleService : VehicleChildRecord
 
     [ExcelColumn("Claim ID")]
     public string ClaimIds { get; set; } = string.Empty;
+
+    /// <summary>Server-assigned 1:1 Internal Project (project_master.project_id) whose claims price this row.</summary>
+    [ExcelColumn("Project Code")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string ProjectCode { get; set; } = string.Empty;
 
     [ExcelColumn("Cost")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
@@ -651,6 +688,11 @@ public record InsuranceClaim : VehicleChildRecord
     [ExcelColumn("Claim ID")]
     public string ClaimIds { get; set; } = string.Empty;
 
+    /// <summary>Server-assigned 1:1 Internal Project (project_master.project_id) whose claims price this row.</summary>
+    [ExcelColumn("Project Code")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string ProjectCode { get; set; } = string.Empty;
+
     /// <summary>Claim-sourced (sum of linked "In" claims) or read-only legacy DB value.</summary>
     [ExcelColumn("Claim Amount")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
@@ -720,6 +762,11 @@ public record Inspection : VehicleChildRecord
     [ExcelColumn("Claim ID")]
     public string ClaimIds { get; set; } = string.Empty;
 
+    /// <summary>Server-assigned 1:1 Internal Project (project_master.project_id) whose claims price this row.</summary>
+    [ExcelColumn("Project Code")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string ProjectCode { get; set; } = string.Empty;
+
     [ExcelColumn("Cost")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
     public decimal? Amount { get; set; }
@@ -736,6 +783,17 @@ public record Inspection : VehicleChildRecord
 
     [ExcelColumn("Remarks")]
     public string Remarks { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    [ExcelColumn("Source File")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string SourceFileDisplay { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    public long? SourceFileId { get; set; }
+
+    [JsonIgnore]
+    public string SourceFileName { get; set; } = string.Empty;
 }
 
 // =========================================================================

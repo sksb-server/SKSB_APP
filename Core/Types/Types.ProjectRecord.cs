@@ -21,6 +21,11 @@ public enum ProjectType
     Office_Improvement,
     IT_System,
     Admin_Internal,
+    Vehicle_Maintenance,
+    Vehicle_Service,
+    Vehicle_Renewal,
+    Vehicle_Inspection,
+    Vehicle_Improvement,
     Other,
     None
 }
@@ -47,6 +52,11 @@ public enum InternalProjectType
     Office_Improvement,
     IT_System,
     Admin_Internal,
+    Vehicle_Maintenance,
+    Vehicle_Service,
+    Vehicle_Renewal,
+    Vehicle_Inspection,
+    Vehicle_Improvement,
     Other,
     None
 }
@@ -149,6 +159,13 @@ public record ProjectDetails
 
     [ExcelColumn("Reference No")]
     public string ReferenceNo { get; set; } = string.Empty;
+
+    /// <summary>Free text (e.g. "Main Office AC", "BJY 9987"); a matching vehicle plate also populates <see cref="VehiclePlate"/> on save.</summary>
+    [ExcelColumn("Project Specification", isRequired: false)]
+    public string ProjectSpecification { get; set; } = string.Empty;
+
+    /// <summary>Persisted/internal; derived from Vehicle Manager or matched from <see cref="ProjectSpecification"/>.</summary>
+    public string VehiclePlate { get; set; } = string.Empty;
 
     /// <summary>Multi-select; stored in Excel and PostgreSQL as "Pipe_Repair, Road_Reinstatement".</summary>
     [ExcelColumn("Type", isRequired: true)]

@@ -29,8 +29,34 @@ public static class AutoBugReporter
         {
             if (!string.IsNullOrWhiteSpace(sourceModule)) _sourceModule = sourceModule!;
 
+            try { Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException); } catch { }
+
             lock (_lock)
             {
+                if (!_udfHandlerRegistered)
+                {
+                    try
+                    {
+                        ExcelIntegration.RegisterUnhandledExceptionHandler(arg =>
+                        {
+                            try
+                            {
+                                if (arg is Exception ex)
+                                    ReportException("Excel-DNA-UDF", ex);
+                                else
+                                    SubmitAutoReport("Excel-DNA-UDF", arg?.ToString() ?? "Unknown UDF error", arg?.ToString() ?? string.Empty, waitBriefly: false);
+                            }
+                            catch { }
+                            return ExcelError.ExcelErrorValue;
+                        });
+                        _udfHandlerRegistered = true;
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLogger.Warn($"[AutoBugReporter] UDF handler registration failed: {ex.Message}");
+                    }
+                }
+
                 if (_listener == null)
                 {
                     try
@@ -51,6 +77,7 @@ public static class AutoBugReporter
             }
 
             InstallGlobalHooks();
+            ExcelPopupWatcher.Start();
         }
         catch { }
 #endif
@@ -59,6 +86,7 @@ public static class AutoBugReporter
     public static void UninstallForExcelAddIn()
     {
 #if !DEBUG
+        try { ExcelPopupWatcher.Stop(); } catch { }
         lock (_lock)
         {
             try
@@ -91,6 +119,57 @@ public static class AutoBugReporter
             _sourceModule = "Portal";
             try { Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException); } catch { }
             InstallGlobalHooks();
+        }
+        catch { }
+#endif
+    }
+
+    public static void InstallForLauncher()
+    {
+#if !DEBUG
+        try
+        {
+            _sourceModule = "Launcher";
+            try { Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException); } catch { }
+            InstallGlobalHooks();
+        }
+        catch { }
+#endif
+    }
+
+    /// <summary>True once Excel/the process is shutting down; popup and error capture must stop.</summary>
+    internal static bool IsShuttingDown
+    {
+        get
+        {
+#if !DEBUG
+            return Volatile.Read(ref _isShuttingDown) || Environment.HasShutdownStarted;
+#else
+            return false;
+#endif
+        }
+    }
+
+    /// <summary>Submits a captured native popup (text + optional PNG screenshot). Never throws.</summary>
+    internal static void ReportNativePopup(string category, string summary, string details, byte[]? screenshotPng)
+    {
+#if !DEBUG
+        try
+        {
+            IReadOnlyList<BugReportAttachmentInput>? attachments = null;
+            if (screenshotPng is { Length: > 0 })
+            {
+                attachments = new[]
+                {
+                    new BugReportAttachmentInput
+                    {
+                        FileName = $"excel_popup_{DateTime.Now:yyyyMMdd_HHmmss}.png",
+                        ContentType = "image/png",
+                        Data = screenshotPng
+                    }
+                };
+            }
+            SubmitAutoReport(category, summary, details, waitBriefly: false, attachments: attachments);
         }
         catch { }
 #endif
@@ -179,6 +258,7 @@ public static class AutoBugReporter
     private static ExcelDnaErrorTraceListener? _listener;
     private static bool _globalHooksInstalled;
     private static bool _isShuttingDown;
+    private static bool _udfHandlerRegistered;
 
     private static readonly ConcurrentDictionary<string, DateTime> _recent = new();
     private static readonly TimeSpan Cooldown = TimeSpan.FromMinutes(5);
@@ -260,7 +340,8 @@ public static class AutoBugReporter
     // =========================================================================
     // 4. SUBMISSION
     // =========================================================================
-    private static void SubmitAutoReport(string category, string summary, string details, bool waitBriefly)
+    private static void SubmitAutoReport(string category, string summary, string details, bool waitBriefly,
+        IReadOnlyList<BugReportAttachmentInput>? attachments = null)
     {
         if (Volatile.Read(ref _isShuttingDown) || Environment.HasShutdownStarted) return;
         if (_isReporting) return;
@@ -304,11 +385,12 @@ public static class AutoBugReporter
             desc.AppendLine().AppendLine(details);
 
             string description = desc.ToString();
+            var files = attachments ?? Array.Empty<BugReportAttachmentInput>();
             var task = Task.Run(() =>
             {
                 try
                 {
-                    BugReportRepository.SubmitBugReport(title, description, ctx, Array.Empty<BugReportAttachmentInput>());
+                    BugReportRepository.SubmitBugReport(title, description, ctx, files);
                 }
                 catch (Exception ex)
                 {

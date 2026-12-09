@@ -77,6 +77,13 @@ public sealed class FileTreeEvaluateResponse
     public List<long> QueuedFileIds { get; set; } = new();
 }
 
+public sealed class FileTreeOneDriveLinkResponse
+{
+    public string RelativePath { get; set; } = string.Empty;
+    public string? CloudPath { get; set; }
+    public string? OneDriveUrl { get; set; }
+}
+
 public sealed class FileTreeStatusResponse
 {
     public int PendingCount { get; set; }

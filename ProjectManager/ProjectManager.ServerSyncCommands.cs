@@ -355,7 +355,8 @@ internal static class ServerSyncCommands
             RowDelta.Norm(d.EstimatedCost),
             RowDelta.Norm(d.PromisedReturn),
             RowDelta.Norm(d.ActualReturn),
-            RowDelta.Norm(d.Remarks));
+            RowDelta.Norm(d.Remarks),
+            RowDelta.Norm(d.ProjectSpecification));
     }
 
     private static string CompanyFingerprint(CompanyRecord c) => RowDelta.JoinFields(
@@ -780,6 +781,10 @@ internal static class ServerSyncCommands
             {
                 ProjectName = Str(Col((object)p, "project_name")),
                 ReferenceNo = Str(p.reference_no),
+                ProjectSpecification = !string.IsNullOrWhiteSpace(Str(Col((object)p, "project_specification")))
+                    ? Str(Col((object)p, "project_specification"))
+                    : Str(Col((object)p, "vehicle_plate")),
+                VehiclePlate = Str(Col((object)p, "vehicle_plate")).Trim().ToUpperInvariant(),
                 ProjectType = types,
                 Priority = priority,
                 Status = status,

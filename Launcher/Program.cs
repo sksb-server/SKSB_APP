@@ -6,6 +6,8 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Win32;
 using SKSB_App.Core.Bootstrap.Storage;
+using SKSB_App.Core.Integration.Database;
+using SKSB_App.Core.RuntimeUI.BugReport;
 using SKSB_App.Core.WorkbookSave.Entry;
 
 public class LauncherPackageManifest
@@ -41,10 +43,12 @@ static class Program
         return false;
     }
 
-    private static string DescribeServerError(Exception ex) =>
-        IsServerUnreachable(ex)
-            ? $"{ServerOfflinePrefix}: the SKSB update server is not reachable.\nSKSB requires a wired Ethernet (LAN) cable - Wi-Fi cannot access the office server. Plug in your Ethernet cable firmly and check that the server is running.\n\nDetails: {ex.Message}"
-            : ex.Message;
+    private static string DescribeServerError(Exception ex)
+    {
+        if (!IsServerUnreachable(ex)) return ex.Message;
+        var (_, body) = NetworkDiagnostics.FormatEnglish();
+        return $"{ServerOfflinePrefix}: {body}\n\nDetails: {ex.Message}";
+    }
 
     private static void LogLauncher(string message)
     {
@@ -74,6 +78,7 @@ static class Program
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
+        AutoBugReporter.InstallForLauncher();
 
         try
         {
@@ -91,6 +96,7 @@ static class Program
                 catch (Exception ex)
                 {
                     LogLauncher($"[Startup] Fatal: {ex}");
+                    AutoBugReporter.ReportException("LauncherFatal", ex, waitBriefly: false);
                     MessageBox.Show(
                         startupForm,
                         $"Fatal startup failure in SKSB_App:\n\n{ex.Message}",
@@ -108,6 +114,7 @@ static class Program
         }
         catch (Exception ex)
         {
+            AutoBugReporter.ReportException("LauncherFatal", ex, waitBriefly: false);
             MessageBox.Show(
                 $"Fatal startup failure in SKSB_App:\n\n{ex.Message}",
                 "Gateway Error",
@@ -130,11 +137,15 @@ static class Program
         LogLauncher(message);
     }
 
-    private static string OfflineBody(string? installedVersion) =>
-        $"Cannot reach the SKSB server ({ServerIp}). SKSB is only accessible over a wired Ethernet (LAN) cable — Wi-Fi is not supported.\n\n" +
-        (installedVersion != null
-            ? $"Please plug in your Ethernet cable firmly and click Retry, or continue offline with the installed version (v{installedVersion})."
-            : "Please plug in your Ethernet cable firmly and click Retry.");
+    private static async Task<(string Title, string Body)> OfflinePrompt(string? installedVersion)
+    {
+        var (diagTitle, diagBody) = await Task.Run(() => NetworkDiagnostics.FormatEnglish());
+        return (diagTitle,
+            $"{diagBody}\n\n" +
+            (installedVersion != null
+                ? $"Click Retry once resolved, or continue offline with the installed version (v{installedVersion})."
+                : "Click Retry once resolved."));
+    }
 
     private static async Task RunStartupAsync(InstallationProgressForm form)
     {
@@ -164,8 +175,9 @@ static class Program
                 catch (InstallServerOfflineException ex)
                 {
                     Log(form, $"SERVER OFFLINE: {ex.Message.Split('\n')[0]}");
-                    var action = await form.ShowPromptAsync("Server Offline — Ethernet Cable Required",
-                        OfflineBody(null), false, true, "Close", StartupPromptAction.Close);
+                    var (offTitle, offBody) = await OfflinePrompt(null);
+                    var action = await form.ShowPromptAsync(offTitle,
+                        offBody, false, true, "Close", StartupPromptAction.Close);
                     if (action != StartupPromptAction.Retry) return;
                     Log(form, "Retrying server connection...");
                     form.SetIndeterminate();
@@ -219,8 +231,9 @@ static class Program
                 {
                     form.AppendLog("SERVER OFFLINE: cannot reach SKSB update server.");
                     form.AppendLog($"Detail: {ex.Message}");
-                    var action = await form.ShowPromptAsync("Server Offline — Ethernet Cable Required",
-                        OfflineBody(localVer), false, true, "Continue Offline", StartupPromptAction.ContinueOffline);
+                    var (offTitle, offBody) = await OfflinePrompt(localVer);
+                    var action = await form.ShowPromptAsync(offTitle,
+                        offBody, false, true, "Continue Offline", StartupPromptAction.ContinueOffline);
                     if (action == StartupPromptAction.Retry)
                     {
                         form.AppendLog("Retrying server connection...");

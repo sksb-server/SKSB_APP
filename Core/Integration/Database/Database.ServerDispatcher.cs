@@ -154,6 +154,16 @@ ALTER TABLE vehicle_odometers ADD COLUMN IF NOT EXISTS price_at_fueling NUMERIC(
 ALTER TABLE vehicle_odometers ADD COLUMN IF NOT EXISTS fuel_amount NUMERIC(12,4) DEFAULT 0;
 ALTER TABLE vehicle_odometers ADD COLUMN IF NOT EXISTS source_file_id BIGINT NULL;
 ALTER TABLE vehicle_odometers ADD COLUMN IF NOT EXISTS source_file_name VARCHAR(255) NOT NULL DEFAULT '';
+ALTER TABLE vehicle_insurances ADD COLUMN IF NOT EXISTS source_file_id BIGINT NULL;
+ALTER TABLE vehicle_insurances ADD COLUMN IF NOT EXISTS source_file_name VARCHAR(255) NOT NULL DEFAULT '';
+ALTER TABLE vehicle_permits ADD COLUMN IF NOT EXISTS source_file_id BIGINT NULL;
+ALTER TABLE vehicle_permits ADD COLUMN IF NOT EXISTS source_file_name VARCHAR(255) NOT NULL DEFAULT '';
+ALTER TABLE vehicle_road_taxes ADD COLUMN IF NOT EXISTS source_file_id BIGINT NULL;
+ALTER TABLE vehicle_road_taxes ADD COLUMN IF NOT EXISTS source_file_name VARCHAR(255) NOT NULL DEFAULT '';
+ALTER TABLE vehicle_inspections ADD COLUMN IF NOT EXISTS source_file_id BIGINT NULL;
+ALTER TABLE vehicle_inspections ADD COLUMN IF NOT EXISTS source_file_name VARCHAR(255) NOT NULL DEFAULT '';
+ALTER TABLE vehicle_master ADD COLUMN IF NOT EXISTS source_file_id BIGINT NULL;
+ALTER TABLE vehicle_master ADD COLUMN IF NOT EXISTS source_file_name VARCHAR(255) NOT NULL DEFAULT '';
 ALTER TABLE vehicle_fuel_cards ADD COLUMN IF NOT EXISTS vehicle_plate VARCHAR(32) NOT NULL DEFAULT '';
 ALTER TABLE vehicle_fuel_cards ADD COLUMN IF NOT EXISTS password VARCHAR(64) NOT NULL DEFAULT '';
 ALTER TABLE vehicle_odometers ALTER COLUMN staff_id DROP NOT NULL;
@@ -183,7 +193,14 @@ ALTER TABLE vehicle_road_taxes ADD COLUMN IF NOT EXISTS claim_ids TEXT NOT NULL 
 ALTER TABLE vehicle_inspections ADD COLUMN IF NOT EXISTS claim_ids TEXT NOT NULL DEFAULT '';
 ALTER TABLE vehicle_permits ADD COLUMN IF NOT EXISTS claim_ids TEXT NOT NULL DEFAULT '';
 ALTER TABLE vehicle_insurances ADD COLUMN IF NOT EXISTS claim_ids TEXT NOT NULL DEFAULT '';
-ALTER TABLE vehicle_insurance_claims ADD COLUMN IF NOT EXISTS claim_ids TEXT NOT NULL DEFAULT '';", transaction: trans);
+ALTER TABLE vehicle_insurance_claims ADD COLUMN IF NOT EXISTS claim_ids TEXT NOT NULL DEFAULT '';
+ALTER TABLE vehicle_maintenance ADD COLUMN IF NOT EXISTS project_code VARCHAR(64) NOT NULL DEFAULT '';
+ALTER TABLE vehicle_services ADD COLUMN IF NOT EXISTS project_code VARCHAR(64) NOT NULL DEFAULT '';
+ALTER TABLE vehicle_road_taxes ADD COLUMN IF NOT EXISTS project_code VARCHAR(64) NOT NULL DEFAULT '';
+ALTER TABLE vehicle_inspections ADD COLUMN IF NOT EXISTS project_code VARCHAR(64) NOT NULL DEFAULT '';
+ALTER TABLE vehicle_permits ADD COLUMN IF NOT EXISTS project_code VARCHAR(64) NOT NULL DEFAULT '';
+ALTER TABLE vehicle_insurances ADD COLUMN IF NOT EXISTS project_code VARCHAR(64) NOT NULL DEFAULT '';
+ALTER TABLE vehicle_insurance_claims ADD COLUMN IF NOT EXISTS project_code VARCHAR(64) NOT NULL DEFAULT '';", transaction: trans);
 
         foreach (var table in VehicleConcurrencyTables)
             conn.Execute($"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP;", transaction: trans);
@@ -758,6 +775,106 @@ WHERE vehicle_plate = @VehiclePlate
         }
     }
 
+    // -------------------------------------------------------------------------
+    // 2e. VEHICLE CHILD ROW -> INTERNAL PROJECT (project_master, sql_account_project_code = '----')
+    // -------------------------------------------------------------------------
+    private sealed record VehicleProjectKind(
+        string Table, string IdColumn, string Abbrev, InternalProjectType Type, string Label,
+        string StartExpr, string EndExpr);
+
+    private static readonly VehicleProjectKind[] VehicleProjectKinds =
+    {
+        new("vehicle_maintenance", "maintenance_id", "MNT", InternalProjectType.Vehicle_Maintenance, "Maintenance", "date_in", "COALESCE(date_completed, estimated_return)"),
+        new("vehicle_services", "service_id", "SVC", InternalProjectType.Vehicle_Service, "Service", "service_date", "service_date"),
+        new("vehicle_insurances", "insurance_id", "INS", InternalProjectType.Vehicle_Renewal, "Insurance", "renew_date", "renew_date"),
+        new("vehicle_permits", "permit_id", "PRM", InternalProjectType.Vehicle_Renewal, "Permit", "renew_date", "renew_date"),
+        new("vehicle_road_taxes", "road_tax_id", "RTX", InternalProjectType.Vehicle_Renewal, "Road Tax", "renew_date", "renew_date"),
+        new("vehicle_inspections", "inspection_id", "ISP", InternalProjectType.Vehicle_Inspection, "Inspection", "schedule_date_in", "date_out"),
+        new("vehicle_insurance_claims", "claim_id", "CLM", InternalProjectType.Vehicle_Maintenance, "Insurance Claim", "claim_date", "COALESCE(settlement_date, claim_date)"),
+    };
+
+    private sealed class VehicleProjectSourceRow
+    {
+        public long Id { get; set; }
+        public string? Plate { get; set; }
+        public string? Status { get; set; }
+        public DateTime? StartDate { get; set; }
+        public DateTime? EndDate { get; set; }
+        public string? Code { get; set; }
+    }
+
+    private static string MapVehicleChildProjectStatus(string? status)
+    {
+        string s = (status ?? string.Empty).Trim();
+        if (s.Equals("Completed", StringComparison.OrdinalIgnoreCase) || s.Equals("Settled", StringComparison.OrdinalIgnoreCase)
+            || s.Equals("Expired", StringComparison.OrdinalIgnoreCase)) return "Completed";
+        if (s.Equals("Cancelled", StringComparison.OrdinalIgnoreCase) || s.Equals("Rejected", StringComparison.OrdinalIgnoreCase)) return "Cancelled";
+        return "Active";
+    }
+
+    /// <summary>
+    /// Upserts a project_master row for every child row written in this transaction (updated_at >= transaction start)
+    /// or still lacking a project_code, then stamps blank child project_code values. Non-empty codes are never overwritten.
+    /// </summary>
+    private static void SyncVehicleChildProjects(System.Data.IDbConnection conn, System.Data.IDbTransaction trans)
+    {
+        const string UpsertProject = @"
+INSERT INTO project_master (project_id, project_name, project_type, category, sql_account_project_code, priority,
+                            vehicle_plate, project_specification, status, start_date, target_end_date)
+VALUES (@ProjectCode, @ProjectName, @ProjectType, 'Internal', '----', 'Standard',
+        @VehiclePlate, @VehiclePlate, @Status, @StartDate, @TargetEndDate)
+ON CONFLICT (project_id) DO UPDATE SET
+    vehicle_plate   = EXCLUDED.vehicle_plate,
+    project_specification = EXCLUDED.project_specification,
+    project_name    = EXCLUDED.project_name,
+    status          = EXCLUDED.status,
+    start_date      = EXCLUDED.start_date,
+    target_end_date = EXCLUDED.target_end_date,
+    updated_at      = GREATEST(clock_timestamp(), project_master.updated_at + INTERVAL '1 millisecond');";
+
+        foreach (var k in VehicleProjectKinds)
+        {
+            var rows = conn.Query<VehicleProjectSourceRow>($@"
+SELECT {k.IdColumn} AS Id, vehicle_plate AS Plate, status AS Status,
+       {k.StartExpr} AS StartDate, {k.EndExpr} AS EndDate, COALESCE(project_code, '') AS Code
+FROM {k.Table}
+WHERE COALESCE(project_code, '') = '' OR updated_at >= CURRENT_TIMESTAMP;", transaction: trans).ToList();
+            if (rows.Count == 0) continue;
+
+            var projects = new List<object>();
+            var stamps = new List<object>();
+            foreach (var r in rows)
+            {
+                string plate = NormalizePlate(r.Plate ?? string.Empty);
+                string plateKey = VehicleGlAccountRecord.NormalizePlateKey(plate);
+                if (plateKey.Length == 0) continue;
+
+                string code = string.IsNullOrWhiteSpace(r.Code)
+                    ? $"VEH-{plateKey}-{k.Abbrev}-{r.Id.ToString(CultureInfo.InvariantCulture)}"
+                    : r.Code!.Trim();
+                DateTime start = (r.StartDate ?? r.EndDate ?? DateTime.Today).Date;
+                DateTime end = (r.EndDate ?? start).Date;
+                if (end < start) end = start;
+
+                projects.Add(new
+                {
+                    ProjectCode = code,
+                    ProjectName = $"{plate} {k.Label} #{r.Id.ToString(CultureInfo.InvariantCulture)}",
+                    ProjectType = k.Type.ToString(),
+                    VehiclePlate = plate,
+                    Status = MapVehicleChildProjectStatus(r.Status),
+                    StartDate = start,
+                    TargetEndDate = end
+                });
+                if (string.IsNullOrWhiteSpace(r.Code)) stamps.Add(new { ProjectCode = code, Id = r.Id });
+            }
+
+            if (projects.Count > 0) conn.Execute(UpsertProject, projects, trans);
+            if (stamps.Count > 0)
+                conn.Execute($"UPDATE {k.Table} SET project_code = @ProjectCode WHERE {k.IdColumn} = @Id AND COALESCE(project_code, '') = '';", stamps, trans);
+        }
+    }
+
     private static string[] NormalizeFuelCompanies(IEnumerable<string>? names) =>
         names?
             .Where(n => !string.IsNullOrWhiteSpace(n))
@@ -815,6 +932,10 @@ WHERE vehicle_plate = @VehiclePlate
 
             // c. Any conflict rolls back the whole batch (ExecuteInTransaction catches, rolls back, rethrows).
             if (conflicts.Count > 0) throw new ConcurrencyConflictException(conflicts);
+
+            // d. 1:1 Internal Projects for every touched / unlinked child row (project_code is server-assigned).
+            EnsureProjectSchema(conn, trans);
+            SyncVehicleChildProjects(conn, trans);
         });
         if (ensured) _vehicleSchemaEnsured = true;
 
@@ -883,6 +1004,64 @@ WHERE odometer_id = @Id;", new { FileId = fileId, FileName = name, Id = odometer
             fresh = conn.QueryFirstOrDefault("SELECT * FROM vehicle_odometers WHERE odometer_id = @Id;", new { Id = odometerId }, trans);
         });
         AppLogger.Info($"[ServerDispatcher] Odometer {odometerId} source file set to {fileId} ('{name}').");
+        return fresh;
+    }
+
+    private static readonly Dictionary<string, string> ComplianceIdColumns = new(StringComparer.Ordinal)
+    {
+        ["vehicle_insurances"] = "insurance_id",
+        ["vehicle_permits"] = "permit_id",
+        ["vehicle_road_taxes"] = "road_tax_id",
+        ["vehicle_inspections"] = "inspection_id"
+    };
+
+    /// <summary>Links a source file to one compliance row (insurance/permit/road tax/inspection); returns the refreshed raw row or null.</summary>
+    public static object? UpdateVehicleComplianceSourceFile(string tableName, long rowId, long fileId, string fileName)
+    {
+        if (rowId <= 0 || fileId <= 0) return null;
+        if (!ComplianceIdColumns.TryGetValue(tableName ?? string.Empty, out var idCol)) return null;
+        string name = (fileName ?? string.Empty).Trim();
+        if (name.Length > 255) name = name[..255];
+
+        object? fresh = null;
+        Db.ExecuteInTransaction((conn, trans) =>
+        {
+            EnsureVehicleSchemaAndSequences(conn, trans);
+            int n = conn.Execute($@"
+UPDATE {tableName} SET
+    source_file_id   = @FileId,
+    source_file_name = @FileName,
+    updated_at       = GREATEST(CURRENT_TIMESTAMP, updated_at + INTERVAL '1 millisecond')
+WHERE {idCol} = @Id;", new { FileId = fileId, FileName = name, Id = rowId }, trans);
+            if (n == 0) return;
+            fresh = conn.QueryFirstOrDefault($"SELECT * FROM {tableName} WHERE {idCol} = @Id;", new { Id = rowId }, trans);
+        });
+        AppLogger.Info($"[ServerDispatcher] {tableName} {rowId} source file set to {fileId} ('{name}').");
+        return fresh;
+    }
+
+    /// <summary>Links a VOC / Geran source file to a vehicle_master row; returns the refreshed raw row or null.</summary>
+    public static object? UpdateVehicleMasterSourceFile(string vehiclePlate, long fileId, string fileName)
+    {
+        string plate = NormalizePlate(vehiclePlate);
+        if (plate.Length == 0 || fileId <= 0) return null;
+        string name = (fileName ?? string.Empty).Trim();
+        if (name.Length > 255) name = name[..255];
+
+        object? fresh = null;
+        Db.ExecuteInTransaction((conn, trans) =>
+        {
+            EnsureVehicleSchemaAndSequences(conn, trans);
+            int n = conn.Execute(@"
+UPDATE vehicle_master SET
+    source_file_id   = @FileId,
+    source_file_name = @FileName,
+    updated_at       = GREATEST(CURRENT_TIMESTAMP, updated_at + INTERVAL '1 millisecond')
+WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = name, Plate = plate }, trans);
+            if (n == 0) return;
+            fresh = conn.QueryFirstOrDefault("SELECT * FROM vehicle_master WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { Plate = plate }, trans);
+        });
+        AppLogger.Info($"[ServerDispatcher] vehicle_master {plate} source file set to {fileId} ('{name}').");
         return fresh;
     }
 
@@ -1683,6 +1862,8 @@ WHERE odometer_id = @Id;", new { FileId = fileId, FileName = name, Id = odometer
             var server = new ProjectDetails
             {
                 ReferenceNo = Text(row, "reference_no"),
+                VehiclePlate = Text(row, "vehicle_plate"),
+                ProjectSpecification = Text(row, "project_specification"),
                 ProjectType = ParseProjectTypes(Text(row, "project_type")),
                 Priority = Enum.TryParse<ProjectPriority>(Text(row, "priority"), ignoreCase: true, out var pr) ? pr : ProjectPriority.None,
                 Status = Enum.TryParse<ProjectStatus>(Text(row, "status"), ignoreCase: true, out var st) ? st : ProjectStatus.None,
@@ -1707,6 +1888,7 @@ WHERE odometer_id = @Id;", new { FileId = fileId, FileName = name, Id = odometer
 
             AddText(diffs, "Project Name", Text(row, "project_name"), d.ProjectName);
             AddText(diffs, "Reference No", server.ReferenceNo, d.ReferenceNo);
+            AddText(diffs, "Project Specification", server.ProjectSpecification, d.ProjectSpecification);
             Add(diffs, "Type", ShowText(serverTypes), ShowText(JoinProjectTypes(d.ProjectType)), serverTypes.Length == 0 ? null : serverTypes);
             AddEnum(diffs, "Priority", server.Priority, d.Priority);
             AddEnum(diffs, "Status", server.Status, d.Status);
@@ -2134,6 +2316,8 @@ WHERE odometer_id = @Id;", new { FileId = fileId, FileName = name, Id = odometer
         public string Category { get; init; } = string.Empty;
         public string ProjectName { get; init; } = string.Empty;
         public string ReferenceNo { get; init; } = string.Empty;
+        public string VehiclePlate { get; init; } = string.Empty;
+        public string ProjectSpecification { get; init; } = string.Empty;
         public string ProjectType { get; init; } = string.Empty;
         public string Priority { get; init; } = string.Empty;
         public string Status { get; init; } = string.Empty;
@@ -2181,6 +2365,8 @@ WHERE odometer_id = @Id;", new { FileId = fileId, FileName = name, Id = odometer
             Category = p.Category.ToString(),
             ProjectName = d.ProjectName?.Trim() ?? string.Empty,
             ReferenceNo = d.ReferenceNo ?? string.Empty,
+            VehiclePlate = NormalizePlate(d.VehiclePlate),
+            ProjectSpecification = d.ProjectSpecification?.Trim() ?? string.Empty,
             ProjectType = string.Join(", ", (d.ProjectType ?? new List<ProjectType>()).Select(t => t.ToString())),
             Priority = d.Priority.ToString(),
             Status = d.Status.ToString(),
@@ -2238,12 +2424,12 @@ INSERT INTO project_master (
     project_id, category, reference_no, project_type, priority, status, company_id, company_name, staff_id, pic,
     district, address, start_date, target_end_date, actual_end_date, estimated_cost, promised_return, actual_return,
     remarks, days_worked, total_hours, total_overtime_hours, total_odometer, fuel_cost, labour_cost, claim_cost,
-    actual_project_cost, profit_margin, sql_account_project_code, project_name, updated_at
+    actual_project_cost, profit_margin, sql_account_project_code, project_name, vehicle_plate, project_specification, updated_at
 ) VALUES (
     @ProjectId, @Category, @ReferenceNo, @ProjectType, @Priority, @Status, @CompanyId, @CompanyName, @StaffId, @Pic,
     @District, @Address, @StartDate, @TargetEndDate, @ActualEndDate, @EstimatedCost, @PromisedReturn, @ActualReturn,
     @Remarks, @DaysWorked, @TotalHours, @TotalOvertimeHours, @TotalOdometer, @FuelCost, @LabourCost, @ClaimCost,
-    @ActualProjectCost, @ProfitMargin, @SqlAccountProjectCode, @ProjectName, clock_timestamp()
+    @ActualProjectCost, @ProfitMargin, @SqlAccountProjectCode, @ProjectName, @VehiclePlate, @ProjectSpecification, clock_timestamp()
 )";
 
     private const string SqlProjectUpsert = SqlProjectInsert + @"
@@ -2277,6 +2463,8 @@ ON CONFLICT (project_id) DO UPDATE SET
     actual_project_cost = EXCLUDED.actual_project_cost,
     profit_margin       = EXCLUDED.profit_margin,
     sql_account_project_code = EXCLUDED.sql_account_project_code,
+    vehicle_plate       = EXCLUDED.vehicle_plate,
+    project_specification = EXCLUDED.project_specification,
     updated_at         = GREATEST(clock_timestamp(), project_master.updated_at + INTERVAL '1 millisecond');";
 
     private const string SqlProjectInsertIfAbsent = SqlProjectInsert + @"
@@ -2313,6 +2501,8 @@ UPDATE project_master SET
     actual_project_cost = @ActualProjectCost,
     profit_margin       = @ProfitMargin,
     sql_account_project_code = @SqlAccountProjectCode,
+    vehicle_plate       = @VehiclePlate,
+    project_specification = @ProjectSpecification,
     updated_at         = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond')
 WHERE project_id = @ProjectId
   AND ABS(EXTRACT(EPOCH FROM (updated_at - @ExpectedUpdatedAt))) < 0.001;";
@@ -2350,6 +2540,8 @@ UPDATE project_master SET
     actual_project_cost = @ActualProjectCost,
     profit_margin       = @ProfitMargin,
     sql_account_project_code = @SqlAccountProjectCode,
+    vehicle_plate       = @VehiclePlate,
+    project_specification = @ProjectSpecification,
     updated_at         = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond')
 WHERE UPPER(project_id) = @OldProjectId";
 
@@ -2487,6 +2679,30 @@ WHERE EXISTS (SELECT 1 FROM unnest(dismissed_projects) AS x WHERE UPPER(TRIM(x))
             }
 
             // b. project_master
+            // Resolve vehicle_plate from Project Specification against known vehicles.
+            var knownPlates = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var plate in conn.Query<string>("SELECT vehicle_plate FROM vehicle_master;", transaction: trans))
+            {
+                string key = VehicleGlAccountRecord.NormalizePlateKey(plate);
+                if (key.Length > 0) knownPlates[key] = NormalizePlate(plate);
+            }
+            foreach (var rec in delta.Projects.FallbackUpsert
+                .Concat(delta.Projects.Added)
+                .Concat(delta.Projects.Modified.Select(m => m.Record))
+                .Concat(delta.ProjectCodeRenames.Select(r => r.Record)))
+            {
+                var pd = rec?.ProjectDetails;
+                if (pd == null) continue;
+                string spec = (pd.ProjectSpecification ?? string.Empty).Trim();
+                pd.ProjectSpecification = spec;
+                if (spec.Length == 0) continue;
+                if (knownPlates.TryGetValue(VehicleGlAccountRecord.NormalizePlateKey(spec), out var canonical))
+                    pd.VehiclePlate = canonical;
+                else if (!(NormalizeProjectCode(rec!.ProjectCode).StartsWith("VEH-", StringComparison.Ordinal)
+                           && !string.IsNullOrWhiteSpace(pd.VehiclePlate)))
+                    pd.VehiclePlate = string.Empty;
+            }
+
             var fallbackProjects = delta.Projects.FallbackUpsert.Where(IsValidProject).Select(p => ToProjectRow(p)).ToList();
             if (fallbackProjects.Count > 0) conn.Execute(SqlProjectUpsert, fallbackProjects, trans);
 
@@ -2610,6 +2826,8 @@ CREATE TABLE IF NOT EXISTS project_master (
 CREATE UNIQUE INDEX IF NOT EXISTS ux_project_master_project_id ON project_master (project_id);
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS category            VARCHAR(16)   DEFAULT 'iJob';
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS reference_no        VARCHAR(128)  DEFAULT '';
+ALTER TABLE project_master ADD COLUMN IF NOT EXISTS vehicle_plate VARCHAR(32) NOT NULL DEFAULT '';
+ALTER TABLE project_master ADD COLUMN IF NOT EXISTS project_specification VARCHAR(128) NOT NULL DEFAULT '';
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS priority            VARCHAR(32)   DEFAULT 'Standard';
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS status              VARCHAR(32)   DEFAULT 'Active';
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS company_id          BIGINT;

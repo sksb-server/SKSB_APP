@@ -112,6 +112,30 @@ public static class FileTreeClient
         }
     }
 
+    public static async Task<FileTreeOneDriveLinkResponse?> GetOneDriveLinkAsync(string? relativePath, CancellationToken ct = default)
+    {
+        if (ServerEnvironment.IsOffline) return null;
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(30));
+            using var req = NewRequest(HttpMethod.Get, $"{BaseUrl}/onedrive-link?relativePath={Uri.EscapeDataString(relativePath ?? string.Empty)}");
+            using var resp = await _http.SendAsync(req, cts.Token).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+            {
+                AppLogger.Warn($"File tree onedrive-link failed ({(int)resp.StatusCode} {resp.ReasonPhrase}).");
+                return null;
+            }
+            var json = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+            return JsonSerializer.Deserialize<FileTreeOneDriveLinkResponse>(json, _json);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"File tree onedrive-link unavailable: {ex.Message}");
+            return null;
+        }
+    }
+
     public static async Task<FileTreeEvaluateResponse> EvaluateAsync(string manager, IEnumerable<long>? fileIds = null,
         IEnumerable<string>? relativePaths = null, bool force = true, CancellationToken ct = default)
     {

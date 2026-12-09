@@ -474,17 +474,7 @@ internal sealed class ProjectPdfImportDialog : Form
         {
             RefreshTypeList();
 
-            // Regenerate the auto Project Code unless the user typed a custom one.
-            if (!_codeManual)
-            {
-                _ctx.KnownProjectCodes.Remove(_autoCode.ToUpperInvariant());
-                string next = SheetMapper.NextProjectCodeFor(cat, _ctx.KnownProjectCodes, _name.Text.Trim(), DateOnly.FromDateTime(_start.Value.Date));
-                _ctx.KnownProjectCodes.Add(next.ToUpperInvariant());
-                _autoCode = next;
-                _settingCode = true;
-                _code.Text = next;
-                _settingCode = false;
-            }
+            RegenerateAutoCode();
         }
 
         _company.Enabled = !internalCat;
@@ -502,9 +492,24 @@ internal sealed class ProjectPdfImportDialog : Form
         else if (internalCat) _sqlProject.Text = "----";
     }
 
+    /// <summary>Regenerate the auto Project Code unless the user typed a custom one.</summary>
+    private void RegenerateAutoCode()
+    {
+        if (_codeManual) return;
+        _ctx.KnownProjectCodes.Remove(_autoCode.ToUpperInvariant());
+        string next = SheetMapper.NextProjectCodeFor(SelectedCategory, _ctx.KnownProjectCodes, _name.Text.Trim(),
+            DateOnly.FromDateTime(_start.Value.Date), ResolveCompany()?.Name);
+        _ctx.KnownProjectCodes.Add(next.ToUpperInvariant());
+        _autoCode = next;
+        _settingCode = true;
+        _code.Text = next;
+        _settingCode = false;
+    }
+
     private void OnCompanyChanged()
     {
         if (_loading) return;
+        if (SheetMapper.UsesCompanyInCode(SelectedCategory)) RegenerateAutoCode();
         if (SelectedCategory == ProjectCategory.iJob) UpdateDefaultSql();
         CheckConflict();
     }

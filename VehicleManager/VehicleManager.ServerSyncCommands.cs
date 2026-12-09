@@ -430,6 +430,7 @@ internal static class ServerSyncCommands
             // Only reached when the server answered (offline-cache rows must never become a baseline).
             CaptureVehicleBaselines(serverVehicles, failedChildTables);
             OdometerFilesCoordinator.RememberServerRows(serverVehicles);
+            ComplianceFilesCoordinator.RememberServerRows(serverVehicles);
             VehicleClaimLink.CaptureLegacyCosts(serverVehicles);
             RefreshVehicleClaimCache();
             return serverVehicles;
@@ -440,6 +441,7 @@ internal static class ServerSyncCommands
         var empty = new List<VehicleRecord>();
         CaptureVehicleBaselines(empty, failedChildTables);
         OdometerFilesCoordinator.RememberServerRows(empty);
+        ComplianceFilesCoordinator.RememberServerRows(empty);
         return empty;
     }
 
@@ -475,7 +477,9 @@ internal static class ServerSyncCommands
             BoughtPrice = DecN(v, "bought_price"),
             SoldPrice = DecN(v, "sold_price"),
             BoughtClaimIds = ClaimIdLinkHelper.NormalizeIds(Txt(v, "bought_claim_ids")),
-            SoldClaimIds = ClaimIdLinkHelper.NormalizeIds(Txt(v, "sold_claim_ids"))
+            SoldClaimIds = ClaimIdLinkHelper.NormalizeIds(Txt(v, "sold_claim_ids")),
+            SourceFileId = ServerSyncHelper.Col(v, "source_file_id") != null && Lng(v, "source_file_id") is > 0 and var sfid ? sfid : null,
+            SourceFileName = Txt(v, "source_file_name")
         },
         Maintenances = new List<Maintenance>(),
         Services = new List<VehicleService>(),
@@ -492,6 +496,7 @@ internal static class ServerSyncCommands
     {
         MaintenanceID = Lng(m, "maintenance_id"),
         VehiclePlate = plate,
+        ProjectCode = Txt(m, "project_code"),
         ServiceType = ParseEnum(m, "service_type", ServiceType.None),
         DateIn = DateOr(m, "date_in", Today),
         EstimatedReturn = DateOr(m, "estimated_return", Today),
@@ -521,6 +526,7 @@ internal static class ServerSyncCommands
     {
         ServiceID = Lng(s, "service_id"),
         VehiclePlate = plate,
+        ProjectCode = Txt(s, "project_code"),
         ServiceCategory = ParseEnum(s, "service_category", ServiceCategory.General_Service),
         ServiceDate = DateOr(s, "service_date", Today),
         OdometerAtService = OdoN(s, "odometer_at_service"),
@@ -539,12 +545,15 @@ internal static class ServerSyncCommands
     {
         RoadTaxID = Lng(r, "road_tax_id"),
         VehiclePlate = plate,
+        ProjectCode = Txt(r, "project_code"),
         RenewDate = DateOr(r, "renew_date", Today),
         ExpiryDate = DateOr(r, "expiry_date", Today.AddYears(1)),
         Amount = DecN(r, "amount"),
         ClaimIds = ClaimIdLinkHelper.NormalizeIds(Txt(r, "claim_ids")),
         Status = ParseEnum(r, "status", default(RoadTaxStatus)),
         Remarks = Txt(r, "remarks"),
+        SourceFileId = ServerSyncHelper.Col(r, "source_file_id") != null && Lng(r, "source_file_id") is > 0 and var sfid ? sfid : null,
+        SourceFileName = Txt(r, "source_file_name"),
         ServerUpdatedAt = RowDelta.ReadUpdatedAt(r)
     };
 
@@ -552,6 +561,7 @@ internal static class ServerSyncCommands
     {
         InspectionID = Lng(i, "inspection_id"),
         VehiclePlate = plate,
+        ProjectCode = Txt(i, "project_code"),
         ScheduleDateIn = DateOr(i, "schedule_date_in", Today),
         DateOut = DateOr(i, "date_out", Today),
         ExpiryDate = DateOr(i, "expiry_date", Today.AddMonths(6)),
@@ -560,6 +570,8 @@ internal static class ServerSyncCommands
         Status = ParseEnum(i, "status", default(InspectionStatus)),
         Address = Txt(i, "address"),
         Remarks = Txt(i, "remarks"),
+        SourceFileId = ServerSyncHelper.Col(i, "source_file_id") != null && Lng(i, "source_file_id") is > 0 and var sfid ? sfid : null,
+        SourceFileName = Txt(i, "source_file_name"),
         ServerUpdatedAt = RowDelta.ReadUpdatedAt(i)
     };
 
@@ -567,6 +579,7 @@ internal static class ServerSyncCommands
     {
         PermitID = Lng(p, "permit_id"),
         VehiclePlate = plate,
+        ProjectCode = Txt(p, "project_code"),
         PermitType = ParseEnum(p, "permit_type", VehiclePermitType.APAD_Carrier_A),
         RenewDate = DateOr(p, "renew_date", Today),
         ExpiryDate = DateOr(p, "expiry_date", Today.AddYears(1)),
@@ -574,6 +587,8 @@ internal static class ServerSyncCommands
         ClaimIds = ClaimIdLinkHelper.NormalizeIds(Txt(p, "claim_ids")),
         Status = ParseEnum(p, "status", default(VehiclePermitStatus)),
         Remarks = Txt(p, "remarks"),
+        SourceFileId = ServerSyncHelper.Col(p, "source_file_id") != null && Lng(p, "source_file_id") is > 0 and var sfid ? sfid : null,
+        SourceFileName = Txt(p, "source_file_name"),
         ServerUpdatedAt = RowDelta.ReadUpdatedAt(p)
     };
 
@@ -581,6 +596,7 @@ internal static class ServerSyncCommands
     {
         InsuranceID = Lng(ins, "insurance_id"),
         VehiclePlate = plate,
+        ProjectCode = Txt(ins, "project_code"),
         InsuranceCompany = Txt(ins, "insurance_company"),
         InsuranceType = ParseEnum(ins, "insurance_type", default(InsuranceType)),
         RenewDate = DateOr(ins, "renew_date", Today),
@@ -590,6 +606,8 @@ internal static class ServerSyncCommands
         Status = ParseEnum(ins, "status", default(InsuranceStatus)),
         Remarks = Txt(ins, "remarks"),
         InsuranceNumber = Txt(ins, "insurance_number"),
+        SourceFileId = ServerSyncHelper.Col(ins, "source_file_id") != null && Lng(ins, "source_file_id") is > 0 and var sfid ? sfid : null,
+        SourceFileName = Txt(ins, "source_file_name"),
         ServerUpdatedAt = RowDelta.ReadUpdatedAt(ins)
     };
 
@@ -633,12 +651,51 @@ internal static class ServerSyncCommands
         return true;
     }
 
+    /// <summary>Links an uploaded VOC / Geran to a saved vehicle_master row and re-baselines it. False when the vehicle no longer exists.</summary>
+    internal static bool AttachSourceFileToSavedVehicle(string vehiclePlate, long fileId, string fileName)
+    {
+        var raw = ServerDispatcher.UpdateVehicleMasterSourceFile(vehiclePlate, fileId, fileName);
+        if (raw == null) return false;
+        var mapped = MapVehicleRow(raw);
+        ComplianceFilesCoordinator.RememberMasterRow(mapped.VehiclePlate, mapped.VehicleDetail.SourceFileId, mapped.VehicleDetail.SourceFileName);
+        VehicleBaseline.UpsertEntry(RowDelta.NormUpperKey(mapped.VehiclePlate), VehicleFingerprint(mapped), mapped.ServerUpdatedAt);
+        return true;
+    }
+
+    /// <summary>Links an uploaded source file to a saved compliance row and re-baselines it. False when the row no longer exists.</summary>
+    internal static bool AttachSourceFileToSavedCompliance(string dbTable, long rowId, long fileId, string fileName)
+    {
+        var raw = ServerDispatcher.UpdateVehicleComplianceSourceFile(dbTable, rowId, fileId, fileName);
+        if (raw == null) return false;
+        string plate = ServerSyncHelper.ColumnText(raw, "vehicle_plate");
+        long? sfId; string sfName;
+        switch (dbTable)
+        {
+            case "vehicle_road_taxes":
+                var rt = MapRoadTaxRow(raw, plate); sfId = rt.SourceFileId; sfName = rt.SourceFileName;
+                RoadTaxBaseline.UpsertEntry(rt.RoadTaxID, RoadTaxFingerprint(rt), rt.ServerUpdatedAt); break;
+            case "vehicle_inspections":
+                var ins = MapInspectionRow(raw, plate); sfId = ins.SourceFileId; sfName = ins.SourceFileName;
+                InspectionBaseline.UpsertEntry(ins.InspectionID, InspectionFingerprint(ins), ins.ServerUpdatedAt); break;
+            case "vehicle_permits":
+                var pm = MapPermitRow(raw, plate); sfId = pm.SourceFileId; sfName = pm.SourceFileName;
+                PermitBaseline.UpsertEntry(pm.PermitID, PermitFingerprint(pm), pm.ServerUpdatedAt); break;
+            case "vehicle_insurances":
+                var iu = MapInsuranceRow(raw, plate); sfId = iu.SourceFileId; sfName = iu.SourceFileName;
+                InsuranceBaseline.UpsertEntry(iu.InsuranceID, InsuranceFingerprint(iu), iu.ServerUpdatedAt); break;
+            default: return false;
+        }
+        ComplianceFilesCoordinator.RememberSingleRow(dbTable, rowId, sfId, sfName);
+        return true;
+    }
+
     private static InsuranceClaim MapInsuranceClaimRow(object c, string plate) => new()
     {
         ClaimID = Lng(c, "claim_id"),
         ClaimDate = DateOr(c, "claim_date", Today),
         SettlementDate = DateN(c, "settlement_date"),
         VehiclePlate = plate,
+        ProjectCode = Txt(c, "project_code"),
         VehicleType = ParseEnum(c, "vehicle_type", VehicleType.None),
         StaffID = Lng(c, "staff_id"),
         MaintenanceID = Lng(c, "maintenance_id"),
@@ -765,6 +822,9 @@ internal static class ServerSyncCommands
             || Lapsed(vehicle.RoadTaxes.Select(r => (r.RenewDate, r.ExpiryDate)), date)
             || Lapsed(vehicle.Inspections.Select(i => (i.ScheduleDateIn, i.ExpiryDate)), date))
             return VehicleStatus.Expired;
+
+        if (vehicle.VehicleStatus == VehicleStatus.Draft && date >= today)
+            return VehicleStatus.Draft;
 
         if (vehicle.VehicleStatus == VehicleStatus.Suspended && date >= today)
             return VehicleStatus.Suspended;
