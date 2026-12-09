@@ -6,7 +6,7 @@ using Dapper;
 using Npgsql;
 using SKSB_App.Core.Integration.Database;
 
-/// <summary>PostgreSQL-backed auth repository (<c>app.*</c> schema). Admin accounts are Debug-only.</summary>
+/// <summary>PostgreSQL-backed auth repository (<c>app.*</c> schema). Admin accounts require password sign-in (never auto-logged-in or cached offline).</summary>
 public static class AuthRepository
 {
     private const string CoverageText = "Auto-Fallback (all primary holders on leave)";
@@ -560,13 +560,11 @@ public static class AuthRepository
         var result = new Dictionary<string, ManagerAccessLevel>(StringComparer.OrdinalIgnoreCase);
         foreach (string k in ManagerKeys.All) result[k] = ManagerAccessLevel.None;
 
-#if DEBUG
         if (user.IsAdmin)
         {
             foreach (string k in ManagerKeys.All) result[k] = ManagerAccessLevel.Edit;
             return result;
         }
-#endif
 
         using var conn = OpenEnsured();
         foreach (var kv in ReadPermissions(conn, user.UserId))
@@ -668,13 +666,6 @@ public static class AuthRepository
                 LogAuditEvent("login_failed", uname, isSwitchUser, defaultUsername);
                 return AuthLoginResult.Fail("Invalid username or password.");
             }
-#if !DEBUG
-            if (user.IsAdmin)
-            {
-                LogAuditEvent("admin_blocked_release", user.Username, isSwitchUser, defaultUsername);
-                return AuthLoginResult.Fail("Admin accounts can only sign in using a Debug build.");
-            }
-#endif
             string machineGuid = MachineIdentity.GetMachineGuid();
             if (rememberOnThisPc && !user.IsAdmin && machineGuid.Length > 0)
             {
@@ -686,7 +677,7 @@ public static class AuthRepository
             using (var conn = OpenEnsured())
                 conn.Execute("UPDATE app.users SET last_login_at = CURRENT_TIMESTAMP WHERE user_id = @UserId", new { user.UserId });
 
-            string evt = user.IsAdmin ? "debug_admin_unlock" : isSwitchUser ? "switch_user" : "password_login";
+            string evt = user.IsAdmin ? (BuildMode == "Debug" ? "debug_admin_unlock" : "admin_login") : isSwitchUser ? "switch_user" : "password_login";
             LogAuditEvent(evt, user.Username, isSwitchUser, defaultUsername);
 
             var session = BuildSession(user, isSwitchUser, defaultUsername);

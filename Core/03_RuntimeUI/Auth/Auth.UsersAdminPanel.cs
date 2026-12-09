@@ -157,7 +157,7 @@ public sealed class UsersAdminPanel : UserControl
         _txtErp = MakeText();
         _chkActive = new CheckBox { Text = "Active", AutoSize = true };
         _chkAdmin = new CheckBox { Text = "Admin", AutoSize = true };
-        var adminNote = new Label { Text = "Debug builds only — requires password", AutoSize = true, ForeColor = Slate500 };
+        var adminNote = new Label { Text = "Full Edit access to all managers — requires password", AutoSize = true, ForeColor = Slate500 };
         var adminRow = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = false };
         adminRow.Controls.AddRange(new Control[] { _chkAdmin, adminNote });
 

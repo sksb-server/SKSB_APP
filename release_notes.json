@@ -1,6 +1,14 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.5.1",
+        "date":  "2026-12-09",
+        "notes":  [
+                      "Admin accounts can now sign in on Release builds with full Edit access across all managers",
+                      "Admin sign-ins still require password authentication and remain excluded from auto-login and offline caching"
+                  ]
+    },
+    {
         "version":  "1.5.0",
         "date":  "2026-12-09",
         "notes":  [
