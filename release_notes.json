@@ -1,6 +1,15 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.5.3",
+        "date":  "2026-12-09",
+        "notes":  [
+                      "Pinned Pending, Unassigned, and Fuel Statements folders to the top of the Server Files tree with a divider line",
+                      "Auto-expanded Pending Upload and Pending Evaluation folders alongside Unassigned folders on load",
+                      "Added hover tooltips explaining why unassigned vehicle documents could not be matched to a plate"
+                  ]
+    },
+    {
         "version":  "1.5.2",
         "date":  "2026-12-09",
         "notes":  [

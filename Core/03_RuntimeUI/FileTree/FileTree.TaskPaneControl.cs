@@ -430,6 +430,37 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         };
     }
 
+    private static readonly object SeparatorTag = new();
+    private static bool IsSeparator(TreeNode? n) => n != null && ReferenceEquals(n.Tag, SeparatorTag);
+    private static TreeNode CreateSeparatorNode() => new(string.Empty) { Tag = SeparatorTag };
+
+    private static int GetPinnedRank(FileTreeNodeDto dto)
+    {
+        if (!dto.IsFolder) return -1;
+        string rel = (dto.RelativePath ?? string.Empty).Trim().Replace('\\', '/');
+        string name = (dto.Name ?? string.Empty).Trim();
+        if (rel.Equals("_Inbox/Projects", StringComparison.OrdinalIgnoreCase)
+            || rel.Equals("_Inbox/Claims", StringComparison.OrdinalIgnoreCase)
+            || rel.Equals("_Inbox/Vehicles", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("Pending", StringComparison.OrdinalIgnoreCase)) return 0;
+        if (name.Equals("UNASSIGNED", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("Unassigned", StringComparison.OrdinalIgnoreCase)) return 1;
+        if (name.Equals("Fuel Statements", StringComparison.OrdinalIgnoreCase)) return 2;
+        return -1;
+    }
+
+    private void Tree_DrawNode(object? sender, DrawTreeNodeEventArgs e)
+    {
+        if (e.Node == null) return;
+        if (!IsSeparator(e.Node)) { e.DrawDefault = true; return; }
+        e.DrawDefault = false;
+        using (var bg = new SolidBrush(_tree.BackColor))
+            e.Graphics.FillRectangle(bg, new Rectangle(0, e.Bounds.Top, _tree.ClientSize.Width, e.Bounds.Height));
+        int y = e.Bounds.Top + e.Bounds.Height / 2;
+        using var pen = new Pen(CardBorder);
+        e.Graphics.DrawLine(pen, Px(8), y, Math.Max(Px(8), _tree.ClientSize.Width - Px(8)), y);
+    }
+
     private void BuildTree()
     {
         _tree.Dock = DockStyle.Fill;
@@ -450,6 +481,9 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         _tree.Indent = Px(16);
         _tree.ItemHeight = Px(24);
         _tree.AllowDrop = true;
+        _tree.DrawMode = TreeViewDrawMode.OwnerDrawText;
+        _tree.DrawNode += Tree_DrawNode;
+        _tree.BeforeSelect += (_, e) => { if (IsSeparator(e.Node)) e.Cancel = true; };
         _tree.AfterSelect += (_, _) => { UpdateTargetLabel(); UpdateOneDriveButtonState(); };
         _tree.NodeMouseDoubleClick += async (_, e) =>
         {
@@ -457,7 +491,8 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         };
         _tree.NodeMouseClick += (_, e) =>
         {
-            if (e.Button != MouseButtons.Right || e.Node == null) return;
+            if (e.Node == null || IsSeparator(e.Node)) return;
+            if (e.Button != MouseButtons.Right) return;
             _tree.SelectedNode = e.Node;
             var menu = BuildContextMenu(e.Node);
             menu.Show(_tree, e.Location);
@@ -466,6 +501,7 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         {
             if (!CanAcceptDrop(e)) { e.Effect = DragDropEffects.None; return; }
             var node = _tree.GetNodeAt(_tree.PointToClient(new Point(e.X, e.Y)));
+            if (node != null && IsSeparator(node)) { e.Effect = DragDropEffects.None; return; }
             var folderNode = node == null ? null : FolderOf(node);
             if (folderNode?.Tag is FileTreeNodeDto folderDto && IsYearGroup(folderDto))
             {
@@ -479,6 +515,7 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         _tree.DragDrop += async (_, e) =>
         {
             var node = _tree.GetNodeAt(_tree.PointToClient(new Point(e.X, e.Y)));
+            if (node != null && IsSeparator(node)) return;
             var folderNode = node == null ? null : FolderOf(node);
             if (folderNode?.Tag is FileTreeNodeDto folderDto && IsYearGroup(folderDto)) return;
             await HandleDropAsync(e, (folderNode?.Tag as FileTreeNodeDto)?.RelativePath);
@@ -709,7 +746,15 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         try
         {
             _tree.Nodes.Clear();
-            foreach (var dto in _lastTree.Nodes.Where(d => HasVisibleNode(d, terms, false)))
+            var visibleRoots = _lastTree.Nodes.Where(d => HasVisibleNode(d, terms, false)).ToList();
+            var pinned = visibleRoots.Select((d, i) => (Dto: d, Rank: GetPinnedRank(d), Index: i))
+                .Where(x => x.Rank >= 0).OrderBy(x => x.Rank).ThenBy(x => x.Index).Select(x => x.Dto).ToList();
+            var regular = visibleRoots.Where(d => GetPinnedRank(d) < 0).ToList();
+            foreach (var dto in pinned)
+                _tree.Nodes.Add(CreateNode(dto, terms, false));
+            if (pinned.Count > 0 && regular.Count > 0)
+                _tree.Nodes.Add(CreateSeparatorNode());
+            foreach (var dto in regular)
                 _tree.Nodes.Add(CreateNode(dto, terms, false));
 
             TreeNode? toSelect = null;
@@ -839,7 +884,7 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         return rel.Equals("_Inbox/Projects", StringComparison.OrdinalIgnoreCase)
             || rel.Equals("_Inbox/Claims", StringComparison.OrdinalIgnoreCase)
             || rel.Equals("_Inbox/Vehicles", StringComparison.OrdinalIgnoreCase)
-            || name.Equals("Pending Evaluation", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("Pending", StringComparison.OrdinalIgnoreCase)
             || name.Equals("UNASSIGNED", StringComparison.OrdinalIgnoreCase)
             || name.StartsWith("Unassigned", StringComparison.OrdinalIgnoreCase)
             || name.StartsWith("Unmatched", StringComparison.OrdinalIgnoreCase)
@@ -955,8 +1000,16 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
                 "2. If it still fails (e.g. blurry scan or server spike), key the project/claim manually in Excel (it saves as Draft), then drag this file into its [Draft] folder to confirm it.\n\n" +
                 "Technical details (Gemini):\n" + rawErr;
         }
-        else if (!dto.IsFolder) node.ToolTipText = $"{dto.Name} ({FormatSize(dto.FileSize)})" +
-            (dto.ModifiedAt.HasValue ? $" — {dto.ModifiedAt.Value:yyyy-MM-dd HH:mm}" : string.Empty);
+        else if (!dto.IsFolder)
+        {
+            node.ToolTipText = $"{dto.Name} ({FormatSize(dto.FileSize)})" +
+                (dto.ModifiedAt.HasValue ? $" — {dto.ModifiedAt.Value:yyyy-MM-dd HH:mm}" : string.Empty);
+            if (!string.IsNullOrWhiteSpace(dto.EvalNote))
+                node.ToolTipText += "\n\n" + dto.EvalNote.Trim();
+        }
+        if (dto.IsFolder && string.IsNullOrEmpty(node.ToolTipText) &&
+            string.Equals(dto.Name, "UNASSIGNED", StringComparison.OrdinalIgnoreCase))
+            node.ToolTipText = "Documents where AI could not detect a printed vehicle plate on the page.\nHover over individual files to see the reason and source PDF.";
 
         foreach (var child in dto.Children.Where(c => HasVisibleNode(c, terms, selfSearch)))
             node.Nodes.Add(CreateNode(child, terms, selfSearch));
