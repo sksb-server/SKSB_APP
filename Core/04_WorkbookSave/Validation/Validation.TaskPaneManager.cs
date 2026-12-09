@@ -4,6 +4,7 @@ using ExcelDna.Integration;
 using ExcelDna.Integration.CustomUI;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Localization;
+using SKSB_App.Core.RuntimeUI.BugReport;
 using SKSB_App.Core.RuntimeUI.Progress;
 using SKSB_App.Core.WorkbookOpen.Sheet;
 
@@ -501,6 +502,7 @@ public static class ValidationTaskPaneManager
             IWin32Window? owner = ExcelOwnerWindow.TryCreate();
 
             using (LoadingOverlay.Suspend())
+            using (AutoBugReporter.SuppressPopupWatcher())
             {
                 if (owner != null)
                     MessageBox.Show(owner, text, caption, MessageBoxButtons.OK, icon);
@@ -547,9 +549,10 @@ public static class ValidationTaskPaneManager
         catch (Exception ex)
         {
             AppLogger.Error($"[{moduleName}] Validation summary fallback failed", ex);
-            MessageBox.Show(
-                string.Join("\n", errors.Concat(warnings).Take(30).Select(i => i.ToDisplayString())),
-                Loc.T("validation.windowTitle", Loc.ModuleDisplayName(moduleName)), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            using (AutoBugReporter.SuppressPopupWatcher())
+                MessageBox.Show(
+                    string.Join("\n", errors.Concat(warnings).Take(30).Select(i => i.ToDisplayString())),
+                    Loc.T("validation.windowTitle", Loc.ModuleDisplayName(moduleName)), MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 }

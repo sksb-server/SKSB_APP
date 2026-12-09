@@ -17,6 +17,10 @@ internal static class ExcelPopupWatcher
 #if DEBUG
     public static void Start() { }
     public static void Stop() { }
+
+    private sealed class NoopScope : IDisposable { public void Dispose() { } }
+    private static readonly IDisposable _noop = new NoopScope();
+    internal static IDisposable Suppress() => _noop;
 #else
     // =========================================================================
     // 1. LIFECYCLE
@@ -36,6 +40,48 @@ internal static class ExcelPopupWatcher
 
     /// <summary>Process-wide claim marker so several SKSB add-ins (separate load contexts) report a popup once.</summary>
     private const string ClaimProp = "SKSB_AutoBugReporter_PopupSeen";
+
+    /// <summary>Process-wide suppression counter (env var, PID-scoped) shared by all add-in load contexts.</summary>
+    private static readonly string SuppressEnvVar = $"SKSB_POPUP_WATCHER_SUPPRESS_{Environment.ProcessId}";
+
+    private sealed class SuppressScope : IDisposable
+    {
+        private int _disposed;
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            try
+            {
+                lock (_lock)
+                {
+                    int.TryParse(Environment.GetEnvironmentVariable(SuppressEnvVar), out int n);
+                    n--;
+                    Environment.SetEnvironmentVariable(SuppressEnvVar, n > 0 ? n.ToString() : null);
+                }
+            }
+            catch { }
+        }
+    }
+
+    internal static IDisposable Suppress()
+    {
+        try
+        {
+            lock (_lock)
+            {
+                int.TryParse(Environment.GetEnvironmentVariable(SuppressEnvVar), out int n);
+                Environment.SetEnvironmentVariable(SuppressEnvVar, (Math.Max(0, n) + 1).ToString());
+            }
+        }
+        catch { }
+        return new SuppressScope();
+    }
+
+    private static bool IsSuppressed()
+    {
+        try { return int.TryParse(Environment.GetEnvironmentVariable(SuppressEnvVar), out int n) && n > 0; }
+        catch { return false; }
+    }
 
     public static void Start()
     {
@@ -75,6 +121,7 @@ internal static class ExcelPopupWatcher
         try
         {
             if (hwnd == IntPtr.Zero || idObject != 0 || idChild != 0 || AutoBugReporter.IsShuttingDown) return;
+            if (IsSuppressed()) return;
             if ((GetWindowLongPtr(hwnd, GWL_STYLE).ToInt64() & WS_CHILD) != 0) return;
 
             string cls = GetClass(hwnd);
@@ -147,7 +194,15 @@ internal static class ExcelPopupWatcher
         "want to save your changes", "do you want to save", "already exists. do you want to replace",
         "doesn't match the data validation restrictions", "data validation restrictions defined for this cell",
         "couldn't find what you were looking for", "we couldn't find any data to replace", "no cells were found",
-        "replace the contents of the destination cells"
+        "replace the contents of the destination cells",
+        "validation issues panel at the bottom of excel", "saving to the server is blocked until all errors are resolved",
+        "saving is blocked until all errors are resolved", "critical validation errors were found",
+        "concurrent edit conflict(s) were detected"
+    };
+
+    private static readonly string[] IgnoredTitlePhrases =
+    {
+        "— Save Blocked", "— Validation Warnings", "— Concurrent Edit Conflict", "- Data Integrity Check", "Upload Rejected"
     };
 
     private static readonly string[] ErrorKeywords =
@@ -259,6 +314,8 @@ internal static class ExcelPopupWatcher
         // c) Ordinary Excel/Windows dialogs and user prompts.
         foreach (string ignored in IgnoredTitles)
             if (title.StartsWith(ignored, StringComparison.OrdinalIgnoreCase)) return null;
+        foreach (string phrase in IgnoredTitlePhrases)
+            if (Has(title, phrase)) return null;
         foreach (string phrase in IgnoredBodyPhrases)
             if (Has(body, phrase)) return null;
 

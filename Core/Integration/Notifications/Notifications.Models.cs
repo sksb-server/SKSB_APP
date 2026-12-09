@@ -23,6 +23,7 @@ public static class NotificationCategories
     public const string AppUpdate = "app_update";
     public const string General = "general";
     public const string ExpirySummary = "expiry_summary";
+    public const string FileEvalError = "file_eval_error";
     public const string DebugBugInbox = "debug_bug_inbox";
     public const string DebugOfficeManager = "debug_office_manager";
     public const string DebugDictionary = "debug_dictionary";

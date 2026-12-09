@@ -22,6 +22,12 @@ public static class AutoBugReporter
     // =========================================================================
     // 1. PUBLIC API
     // =========================================================================
+    /// <summary>
+    /// Suppresses <c>ExcelPopupWatcher</c> process-wide (across all loaded SKSB add-ins) while an expected
+    /// SKSB <c>MessageBox.Show</c> dialog is displayed. Dispose to resume watching.
+    /// </summary>
+    public static IDisposable SuppressPopupWatcher() => ExcelPopupWatcher.Suppress();
+
     public static void InstallForExcelAddIn(string? sourceModule = null)
     {
 #if !DEBUG

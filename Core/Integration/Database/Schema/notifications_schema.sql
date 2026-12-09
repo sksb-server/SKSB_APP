@@ -447,6 +447,117 @@ END;
 $$;
 
 -- =========================================================================
+-- MANAGER FILE EVALUATION ERRORS (Project / Claim / Vehicle)
+-- =========================================================================
+CREATE OR REPLACE FUNCTION app.evaluate_manager_file_eval_errors(p_mk TEXT, p_today DATE)
+RETURNS INT[]
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_mk         TEXT := lower(trim(COALESCE(p_mk, '')));
+    v_display    TEXT;
+    v_cnt        INT;
+    v_fp         TEXT;
+    v_title      TEXT;
+    v_body       TEXT;
+    v_recipients INT[];
+BEGIN
+    IF v_mk NOT IN ('project', 'claim', 'vehicle') THEN
+        RETURN ARRAY[]::INT[];
+    END IF;
+    IF NOT pg_try_advisory_xact_lock(hashtext('sksb_notif_eval_app_file_eval_' || v_mk)) THEN
+        RETURN ARRAY[]::INT[];
+    END IF;
+
+    v_display := CASE v_mk WHEN 'project' THEN 'Project Manager' WHEN 'claim' THEN 'Claim Manager' ELSE 'Vehicle Manager' END;
+
+    CREATE TEMP TABLE IF NOT EXISTS pg_temp.sksb_file_eval_errors
+        (file_id BIGINT, label TEXT, err TEXT, failed_at TIMESTAMPTZ) ON COMMIT DROP;
+    TRUNCATE pg_temp.sksb_file_eval_errors;
+
+    BEGIN
+        IF v_mk = 'vehicle' THEN
+            INSERT INTO pg_temp.sksb_file_eval_errors (file_id, label, err, failed_at)
+            SELECT f.file_id,
+                   COALESCE(NULLIF(TRIM(f.display_name), ''), NULLIF(TRIM(f.original_name), ''), 'File #' || f.file_id),
+                   COALESCE(NULLIF(TRIM(f.eval_result_json->>'error'), ''), 'Evaluation failed'),
+                   COALESCE(f.evaluated_at, f.updated_at::timestamptz, CURRENT_TIMESTAMP)
+            FROM vehicle_files f
+            WHERE f.is_deleted = FALSE AND f.eval_status = 'Failed';
+        ELSIF v_mk = 'claim' THEN
+            INSERT INTO pg_temp.sksb_file_eval_errors (file_id, label, err, failed_at)
+            SELECT f.file_id,
+                   COALESCE(NULLIF(TRIM(f.display_name), ''), NULLIF(TRIM(f.original_name), ''), 'File #' || f.file_id),
+                   COALESCE(NULLIF(TRIM(f.eval_result_json->>'error'), ''), 'Evaluation failed'),
+                   COALESCE(f.evaluated_at, f.updated_at::timestamptz, CURRENT_TIMESTAMP)
+            FROM project_files f
+            WHERE f.is_deleted = FALSE AND f.eval_status = 'Failed'
+              AND (f.category IN ('Claim', 'Claim_Receipt')
+                   OR LOWER(COALESCE(f.linked_entity_type, '')) = 'claim'
+                   OR f.relative_path ILIKE '_Inbox/Claims/%'
+                   OR f.relative_path ILIKE '%/05_Claims/%');
+        ELSE
+            INSERT INTO pg_temp.sksb_file_eval_errors (file_id, label, err, failed_at)
+            SELECT f.file_id,
+                   COALESCE(NULLIF(TRIM(f.display_name), ''), NULLIF(TRIM(f.original_name), ''), 'File #' || f.file_id),
+                   COALESCE(NULLIF(TRIM(f.eval_result_json->>'error'), ''), 'Evaluation failed'),
+                   COALESCE(f.evaluated_at, f.updated_at::timestamptz, CURRENT_TIMESTAMP)
+            FROM project_files f
+            WHERE f.is_deleted = FALSE AND f.eval_status = 'Failed'
+              AND NOT (f.category IN ('Claim', 'Claim_Receipt')
+                   OR LOWER(COALESCE(f.linked_entity_type, '')) = 'claim'
+                   OR f.relative_path ILIKE '_Inbox/Claims/%'
+                   OR f.relative_path ILIKE '%/05_Claims/%');
+        END IF;
+    EXCEPTION WHEN undefined_table OR undefined_column THEN NULL;
+    END;
+
+    SELECT COUNT(*), COALESCE(EXTRACT(EPOCH FROM MAX(failed_at))::BIGINT, 0)::TEXT
+    INTO v_cnt, v_fp
+    FROM pg_temp.sksb_file_eval_errors;
+
+    IF v_cnt = 0 THEN
+        RETURN app.resolve_condition_notification('file_eval_error', v_mk);
+    END IF;
+
+    v_title := v_display || ': ' || v_cnt || ' file evaluation error(s)';
+
+    SELECT string_agg('• ' || left(replace(replace(t.label, E'\r', ' '), E'\n', ' '), 60) || ': ' ||
+                      left(replace(replace(t.err, E'\r', ' '), E'\n', ' '), 80),
+                      E'\n' ORDER BY t.failed_at DESC, t.file_id DESC)
+    INTO v_body
+    FROM (
+        SELECT file_id, label, err, failed_at
+        FROM pg_temp.sksb_file_eval_errors
+        ORDER BY failed_at DESC, file_id DESC
+        LIMIT 3
+    ) t;
+    IF v_cnt > 3 THEN
+        v_body := v_body || E'\n+' || (v_cnt - 3) || ' more';
+    END IF;
+    v_body := v_body || E'\nOpen Server Files to review or re-evaluate.';
+
+    SELECT COALESCE(array_agg(DISTINCT u.user_id), ARRAY[]::INT[])
+    INTO v_recipients
+    FROM app.users u
+    WHERE u.is_active = TRUE AND u.is_admin = FALSE
+      AND (
+        EXISTS (SELECT 1 FROM app.user_permissions p
+                WHERE p.user_id = u.user_id AND p.manager_key = v_mk AND p.access_level = 'edit')
+        OR EXISTS (SELECT 1 FROM app.access_delegations d
+                   WHERE d.to_user_id = u.user_id AND (d.manager_key = v_mk OR d.manager_key IS NULL)
+                     AND d.granted_level = 'edit'
+                     AND d.revoked_at IS NULL
+                     AND p_today BETWEEN d.starts_on AND d.ends_on)
+      );
+
+    RETURN app.apply_condition_notification(
+        v_recipients, 'file_eval_error', 'file_eval_error', v_mk, v_mk,
+        'urgent', 'sticky_urgent', v_title, v_body, 'open_manager', v_mk, v_fp, p_today);
+END;
+$$;
+
+-- =========================================================================
 -- DEBUG ADMIN EVALUATION (Bug Inbox / Dictionary / Office Manager)
 -- =========================================================================
 CREATE OR REPLACE FUNCTION app.evaluate_debug_notifications(p_today DATE, p_latest_release_version TEXT DEFAULT NULL)
@@ -583,11 +694,16 @@ BEGIN
         v_notify := v_notify || app.evaluate_manager_expiry('staff', v_today);
         v_notify := v_notify || app.evaluate_manager_expiry('vehicle', v_today);
         v_notify := v_notify || app.evaluate_manager_expiry('project', v_today);
+        v_notify := v_notify || app.evaluate_manager_file_eval_errors('project', v_today);
+        v_notify := v_notify || app.evaluate_manager_file_eval_errors('claim', v_today);
+        v_notify := v_notify || app.evaluate_manager_file_eval_errors('vehicle', v_today);
         IF COALESCE(p_include_debug, FALSE) THEN
             v_notify := v_notify || app.evaluate_debug_notifications(v_today, p_latest_release_version);
         END IF;
     ELSIF v_scope IN ('expiry:staff', 'expiry:vehicle', 'expiry:project') THEN
         v_notify := v_notify || app.evaluate_manager_expiry(substr(v_scope, 8), v_today);
+    ELSIF v_scope IN ('file_eval:project', 'file_eval:claim', 'file_eval:vehicle') THEN
+        v_notify := v_notify || app.evaluate_manager_file_eval_errors(substr(v_scope, 11), v_today);
     ELSIF v_scope = 'debug' THEN
         v_notify := v_notify || app.evaluate_debug_notifications(v_today, p_latest_release_version);
     END IF;

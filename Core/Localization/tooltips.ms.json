@@ -299,7 +299,7 @@
   "note.roundDown": "Dibundarkan ke bawah kepada {0} terdekat",
   "note.transform.upper": "Format automatik: HURUF BESAR",
   "note.transform.trim": "Ruang dipangkas secara automatik",
-  "note.transform.shortFirstLast": "Format automatik: Nama pertama + terakhir",
+  "note.transform.shortFirstLast": "Format automatik: 2 nama pertama + nama terakhir",
   "note.transform.shortThreeWords": "Format automatik: Nama ringkas 3 perkataan",
   "note.optionalText": "Teks pilihan",
   "note.default.nextId": "Nilai lalai: ID seterusnya",

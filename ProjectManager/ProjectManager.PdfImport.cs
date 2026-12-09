@@ -319,8 +319,126 @@ internal static class ProjectPdfImporter
         return set;
     }
 
+    private static readonly string[] CaseNoRejectPrefixes =
+    {
+        "IMG_", "IMG-", "PXL_", "DSC", "DCIM", "PHOTO_", "PHOTO-", "WHATSAPP", "SCREENSHOT", "IMAGE",
+        "SCAN", "CAPTURE", "SNIP", "UNTITLED", "NEW FOLDER", "FW #", "FW#"
+    };
+
+    private static readonly HashSet<string> NonCaseFolders = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Downloads", "Desktop", "Documents", "Pictures", "Photos", "Screenshots", "WhatsApp Images", "DCIM",
+        "Camera", "iJob", "_New_iJob_Letters", "01_Award_PO", "Letter", "Letters", "Other"
+    };
+
+    private static readonly System.Text.RegularExpressions.Regex CaseNoPrefixRx = new(
+        @"^(?:CASE\s*NO|CASE\s*#|CASE|NO\.|NO)\s*[:\-_ ]+", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    private static readonly System.Text.RegularExpressions.Regex CaseNoDescRx = new(@"\s+-\s+.*$");
+    private static readonly System.Text.RegularExpressions.Regex CaseNoCopyRx = new(
+        @"(?:\s*\(\d+\)|[_\-\s]+page\s*\d+|_\d|-\d)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    private static readonly System.Text.RegularExpressions.Regex CaseNoDigitsRx = new(@"^\d{6,10}$");
+    private static readonly System.Text.RegularExpressions.Regex CaseNoDateRx = new(@"^20\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])$");
+    private static readonly System.Text.RegularExpressions.Regex CaseNoPrefixedRx = new(
+        @"^(?:SA|WO|CS|BRKT|PA|CHK|ADUAN)[-_]?[A-Z0-9]{4,14}(?:[-_./][A-Z0-9]+)*$");
+
+    private static string? TryNormalizeIJobCaseNo(string? raw)
+    {
+        string s = (raw ?? string.Empty).Trim();
+        if (s.Length == 0) return null;
+        foreach (var p in CaseNoRejectPrefixes)
+            if (s.StartsWith(p, StringComparison.OrdinalIgnoreCase)) return null;
+
+        s = CaseNoPrefixRx.Replace(s, string.Empty);
+        string fullForTokens = s.Trim().ToUpperInvariant();
+        s = CaseNoDescRx.Replace(s, string.Empty).Trim();
+        string prev;
+        do { prev = s; s = CaseNoCopyRx.Replace(s, string.Empty).TrimEnd(); } while (s != prev && s.Length > 0);
+        s = s.Trim().ToUpperInvariant();
+        if (s.Length == 0 && fullForTokens.Length == 0) return null;
+
+        if (CaseNoDigitsRx.IsMatch(s)) return CaseNoDateRx.IsMatch(s) ? null : s;
+        if (CaseNoPrefixedRx.IsMatch(s) && s.Count(char.IsDigit) >= 4) return s;
+
+        // Mixed Case No + company name (e.g. "11301371 SKSB A", "11301371_CHK", "SKSB A - 11301371", "11301371 (HD)")
+        var tokens = System.Text.RegularExpressions.Regex.Split(fullForTokens, @"\s+-\s+|[\s_()\[\],;]+")
+            .Where(t => t.Length > 0).ToList();
+        foreach (var t in tokens)
+            if (CaseNoPrefixedRx.IsMatch(t) && t.Count(char.IsDigit) >= 4) return t;
+        foreach (var t in tokens)
+            if (CaseNoDigitsRx.IsMatch(t) && !CaseNoDateRx.IsMatch(t)) return t;
+        return null;
+    }
+
+    private static CompanyRecord? ResolveCompanyFromPath(List<CompanyRecord> companies, string? filePath, string? fileName)
+    {
+        if (companies == null || companies.Count == 0) return null;
+        var segments = new List<string>();
+        try
+        {
+            string folder = Path.GetFileName(Path.GetDirectoryName(filePath ?? string.Empty)) ?? string.Empty;
+            if (folder.Length > 0 && !NonCaseFolders.Contains(folder)) segments.Add(folder);
+        }
+        catch { }
+        try { segments.Add(Path.GetFileNameWithoutExtension(fileName ?? Path.GetFileName(filePath) ?? string.Empty)); } catch { }
+
+        var candidates = new List<(CompanyRecord Company, string Name)>();
+        foreach (var c in companies)
+        {
+            if (!string.IsNullOrWhiteSpace(c.ShortCompanyName))
+            {
+                var shortName = c.ShortCompanyName.Trim();
+                candidates.Add((c, shortName));
+                // "SKSB", "SKSB A" -> also match "SK", "SK A" (folder/file naming alias)
+                if (shortName.StartsWith("SKSB", StringComparison.OrdinalIgnoreCase))
+                    candidates.Add((c, "SK" + shortName.Substring(4)));
+            }
+            if (!string.IsNullOrWhiteSpace(c.LegalCompanyName)) candidates.Add((c, c.LegalCompanyName.Trim()));
+        }
+        candidates = candidates.OrderByDescending(x => x.Name.Length).ToList();
+
+        foreach (var seg in segments)
+        {
+            string norm = seg.Replace('_', ' ').Replace('-', ' ');
+            if (norm.Trim().Length == 0) continue;
+            foreach (var (company, name) in candidates)
+            {
+                string pattern = @"(?<![A-Z0-9])" +
+                    string.Join(@"\s+", name.Replace('_', ' ').Replace('-', ' ')
+                        .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+                        .Select(System.Text.RegularExpressions.Regex.Escape)) +
+                    @"(?![A-Z0-9])";
+                if (System.Text.RegularExpressions.Regex.IsMatch(norm, pattern, System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                    return company;
+            }
+        }
+        return null;
+    }
+
+    private static string? ExtractIJobCaseNo(string? filePath, string? fileName)
+    {
+        string folder = string.Empty;
+        try { folder = Path.GetFileName(Path.GetDirectoryName(filePath ?? string.Empty)) ?? string.Empty; } catch { }
+        if (folder.Length > 0 && !NonCaseFolders.Contains(folder))
+        {
+            var fromFolder = TryNormalizeIJobCaseNo(folder);
+            if (fromFolder != null) return fromFolder;
+        }
+        string name = string.Empty;
+        try { name = Path.GetFileNameWithoutExtension(fileName ?? Path.GetFileName(filePath) ?? string.Empty); } catch { }
+        return TryNormalizeIJobCaseNo(name);
+    }
+
     private static string ReserveProjectCode(ProjectRecord record, WorkbookImportContext ctx)
     {
+        if (record.Category == ProjectCategory.iJob)
+        {
+            string? caseNo = TryNormalizeIJobCaseNo(record.ProjectDetails.ReferenceNo);
+            if (!string.IsNullOrWhiteSpace(caseNo))
+            {
+                ctx.KnownProjectCodes.Add(caseNo.ToUpperInvariant());
+                return caseNo;
+            }
+        }
         string code = SheetMapper.NextProjectCodeFor(record.Category, ctx.KnownProjectCodes, record.ProjectDetails.ProjectName, record.ProjectDetails.StartDate, record.ProjectDetails.CompanyName);
         ctx.KnownProjectCodes.Add(code.Trim().ToUpperInvariant());
         return code;
@@ -880,7 +998,8 @@ internal static class ProjectPdfImporter
         CompanyRecord? company = null;
         if (!isInternal)
         {
-            company = ResolveCompany(ctx.Companies, Long(root, "companyId"), Str(root, "companyNameRaw"));
+            company = ResolveCompanyFromPath(ctx.Companies, path, fileName)
+                ?? ResolveCompany(ctx.Companies, Long(root, "companyId"), Str(root, "companyNameRaw"));
             if (company == null && category == ProjectCategory.iJob)
                 company = ResolveCompany(ctx.Companies, null, "Pengurusan Air Selangor") ?? ResolveCompany(ctx.Companies, null, "Air Selangor");
             if (company != null)
@@ -955,6 +1074,18 @@ internal static class ProjectPdfImporter
         }
         catch (Exception ex) { AppLogger.Warn($"[ProjectPdfImport] Learned-pattern application skipped: {ex.Message}"); }
 
+        // ---- iJob Case No from folder / file name ----
+        if (category == ProjectCategory.iJob)
+        {
+            string? pathCaseNo = ExtractIJobCaseNo(path, fileName);
+            if (!string.IsNullOrWhiteSpace(pathCaseNo)
+                && (d.ReferenceNo.Length == 0 || TryNormalizeIJobCaseNo(d.ReferenceNo) == null))
+            {
+                d.ReferenceNo = pathCaseNo;
+                warnings.RemoveAll(x => x.Equals("No client reference number was found on the letter.", StringComparison.OrdinalIgnoreCase));
+            }
+        }
+
         // ---- PIC ----
         var staff = ResolveStaff(ctx.Staff, Long(root, "staffId"), Str(root, "picRaw"));
         if (staff != null)
@@ -983,6 +1114,9 @@ internal static class ProjectPdfImporter
                 string rf = GeminiClient.SanitizeExcelText(AsString(e), 60);
                 if (rf.Length > 0) refs.Add(rf);
             }
+        if (category == ProjectCategory.iJob && !string.IsNullOrWhiteSpace(d.ReferenceNo)
+            && !refs.Contains(d.ReferenceNo, StringComparer.OrdinalIgnoreCase))
+            refs.Add(d.ReferenceNo);
 
         // Project Code is reserved per bundle by GroupIntoBundles (grouped supporting files must not burn sequence numbers).
         return new ProjectImportFileItem

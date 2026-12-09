@@ -73,6 +73,7 @@ public static partial class NotificationsRepository
         "apply_condition_notification",
         "resolve_condition_notification",
         "evaluate_manager_expiry",
+        "evaluate_manager_file_eval_errors",
         "evaluate_debug_notifications",
         "evaluate_notifications",
         "fetch_user_notifications",

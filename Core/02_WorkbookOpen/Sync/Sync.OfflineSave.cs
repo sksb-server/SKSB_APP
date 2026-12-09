@@ -4,6 +4,7 @@ using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Localization;
+using SKSB_App.Core.RuntimeUI.BugReport;
 using SKSB_App.Core.RuntimeUI.Progress;
 using SKSB_App.Core.RuntimeUI.Ribbon;
 using SKSB_App.Core.WorkbookOpen.Sheet;
@@ -122,8 +123,11 @@ public static class OfflineSave
                     {
                         const string msg = "Found a corrupt or invalid offline pending file. The upload has been aborted to protect the database.";
                         IWin32Window? owner = ExcelOwnerWindow.TryCreate();
-                        if (owner != null) MessageBox.Show(owner, msg, "Upload Rejected", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                        else MessageBox.Show(msg, "Upload Rejected", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        using (AutoBugReporter.SuppressPopupWatcher())
+                        {
+                            if (owner != null) MessageBox.Show(owner, msg, "Upload Rejected", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            else MessageBox.Show(msg, "Upload Rejected", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        }
                     });
                     OfflineSnapshot.ClearPendingSnapshot<T>();
                 }

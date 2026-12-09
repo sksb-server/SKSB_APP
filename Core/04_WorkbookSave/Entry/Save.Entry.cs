@@ -1279,6 +1279,7 @@ public static class SaveEntry
         var title = Loc.T("save.draft.restoredTitle", Loc.ModuleDisplayName(contract.ModuleName));
         var body = Loc.T("save.draft.restoredBody");
         using (LoadingOverlay.Suspend())
+        using (AutoBugReporter.SuppressPopupWatcher())
         {
             if (owner != null)
                 MessageBox.Show(owner, body, title, MessageBoxButtons.OK, MessageBoxIcon.Warning);

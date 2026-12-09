@@ -831,13 +831,28 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         }
     }
 
+    private static bool ShouldAutoExpandOnFirstLoad(FileTreeNodeDto dto)
+    {
+        if (!dto.IsFolder) return false;
+        string rel = (dto.RelativePath ?? string.Empty).Trim().Replace('\\', '/');
+        string name = (dto.Name ?? string.Empty).Trim();
+        return rel.Equals("_Inbox/Projects", StringComparison.OrdinalIgnoreCase)
+            || rel.Equals("_Inbox/Claims", StringComparison.OrdinalIgnoreCase)
+            || rel.Equals("_Inbox/Vehicles", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("Pending Evaluation", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("UNASSIGNED", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("Unassigned", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("Unmatched", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("Blocked", StringComparison.OrdinalIgnoreCase);
+    }
+
     private static void RestoreState(TreeNodeCollection nodes, HashSet<string> expanded, string? keepPath, bool expandTop, ref TreeNode? sel)
     {
         foreach (TreeNode n in nodes)
         {
             if (n.Tag is FileTreeNodeDto d)
             {
-                if (expanded.Contains(d.RelativePath) || (expandTop && n.Parent == null)) n.Expand();
+                if (expanded.Contains(d.RelativePath) || (expandTop && ShouldAutoExpandOnFirstLoad(d))) n.Expand();
                 if (keepPath != null && string.Equals(d.RelativePath, keepPath, StringComparison.OrdinalIgnoreCase)) sel = n;
             }
             RestoreState(n.Nodes, expanded, keepPath, expandTop, ref sel);

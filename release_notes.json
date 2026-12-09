@@ -1,6 +1,17 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.5.2",
+        "date":  "2026-12-09",
+        "notes":  [
+                      "Server Files tree now starts collapsed while keeping Pending Evaluation and Unassigned folders expanded",
+                      "Manager editors now get urgent notifications when file AI evaluation fails, clearing once resolved",
+                      "Improved iJob import to detect Case No and company name directly from folder and file names",
+                      "Prevented expected app warning dialogs from triggering false automatic bug reports",
+                      "Clarified short-name auto-format tooltip across all languages"
+                  ]
+    },
+    {
         "version":  "1.5.1",
         "date":  "2026-12-09",
         "notes":  [

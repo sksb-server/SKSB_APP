@@ -686,8 +686,11 @@ public class EventsAutoOpen : IExcelAddIn
                 {
                     var owner = ExcelOwnerWindow.TryCreate();
                     string title = Loc.T("sheet.status.duplicateIdTitle");
-                    if (owner != null) MessageBox.Show(owner, dupMsg, title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    else MessageBox.Show(dupMsg, title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    using (AutoBugReporter.SuppressPopupWatcher())
+                    {
+                        if (owner != null) MessageBox.Show(owner, dupMsg, title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        else MessageBox.Show(dupMsg, title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
                 });
                 return;
             }
