@@ -637,6 +637,7 @@ internal sealed record StaffItem(long Id, string Name)
         var c = _result.Record;
         c.ReceiptDate = DateOnly.FromDateTime(_date.Value.Date);
         c.ProjectId = project;
+        c.ProjectName = ServerSyncCommands.ProjectNameOf(project);
         c.StaffId = staff!.Id;
         c.StaffName = staff.Name;
         c.ClaimType = selectedType!.Description.Trim();

@@ -23,6 +23,43 @@ internal static partial class SheetMapper
     internal static readonly string[] MasterSheetAliases = { "Daily Attendances", "Daily Attendance", "Attendance" };
     internal const string MasterTableName = "DailyAttendanceTable";
     internal static readonly string[] PreferenceAliases = { "Preference", "Staff Preference", "Preferences" };
+    /// <summary>Optional sheet holding <c>DailyDispatchTable</c>; absent in older templates (read / populate become no-ops).</summary>
+    internal static readonly string[] DailyDispatchAliases = { "Daily Dispatch", "Daily_Dispatch" };
+    private const string DailyDispatchTableName = "DailyDispatchTable";
+
+    /// <summary>Reads <c>DailyDispatchTable</c> when the optional sheet + table exist; empty list otherwise.</summary>
+    private static List<DailyDispatchRule> ReadDailyDispatchRules(object wbObj)
+    {
+        try
+        {
+            dynamic? sheet = SheetMapperHelper.ResolveSheetSafely(wbObj, DailyDispatchAliases, "Daily Dispatch");
+            if (sheet == null) return new List<DailyDispatchRule>();
+            return TableMapper.ExtractFromTable<DailyDispatchRule>((object)sheet!, DailyDispatchTableName)
+                .Where(r => !string.IsNullOrWhiteSpace(r.CompanyName))
+                .ToList();
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ScheduleManager] Daily Dispatch sheet read skipped: {ex.Message}");
+            return new List<DailyDispatchRule>();
+        }
+    }
+
+    /// <summary>Writes <c>DailyDispatchTable</c> when the optional sheet + table exist (no-op otherwise). Caller owns the freeze.</summary>
+    private static void PopulateDailyDispatchRules(object wbObj, List<DailyDispatchRule> rules)
+    {
+        if (rules == null || rules.Count == 0) return;
+        try
+        {
+            dynamic? sheet = SheetMapperHelper.ResolveSheetSafely(wbObj, DailyDispatchAliases, "Daily Dispatch");
+            if (sheet == null) return;
+            TableMapper.PopulateTableSafe<DailyDispatchRule>((object)sheet!, DailyDispatchTableName, rules);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ScheduleManager] Daily Dispatch sheet populate skipped: {ex.Message}");
+        }
+    }
     internal static readonly string[] EntriesAliases = { "Attendance Entries", "Attendance_Entries" };
     internal const string EntriesTableName = "AttendanceEntriesTable";
 
@@ -207,6 +244,7 @@ internal static partial class SheetMapper
                 record.Teams = TableMapper.ExtractFromTable<TeamRecord>((object)prefSheet!, "TeamTable");
                 record.Skills = TableMapper.ExtractFromTable<ScheduleSkillRecord>((object)prefSheet!, "SkillsTable");
                 record.ProjectSkillRequirements = TableMapper.ExtractFromTable<ProjectSkillRequirement>((object)prefSheet!, "ProjectRequirementsTable");
+                record.DailyDispatchRules = ReadDailyDispatchRules(wbObj);
                 ClearTableFilter(entriesSheet, EntriesTableName);
                 try
                 {
@@ -222,6 +260,9 @@ internal static partial class SheetMapper
             });
             LoadingOverlay.Report("Reading daily schedule board...");
             record.Projects = ScheduleBoardMapper.Read((object)board!, date.Value);
+            foreach (var slot in record.Projects)
+                if (slot.TeamLeaderStaffID is not > 0 && slot.Workers.Count > 0)
+                    slot.TeamLeaderStaffID = Roster.FindAttendanceStaff(slot.Workers[0])?.Id;
             record.DismissedProjects = ScheduleBoardMapper.GetDismissedProjects();
 
             // Delta upsert: only entries that differ from the known server copy. No baseline => null => full upsert.
@@ -655,6 +696,7 @@ internal static partial class SheetMapper
                     TableMapper.PopulateTableSafe<TeamRecord>((object)prefSheet!, "TeamTable", record.Teams);
                     TableMapper.PopulateTableSafe<WorkerPreference>((object)prefSheet!, "WorkerPreferencesTable", record.Preferences);
                 }
+                PopulateDailyDispatchRules(wbObj, record.DailyDispatchRules);
 
                 // The loaded date's day start / cut-off / OT start go on the sheet first so Reload (and the rollup below) use them.
                 if (attendanceSheet != null) WriteAttendanceParameters((object)attendanceSheet!, record.DayStartTime, record.LateCutOffTime, record.OTStartTime);

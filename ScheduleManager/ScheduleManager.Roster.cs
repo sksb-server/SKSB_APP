@@ -36,7 +36,7 @@ internal sealed record VehicleInfo(
 internal sealed record ProjectInfo(
     string Id, string Name, IReadOnlyList<ProjectType> Types,
     ProjectStatus Status, ProjectCategory Category,
-    DateOnly StartDate, DateOnly TargetEndDate, DateOnly? ActualEndDate);
+    DateOnly StartDate, DateOnly TargetEndDate, DateOnly? ActualEndDate, int PremixHoles = 0, string CompanyName = "");
 
 /// <summary>
 /// Read-only reference data the board needs while the user types: staff, vehicles and projects.
@@ -111,6 +111,22 @@ internal static class Roster
     public static IReadOnlyList<StaffInfo> AdminStaff { get { EnsureLoaded(); return _adminStaff; } }
     public static IReadOnlyList<VehicleInfo> Vehicles { get { EnsureLoaded(); return _vehicles; } }
     public static IReadOnlyList<ProjectInfo> Projects { get { EnsureLoaded(); return _projects; } }
+    /// <summary>Daily Dispatch templates (<c>daily_dispatch_templates</c>), ordered by dispatch order then company name.</summary>
+    public static IReadOnlyList<DailyDispatchRule> DailyDispatchRules { get { EnsureLoaded(); return _dispatchRules; } }
+
+    private static List<DailyDispatchRule> _dispatchRules = new();
+
+    /// <summary>Active Daily Dispatch rules for the board band of <paramref name="shift"/> (Night band = Night rules; Day band = the rest).</summary>
+    public static IReadOnlyList<DailyDispatchRule> ActiveDailyDispatchRules(Shifts shift) =>
+        DailyDispatchRules
+            .Where(r => r.Active && !string.IsNullOrWhiteSpace(r.CompanyName) &&
+                        (shift == Shifts.Night ? r.Shift == Shifts.Night : r.Shift != Shifts.Night))
+            .ToList();
+
+    /// <summary>True when <paramref name="p"/> belongs to the company + category of <paramref name="rule"/>.</summary>
+    internal static bool MatchesDispatchRule(ProjectInfo p, DailyDispatchRule rule) =>
+        string.Equals(p.CompanyName.Trim(), rule.CompanyName.Trim(), StringComparison.OrdinalIgnoreCase) &&
+        string.Equals(p.Category.ToString(), rule.Category.ToString(), StringComparison.OrdinalIgnoreCase);
 
     // =========================================================================
     // 1. DATE-EFFECTIVE EMPLOYMENT
@@ -192,9 +208,29 @@ internal static class Roster
         return !string.IsNullOrWhiteSpace(id) && _projectById.TryGetValue(id.Trim(), out var p) ? p : null;
     }
 
-    /// <summary>True when <paramref name="projectId"/> exists in the roster and includes <see cref="ProjectType.Road_Reinstatement"/>.</summary>
-    internal static bool SupportsPremixHoles(string? projectId) =>
-        FindProject(projectId)?.Types.Contains(ProjectType.Road_Reinstatement) == true;
+    /// <summary>True when the project includes <see cref="ProjectType.Road_Reinstatement"/>, is an iJob, or carries premix holes.</summary>
+    internal static bool SupportsPremixHoles(string? projectId)
+    {
+        var p = FindProject(projectId);
+        if (p == null) return false;
+        return p.Types.Contains(ProjectType.Road_Reinstatement) || p.Category == ProjectCategory.iJob || p.PremixHoles > 0;
+    }
+
+    /// <summary>
+    /// True when the project's status proves the work for payroll bonuses. Unknown projects (Office / legacy) fall
+    /// back to true; Internal projects never earn bonuses.
+    /// </summary>
+    internal static bool IsProvenForPayroll(string? projectId)
+    {
+        var p = FindProject(projectId);
+        if (p == null) return true;
+        if (p.Category == ProjectCategory.Internal) return false;
+        return ProjectStatusRules.IsProvenForPayroll(p.Status, p.Category);
+    }
+
+    /// <summary>Larger of the project-level premix hole count and the slot's own count (both floored at 0).</summary>
+    internal static int EffectivePremixHoles(string? projectId, int slotPremixHoles) =>
+        Math.Max(FindProject(projectId)?.PremixHoles ?? 0, Math.Max(0, slotPremixHoles));
 
     private static bool IsActiveWindow(ProjectInfo p, DateOnly date) =>
         p.Status == ProjectStatus.Active && p.StartDate <= date && date <= (p.ActualEndDate ?? p.TargetEndDate);
@@ -318,8 +354,9 @@ internal static class Roster
             // project_name comes from the General / Internal Projects migration.
             ServerDispatcher.EnsureProjectSchema();
             _projects = new List<ProjectInfo>();
-            foreach (var r in db.Query<dynamic>("SELECT project_id, project_name, project_type, status, category, start_date, target_end_date, actual_end_date FROM project_master ORDER BY project_id;"))
+            foreach (var r in db.Query<dynamic>("SELECT project_id, project_name, project_type, status, category, start_date, target_end_date, actual_end_date, COALESCE(premix_holes, 0) AS premix_holes, COALESCE(company_name, '') AS company_name FROM project_master ORDER BY project_id;"))
             {
+                string? companyName = r.company_name;
                 string id = ((string)r.project_id).Trim().ToUpperInvariant();
                 string? name = r.project_name;
                 string? types = r.project_type;
@@ -328,13 +365,42 @@ internal static class Roster
                 object? start = r.start_date;
                 object? target = r.target_end_date;
                 object? actual = r.actual_end_date;
+                object? premixRaw = r.premix_holes;
+                int premix = premixRaw is null or DBNull ? 0 : Math.Max(0, Convert.ToInt32(premixRaw));
                 var pc = Enum.TryParse<ProjectCategory>(categoryText, true, out var parsedCategory) ? parsedCategory : ProjectCategory.None;
                 _projects.Add(new ProjectInfo(
                     id, name?.Trim() ?? string.Empty, ParseProjectTypes(types),
                     Enum.TryParse<ProjectStatus>(statusText, true, out var ps) ? ps : ProjectStatus.None,
                     pc,
-                    ToDate(start) ?? DateOnly.MinValue, ToDate(target) ?? DateOnly.MaxValue, ToDate(actual)));
+                    ToDate(start) ?? DateOnly.MinValue, ToDate(target) ?? DateOnly.MaxValue, ToDate(actual), premix,
+                    companyName?.Trim() ?? string.Empty));
             }
+
+            _dispatchRules = new List<DailyDispatchRule>();
+            try
+            {
+                ServerDispatcher.EnsureScheduleSchema();
+                foreach (var r in db.Query<dynamic>(
+                    "SELECT dispatch_order, company_id, company_name, category, shift, default_team, active, updated_at FROM daily_dispatch_templates ORDER BY dispatch_order, company_name;"))
+                {
+                    object? cid = r.company_id;
+                    string? cat = r.category;
+                    string? shiftText = r.shift;
+                    object? updated = r.updated_at;
+                    _dispatchRules.Add(new DailyDispatchRule
+                    {
+                        DispatchOrder = Convert.ToInt32(r.dispatch_order),
+                        CompanyID = cid is null or DBNull ? 0 : Convert.ToInt64(cid),
+                        CompanyName = ((string?)r.company_name)?.Trim() ?? string.Empty,
+                        Category = Enum.TryParse<GeneralProjectCategory>(cat, true, out var gc) ? gc : GeneralProjectCategory.iJob,
+                        Shift = Enum.TryParse<Shifts>(shiftText, true, out var sh) ? sh : Shifts.Morning,
+                        DefaultTeam = ((string?)r.default_team)?.Trim() ?? string.Empty,
+                        Active = (bool)r.active,
+                        ServerUpdatedAt = updated is DateTime dt ? dt : null
+                    });
+                }
+            }
+            catch (Exception ex) { AppLogger.Warn($"[ScheduleManager.Roster] daily_dispatch_templates load skipped: {ex.Message}"); }
         }
         catch (Exception ex)
         {
@@ -394,7 +460,13 @@ internal static class Roster
                 (p.ProjectDetails.ProjectName ?? string.Empty).Trim(),
                 p.ProjectDetails.ProjectType.Where(t => t != ProjectType.None).ToList(),
                 p.ProjectDetails.Status, p.Category,
-                p.ProjectDetails.StartDate, p.ProjectDetails.TargetEndDate, p.ProjectDetails.ActualEndDate))
+                p.ProjectDetails.StartDate, p.ProjectDetails.TargetEndDate, p.ProjectDetails.ActualEndDate,
+                Math.Max(0, p.ProjectDetails.PremixHoles ?? 0),
+                (p.ProjectDetails.CompanyName ?? string.Empty).Trim()))
+            .ToList();
+        _dispatchRules = ((OfflineSnapshot.Load<ScheduleRecord>()?.DailyDispatchRules) ?? new List<DailyDispatchRule>())
+            .Where(r => !string.IsNullOrWhiteSpace(r.CompanyName))
+            .OrderBy(r => r.DispatchOrder).ThenBy(r => r.CompanyName, StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
 

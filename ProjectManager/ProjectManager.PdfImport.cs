@@ -966,8 +966,8 @@ internal static class ProjectPdfImporter
         // ---- Priority / Status / District ----
         d.Priority = ParseEnum(Str(root, "priority"), ProjectPriority.Standard);
         if (d.Priority == ProjectPriority.None) d.Priority = ProjectPriority.Standard;
-        d.Status = ParseEnum(Str(root, "status"), ProjectStatus.Active);
-        if (d.Status == ProjectStatus.None) d.Status = ProjectStatus.Active;
+        // Status is evaluated by the server once the queued PDF is uploaded.
+        d.Status = ProjectStatus.Draft;
         d.District = ParseEnum(Str(root, "district"), ProjectDistrict.None);
 
         // ---- Dates ----
@@ -980,15 +980,13 @@ internal static class ProjectPdfImporter
         d.StartDate = start.Value;
 
         var end = Date(root, "targetEndDate");
-        if (end == null || end.Value <= d.StartDate)
+        if (end == null || end.Value < d.StartDate)
         {
-            if (end != null) warnings.Add("Target End Date was not after the Start Date; defaulted to Start Date + 365 days.");
+            if (end != null) warnings.Add("Target End Date was earlier than the Start Date; defaulted to Start Date + 365 days.");
             else warnings.Add("Target End Date was not found; defaulted to Start Date + 365 days.");
             end = d.StartDate.AddDays(365);
         }
         d.TargetEndDate = end.Value;
-        if (d.Status == ProjectStatus.Active && d.TargetEndDate < DateOnly.FromDateTime(DateTime.Today))
-            d.Status = ProjectStatus.Expired;
 
         // ---- Money ----
         d.EstimatedCost = Math.Max(0m, Dec(root, "estimatedCost") ?? 0m);

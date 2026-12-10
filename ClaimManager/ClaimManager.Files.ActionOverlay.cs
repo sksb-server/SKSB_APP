@@ -123,7 +123,7 @@ internal static class ClaimFileActionOverlay
         }
 
         claimId = TableMapper.ConvertValue(V("Claim ID"), typeof(long)) is long l ? l : 0;
-        projectId = RowDelta.NormUpperKey(SheetMapperHelper.CleanString(V("Project ID")));
+        projectId = RowDelta.NormUpperKey(SheetMapperHelper.CleanString((V("Project Code") ?? V("Project ID"))));
         return true;
     }
 

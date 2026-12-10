@@ -191,6 +191,28 @@ public static class FileTreeClient
         return await ReadAsync<FileTreeStatusResponse>(resp, "status").ConfigureAwait(false);
     }
 
+#if DEBUG
+    public sealed class FileTreeMirrorDebugResponse
+    {
+        public bool LocalMirrored { get; set; }
+        public int Files { get; set; }
+        public int Directories { get; set; }
+        public long DurationMs { get; set; }
+        public int ClearedOneDriveCacheEntries { get; set; }
+        public bool OneDriveSyncStarted { get; set; }
+        public string? OneDriveError { get; set; }
+        public string? Excluded { get; set; }
+    }
+
+    public static async Task<FileTreeMirrorDebugResponse> MirrorReleaseToDebugAsync(CancellationToken ct = default)
+    {
+        ServerEnvironment.GuardConnection();
+        using var req = NewRequest(HttpMethod.Post, $"{BaseUrl}/mirror-release-to-debug");
+        using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+        return await ReadAsync<FileTreeMirrorDebugResponse>(resp, "mirror-release-to-debug").ConfigureAwait(false);
+    }
+#endif
+
     public static async Task<string> DownloadToTempReadOnlyAsync(string relativePath, long? fileId = null, CancellationToken ct = default)
     {
         string safeRel = string.Join("_", relativePath.Split(Path.GetInvalidFileNameChars().Concat(new[] { '/', '\\' }).ToArray(),

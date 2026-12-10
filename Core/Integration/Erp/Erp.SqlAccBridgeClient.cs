@@ -10,7 +10,7 @@ using Npgsql;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Database;
 
-public sealed record SqlAccPvLineRequest(long ClaimId, string GlCode, string ProjectCode, string Description, string TaxCode, decimal TaxAmount, decimal Amount);
+public sealed record SqlAccPvLineRequest(long ClaimId, string GlCode, string ProjectCode, string Description, string TaxCode, decimal TaxAmount, decimal Amount, string ReceiptDate = "", string ReceiptNo = "", string VendorName = "");
 
 public sealed record SqlAccPvCreateRequest(string Env, string DocDate, string Description, string PaymentMethod, List<SqlAccPvLineRequest> Lines);
 

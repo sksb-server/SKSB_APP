@@ -3,6 +3,8 @@
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Database;
+using SKSB_App.Core.Integration.Files;
+using SKSB_App.Core.RuntimeUI.DropDown;
 using SKSB_App.Core.RuntimeUI.RuleEngine;
 using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Sheet;
@@ -104,7 +106,7 @@ internal static partial class SheetMapper
             if (string.IsNullOrWhiteSpace(p.ProjectCode)) continue;
             if (p.Category == ProjectCategory.Internal) continue;
             var st = p.ProjectDetails.Status;
-            if (st is ProjectStatus.Draft or ProjectStatus.Cancelled or ProjectStatus.None) continue;
+            if (!ProjectStatusRules.RequiresUploadedFile(st)) continue;
             if (ProjectFilesCoordinator.GetTotalCount(p.ProjectCode) != 0
                 || ProjectFilesCoordinator.HasAnyPendingUpload(p.ProjectCode)) continue;
 
@@ -240,6 +242,19 @@ internal static partial class SheetMapper
     {
         ProjectFilesCoordinator.RefreshCountsFromServer();
 
+        lock (_statusSync)
+        {
+            _knownStatuses.Clear();
+            _knownStatusReasons.Clear();
+            foreach (var r in records)
+            {
+                string key = RowDelta.NormUpperKey(r.ProjectCode);
+                if (key.Length == 0) continue;
+                _knownStatuses[key] = r.ProjectDetails.Status;
+                _knownStatusReasons[key] = r.ProjectDetails.StatusReason ?? string.Empty;
+            }
+        }
+
         lock (_renameSync)
         {
             _pendingCodeRenames.Clear();
@@ -253,11 +268,13 @@ internal static partial class SheetMapper
 
             var forSheet = sheet.IsInternal
                 ? records.Where(r => r.Category == ProjectCategory.Internal)
-                         .OrderBy(r => r.ProjectCode, StringComparer.OrdinalIgnoreCase)
+                         .OrderByDescending(r => r.ProjectDetails.StartDate)
+                         .ThenByDescending(r => r.ProjectCode, StringComparer.OrdinalIgnoreCase)
                          .ToList()
                 : records.Where(r => r.Category != ProjectCategory.Internal)
-                         .OrderBy(r => CategoryOrder(r.Category))
-                         .ThenBy(r => r.ProjectCode, StringComparer.OrdinalIgnoreCase)
+                         .OrderByDescending(r => r.ProjectDetails.StartDate)
+                         .ThenBy(r => CategoryOrder(r.Category))
+                         .ThenByDescending(r => r.ProjectCode, StringComparer.OrdinalIgnoreCase)
                          .ToList();
 
             foreach (var record in forSheet) RuleCalculator.ApplyRecordCalculations(record);
@@ -318,13 +335,52 @@ internal static partial class SheetMapper
                 return ("New project",
                     "Two ways to add a project: (1) Drop a PO/LOA PDF, project folder or .zip into the Folder Tree on the left — AI creates the project automatically. (2) Type it here manually; it is saved as Draft until a file is uploaded.");
 
-            if (string.Equals(status, nameof(ProjectStatus.Draft), StringComparison.OrdinalIgnoreCase)
-                || ProjectFilesCoordinator.GetTotalCount(code) == 0)
+            string reason;
+            lock (_statusSync) _knownStatusReasons.TryGetValue(code.Trim().ToUpperInvariant(), out reason!);
+            string statusNote = string.IsNullOrWhiteSpace(reason) ? string.Empty : $"\nStatus reason: {reason}";
+            const string statusReminder = "\nStatus is auto-evaluated; only 'Cancelled' can be set manually. Clear the Status cell to re-evaluate.";
+
+            string tableName = Convert.ToString(table.Name) ?? string.Empty;
+            bool internalTable = string.Equals(tableName, InternalTableName, StringComparison.OrdinalIgnoreCase);
+            bool blankStatusNoFiles = string.IsNullOrWhiteSpace(status)
+                && !internalTable
+                && ProjectFilesCoordinator.GetTotalCount(code) == 0;
+
+            if (string.Equals(status.Trim(), nameof(ProjectStatus.Draft), StringComparison.OrdinalIgnoreCase)
+                || blankStatusNoFiles)
                 return ("Draft — waiting for a file",
-                    "Drop the PO / Award Letter onto this project's [Draft] folder in the Folder Tree on the left (or right-click that folder → Upload File(s) Here) to confirm it and switch out of Draft.");
+                    "Drop the PO / Award Letter onto this project's [Draft] folder in the Folder Tree on the left (or right-click that folder → Upload File(s) Here) to confirm it and switch out of Draft."
+                    + statusNote + statusReminder);
+
+            (string Title, string Body)? guide = status.Trim().ToLowerInvariant() switch
+            {
+                "planned" => ("Planned — scheduled future start",
+                    "The award/PO is confirmed (or this is an Internal project) and the Start Date is in the future. It switches to Active automatically on the Start Date, or once work is logged."),
+                "active" => ("Active — project in progress",
+                    "The project is confirmed and underway. Upload site photos, reports or claims anytime via the Folder Tree."),
+                "pending" or "on_hold" => ("Paused — waiting to resume",
+                    "Work is temporarily paused or waiting on an external action."),
+                "pending_proof" => ("Pending Proof — site photos/report needed",
+                    "Site work was logged in the schedule without site photos or a completion report. Upload proof files in the Folder Tree to unblock iJob payroll bonuses and move to Work Done / Pending Claim."),
+                "work_done" => ("Work Done — awaiting completion report",
+                    "Site photos are uploaded and work is logged. Upload the signed completion report (Penyata Kerja Siap / CPC) to move to Pending_Claim."),
+                "pending_claim" => ("Pending Claim — ready to bill",
+                    "The completion report is uploaded and site work is proven. Upload the claim/invoice file to move to Claimed."),
+                "claimed" => ("Claimed — awaiting payment",
+                    "The claim/invoice has been uploaded. The project moves to Completed once payment (Actual Return) or a payment receipt is recorded."),
+                "completed" => ("Completed — project closed",
+                    "Payment/completion is confirmed (or Actual End Date is filled for Internal projects)."),
+                "cancelled" => ("Cancelled — project stopped",
+                    "This project is marked Cancelled. Clear the Status cell to re-evaluate automatically."),
+                _ => null
+            };
+
+            if (guide != null)
+                return (guide.Value.Title, guide.Value.Body + statusNote + statusReminder);
 
             return ("Project confirmed",
-                "Extra reports, claims or site photos can be added: right-click this project's folder in the Folder Tree on the left → Upload File(s) Here.");
+                "Extra reports, claims or site photos can be added: right-click this project's folder in the Folder Tree on the left → Upload File(s) Here."
+                + statusNote + statusReminder);
         }
         catch { return null; }
     }
@@ -436,6 +492,9 @@ internal static partial class SheetMapper
             if (changedRows.Count == 0) return;
 
             TrackInlineProjectCodeRenames(tableName, grid, codeCol, changedRows, changedHeaders);
+
+            if (changedHeaders.Contains(HdrStatus))
+                HandleStatusColumnEdits(tableName, grid, changedRows);
 
             var codes = CollectKnownProjectCodes((object)ws.Parent, tableName, grid, codeCol);
 
@@ -594,6 +653,175 @@ internal static partial class SheetMapper
         }
 
         if (dirty) grid.WriteColumn(codeCol);
+    }
+
+    // -------------------------------------------------------------------------
+    // 7a-1. STATUS COLUMN (server-evaluated; only "Cancelled" may be set manually)
+    // -------------------------------------------------------------------------
+    private const string HdrStatus = "Status";
+    private const string ManualCancelReason = "Manually marked as Cancelled.";
+    private static readonly object _statusSync = new();
+    private static readonly Dictionary<string, ProjectStatus> _knownStatuses = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, string> _knownStatusReasons = new(StringComparer.OrdinalIgnoreCase);
+
+    internal static void RegisterStatusDropdown()
+        => CustomDropdowns.Register(IsStatusCell, BuildStatusDropdown);
+
+    private static bool IsStatusCell(dynamic singleCell)
+    {
+        if (SheetOperations.IsTemplateEditMode) return false;
+        try
+        {
+            dynamic? table = null;
+            try { table = singleCell.ListObject; } catch { }
+            if (table == null) return false;
+
+            string tableName = table.Name?.ToString() ?? string.Empty;
+            if (!string.Equals(tableName, GeneralTableName, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(tableName, InternalTableName, StringComparison.OrdinalIgnoreCase)) return false;
+            if (!Commands.IsInsideTableDataBody(singleCell, table)) return false;
+
+            dynamic ws = singleCell.Worksheet;
+            int headerRow = (int)table.HeaderRowRange.Row;
+            string header = ws.Cells[headerRow, (int)singleCell.Column].Value2?.ToString()?.Trim() ?? string.Empty;
+            if (!string.Equals(header, HdrStatus, StringComparison.OrdinalIgnoreCase)) return false;
+
+            dynamic wb = ws.Parent;
+            if (SheetOperations.IsMasterTemplateFile(wb)) return false;
+            return SheetOperations.IsModuleWorkbook(wb, Events.ProjectSyncDescriptor);
+        }
+        catch { return false; }
+    }
+
+    private static CustomDropdownResult? BuildStatusDropdown(dynamic singleCell)
+    {
+        var options = new List<DropdownOption>
+        {
+            new() { Display = "Cancelled", Raw = "Cancelled", Section = 0, IsValid = true }
+        };
+        return new CustomDropdownResult(options, (cell, _) => CommitCancelled(cell));
+    }
+
+    private static void CommitCancelled(dynamic cell)
+    {
+        try
+        {
+            string code = string.Empty;
+            try
+            {
+                dynamic table = cell.ListObject;
+                int rowIdx = Convert.ToInt32(cell.Row) - Convert.ToInt32(table.DataBodyRange.Row) + 1;
+                code = RowDelta.NormUpperKey(ReadGuideCellText(table, rowIdx, HdrProjectCode));
+            }
+            catch { }
+
+            cell.Value2 = "Cancelled";
+            if (code.Length > 0)
+                lock (_statusSync)
+                {
+                    _knownStatuses[code] = ProjectStatus.Cancelled;
+                    _knownStatusReasons[code] = ManualCancelReason;
+                }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ProjectManager] Status dropdown commit failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>Local date/file based status used when the server cannot evaluate (unsaved row or offline).</summary>
+    private static ProjectStatus ComputeLocalStatus(string tableName, TableGrid grid, int r, string code)
+    {
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        DateOnly? start = ParseStartDate(grid.Text(r, grid.Col(HdrStartDate)));
+        DateOnly? actual = ParseStartDate(grid.Text(r, grid.Col("Actual End Date")));
+
+        bool internalTable = string.Equals(tableName, InternalTableName, StringComparison.OrdinalIgnoreCase);
+        if (!internalTable
+            && code.Length > 0
+            && ProjectFilesCoordinator.GetTotalCount(code) == 0
+            && !ProjectFilesCoordinator.HasAnyPendingUpload(code))
+            return ProjectStatus.Draft;
+        if (internalTable && actual.HasValue) return ProjectStatus.Completed;
+        if (start.HasValue && start.Value > today) return ProjectStatus.Planned;
+        return ProjectStatus.Active;
+    }
+
+    private static void HandleStatusColumnEdits(string tableName, TableGrid grid, SortedSet<int> changedRows)
+    {
+        int statusCol = grid.Col(HdrStatus);
+        int codeCol = grid.Col(HdrProjectCode);
+        if (statusCol < 1 || codeCol < 1) return;
+
+        bool dirty = false;
+        foreach (int r in changedRows)
+        {
+            string code = RowDelta.NormUpperKey(grid.Text(r, codeCol));
+            string statusText = grid.Text(r, statusCol);
+
+            if (string.Equals(statusText, "Cancelled", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!string.Equals(statusText, "Cancelled", StringComparison.Ordinal))
+                {
+                    grid.Set(r, statusCol, "Cancelled");
+                    dirty = true;
+                }
+                if (code.Length > 0)
+                    lock (_statusSync)
+                    {
+                        _knownStatuses[code] = ProjectStatus.Cancelled;
+                        _knownStatusReasons[code] = ManualCancelReason;
+                    }
+            }
+            else if (string.IsNullOrWhiteSpace(statusText))
+            {
+                ProjectStatusEvalResult? result = null;
+                if (!ServerEnvironment.IsOffline && code.Length > 0 && ServerSyncCommands.IsSavedProjectCode(code))
+                {
+                    try { result = Task.Run(() => ProjectFileClient.ReEvaluateProjectStatusAsync(code, clearManualCancel: true)).GetAwaiter().GetResult(); }
+                    catch (Exception ex) { AppLogger.Warn($"[ProjectManager] Status re-evaluation failed for '{code}': {ex.Message}"); }
+                }
+
+                ProjectStatus st;
+                string reason;
+                if (result != null && Enum.TryParse<ProjectStatus>(result.NewStatus, true, out var evalSt))
+                {
+                    st = evalSt;
+                    reason = result.Reason ?? string.Empty;
+                }
+                else
+                {
+                    st = ComputeLocalStatus(tableName, grid, r, code);
+                    reason = "Evaluated locally from dates/files; the server re-evaluates on save.";
+                }
+
+                grid.Set(r, statusCol, st.ToString());
+                dirty = true;
+                if (code.Length > 0)
+                    lock (_statusSync)
+                    {
+                        _knownStatuses[code] = st;
+                        _knownStatusReasons[code] = reason;
+                    }
+            }
+            else
+            {
+                // Any other manual value is rejected: restore the last auto-evaluated status.
+                ProjectStatus prev;
+                bool found;
+                lock (_statusSync) found = _knownStatuses.TryGetValue(code, out prev);
+                if (!found) prev = ComputeLocalStatus(tableName, grid, r, code);
+
+                string prevText = prev.ToString();
+                if (!string.Equals(statusText, prevText, StringComparison.Ordinal))
+                {
+                    grid.Set(r, statusCol, prevText);
+                    dirty = true;
+                }
+            }
+        }
+
+        if (dirty) grid.WriteColumn(statusCol);
     }
 
     // -------------------------------------------------------------------------

@@ -64,7 +64,13 @@ internal static class ServerSyncCommands
                 $"prefs={schedule.Preferences.Count}, teams={schedule.Teams.Count}, skills={schedule.Skills?.Count ?? 0}, projSkillReqs={schedule.ProjectSkillRequirements?.Count ?? 0}");
 
             // 1. PostgreSQL: single transaction, rolled back on any conflict.
-            ServerDispatcher.PersistScheduleDelta(payload, forceOverwrite);
+            int draftsCreated = ServerDispatcher.PersistScheduleDelta(payload, forceOverwrite);
+            if (draftsCreated > 0)
+            {
+                // New Draft iJob codes replaced DISPATCH:* placeholders: reload project_master on next roster access.
+                Roster.Invalidate();
+                AppLogger.Info($"[{Module}.SaveScheduleWithDelta] {draftsCreated} Daily Dispatch placeholder(s) promoted to Draft projects.");
+            }
 
             // 2. Local offline snapshot (only after the server commit succeeded).
             OfflineSnapshot.Save(schedule, writeToDatabase: false);
@@ -232,15 +238,18 @@ internal static class ServerSyncCommands
         };
 
         foreach (var p in s.Projects
-                     .Where(p => p.SlotIndex >= 0 && (p.Workers.Count > 0 || p.Vehicles.Count > 0 || p.PremixHoles > 0
-                                                      || p.ActualStartTime.HasValue || p.ActualEndTime.HasValue))
+                     .Where(p => p.SlotIndex >= 0 &&
+                                 !(DailyDispatchTokens.IsPlaceholder(p.ProjectID) && p.Workers.Count == 0) &&
+                                 (p.Workers.Count > 0 || p.Vehicles.Count > 0 || p.PremixHoles > 0
+                                  || p.ActualStartTime.HasValue || p.ActualEndTime.HasValue))
                      .OrderBy(p => p.Shift.ToString(), StringComparer.Ordinal).ThenBy(p => p.SlotIndex))
         {
             parts.Add(string.Join("|",
                 p.Shift.ToString(), p.SlotIndex.ToString(CultureInfo.InvariantCulture),
                 RowDelta.NormUpperKey(p.ProjectID), Math.Max(0, p.PremixHoles).ToString(CultureInfo.InvariantCulture),
                 NormList(p.Workers), NormList(p.Vehicles, upper: true), RowDelta.Norm(p.Remarks),
-                NormTime(p.ActualStartTime), NormTime(p.ActualEndTime)));
+                NormTime(p.ActualStartTime), NormTime(p.ActualEndTime),
+                p.TeamLeaderStaffID is > 0 ? p.TeamLeaderStaffID.Value.ToString(CultureInfo.InvariantCulture) : string.Empty));
         }
 
         foreach (var a in s.WorkerAttendance.Where(a => a.StaffID > 0).OrderBy(a => a.StaffID))
@@ -360,7 +369,7 @@ internal static class ServerSyncCommands
         if (record.DailyScheduleDate != date)
         {
             AppLogger.Warn($"[{Module}] Offline snapshot is for {record.DailyScheduleDate:yyyy-MM-dd}; showing {date:yyyy-MM-dd} without date-scoped rows.");
-            record = new ScheduleRecord { DailyScheduleDate = date, AttendanceEntries = record.AttendanceEntries, Preferences = record.Preferences, Teams = record.Teams, Skills = record.Skills, ProjectSkillRequirements = record.ProjectSkillRequirements };
+            record = new ScheduleRecord { DailyScheduleDate = date, AttendanceEntries = record.AttendanceEntries, Preferences = record.Preferences, Teams = record.Teams, Skills = record.Skills, ProjectSkillRequirements = record.ProjectSkillRequirements, DailyDispatchRules = record.DailyDispatchRules };
         }
 
         // Offline Mode only: Online Mode already got LicensedSkills from staff_vehicle_licenses / staff_skill_licenses
@@ -654,6 +663,7 @@ internal static class ServerSyncCommands
 
         foreach (var r in db.Query<dynamic>("SELECT * FROM daily_project_schedules WHERE schedule_date = @D ORDER BY shift, slot_index;", new { D = d }))
         {
+            object? leaderRaw = ServerSyncHelper.Col((object)r, "team_leader_staff_id");
             record.Projects.Add(new DailyProjectSchedule
             {
                 DailyScheduleDate = date,
@@ -665,7 +675,8 @@ internal static class ServerSyncCommands
                 Vehicles = Arr(r.vehicles),
                 Remarks = Text(r.remarks),
                 ActualStartTime = Time((object?)r.actual_start_time),
-                ActualEndTime = Time((object?)r.actual_end_time)
+                ActualEndTime = Time((object?)r.actual_end_time),
+                TeamLeaderStaffID = leaderRaw is null or DBNull ? null : Convert.ToInt64(leaderRaw)
             });
         }
 
@@ -735,6 +746,28 @@ internal static class ServerSyncCommands
             if (req != null) record.ProjectSkillRequirements.Add(req);
         }
         BoardContext.SetProjectSkillRequirements(record.ProjectSkillRequirements);
+
+        // Daily Dispatch templates (optional "Daily Dispatch" sheet).
+        try
+        {
+            foreach (var r in db.Query<dynamic>(
+                "SELECT dispatch_order, company_id, company_name, category, shift, default_team, active, updated_at FROM daily_dispatch_templates ORDER BY dispatch_order, company_name;"))
+            {
+                object? cid = r.company_id;
+                record.DailyDispatchRules.Add(new DailyDispatchRule
+                {
+                    DispatchOrder = Convert.ToInt32(r.dispatch_order),
+                    CompanyID = cid is null or DBNull ? 0 : Convert.ToInt64(cid),
+                    CompanyName = Text(r.company_name).Trim(),
+                    Category = Parse(r.category, GeneralProjectCategory.iJob),
+                    Shift = Parse(r.shift, Shifts.Morning),
+                    DefaultTeam = Text(r.default_team).Trim(),
+                    Active = (bool)r.active,
+                    ServerUpdatedAt = RowDelta.ToUtcDateTime((object?)r.updated_at)
+                });
+            }
+        }
+        catch (Exception ex) { AppLogger.Warn($"[{Module}] daily_dispatch_templates load skipped: {ex.Message}"); }
 
         // Only reached when the server answered: an empty result is an authoritative (empty) baseline.
         if (captureReferenceBaselines)

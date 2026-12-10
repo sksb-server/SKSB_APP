@@ -29,6 +29,8 @@ internal static class ServerSyncCommands
     private static List<VehicleGlAccountRecord> _vehicleGlAccounts = new();
     private static Dictionary<string, string> _projectSqlMap = new(StringComparer.OrdinalIgnoreCase);
     private static Dictionary<string, string> _projectVehiclePlateMap = new(StringComparer.OrdinalIgnoreCase);
+    private static Dictionary<string, string> _projectNameMap = new(StringComparer.OrdinalIgnoreCase);
+    private static List<string> _sortedProjectCodes = new();
     private static Dictionary<long, string> _staffNameMap = new();
     private static bool _cachesLoaded;
 
@@ -184,7 +186,7 @@ internal static class ServerSyncCommands
     {
         var d = new List<BlockedSyncedFieldDiff>();
         AddDiff(d, "Receipt Date", RowDelta.Norm(o.ReceiptDate), RowDelta.Norm(c.ReceiptDate));
-        AddDiff(d, "Project ID", RowDelta.NormUpperKey(o.ProjectId), RowDelta.NormUpperKey(c.ProjectId));
+        AddDiff(d, "Project Code", RowDelta.NormUpperKey(o.ProjectId), RowDelta.NormUpperKey(c.ProjectId));
         AddDiff(d, "Payment Account", RowDelta.Norm(o.PaymentMethodGl), RowDelta.Norm(c.PaymentMethodGl));
         AddDiff(d, "Staff ID", RowDelta.Norm(o.StaffId), RowDelta.Norm(c.StaffId));
         AddDiff(d, "Other Staffs", RowDelta.Norm(o.OtherStaffs), RowDelta.Norm(c.OtherStaffs));
@@ -275,6 +277,23 @@ internal static class ServerSyncCommands
         string key = RowDelta.NormUpperKey(projectId ?? string.Empty);
         if (key.Length == 0) return string.Empty;
         lock (_cacheSync) return _projectVehiclePlateMap.TryGetValue(key, out var plate) ? plate : string.Empty;
+    }
+
+    /// <summary>project_master.project_name of <paramref name="projectId"/>, or empty.</summary>
+    internal static string ProjectNameOf(string? projectId)
+    {
+        string key = RowDelta.NormUpperKey(projectId ?? string.Empty);
+        if (key.Length == 0) return string.Empty;
+        lock (_cacheSync) return _projectNameMap.TryGetValue(key, out var name) ? name : string.Empty;
+    }
+
+    /// <summary>Whole-token project code found in <paramref name="description"/>, or empty.</summary>
+    internal static string TryMatchProjectFromDescription(string? description)
+    {
+        if (string.IsNullOrWhiteSpace(description)) return string.Empty;
+        List<string> codes;
+        lock (_cacheSync) codes = _sortedProjectCodes;
+        return ServerDispatcher.TryMatchProject(description, codes);
     }
 
     /// <summary>staff_id -> short name (full name when no short name exists).</summary>
@@ -453,7 +472,7 @@ internal static class ServerSyncCommands
                 EnrichClaims(touched);
                 MergeBaselineRecords(touched, res.MaxServerUpdatedAt, res.ServerTotalCount);
                 // Shallow copies: the background serializer never races macro-thread mutations of the live records.
-                lock (_cacheSync) snapshotCopy = _baselineRecords.Values.OrderBy(c => c.ReceiptDate).ThenBy(c => c.ClaimId).Select(c => c with { }).ToList();
+                lock (_cacheSync) snapshotCopy = _baselineRecords.Values.OrderByDescending(c => c.ReceiptDate).ThenByDescending(c => c.ClaimId).Select(c => c with { }).ToList();
                 _lastSaveOutcome = new SaveOutcome(null, touched, false);
             }
             else
@@ -518,7 +537,7 @@ internal static class ServerSyncCommands
                                 ? outcome with { FullList = Merge(outcome.FullList), TouchedRows = Merge(outcome.TouchedRows) }
                                 : outcome with { TouchedRows = Merge(outcome.TouchedRows) };
                         }
-                        lock (_cacheSync) snapshotCopy = _baselineRecords.Values.OrderBy(c => c.ReceiptDate).ThenBy(c => c.ClaimId).Select(c => c with { }).ToList();
+                        lock (_cacheSync) snapshotCopy = _baselineRecords.Values.OrderByDescending(c => c.ReceiptDate).ThenByDescending(c => c.ClaimId).Select(c => c with { }).ToList();
                     }
                 }
                 catch (Exception ex)
@@ -784,7 +803,18 @@ internal static class ServerSyncCommands
         foreach (var c in claims)
         {
             c.ProjectId = RowDelta.NormUpperKey(c.ProjectId);
+            if (c.ProjectId.Length == 0 && !string.IsNullOrWhiteSpace(c.Description))
+            {
+                string matched = TryMatchProjectFromDescription(c.Description);
+                if (matched.Length > 0)
+                {
+                    c.ProjectId = matched;
+                    if (string.IsNullOrWhiteSpace(c.VehiclePlate)) c.VehiclePlate = VehiclePlateOf(matched);
+                }
+            }
+            c.ProjectName = ProjectNameOf(c.ProjectId);
             c.SqlAccountProject = (c.SqlAccountProject ?? string.Empty).Trim();
+            if (c.SqlAccountProject.Length == 0 && c.ProjectId.Length > 0) c.SqlAccountProject = SqlProjectOf(c.ProjectId);
             if (c.SqlAccountProject.Length == 0) c.SqlAccountProject = (c.ErpProjectCode ?? string.Empty).Trim();
             SyncPaymentFields(c);
             if (string.IsNullOrWhiteSpace(c.StaffName)) c.StaffName = StaffNameOf(c.StaffId);
@@ -823,7 +853,14 @@ internal static class ServerSyncCommands
         try
         {
             var projects = ProjectSqlMap.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToList();
-            if (projects.Count > 0) DataList.SyncValues("ProjectIDList", projects);
+            if (projects.Count > 0)
+            {
+                DataList.SyncAlignedLists(new Dictionary<string, IEnumerable<string>>
+                {
+                    ["ProjectIDList"] = projects,
+                    ["ProjectNameList"] = projects.Select(ProjectNameOf).ToList()
+                });
+            }
 
             // StaffIDList and StaffShortNameList are index-aligned ([ColumnSync] Staff ID <-> Staff Name).
             var staff = StaffNameMap.Where(kv => kv.Key > 0 && kv.Value.Length > 0).OrderBy(kv => kv.Key).ToList();
@@ -888,20 +925,22 @@ internal static class ServerSyncCommands
 
         var projectMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var projectPlateMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var projectNameMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         try
         {
             var rows = ServerSyncHelper.LookupFromServerOrSnapshot(Module, "project_master",
-                db => db.Query<dynamic>("SELECT project_id, COALESCE(sql_account_project_code, '') AS sql_code, COALESCE(vehicle_plate, '') AS plate FROM project_master ORDER BY project_id;")
-                    .Select(r => (Id: ((object?)r.project_id)?.ToString() ?? string.Empty, Sql: ((object?)r.sql_code)?.ToString() ?? string.Empty, Plate: ((object?)r.plate)?.ToString() ?? string.Empty))
+                db => db.Query<dynamic>("SELECT project_id, COALESCE(sql_account_project_code, '') AS sql_code, COALESCE(vehicle_plate, '') AS plate, COALESCE(project_name, '') AS project_name FROM project_master ORDER BY project_id;")
+                    .Select(r => (Id: ((object?)r.project_id)?.ToString() ?? string.Empty, Sql: ((object?)r.sql_code)?.ToString() ?? string.Empty, Plate: ((object?)r.plate)?.ToString() ?? string.Empty, Name: ((object?)r.project_name)?.ToString() ?? string.Empty))
                     .ToList(),
                 () => (OfflineSnapshot.Load<List<ProjectRecord>>() ?? new List<ProjectRecord>())
-                    .Select(p => (Id: p.ProjectCode ?? string.Empty, Sql: p.ProjectDetails?.SqlAccountProjectCode ?? string.Empty, Plate: p.ProjectDetails?.VehiclePlate ?? string.Empty))
+                    .Select(p => (Id: p.ProjectCode ?? string.Empty, Sql: p.ProjectDetails?.SqlAccountProjectCode ?? string.Empty, Plate: p.ProjectDetails?.VehiclePlate ?? string.Empty, Name: p.ProjectDetails?.ProjectName ?? string.Empty))
                     .ToList());
-            foreach (var (id, sql, plate) in rows)
+            foreach (var (id, sql, plate, pname) in rows)
             {
                 string key = RowDelta.NormUpperKey(id);
                 if (key.Length == 0) continue;
                 projectMap[key] = sql.Trim();
+                projectNameMap[key] = pname.Trim();
                 string p = plate.Trim().ToUpperInvariant();
                 if (p.Length > 0) projectPlateMap[key] = p;
             }
@@ -912,10 +951,14 @@ internal static class ServerSyncCommands
         var (types, vehicles) = LoadClaimAccountsFromServerOrSnapshot();
         var paymentAccounts = LoadPaymentAccounts(refreshFromSqlAccounting);
 
+        var sortedCodes = projectMap.Keys.Where(k => k.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(k => k.Length).ThenBy(k => k, StringComparer.Ordinal).ToList();
         lock (_cacheSync)
         {
             _paymentAccounts = paymentAccounts;
             _staffNameMap = staffMap;
+            _projectNameMap = projectNameMap;
+            _sortedProjectCodes = sortedCodes;
             _projectSqlMap = projectMap;
             _projectVehiclePlateMap = projectPlateMap;
             _claimTypes = types;

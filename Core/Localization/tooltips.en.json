@@ -145,6 +145,7 @@
   "guide.spotlight.mgr.project.file_vault": "Click any project's `Files` cell (or open 'Folder Tree' on the ribbon) to upload and archive project documents; double-clicking a project in the tree jumps back to its row.",
   "guide.spotlight.mgr.project.category_migration": "Operational revenue projects (`iJob`, `MWO`, `PVT`, `Other`) live together on `General Projects` (set via `Category`), while non-operational internal work belongs on `Internal Projects`.",
   "guide.spotlight.mgr.project.summary_claims": "On `Project Summary`, review linked Claim Out / Claim In totals and click any daily row's `Claim Files` or `Daily Reports` cell (or row 5 `Files`) to jump to those files in Folder Tree.",
+  "guide.spotlight.mgr.project.onedrive_sync": "Keep saving project files in your usual OneDrive Shortcuts folders (`MWO 2026`, `KERJA PRIVATE IKA`, `IJOB` current/previous month) — the server syncs new/modified files every ~12 minutes and mirrors deletions to Trash; use the Folder Tree's `☁ OneDrive` button for the read-only mirror.",
   "guide.spotlight.mgr.schedule.attendance_vs_entries": "`Daily Attendances` is a read-only rollup computed from `Attendance Entries` and the `Daily Schedule` board — edit punches on `Attendance Entries` and click 'Roll Up Attendance' to update it.",
   "guide.spotlight.mgr.schedule.entries_date_filter": "`Attendance Entries` stores all dates and auto-filters the `Date` column to the current board date — clear the `Date` header filter whenever you need to view other days.",
   "guide.spotlight.mgr.schedule.entries_add_row": "When adding punches on `Attendance Entries`, `WhatsApp` entries default to `Is Approved = FALSE` (tick TRUE to include them in rollup), while `Manual` overrides require an `Override Reason`.",
@@ -165,9 +166,9 @@
   "guide.spotlight.mgr.vehicle.summary_view": "Open `Vehicle Summary` and pick a `Vehicle Plate` or `Vehicle Type` in A2:B2 to review fuel and maintenance costs, compliance expiry dates, and next service status in one read-only view.",
   "guide.spotlight.mgr.vehicle.services_schedule": "On `Services`, each `Service Category` tracks its own cycle; `All Vehicles` automatically shows the earliest upcoming `Next Service Odometer` and `Next Service Date` across all non-cancelled categories.",
   "guide.spotlight.mgr.claim.import_receipts": "Toggle 'Folder Tree' on the ribbon and drag-and-drop receipts, invoices, or payment slips — AI extracts the details into `Claims Out` or `Claims In` and attaches the file automatically.",
-  "guide.spotlight.mgr.claim.receipt_file": "Click a claim's `Claim Files` / `Receipt File` cell (or toggle 'Folder Tree' on the ribbon) to view or attach supporting receipts, DOs, and payment slips for audit.",
+  "guide.spotlight.mgr.claim.receipt_file": "Click a claim's `Claim Files` / `Receipt File` cell (or toggle 'Folder Tree' on the ribbon) to view or attach individual receipts (auto-filed into the project's `05_Claims`). Linked Payment Vouchers from OneDrive also appear automatically under each project's `05_Claims / Payment Vouchers` — no need to re-upload old receipts.",
   "guide.spotlight.mgr.claim.sync_types": "`Claim Types` is a read-only mirror of GL accounts from SQL Accounting that refreshes automatically whenever you click 'Load from System'.",
-  "guide.spotlight.mgr.claim.export_pv": "Set `Status = Approved`, fill `Payment Account` and `Payout Date`, and press 'Save to System (Ctrl+S)' — SKSB automatically posts Approved Petty Cash claims to SQL Accounting as Payment Vouchers and marks them `Paid` (never type `Paid`).",
+  "guide.spotlight.mgr.claim.export_pv": "Set `Status = Approved`, fill `Payment Account` and `Payout Date`, and press 'Save to System (Ctrl+S)' — SKSB posts Approved Petty Cash claims into SQL Accounting as official Payment Vouchers (`PV-xxxxx`, with receipt date, receipt no, and vendor) and marks them `Paid` (never type `Paid`). Archive the signed PV + bank slip in OneDrive `PAYMENT VOUCHER` to auto-link it.",
   "guide.spotlight.mgr.claim.summary_view": "Open `Claim Summary` and use the row 2 filters (`Date Range`, `Start/End Date`, `Status`, `Project`, `Direction` in A2:F2) to inspect live KPI totals and matching claims in one read-only view.",
   "table.allstaffstable.name": "All Staff",
   "table.vehiclelicensestable.name": "Vehicle Licences",
@@ -346,5 +347,11 @@
   "col.soldclaimid.name": "Sold Claim ID",
   "col.soldclaimid.desc": "Approved, Paid, or Settled Claim Manager In ID(s) linked to this vehicle's sale. Sets Sold Price automatically.",
   "col.otherclaimcost.name": "Other Claim Cost",
-  "col.otherclaimcost.desc": "Unlinked Approved, Paid, or Settled Claim Manager Out costs for this vehicle outside 906/960 GL accounts. Read-only."
+  "col.otherclaimcost.desc": "Unlinked Approved, Paid, or Settled Claim Manager Out costs for this vehicle outside 906/960 GL accounts. Read-only.",
+  "col.generalprojectstable.status.name": "Status",
+  "col.generalprojectstable.status.desc": "Auto-evaluated; only Cancelled is set manually (clear the cell to re-evaluate). Draft = no PO/LOA file yet; Planned = future start date; Active = in progress; Pending / On_Hold = paused; Pending_Proof = work logged, needs site photos/report; Work_Done = photos uploaded, needs completion report; Pending_Claim = report uploaded, ready to claim; Claimed = claim/invoice uploaded, awaiting payment; Completed = paid/closed; Cancelled = stopped.",
+  "col.internalprojectstable.status.name": "Status",
+  "col.internalprojectstable.status.desc": "Auto-evaluated; only Cancelled is set manually (clear the cell to re-evaluate). Planned = future start; Active = in progress; Pending / On_Hold = paused; Completed = Actual End Date filled or completion document uploaded; Cancelled = manually stopped.",
+  "note.generalprojectstable.status": "Draft: no PO/LOA file yet\nPlanned: future start date\nActive: in progress\nPending / On_Hold: paused\nPending_Proof: work logged, needs photos/report\nWork_Done: photos in, needs completion report\nPending_Claim: report in, ready to claim\nClaimed: invoice uploaded, awaiting payment\nCompleted: paid / closed\nCancelled: stopped\nAuto-evaluated; only Cancelled is manual (clear cell to re-evaluate).",
+  "note.internalprojectstable.status": "Planned: future start date\nActive: in progress\nPending / On_Hold: paused\nCompleted: Actual End Date filled / completion doc uploaded\nCancelled: manually stopped\nAuto-evaluated; only Cancelled is manual (clear cell to re-evaluate)."
 }

@@ -74,8 +74,9 @@ public static class ClaimDocTypes
     public const string Certificate = "Certificate";
     public const string Summons = "Summons";
     public const string Supporting = "Supporting";
+    public const string PaymentVoucher = "Payment Voucher";
 
-    public static readonly string[] All = [Receipt, Invoice, DeliveryOrder, PaymentSlip, Mc, Certificate, Summons, Supporting];
+    public static readonly string[] All = [Receipt, Invoice, DeliveryOrder, PaymentSlip, Mc, Certificate, Summons, Supporting, PaymentVoucher];
 }
 
 /// <summary>One File Vault file linked to a claim (claim_files row).</summary>
@@ -212,9 +213,16 @@ public record ClaimRecord
     [ExcelColumn("Due Date")]
     public DateOnly? DueDate { get; set; }
 
-    [ExcelColumn("Project ID")]
+    [ExcelColumn("Project Code")]
     [ColumnRule("ProjectIDList", IsRequired = false,Transform = TransformKind.UpperCase)]
+    [ColumnSync("Project Name", "ProjectIDList", "ProjectNameList")]
     public string ProjectId { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    [ExcelColumn("Project Name")]
+    [ColumnRule("ProjectNameList", IsRequired = false)]
+    [ColumnSync("Project Code", "ProjectNameList", "ProjectIDList")]
+    public string ProjectName { get; set; } = string.Empty;
 
     /// <summary>Resolved from Project ID -> project_master.sql_account_project_code; never bound to Excel.</summary>
     [JsonIgnore]

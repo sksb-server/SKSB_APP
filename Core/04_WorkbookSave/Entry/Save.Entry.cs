@@ -2,6 +2,7 @@ namespace SKSB_App.Core.WorkbookSave.Entry;
 
 using SKSB_App.Core.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using ExcelDna.Integration;
 using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
@@ -1385,6 +1386,22 @@ public static class SaveEntry
     /// counts (threshold 1) and the quit is deferred until the COM event returns. After an explicit <c>wb.Close()</c>
     /// on the macro thread (<paramref name="workbookAlreadyClosed"/> = true) the quit runs immediately when 0 remain.
     /// </summary>
+    private const uint WM_CLOSE = 0x0010;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    /// <summary>Posts WM_CLOSE so the calling SyncMacro unwinds before Excel unloads add-ins; falls back to Quit().</summary>
+    private static void RequestExcelQuit(dynamic app)
+    {
+        AutoBugReporter.MarkShuttingDown();
+        IntPtr hwnd = IntPtr.Zero;
+        try { hwnd = ExcelDnaUtil.WindowHandle; } catch { }
+        if (hwnd == IntPtr.Zero || !PostMessage(hwnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero))
+            app.Quit();
+    }
+
     internal static void QuitExcelIfLastWorkbook(bool workbookAlreadyClosed = false)
     {
         if (workbookAlreadyClosed)
@@ -1396,8 +1413,7 @@ public static class SaveEntry
                 if (count == 0)
                 {
                     AppLogger.Info("[SaveEntry] No workbooks remain after force close; quitting Excel.");
-                    AutoBugReporter.MarkShuttingDown();
-                    app.Quit();
+                    RequestExcelQuit(app);
                 }
                 else
                 {
@@ -1424,8 +1440,7 @@ public static class SaveEntry
                     if (count <= 1)
                     {
                         AppLogger.Info($"[SaveEntry] Last workbook closing ({count} open); quitting Excel.");
-                        AutoBugReporter.MarkShuttingDown();
-                        app.Quit();
+                        RequestExcelQuit(app);
                     }
                 }
                 catch (Exception ex)

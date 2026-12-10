@@ -2344,6 +2344,8 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
         public decimal? ClaimCost { get; init; }
         public decimal? ActualProjectCost { get; init; }
         public decimal? ProfitMargin { get; init; }
+        public int PremixHoles { get; init; }
+        public bool StatusManualOverride { get; init; }
         public DateTime? ExpectedUpdatedAt { get; init; }
     }
 
@@ -2393,6 +2395,8 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
             ClaimCost = d.ClaimCost,
             ActualProjectCost = d.ActualProjectCost,
             ProfitMargin = d.ProfitMargin,
+            PremixHoles = Math.Max(0, d.PremixHoles ?? 0),
+            StatusManualOverride = d.Status == ProjectStatus.Cancelled,
             ExpectedUpdatedAt = ToConcurrencyToken(expectedUpdatedAt)
         };
     }
@@ -2424,12 +2428,12 @@ INSERT INTO project_master (
     project_id, category, reference_no, project_type, priority, status, company_id, company_name, staff_id, pic,
     district, address, start_date, target_end_date, actual_end_date, estimated_cost, promised_return, actual_return,
     remarks, days_worked, total_hours, total_overtime_hours, total_odometer, fuel_cost, labour_cost, claim_cost,
-    actual_project_cost, profit_margin, sql_account_project_code, project_name, vehicle_plate, project_specification, updated_at
+    actual_project_cost, profit_margin, sql_account_project_code, project_name, vehicle_plate, project_specification, premix_holes, status_manual_override, updated_at
 ) VALUES (
     @ProjectId, @Category, @ReferenceNo, @ProjectType, @Priority, @Status, @CompanyId, @CompanyName, @StaffId, @Pic,
     @District, @Address, @StartDate, @TargetEndDate, @ActualEndDate, @EstimatedCost, @PromisedReturn, @ActualReturn,
     @Remarks, @DaysWorked, @TotalHours, @TotalOvertimeHours, @TotalOdometer, @FuelCost, @LabourCost, @ClaimCost,
-    @ActualProjectCost, @ProfitMargin, @SqlAccountProjectCode, @ProjectName, @VehiclePlate, @ProjectSpecification, clock_timestamp()
+    @ActualProjectCost, @ProfitMargin, @SqlAccountProjectCode, @ProjectName, @VehiclePlate, @ProjectSpecification, @PremixHoles, @StatusManualOverride, clock_timestamp()
 )";
 
     private const string SqlProjectUpsert = SqlProjectInsert + @"
@@ -2465,6 +2469,8 @@ ON CONFLICT (project_id) DO UPDATE SET
     sql_account_project_code = EXCLUDED.sql_account_project_code,
     vehicle_plate       = EXCLUDED.vehicle_plate,
     project_specification = EXCLUDED.project_specification,
+    premix_holes        = EXCLUDED.premix_holes,
+    status_manual_override = EXCLUDED.status_manual_override,
     updated_at         = GREATEST(clock_timestamp(), project_master.updated_at + INTERVAL '1 millisecond');";
 
     private const string SqlProjectInsertIfAbsent = SqlProjectInsert + @"
@@ -2503,6 +2509,8 @@ UPDATE project_master SET
     sql_account_project_code = @SqlAccountProjectCode,
     vehicle_plate       = @VehiclePlate,
     project_specification = @ProjectSpecification,
+    premix_holes        = @PremixHoles,
+    status_manual_override = @StatusManualOverride,
     updated_at         = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond')
 WHERE project_id = @ProjectId
   AND ABS(EXTRACT(EPOCH FROM (updated_at - @ExpectedUpdatedAt))) < 0.001;";
@@ -2542,6 +2550,8 @@ UPDATE project_master SET
     sql_account_project_code = @SqlAccountProjectCode,
     vehicle_plate       = @VehiclePlate,
     project_specification = @ProjectSpecification,
+    premix_holes        = @PremixHoles,
+    status_manual_override = @StatusManualOverride,
     updated_at         = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond')
 WHERE UPPER(project_id) = @OldProjectId";
 
@@ -2760,15 +2770,19 @@ WHERE EXISTS (SELECT 1 FROM unnest(dismissed_projects) AS x WHERE UPPER(TRIM(x))
                 renamedCount++;
             }
 
+            var crewSyncTargets = new List<ProjectRecord>();
             foreach (var p in delta.Projects.Added.Where(IsValidProject))
             {
                 if (forceOverwrite)
                 {
                     conn.Execute(SqlProjectUpsert, ToProjectRow(p), trans);
+                    crewSyncTargets.Add(p);
                     continue;
                 }
                 if (conn.Execute(SqlProjectInsertIfAbsent, ToProjectRow(p), trans) == 0)
                     AddProjectConflict(p, "already exists on the server (added by another user).", null);
+                else
+                    crewSyncTargets.Add(p);
             }
 
             foreach (var item in delta.Projects.Modified.Where(m => IsValidProject(m.Record)))
@@ -2777,11 +2791,57 @@ WHERE EXISTS (SELECT 1 FROM unnest(dismissed_projects) AS x WHERE UPPER(TRIM(x))
                 if (!forceOverwrite && item.ExpectedUpdatedAt.HasValue)
                 {
                     if (conn.Execute(SqlProjectConditionalUpdate, ToProjectRow(p, item.ExpectedUpdatedAt), trans) == 0)
+                    {
                         AddProjectConflict(p, "was modified on the server.", item.ExpectedUpdatedAt);
+                        continue;
+                    }
                 }
                 else
                 {
                     conn.Execute(SqlProjectUpsert, ToProjectRow(p), trans);
+                }
+                crewSyncTargets.Add(p);
+            }
+
+            // b1. Single-day General projects: pass PM Workers / Vehicles edits through to daily_project_schedules.
+            if (conflicts.Count == 0 && crewSyncTargets.Count > 0 && TableExists(conn, trans, "daily_project_schedules"))
+            {
+                try
+                {
+                    conn.Execute("SAVEPOINT sp_pm_crew_schema;", transaction: trans);
+                    conn.Execute("ALTER TABLE daily_project_schedules ADD COLUMN IF NOT EXISTS team_leader_staff_id BIGINT;", transaction: trans);
+                    conn.Execute("RELEASE SAVEPOINT sp_pm_crew_schema;", transaction: trans);
+                }
+                catch (Exception ex)
+                {
+                    try
+                    {
+                        conn.Execute("ROLLBACK TO SAVEPOINT sp_pm_crew_schema;", transaction: trans);
+                        conn.Execute("RELEASE SAVEPOINT sp_pm_crew_schema;", transaction: trans);
+                    }
+                    catch { }
+                    AppLogger.Warn($"[ServerDispatcher] team_leader_staff_id schema check skipped: {ex.Message}");
+                }
+
+                foreach (var p in crewSyncTargets)
+                {
+                    if (p.Category == ProjectCategory.Internal || p.ProjectDetails?.Status == ProjectStatus.Cancelled) continue;
+                    try
+                    {
+                        conn.Execute("SAVEPOINT sp_pm_crew_sync;", transaction: trans);
+                        SyncProjectCrewToSchedule(conn, trans, p);
+                        conn.Execute("RELEASE SAVEPOINT sp_pm_crew_sync;", transaction: trans);
+                    }
+                    catch (Exception ex)
+                    {
+                        try
+                        {
+                            conn.Execute("ROLLBACK TO SAVEPOINT sp_pm_crew_sync;", transaction: trans);
+                            conn.Execute("RELEASE SAVEPOINT sp_pm_crew_sync;", transaction: trans);
+                        }
+                        catch { }
+                        AppLogger.Warn($"[ServerDispatcher] Non-fatal crew-to-schedule sync skipped for {p.ProjectCode}: {ex.Message}");
+                    }
                 }
             }
 
@@ -2793,6 +2853,123 @@ WHERE EXISTS (SELECT 1 FROM unnest(dismissed_projects) AS x WHERE UPPER(TRIM(x))
             $"companies +{delta.Companies.Added.Count}/~{delta.Companies.Modified.Count}/fallback {delta.Companies.FallbackUpsert.Count}/={delta.Companies.UnchangedCount}; " +
             $"projects +{delta.Projects.Added.Count}/~{delta.Projects.Modified.Count}/fallback {delta.Projects.FallbackUpsert.Count}/={delta.Projects.UnchangedCount}; " +
             $"renames {renamedCount}/{delta.ProjectCodeRenames.Count}.");
+    }
+
+    /// <summary>
+    /// Writes a single-day project's PM Workers / Vehicles into its daily_project_schedules slot (or creates the
+    /// Morning slot on Start Date). Never touches multi-day projects (date span or &gt;1 distinct scheduled dates).
+    /// A new iJob with blank crew clones the latest same-company iJob crew scheduled on the same date.
+    /// </summary>
+    private static void SyncProjectCrewToSchedule(System.Data.IDbConnection conn, System.Data.IDbTransaction trans, ProjectRecord project)
+    {
+        var d = project.ProjectDetails;
+        if (d == null) return;
+        string code = NormalizeProjectCode(project.ProjectCode);
+        if (code.Length == 0) return;
+        if (!TableExists(conn, trans, "daily_project_schedules")) return;
+
+        DateOnly startDate = d.StartDate;
+        DateOnly endDate = d.ActualEndDate ?? d.TargetEndDate;
+        bool isSingleDay = endDate == startDate || project.Category == ProjectCategory.iJob;
+        if (!isSingleDay) return;
+
+        long scheduledDates = conn.ExecuteScalar<long>(
+            "SELECT COUNT(DISTINCT schedule_date) FROM daily_project_schedules WHERE UPPER(project_id) = @Code;",
+            new { Code = code }, trans);
+        if (scheduledDates > 1) return; // multi-day / reopened rework project: never clobber.
+
+        string[] workers = (d.Workers ?? new List<string>())
+            .Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        string[] vehicles = (d.Vehicles ?? new List<string>())
+            .Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim().ToUpperInvariant())
+            .Distinct(StringComparer.Ordinal).ToArray();
+        DateTime date = startDate.ToDateTime(TimeOnly.MinValue);
+        int premix = Math.Max(0, d.PremixHoles ?? 0);
+
+        int NextSlot(string shift) => conn.ExecuteScalar<int>(
+            "SELECT COALESCE(MAX(slot_index), -1) + 1 FROM daily_project_schedules WHERE schedule_date = @Date AND shift = @Shift;",
+            new { Date = date, Shift = shift }, trans);
+
+        const string sqlInsert = @"
+            INSERT INTO daily_project_schedules (schedule_date, shift, slot_index, project_id, premix_holes, workers, vehicles, team_leader_staff_id, remarks, updated_at)
+            VALUES (@Date, @Shift, @SlotIndex, @Code, @PremixHoles, @Workers, @Vehicles, @TeamLeaderStaffId, '', clock_timestamp());";
+
+        // Case A: PM supplied crew / vehicles.
+        if (workers.Length > 0 || vehicles.Length > 0)
+        {
+            long? teamLeaderStaffId = null;
+            if (workers.Length > 0)
+                teamLeaderStaffId = conn.ExecuteScalar<long?>(
+                    @"SELECT staff_id FROM staff_master
+                      WHERE LOWER(TRIM(COALESCE(short_name,''))) = LOWER(@Name)
+                         OR LOWER(TRIM(COALESCE(staff_name,''))) = LOWER(@Name)
+                      LIMIT 1;",
+                    new { Name = workers[0] }, trans);
+
+            bool exists = conn.ExecuteScalar<long>(
+                "SELECT COUNT(1) FROM daily_project_schedules WHERE UPPER(project_id) = @Code AND schedule_date = @Date;",
+                new { Code = code, Date = date }, trans) > 0;
+
+            if (exists)
+            {
+                // Only bump updated_at when something actually changes (avoids false ScheduleManager conflicts).
+                conn.Execute(@"
+                    UPDATE daily_project_schedules SET
+                        workers              = @Workers,
+                        vehicles             = @Vehicles,
+                        team_leader_staff_id = @TeamLeaderStaffId,
+                        premix_holes         = GREATEST(premix_holes, @PremixHoles),
+                        updated_at           = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond')
+                    WHERE UPPER(project_id) = @Code AND schedule_date = @Date
+                      AND (workers IS DISTINCT FROM @Workers
+                        OR vehicles IS DISTINCT FROM @Vehicles
+                        OR team_leader_staff_id IS DISTINCT FROM @TeamLeaderStaffId
+                        OR premix_holes < @PremixHoles);",
+                    new { Code = code, Date = date, Workers = workers, Vehicles = vehicles, TeamLeaderStaffId = teamLeaderStaffId, PremixHoles = premix }, trans);
+            }
+            else
+            {
+                conn.Execute(sqlInsert, new
+                {
+                    Date = date, Shift = "Morning", SlotIndex = NextSlot("Morning"), Code = code, PremixHoles = premix,
+                    Workers = workers, Vehicles = vehicles, TeamLeaderStaffId = teamLeaderStaffId
+                }, trans);
+            }
+            AppLogger.Info($"[ServerDispatcher] Crew synced to schedule: {code} on {startDate:yyyy-MM-dd} ({workers.Length} worker(s), {vehicles.Length} vehicle(s)).");
+            return;
+        }
+
+        // Case B: new / blank-crew iJob with no schedule rows -> clone the company's same-day iJob crew.
+        if (project.Category != ProjectCategory.iJob || scheduledDates > 0) return;
+
+        var cloned = conn.QueryFirstOrDefault<dynamic>(@"
+            SELECT dps.shift, dps.workers, dps.vehicles, dps.team_leader_staff_id
+              FROM daily_project_schedules dps
+              JOIN project_master pm ON UPPER(pm.project_id) = UPPER(dps.project_id)
+             WHERE dps.schedule_date = @Date
+               AND UPPER(pm.project_id) <> @Code
+               AND pm.category = 'iJob'
+               AND ((@CompanyId > 0 AND pm.company_id = @CompanyId)
+                 OR (COALESCE(TRIM(@CompanyName), '') <> '' AND UPPER(TRIM(COALESCE(pm.company_name, ''))) = UPPER(TRIM(@CompanyName))))
+               AND COALESCE(array_length(dps.workers, 1), 0) > 0
+             ORDER BY dps.slot_index DESC
+             LIMIT 1;",
+            new { Date = date, Code = code, CompanyId = d.CompanyID, CompanyName = d.CompanyName ?? string.Empty }, trans);
+        if (cloned == null) return;
+
+        string shift = (cloned.shift as object)?.ToString() ?? "Morning";
+        string[] clonedWorkers = ((object?)cloned.workers as IEnumerable<string>)?.ToArray() ?? Array.Empty<string>();
+        string[] clonedVehicles = ((object?)cloned.vehicles as IEnumerable<string>)?.ToArray() ?? Array.Empty<string>();
+        long? clonedLeader = (object?)cloned.team_leader_staff_id is object tl && tl is not DBNull
+            ? Convert.ToInt64(tl, CultureInfo.InvariantCulture) : null;
+
+        conn.Execute(sqlInsert, new
+        {
+            Date = date, Shift = shift, SlotIndex = NextSlot(shift), Code = code, PremixHoles = premix,
+            Workers = clonedWorkers, Vehicles = clonedVehicles, TeamLeaderStaffId = clonedLeader
+        }, trans);
+        AppLogger.Info($"[ServerDispatcher] iJob {code}: cloned same-company crew ({clonedWorkers.Length} worker(s)) into {shift} slot on {startDate:yyyy-MM-dd}.");
     }
 
     // -------------------------------------------------------------------------
@@ -2853,6 +3030,10 @@ ALTER TABLE project_master ADD COLUMN IF NOT EXISTS profit_margin       NUMERIC(
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS sql_account_project_code VARCHAR(80);
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS updated_at          TIMESTAMPTZ   DEFAULT CURRENT_TIMESTAMP;
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS project_name        TEXT          NOT NULL DEFAULT '';
+ALTER TABLE project_master ADD COLUMN IF NOT EXISTS premix_holes        INT           DEFAULT 0;
+ALTER TABLE project_master ADD COLUMN IF NOT EXISTS status_manual_override BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE project_master ADD COLUMN IF NOT EXISTS status_reason       TEXT          NOT NULL DEFAULT '';
+ALTER TABLE project_master ADD COLUMN IF NOT EXISTS status_updated_at   TIMESTAMPTZ;
 ALTER TABLE project_master ALTER COLUMN company_id DROP NOT NULL;", transaction: trans);
         _projectSchemaEnsured = true;
     }

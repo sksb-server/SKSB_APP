@@ -94,6 +94,10 @@ public class ExitConflictDialog : Form
                 titleText = diagTitle;
                 bodyError = diagBody;
             }
+            else if (ServerEnvironment.IsOnline && !string.IsNullOrWhiteSpace(errorMessage))
+            {
+                titleText = Loc.T("exitConflict.titleServerError");
+            }
         }
 
         var lblTitle = new Label

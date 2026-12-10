@@ -395,7 +395,7 @@ LEFT JOIN lookup_sql_claim_types t ON t.gl_code = c.claim_type_code";
         Db.ExecuteInTransaction((conn, trans) =>
         {
             EnsureClaimSchemaAndSequences(conn, trans);
-            list = conn.Query(SqlClaimSelect + " WHERE c.status <> 'Settled' ORDER BY c.receipt_date, c.claim_id;", transaction: trans)
+            list = conn.Query(SqlClaimSelect + " WHERE c.status <> 'Settled' ORDER BY c.receipt_date DESC, c.claim_id DESC;", transaction: trans)
                 .Select(r => MapClaimRow((object)r, vehicleGl))
                 .ToList();
             AttachFileLinks(conn, trans, list, (long[]?)null);
@@ -874,7 +874,7 @@ WHERE claim_id = @ClaimId
             var rows = new List<ClaimRecord>();
             if (touchedIdsArray.Length > 0)
             {
-                rows = conn.Query(SqlClaimSelect + " WHERE c.claim_id = ANY(@Ids) ORDER BY c.receipt_date, c.claim_id;",
+                rows = conn.Query(SqlClaimSelect + " WHERE c.claim_id = ANY(@Ids) ORDER BY c.receipt_date DESC, c.claim_id DESC;",
                         new { Ids = touchedIdsArray }, trans)
                     .Select(r => MapClaimRow((object)r, vehicleGl))
                     .ToList();
@@ -921,7 +921,7 @@ WHERE claim_id = @ClaimId
         static object? Date(DateOnly? d) => d.HasValue ? d.Value.ToDateTime(TimeOnly.MinValue) : null;
 
         Add("Receipt Date", RowDelta.Norm(server.ReceiptDate), RowDelta.Norm(local.ReceiptDate), Date(server.ReceiptDate));
-        Add("Project ID", server.ProjectId, RowDelta.NormUpperKey(local.ProjectId), Text(server.ProjectId));
+        Add("Project Code", server.ProjectId, RowDelta.NormUpperKey(local.ProjectId), Text(server.ProjectId));
         Add("Payment Account", RowDelta.Norm(server.PaymentMethodGl), RowDelta.Norm(local.PaymentMethodGl), Text(RowDelta.Norm(server.PaymentMethodGl)));
         Add("Staff ID", RowDelta.Norm(server.StaffId), RowDelta.Norm(local.StaffId), server.StaffId);
         Add("Other Staffs", RowDelta.Norm(server.OtherStaffs), RowDelta.Norm(local.OtherStaffs), Text(RowDelta.Norm(server.OtherStaffs)));
@@ -1085,6 +1085,7 @@ RETURNING claim_id;",
             rows = conn.Query(SqlClaimSelect + " WHERE c.claim_id = ANY(@Ids) ORDER BY c.receipt_date, c.claim_id;", new { Ids = updatedIds }, trans)
                 .Select(r => MapClaimRow((object)r, vehicleGl))
                 .ToList();
+            LinkStoredPaymentVouchers(conn, trans);
             AttachFileLinks(conn, trans, rows, updatedIds);
         });
 
@@ -1113,10 +1114,30 @@ UPDATE claims_master SET
 WHERE claim_id = ANY(@Ids)
   AND status = 'Approved';",
                 new { PvNo = RowDelta.Norm(pvNo), PayoutDate = ToDbDate(payoutDate), Ids = ids }, trans);
+            LinkStoredPaymentVouchers(conn, trans);
         });
 
         AppLogger.Info($"[ServerDispatcher] {updated} claim(s) stamped with PV {pvNo}.");
         return updated;
+    }
+
+    /// <summary>Links Payment Voucher files stored in project_files (linked to a claim's pv_no) into claim_files.</summary>
+    private static void LinkStoredPaymentVouchers(IDbConnection conn, IDbTransaction trans)
+    {
+        string? exists = conn.ExecuteScalar<string>("SELECT to_regclass('project_files')::text;", transaction: trans);
+        if (string.IsNullOrEmpty(exists)) return;
+
+        conn.Execute(@"
+INSERT INTO claim_files (claim_id, file_id, file_name, doc_type, sort_order)
+SELECT c.claim_id, pf.file_id, pf.display_name, 'Payment Voucher', 10
+FROM claims_master c
+JOIN project_files pf
+  ON pf.is_deleted = FALSE
+ AND pf.category = 'Payment_Voucher'
+ AND pf.linked_entity_type = 'PaymentVoucher'
+ AND UPPER(TRIM(COALESCE(pf.linked_entity_id, ''))) = UPPER(TRIM(COALESCE(c.pv_no, '')))
+WHERE COALESCE(TRIM(c.pv_no), '') <> ''
+ON CONFLICT (claim_id, file_id) DO NOTHING;", transaction: trans);
     }
 
     // =========================================================================
@@ -1200,11 +1221,60 @@ WHERE claims_master.receipt_date     IS DISTINCT FROM EXCLUDED.receipt_date
         return false;
     }
 
-    private static string TryMatchProject(string desc, List<string> projectsUpper)
+    public static string TryMatchProject(string? text, IReadOnlyList<string> sortedProjectsUpper)
     {
-        foreach (string p in projectsUpper)
-            if (ContainsWholeToken(desc, p, unicode: false)) return p;
+        if (string.IsNullOrWhiteSpace(text) || sortedProjectsUpper == null || sortedProjectsUpper.Count == 0)
+            return string.Empty;
+        foreach (string p in sortedProjectsUpper)
+            if (ContainsProjectCodeToken(text, p)) return p;
         return string.Empty;
+    }
+
+    /// <summary>
+    /// Zero-allocation whole-token match of a project code. Tolerates optional ' '/'-' where the code
+    /// has a separator or at ASCII letter&lt;-&gt;digit transitions; digit-digit/letter-letter runs stay exact.
+    /// </summary>
+    private static bool ContainsProjectCodeToken(string text, string projectCode)
+    {
+        char firstChar = '\0';
+        int firstIdx = -1;
+        for (int k = 0; k < projectCode.Length; k++)
+        {
+            char c = projectCode[k];
+            if (c != '-' && c != ' ') { firstChar = c; firstIdx = k; break; }
+        }
+        if (firstIdx < 0) return false;
+        char firstUp = char.ToUpperInvariant(firstChar);
+
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (i > 0 && char.IsAsciiLetterOrDigit(text[i - 1])) continue;
+            if (char.ToUpperInvariant(text[i]) != firstUp) continue;
+
+            int ti = i + 1;
+            char prevCodeChar = firstChar;
+            bool hadCodeSep = false;
+            bool ok = true;
+            for (int pi = firstIdx + 1; pi < projectCode.Length; pi++)
+            {
+                char pChar = projectCode[pi];
+                if (pChar == '-' || pChar == ' ') { hadCodeSep = true; continue; }
+
+                bool lenient = hadCodeSep ||
+                    (char.IsAsciiLetterOrDigit(prevCodeChar) && char.IsAsciiLetterOrDigit(pChar) &&
+                     char.IsAsciiLetter(prevCodeChar) != char.IsAsciiLetter(pChar));
+                if (lenient)
+                    while (ti < text.Length && (text[ti] == ' ' || text[ti] == '-')) ti++;
+
+                if (ti >= text.Length || char.ToUpperInvariant(text[ti]) != char.ToUpperInvariant(pChar))
+                { ok = false; break; }
+                ti++;
+                prevCodeChar = pChar;
+                hadCodeSep = false;
+            }
+            if (ok && (ti >= text.Length || !char.IsAsciiLetterOrDigit(text[ti]))) return true;
+        }
+        return false;
     }
 
     private static long TryMatchStaff(string desc, List<(long Id, string Name)> staffNames)
@@ -1359,6 +1429,8 @@ WHERE submitted_via = @ErpSource
   AND NOT (erp_dtlkey = ANY(@Keys));",
                     new { ErpSource = erpSource, Keys = allKeys }, trans);
             }
+
+            LinkStoredPaymentVouchers(conn, trans);
         });
 
         AppLogger.Info($"[ServerDispatcher] SQL Accounting petty cash sync: {upserted} upserted, {autoPaid} app claim(s) auto-marked Paid.");
@@ -1467,9 +1539,11 @@ ON CONFLICT (erp_source_table, erp_dockey) WHERE erp_source_table IN ('AP_PI', '
     receipt_no       = EXCLUDED.receipt_no,
     amount           = EXCLUDED.amount,
     erp_project_code = EXCLUDED.erp_project_code,
+    project_id       = CASE WHEN COALESCE(TRIM(claims_master.project_id), '') = '' THEN EXCLUDED.project_id ELSE claims_master.project_id END,
     status           = CASE WHEN claims_master.status = 'Settled' THEN EXCLUDED.status ELSE claims_master.status END,
     updated_at       = CURRENT_TIMESTAMP
 WHERE claims_master.receipt_date     IS DISTINCT FROM EXCLUDED.receipt_date
+   OR (COALESCE(TRIM(claims_master.project_id), '') = '' AND EXCLUDED.project_id <> '')
    OR claims_master.due_date         IS DISTINCT FROM EXCLUDED.due_date
    OR claims_master.description      IS DISTINCT FROM EXCLUDED.description
    OR claims_master.vendor_name      IS DISTINCT FROM EXCLUDED.vendor_name
@@ -1598,6 +1672,13 @@ WHERE c.submitted_via <> @ErpSource
             var flowTypes = new List<string>();
             var paymentMethodGls = new List<string>();
 
+            var knockoffInvoicesByPv = snapshot.ApKnockoffs
+                .Where(k => !string.IsNullOrWhiteSpace(k.SpDocNo) && !string.IsNullOrWhiteSpace(k.PiDocNo))
+                .GroupBy(k => k.SpDocNo.Trim(), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key,
+                    g => string.Join(", ", g.Select(k => k.PiDocNo.Trim()).Distinct().OrderBy(s => s, StringComparer.Ordinal)),
+                    StringComparer.OrdinalIgnoreCase);
+
             foreach (var line in snapshot.CashBookLines)
             {
                 if (appOwnedPvNos.Contains(line.DocNo.Trim())) continue;
@@ -1620,7 +1701,9 @@ WHERE c.submitted_via <> @ErpSource
                 resolvedGlCodes.Add(gl);
                 descriptions.Add(line.Description ?? string.Empty);
                 vendorNames.Add(Truncate(line.CompanyName, 256));
-                receiptNos.Add(Truncate(line.GstDocNo, 80));
+                receiptNos.Add(!string.IsNullOrWhiteSpace(line.GstDocNo) ? Truncate(line.GstDocNo, 80)
+                    : knockoffInvoicesByPv.TryGetValue(line.DocNo.Trim(), out var invList) ? Truncate(invList, 80)
+                    : string.Empty);
                 amounts.Add(decimal.Round(line.Amount, 2));
                 taxCodes.Add(Truncate(line.TaxCode, 16));
                 taxAmounts.Add(decimal.Round(line.TaxAmount, 2));
@@ -1762,6 +1845,8 @@ WHERE erp_source_table = 'GL_CBDTL'
   AND status <> 'Rejected'
   AND NOT (erp_dtlkey = ANY(@Keys));", new { Keys = allKeys }, trans);
             }
+
+            LinkStoredPaymentVouchers(conn, trans);
         });
 
         AppLogger.Info($"[ServerDispatcher] SQL Accounting money flow sync: {upserted} upserted, {autoPaid} app claim(s) auto-marked Paid, {settled} invoice(s) settled.");

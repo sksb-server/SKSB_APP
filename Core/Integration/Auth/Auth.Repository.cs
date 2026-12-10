@@ -167,6 +167,16 @@ public static class AuthRepository
             new { h = PasswordHasher.HashPassword(newPassword), m = mustChangePassword, userId });
     }
 
+    public static bool ClearPassword(int userId)
+    {
+        using var conn = OpenEnsured();
+        string? uname = conn.ExecuteScalar<string?>(@"UPDATE app.users SET password_hash = NULL, must_change_password = TRUE, updated_at = CURRENT_TIMESTAMP
+                       WHERE user_id = @userId AND NOT is_admin RETURNING username", new { userId });
+        if (uname == null) return false;
+        LogAuditEvent("password_cleared", uname, false, null);
+        return true;
+    }
+
     /// <summary>Creates/updates non-sensitive fields for a staff member; never touches password, admin flag or permissions.</summary>
     public static void SyncStaffProfileFromStaffManager(long staffId, string staffName, string? username, string? email, string? fallbackManagers)
     {
@@ -659,7 +669,7 @@ public static class AuthRepository
             bool hasNoPassword = user != null && string.IsNullOrEmpty(user.PasswordHash);
             bool credentialsOk = user != null && user.IsActive
                 && (hasNoPassword
-                    ? !user.IsAdmin && string.IsNullOrEmpty(password)
+                    ? !user.IsAdmin
                     : PasswordHasher.VerifyPassword(password, user.PasswordHash));
             if (user == null || !credentialsOk)
             {

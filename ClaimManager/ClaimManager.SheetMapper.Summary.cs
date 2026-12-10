@@ -89,7 +89,8 @@ internal static partial class SheetMapper
                 .Select(p =>
                 {
                     bool has = withClaims.Contains(p);
-                    return new DropdownOption { Raw = p, Display = p, IsValid = has, Section = has ? 0 : 1 };
+                    string name = ServerSyncCommands.ProjectNameOf(p);
+                    return new DropdownOption { Raw = p, Display = name.Length > 0 ? $"{p} — {name}" : p, IsValid = has, Section = has ? 0 : 1 };
                 })
                 .ToList();
             return new CustomDropdownResult(options, (cell, opt) => { cell.Value2 = opt.Raw; });

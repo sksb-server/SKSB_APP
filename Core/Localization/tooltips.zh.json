@@ -145,6 +145,7 @@
   "guide.spotlight.mgr.project.file_vault": "点击任意项目的 `Files` 单元格（或打开功能区的“Folder Tree”）即可上传并归档项目文档；在目录树中双击项目可跳回其所在行。",
   "guide.spotlight.mgr.project.category_migration": "营运收入项目（`iJob`、`MWO`、`PVT`、`Other`）统一放在 `General Projects`（通过 `Category` 设置），非营运的内部工作则属于 `Internal Projects`。",
   "guide.spotlight.mgr.project.summary_claims": "在 `Project Summary` 中查看关联的 Claim Out / Claim In 总额，并点击任意每日行的 `Claim Files` 或 `Daily Reports` 单元格（或第 5 行的 `Files`），即可在 Folder Tree 中跳转到对应文件。",
+  "guide.spotlight.mgr.project.onedrive_sync": "请继续将项目文件保存在常用的 OneDrive Shortcuts 文件夹（`MWO 2026`、`KERJA PRIVATE IKA`、`IJOB` 当月/上月）中——服务器每约 12 分钟同步新增/修改的文件，并将删除同步到 Trash；点击 Folder Tree 的 `☁ OneDrive` 按钮可打开只读镜像。",
   "guide.spotlight.mgr.schedule.attendance_vs_entries": "`Daily Attendances` 是根据 `Attendance Entries` 和 `Daily Schedule` 看板计算的只读汇总 — 请在 `Attendance Entries` 编辑打卡记录，然后点击“Roll Up Attendance”进行更新。",
   "guide.spotlight.mgr.schedule.entries_date_filter": "`Attendance Entries` 保存所有日期，并自动将 `Date` 列筛选至当前看板日期 — 需要查看其他日期时，请清除 `Date` 表头筛选。",
   "guide.spotlight.mgr.schedule.entries_add_row": "在 `Attendance Entries` 添加打卡记录时，`WhatsApp` 记录默认为 `Is Approved = FALSE`（勾选 TRUE 才会计入汇总），而 `Manual` 手动覆盖须填写 `Override Reason`。",
@@ -165,9 +166,9 @@
   "guide.spotlight.mgr.vehicle.summary_view": "打开 `Vehicle Summary`，在 A2:B2 选择 `Vehicle Plate` 或 `Vehicle Type`，即可在一个只读视图中查看燃油与保养成本、合规到期日期及下次保养状态。",
   "guide.spotlight.mgr.vehicle.services_schedule": "在 `Services` 中，每个 `Service Category` 各自追踪保养周期；`All Vehicles` 会自动显示所有未取消类别中最早的 `Next Service Odometer` 和 `Next Service Date`。",
   "guide.spotlight.mgr.claim.import_receipts": "切换功能区的“Folder Tree”，拖放收据、发票或付款单 — AI 会将详情提取到 `Claims Out` 或 `Claims In`，并自动附加文件。",
-  "guide.spotlight.mgr.claim.receipt_file": "点击报销的 `Claim Files` / `Receipt File` 单元格（或切换功能区的“Folder Tree”），即可查看或附加收据、送货单（DO）和付款单等审计证明文件。",
+  "guide.spotlight.mgr.claim.receipt_file": "点击报销的 `Claim Files` / `Receipt File` 单元格（或切换功能区的“Folder Tree”），即可查看或附加单张收据（自动归档到项目的 `05_Claims`）。来自 OneDrive 的已关联付款凭单也会自动显示在各项目的 `05_Claims / Payment Vouchers` 下 — 无需重新上传旧收据。",
   "guide.spotlight.mgr.claim.sync_types": "`Claim Types` 是 SQL Accounting 总账（GL）科目的只读镜像，每次点击“Load from System”时都会自动刷新。",
-  "guide.spotlight.mgr.claim.export_pv": "设置 `Status = Approved`，填写 `Payment Account` 和 `Payout Date`，然后按“Save to System (Ctrl+S)” — SKSB 会自动将已批准的 Petty Cash 报销作为付款凭单（Payment Voucher）过账到 SQL Accounting，并标记为 `Paid`（切勿手动输入 `Paid`）。",
+  "guide.spotlight.mgr.claim.export_pv": "设置 `Status = Approved`，填写 `Payment Account` 和 `Payout Date`，然后按“Save to System (Ctrl+S)” — SKSB 会自动将已批准的 Petty Cash 报销作为正式付款凭单（Payment Voucher，`PV-xxxxx`，含收据日期、收据编号和供应商）过账到 SQL Accounting，并标记为 `Paid`（切勿手动输入 `Paid`）。请将已签名的 PV 和银行回单存放到 OneDrive `PAYMENT VOUCHER` 以自动关联。",
   "guide.spotlight.mgr.claim.summary_view": "打开 `Claim Summary`，使用第 2 行的筛选条件（A2:F2 中的 `Date Range`、`Start/End Date`、`Status`、`Project`、`Direction`），即可在一个只读视图中查看实时 KPI 总计及匹配的报销。",
   "table.allstaffstable.name": "全体员工",
   "table.vehiclelicensestable.name": "车辆驾照",
@@ -346,5 +347,11 @@
   "col.soldclaimid.name": "出售报销编号",
   "col.soldclaimid.desc": "与此车辆销售关联的已批准、已付款或已结清的 Claim Manager In 编号。自动设置售出价格。",
   "col.otherclaimcost.name": "其他报销成本",
-  "col.otherclaimcost.desc": "此车辆在 906/960 总账科目之外、未关联的已批准、已付款或已结清的 Claim Manager Out 成本。只读。"
+  "col.otherclaimcost.desc": "此车辆在 906/960 总账科目之外、未关联的已批准、已付款或已结清的 Claim Manager Out 成本。只读。",
+  "col.generalprojectstable.status.name": "状态",
+  "col.generalprojectstable.status.desc": "系统自动评估;仅 Cancelled 需手动设置(清空单元格即可重新评估)。Draft = 尚无 PO/LOA 文件;Planned = 开始日期在未来;Active = 进行中;Pending / On_Hold = 暂停;Pending_Proof = 已记录工作,需上传现场照片/报告;Work_Done = 照片已上传,需完工报告;Pending_Claim = 报告已上传,可申请付款;Claimed = 已上传索赔/发票,等待付款;Completed = 已付款/结案;Cancelled = 已终止。",
+  "col.internalprojectstable.status.name": "状态",
+  "col.internalprojectstable.status.desc": "系统自动评估;仅 Cancelled 需手动设置(清空单元格即可重新评估)。Planned = 开始日期在未来;Active = 进行中;Pending / On_Hold = 暂停;Completed = 已填写 Actual End Date 或已上传完工文件;Cancelled = 手动终止。",
+  "note.generalprojectstable.status": "Draft:尚无 PO/LOA 文件\nPlanned:开始日期在未来\nActive:进行中\nPending / On_Hold:暂停\nPending_Proof:已记录工作,需照片/报告\nWork_Done:照片已传,需完工报告\nPending_Claim:报告已传,可申请付款\nClaimed:发票已传,等待付款\nCompleted:已付款/结案\nCancelled:已终止\n自动评估;仅 Cancelled 需手动(清空单元格可重新评估)。",
+  "note.internalprojectstable.status": "Planned:开始日期在未来\nActive:进行中\nPending / On_Hold:暂停\nCompleted:已填 Actual End Date/已传完工文件\nCancelled:手动终止\n自动评估;仅 Cancelled 需手动(清空单元格可重新评估)。"
 }

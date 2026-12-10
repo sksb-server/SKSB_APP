@@ -442,7 +442,7 @@ public static class Loc
     }
 
     /// <summary>Lower-case ASCII letters and digits only ("Staff ID" -> "staffid").</summary>
-    private static string NormalizeKeyPart(string? raw)
+    internal static string NormalizeKeyPart(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
         var sb = new System.Text.StringBuilder(raw.Length);

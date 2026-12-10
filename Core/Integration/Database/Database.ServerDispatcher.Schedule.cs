@@ -54,7 +54,35 @@ public static partial class ServerDispatcher
             description    TEXT DEFAULT '',
             updated_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
-        CREATE INDEX IF NOT EXISTS ix_staff_leaves_leave_date ON staff_leaves (leave_date);";
+        CREATE INDEX IF NOT EXISTS ix_staff_leaves_leave_date ON staff_leaves (leave_date);
+
+        ALTER TABLE daily_project_schedules ADD COLUMN IF NOT EXISTS team_leader_staff_id BIGINT;
+
+        CREATE TABLE IF NOT EXISTS daily_dispatch_templates (
+            dispatch_order INT NOT NULL DEFAULT 1,
+            company_id     BIGINT,
+            company_name   VARCHAR(128) PRIMARY KEY,
+            category       VARCHAR(32) NOT NULL DEFAULT 'iJob',
+            shift          VARCHAR(16) NOT NULL DEFAULT 'Morning',
+            default_team   VARCHAR(128) NOT NULL DEFAULT '',
+            active         BOOLEAN NOT NULL DEFAULT TRUE,
+            updated_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+
+        DO $seed$
+        BEGIN
+            IF NOT EXISTS (SELECT 1 FROM daily_dispatch_templates) AND to_regclass('company_master') IS NOT NULL THEN
+                INSERT INTO daily_dispatch_templates (dispatch_order, company_id, company_name, category, shift, default_team, active, updated_at)
+                SELECT MIN(CASE UPPER(TRIM(short_company_name))
+                               WHEN 'SKSB A' THEN 1 WHEN 'SKSB B' THEN 2 WHEN 'HD' THEN 3 WHEN 'HAKMAT DUTA' THEN 3 ELSE 4 END),
+                       MIN(company_id), UPPER(TRIM(short_company_name)), 'iJob', 'Morning', '', TRUE, CURRENT_TIMESTAMP
+                FROM company_master
+                WHERE UPPER(TRIM(short_company_name)) IN ('SKSB A', 'SKSB B', 'HD', 'HAKMAT DUTA', 'CHK')
+                GROUP BY UPPER(TRIM(short_company_name))
+                ON CONFLICT (company_name) DO NOTHING;
+            END IF;
+        END
+        $seed$;";
 
     private static string[] CleanList(IEnumerable<string>? items) =>
         (items ?? Enumerable.Empty<string>()).Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim()).ToArray();
@@ -225,10 +253,11 @@ public static partial class ServerDispatcher
 
     // ---- date-scoped board / settings / daily attendance ----
     private const string SqlSlotUpsert = @"
-        INSERT INTO daily_project_schedules (schedule_date, shift, slot_index, project_id, premix_holes, workers, vehicles, remarks, actual_start_time, actual_end_time, updated_at)
-        VALUES (@ScheduleDate, @Shift, @SlotIndex, @ProjectId, @PremixHoles, @Workers, @Vehicles, @Remarks, @ActualStartTime, @ActualEndTime, clock_timestamp())
+        INSERT INTO daily_project_schedules (schedule_date, shift, slot_index, project_id, premix_holes, workers, vehicles, remarks, actual_start_time, actual_end_time, team_leader_staff_id, updated_at)
+        VALUES (@ScheduleDate, @Shift, @SlotIndex, @ProjectId, @PremixHoles, @Workers, @Vehicles, @Remarks, @ActualStartTime, @ActualEndTime, @TeamLeaderStaffId, clock_timestamp())
         ON CONFLICT (schedule_date, shift, slot_index) DO UPDATE SET
             project_id        = EXCLUDED.project_id,
+            team_leader_staff_id = EXCLUDED.team_leader_staff_id,
             premix_holes      = EXCLUDED.premix_holes,
             workers           = EXCLUDED.workers,
             vehicles          = EXCLUDED.vehicles,
@@ -276,12 +305,19 @@ public static partial class ServerDispatcher
     /// Upserts the settings row and reconciles the board slots / daily attendances of ONE working date
     /// (rows removed from the board disappear for that date only). Returns (slots, attendances) written.
     /// </summary>
-    private static (int Slots, int Attendances) WriteScheduleDateScoped(IDbConnection conn, IDbTransaction trans, ScheduleRecord schedule)
+    private static (int Slots, int Attendances) WriteScheduleDateScoped(
+        IDbConnection conn, IDbTransaction trans, ScheduleRecord schedule, Dictionary<DailyProjectSchedule, string> promoted)
     {
         DateTime date = schedule.DailyScheduleDate.ToDateTime(TimeOnly.MinValue);
 
+        // Lazy Draft iJob: staffed DISPATCH:* placeholders become real Draft projects in this same transaction.
+        PromoteDispatchPlaceholders(conn, trans, schedule, promoted);
+        string SlotProjectId(DailyProjectSchedule p) =>
+            (promoted.TryGetValue(p, out var code) ? code : (p.ProjectID ?? string.Empty)).Trim().ToUpperInvariant();
+
         var slots = schedule.Projects
             .Where(p => p.SlotIndex >= 0 &&
+                        !(DailyDispatchTokens.IsPlaceholder(p.ProjectID) && !promoted.ContainsKey(p)) &&
                         (p.Workers.Count > 0 || p.Vehicles.Count > 0 || p.PremixHoles > 0
                          || p.ActualStartTime.HasValue || p.ActualEndTime.HasValue))
             .Select(p => new
@@ -289,7 +325,8 @@ public static partial class ServerDispatcher
                 ScheduleDate = date,
                 Shift = p.Shift.ToString(),
                 p.SlotIndex,
-                ProjectId = (p.ProjectID ?? string.Empty).Trim().ToUpperInvariant(),
+                ProjectId = SlotProjectId(p),
+                TeamLeaderStaffId = p.TeamLeaderStaffID is > 0 ? p.TeamLeaderStaffID : null,
                 PremixHoles = Math.Max(0, p.PremixHoles),
                 Workers = CleanList(p.Workers),
                 Vehicles = CleanList(p.Vehicles).Select(v => v.ToUpperInvariant()).ToArray(),
@@ -307,7 +344,7 @@ public static partial class ServerDispatcher
             ClockInTime = a.ClockInTime.HasValue ? (TimeSpan?)a.ClockInTime.Value.ToTimeSpan() : null,
             ClockOutTime = a.ClockOutTime.HasValue ? (TimeSpan?)a.ClockOutTime.Value.ToTimeSpan() : null,
             ProjectCheckIns = a.ProjectCheckIns ?? string.Empty,
-            PlannedProjects = a.PlannedProjects ?? string.Empty,
+            PlannedProjects = RewritePlaceholders(a.PlannedProjects ?? string.Empty, promoted),
             ProjectsDone = CleanList(a.ProjectsDone),
             a.RegularShift,
             a.AdditionalShifts,
@@ -342,6 +379,160 @@ public static partial class ServerDispatcher
         if (slots.Count > 0) conn.Execute(SqlSlotUpsert, slots, trans);
         if (attendances.Count > 0) conn.Execute(SqlDailyAttendanceUpsert, attendances, trans);
         return (slots.Count, attendances.Count);
+    }
+
+    // =========================================================================
+    // 2a. DAILY DISPATCH TEMPLATES & LAZY DRAFT iJOB PROMOTION
+    // =========================================================================
+    private const string SqlDispatchRuleUpsert = @"
+        INSERT INTO daily_dispatch_templates (dispatch_order, company_id, company_name, category, shift, default_team, active, updated_at)
+        VALUES (@DispatchOrder, @CompanyId, @CompanyName, @Category, @Shift, @DefaultTeam, @Active, CURRENT_TIMESTAMP)
+        ON CONFLICT (company_name) DO UPDATE SET
+            dispatch_order = EXCLUDED.dispatch_order,
+            company_id     = EXCLUDED.company_id,
+            category       = EXCLUDED.category,
+            shift          = EXCLUDED.shift,
+            default_team   = EXCLUDED.default_team,
+            active         = EXCLUDED.active,
+            updated_at     = CURRENT_TIMESTAMP
+        WHERE daily_dispatch_templates.dispatch_order IS DISTINCT FROM EXCLUDED.dispatch_order
+           OR daily_dispatch_templates.company_id     IS DISTINCT FROM EXCLUDED.company_id
+           OR daily_dispatch_templates.category       IS DISTINCT FROM EXCLUDED.category
+           OR daily_dispatch_templates.shift          IS DISTINCT FROM EXCLUDED.shift
+           OR daily_dispatch_templates.default_team   IS DISTINCT FROM EXCLUDED.default_team
+           OR daily_dispatch_templates.active         IS DISTINCT FROM EXCLUDED.active;";
+
+    /// <summary>Upserts the Daily Dispatch templates by <c>company_name</c> (upsert-only; no-op when empty). Returns rows written.</summary>
+    private static int UpsertDailyDispatchRules(IDbConnection conn, IDbTransaction trans, IEnumerable<DailyDispatchRule>? rules)
+    {
+        var rows = DistinctBy((rules ?? Enumerable.Empty<DailyDispatchRule>())
+                .Where(r => r != null && !string.IsNullOrWhiteSpace(r.CompanyName)),
+                r => r.CompanyName.Trim().ToUpperInvariant())
+            .Select(r => new
+            {
+                DispatchOrder = Math.Max(0, r.DispatchOrder),
+                CompanyId = r.CompanyID > 0 ? (long?)r.CompanyID : null,
+                CompanyName = r.CompanyName.Trim().ToUpperInvariant(),
+                Category = (r.Category == GeneralProjectCategory.None ? GeneralProjectCategory.iJob : r.Category).ToString(),
+                Shift = (r.Shift == Shifts.None ? Shifts.Morning : r.Shift).ToString(),
+                DefaultTeam = (r.DefaultTeam ?? string.Empty).Trim(),
+                r.Active
+            }).ToList();
+        return rows.Count == 0 ? 0 : conn.Execute(SqlDispatchRuleUpsert, rows, trans);
+    }
+
+    private sealed class DispatchTemplateRow
+    {
+        public long? CompanyId { get; set; }
+        public string CompanyName { get; set; } = string.Empty;
+        public string Category { get; set; } = string.Empty;
+    }
+
+    /// <summary>Uppercase letters / digits only (e.g. "SKSB A" -> "SKSBA").</summary>
+    private static string SanitizeCodePart(string? s) =>
+        new string((s ?? string.Empty).Where(char.IsLetterOrDigit).ToArray()).ToUpperInvariant();
+
+    private static string RewritePlaceholders(string text, Dictionary<DailyProjectSchedule, string> promoted)
+    {
+        if (promoted.Count == 0 || string.IsNullOrEmpty(text)) return text;
+        foreach (var kv in promoted)
+        {
+            string placeholder = (kv.Key.ProjectID ?? string.Empty).Trim();
+            if (placeholder.Length > 0) text = text.Replace(placeholder, kv.Value, StringComparison.OrdinalIgnoreCase);
+        }
+        return text;
+    }
+
+    /// <summary>
+    /// For every staffed <c>DISPATCH:&lt;Company&gt;</c> slot, inserts a <c>Draft</c> project into <c>project_master</c> with the
+    /// next free <c>{CAT}-{COMP}-{yyMM}-{NN}</c> code and records slot -&gt; code in <paramref name="promoted"/>. Unstaffed
+    /// placeholders are skipped. The caller applies the codes to <c>slot.ProjectID</c> only after the transaction commits.
+    /// </summary>
+    private static void PromoteDispatchPlaceholders(
+        IDbConnection conn, IDbTransaction trans, ScheduleRecord schedule, Dictionary<DailyProjectSchedule, string> promoted)
+    {
+        promoted.Clear();
+        var candidates = schedule.Projects
+            .Where(p => p.SlotIndex >= 0 && DailyDispatchTokens.IsPlaceholder(p.ProjectID) && p.Workers is { Count: > 0 })
+            .ToList();
+        if (candidates.Count == 0) return;
+
+        DateTime date = schedule.DailyScheduleDate.ToDateTime(TimeOnly.MinValue);
+        string yyMM = schedule.DailyScheduleDate.ToString("yyMM", CultureInfo.InvariantCulture);
+        var serverRules = conn.Query<DispatchTemplateRow>(
+            "SELECT company_id AS CompanyId, company_name AS CompanyName, category AS Category FROM daily_dispatch_templates;",
+            transaction: trans).ToList();
+
+        foreach (var slot in candidates)
+        {
+            string company = DailyDispatchTokens.ExtractCompanyName(slot.ProjectID);
+            if (company.Length == 0) continue;
+            string companyKey = company.ToUpperInvariant();
+
+            var localRule = schedule.DailyDispatchRules?.FirstOrDefault(r =>
+                string.Equals((r.CompanyName ?? string.Empty).Trim(), companyKey, StringComparison.OrdinalIgnoreCase));
+            var serverRule = serverRules.FirstOrDefault(r =>
+                string.Equals((r.CompanyName ?? string.Empty).Trim(), companyKey, StringComparison.OrdinalIgnoreCase));
+
+            GeneralProjectCategory category = localRule?.Category ?? GeneralProjectCategory.iJob;
+            if (localRule == null && serverRule != null &&
+                Enum.TryParse<GeneralProjectCategory>(serverRule.Category, ignoreCase: true, out var parsed))
+                category = parsed;
+            if (category == GeneralProjectCategory.None) category = GeneralProjectCategory.iJob;
+
+            long? companyId = localRule is { CompanyID: > 0 } ? localRule.CompanyID : serverRule?.CompanyId;
+            if (companyId is not > 0)
+                companyId = conn.ExecuteScalar<long?>(@"
+                    SELECT company_id FROM company_master
+                    WHERE UPPER(TRIM(short_company_name)) = @N OR UPPER(TRIM(legal_company_name)) = @N
+                    ORDER BY company_id LIMIT 1;", new { N = companyKey }, trans);
+
+            string prefix = $"{category.ToString().ToUpperInvariant()}-{SanitizeCodePart(company)}-{yyMM}-";
+
+            // Serialize code allocation per prefix across concurrent savers (released at commit / rollback).
+            conn.Execute("SELECT pg_advisory_xact_lock(hashtext(@Prefix));", new { Prefix = prefix }, trans);
+            var existing = conn.Query<string>(
+                "SELECT project_id FROM project_master WHERE project_id LIKE @Like;",
+                new { Like = prefix.Replace("_", "\\_").Replace("%", "\\%") + "%" }, trans);
+            int max = 0;
+            foreach (var id in existing)
+                if (int.TryParse(id.AsSpan(prefix.Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out int n) && n > max)
+                    max = n;
+            foreach (var code in promoted.Values)
+                if (code.StartsWith(prefix, StringComparison.Ordinal) &&
+                    int.TryParse(code.AsSpan(prefix.Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out int n) && n > max)
+                    max = n;
+
+            string newCode = prefix + (max + 1).ToString("00", CultureInfo.InvariantCulture);
+            conn.Execute(@"
+                INSERT INTO project_master (
+                    project_id, project_name, project_type, category, sql_account_project_code, priority, status,
+                    company_id, company_name, start_date, target_end_date, updated_at)
+                VALUES (
+                    @ProjectId, '', 'None', @Category, '', 'Standard', 'Draft',
+                    @CompanyId, @CompanyName, @D, @D, clock_timestamp());",
+                new
+                {
+                    ProjectId = newCode,
+                    Category = category.ToString(),
+                    CompanyId = companyId,
+                    CompanyName = (localRule?.CompanyName ?? serverRule?.CompanyName ?? company).Trim(),
+                    D = date
+                }, trans);
+
+            promoted[slot] = newCode;
+            AppLogger.Info($"[ServerDispatcher] Daily Dispatch '{company}' promoted to Draft project {newCode} ({schedule.DailyScheduleDate:yyyy-MM-dd}).");
+        }
+    }
+
+    /// <summary>Applies committed placeholder -&gt; Draft code promotions to the in-memory record. Returns promotions applied.</summary>
+    private static int ApplyPromotions(ScheduleRecord schedule, Dictionary<DailyProjectSchedule, string> promoted)
+    {
+        if (promoted.Count == 0) return 0;
+        foreach (var a in schedule.WorkerAttendance)
+            a.PlannedProjects = RewritePlaceholders(a.PlannedProjects ?? string.Empty, promoted);
+        foreach (var kv in promoted) kv.Key.ProjectID = kv.Value;
+        return promoted.Count;
     }
 
     // =========================================================================
@@ -467,9 +658,13 @@ public static partial class ServerDispatcher
         var projSkillReqs = DistinctBy((schedule.ProjectSkillRequirements ?? new List<ProjectSkillRequirement>()).Where(IsValidProjectSkillRequirement), r => r.ProjectType.ToString())
             .Select(r => ToProjectSkillRequirementRow(r)).ToList();
 
+        var promoted = new Dictionary<DailyProjectSchedule, string>(ReferenceEqualityComparer.Instance);
+        int dispatchRules = 0;
+
         Db.ExecuteInTransaction((conn, trans) =>
         {
-            written = WriteScheduleDateScoped(conn, trans, schedule);
+            dispatchRules = UpsertDailyDispatchRules(conn, trans, schedule.DailyDispatchRules);
+            written = WriteScheduleDateScoped(conn, trans, schedule, promoted);
 
             // Reference tables: upsert-only (no hard deletes; rows missing from the workbook are kept).
             if (teams.Count > 0) conn.Execute(SqlTeamUpsert, teams, trans);
@@ -479,11 +674,13 @@ public static partial class ServerDispatcher
 
             entriesUpserted = UpsertAttendanceEntriesBulk(conn, trans, entrySource);
         });
+        int promotedCount = ApplyPromotions(schedule, promoted);
 
         AppLogger.Info(
             $"[PostgreSQL Upload - Schedule {schedule.DailyScheduleDate:yyyy-MM-dd}] " +
             $"dayStart={schedule.DayStartTime:HH:mm}, lateCutOff={schedule.LateCutOffTime:HH:mm}, otStart={schedule.OTStartTime:HH:mm}, " +
-            $"slots={written.Slots}, attendances={written.Attendances}, entries={entriesUpserted}/{schedule.AttendanceEntries.Count}, prefs={prefs.Count}, teams={teams.Count}, skills={skills.Count}, projSkillReqs={projSkillReqs.Count}");
+            $"slots={written.Slots}, attendances={written.Attendances}, entries={entriesUpserted}/{schedule.AttendanceEntries.Count}, prefs={prefs.Count}, teams={teams.Count}, skills={skills.Count}, projSkillReqs={projSkillReqs.Count}, " +
+            $"dispatchRules={dispatchRules}, draftsCreated={promotedCount}");
     }
 
     private static IEnumerable<T> DistinctBy<T>(IEnumerable<T> rows, Func<T, string> key)
@@ -620,20 +817,26 @@ public static partial class ServerDispatcher
     /// MAX(updated_at). Any conflict throws <see cref="ConcurrencyConflictException"/> so the whole batch rolls back.
     /// <paramref name="forceOverwrite"/> skips every check.
     /// </summary>
-    public static void PersistScheduleDelta(ScheduleDeltaPayload delta, bool forceOverwrite = false)
+    /// <returns>Number of <c>DISPATCH:*</c> placeholders promoted to new Draft projects.</returns>
+    public static int PersistScheduleDelta(ScheduleDeltaPayload delta, bool forceOverwrite = false)
     {
         EnsureScheduleSchema();
 
         var schedule = delta.Schedule;
         DateTime date = schedule.DailyScheduleDate.ToDateTime(TimeOnly.MinValue);
         var entrySource = schedule.ModifiedAttendanceEntries ?? schedule.AttendanceEntries;
-        bool writeBoard = !delta.HasDateBaseline || delta.BoardOrAttendanceChanged || forceOverwrite;
+        bool hasStaffedPlaceholder = schedule.Projects.Any(p => DailyDispatchTokens.IsPlaceholder(p.ProjectID) && p.Workers is { Count: > 0 });
+        bool writeBoard = !delta.HasDateBaseline || delta.BoardOrAttendanceChanged || forceOverwrite || hasStaffedPlaceholder;
         int entriesUpserted = 0;
         (int Slots, int Attendances) written = (0, 0);
+        var promoted = new Dictionary<DailyProjectSchedule, string>(ReferenceEqualityComparer.Instance);
 
         Db.ExecuteInTransaction((conn, trans) =>
         {
             var conflicts = new List<ConcurrencyConflict>();
+
+            // a0. Daily Dispatch templates (upsert-only; no-op when the optional sheet is absent).
+            UpsertDailyDispatchRules(conn, trans, schedule.DailyDispatchRules);
 
             // a. Global reference tables (teams first: preferences reference them by name).
             ApplyScheduleRefDelta(conn, trans, TeamRefSpec, delta.Teams, forceOverwrite, conflicts);
@@ -668,12 +871,13 @@ public static partial class ServerDispatcher
                     }
                 }
 
-                if (!boardConflict) written = WriteScheduleDateScoped(conn, trans, schedule);
+                if (!boardConflict) written = WriteScheduleDateScoped(conn, trans, schedule, promoted);
             }
 
             // d. Any conflict rolls back the whole batch (ExecuteInTransaction catches, rolls back, rethrows).
             if (conflicts.Count > 0) throw new ConcurrencyConflictException(conflicts);
         });
+        int promotedCount = ApplyPromotions(schedule, promoted);
 
         static string Stats<T>(string name, TableDelta<T> d) =>
             $"{name} +{d.Added.Count}/~{d.Modified.Count}/fallback {d.FallbackUpsert.Count}/={d.UnchangedCount}";
@@ -682,7 +886,8 @@ public static partial class ServerDispatcher
             $"[ServerDispatcher] Schedule delta saved {schedule.DailyScheduleDate:yyyy-MM-dd} (force={forceOverwrite}): " +
             $"{Stats("teams", delta.Teams)}; {Stats("prefs", delta.Preferences)}; {Stats("skills", delta.Skills)}; " +
             $"{Stats("projSkillReqs", delta.ProjectSkillRequirements)}; entries={entriesUpserted}; " +
-            (writeBoard ? $"board slots={written.Slots}, attendances={written.Attendances}." : "board unchanged (skipped)."));
+            (writeBoard ? $"board slots={written.Slots}, attendances={written.Attendances}, draftsCreated={promotedCount}." : "board unchanged (skipped)."));
+        return promotedCount;
     }
 
     // =========================================================================

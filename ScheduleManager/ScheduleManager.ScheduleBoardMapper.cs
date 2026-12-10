@@ -298,9 +298,47 @@ internal static class ScheduleBoardMapper
     internal static string ParseProjectCode(string headerText)
     {
         if (string.IsNullOrWhiteSpace(headerText) || headerText.StartsWith("Project Code", StringComparison.OrdinalIgnoreCase)) return string.Empty;
+
+        // Daily Dispatch placeholders: raw "DISPATCH:<Company>" or the rendered "iJob — <Company>" header.
+        string trimmed = headerText.Trim().TrimEnd('⚠').Trim();
+        if (DailyDispatchTokens.IsPlaceholder(trimmed))
+        {
+            string company = DailyDispatchTokens.ExtractCompanyName(trimmed);
+            return company.Length > 0 ? DailyDispatchTokens.MakePlaceholder(company) : string.Empty;
+        }
+        var dm = DispatchHeader.Match(trimmed);
+        if (dm.Success) return DailyDispatchTokens.MakePlaceholder(dm.Groups[2].Value);
+
         var m = HeaderCode.Match(headerText);
         return m.Success ? m.Groups[1].Value.Trim().ToUpperInvariant() : string.Empty;
     }
+
+    // ---- Daily Dispatch placeholders ("DISPATCH:<COMPANY>" <-> "iJob — <Company>") --------------------
+    private static readonly Regex DispatchHeader = new(
+        @"^\s*(?:\+\s*New\s+)?(iJob|MWO|PVT|Other)\s+—\s+(.+?)\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>Grey font for unstaffed Daily Dispatch placeholder headers.</summary>
+    private const int MutedHeaderColor = 0x808080;
+
+    private static DailyDispatchRule? DispatchRuleFor(string? projectId)
+    {
+        string company = DailyDispatchTokens.ExtractCompanyName(projectId);
+        if (company.Length == 0) return null;
+        return Roster.DailyDispatchRules.FirstOrDefault(r =>
+            string.Equals((r.CompanyName ?? string.Empty).Trim(), company, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static string DispatchCompanyLabel(string projectId) =>
+        DispatchRuleFor(projectId)?.CompanyName.Trim() is { Length: > 0 } n ? n : DailyDispatchTokens.ExtractCompanyName(projectId);
+
+    private static string DispatchCategoryLabel(string projectId) =>
+        (DispatchRuleFor(projectId)?.Category is { } c && c != GeneralProjectCategory.None ? c : GeneralProjectCategory.iJob).ToString();
+
+    /// <summary>Readable header for a placeholder ("iJob — SKSB A"); real project codes are returned unchanged.</summary>
+    private static string HeaderValueFor(string projectId) =>
+        DailyDispatchTokens.IsPlaceholder(projectId)
+            ? $"{DispatchCategoryLabel(projectId)} — {DispatchCompanyLabel(projectId)}"
+            : projectId;
 
     /// <summary>Reads every non-empty slot of the rendered width. Rank prefixes ("[95%] ") pasted into a cell are stripped.</summary>
     internal static List<DailyProjectSchedule> Read(object wsObj, DateOnly date)
@@ -341,6 +379,10 @@ internal static class ScheduleBoardMapper
                     string plate = Text(grid, r, col).ToUpperInvariant();
                     if (plate.Length > 0 && !PlaceholderTexts.Contains(plate)) record.Vehicles.Add(plate);
                 }
+
+                // Row 1 = Team Leader (primary Telegram contact).
+                record.TeamLeaderStaffID = record.Workers.Count > 0 && Roster.FindAttendanceStaff(record.Workers[0]) is { } leader
+                    ? leader.Id : null;
 
                 if (record.ProjectID.Length > 0 || record.Workers.Count > 0 || record.Vehicles.Count > 0 || record.PremixHoles > 0
                     || record.ActualStartTime.HasValue || record.ActualEndTime.HasValue)
@@ -545,9 +587,48 @@ internal static class ScheduleBoardMapper
 
         var result = new List<DailyProjectSchedule>();
         var used = new HashSet<int>();
-        foreach (var project in Roster.ActiveProjectsOn(date))
+        var activeProjects = Roster.ActiveProjectsOn(date);
+
+        // a. Daily Dispatch slots first (LEFT of the board): saved slots for the rule's company / category (placeholder or
+        //    real project, Draft included) keep their place; otherwise an unstaffed DISPATCH:<Company> placeholder is shown
+        //    unless the company already has an Active matching project or the placeholder was dismissed for this date.
+        foreach (var rule in Roster.ActiveDailyDispatchRules(shift))
+        {
+            string placeholder = DailyDispatchTokens.MakePlaceholder(rule.CompanyName);
+            bool found = false;
+            for (int i = 0; i < saved.Count; i++)
+            {
+                if (used.Contains(i)) continue;
+                string id = saved[i].ProjectID.Trim();
+                bool matches = id.Equals(placeholder, StringComparison.OrdinalIgnoreCase) ||
+                               (Roster.FindProject(id) is { } p && Roster.MatchesDispatchRule(p, rule));
+                if (!matches) continue;
+                used.Add(i);
+                result.Add(saved[i]);
+                found = true;
+            }
+            if (found) continue;
+            if (activeProjects.Any(p => Roster.MatchesDispatchRule(p, rule))) continue;
+            if (_dismissedProjects.Contains(placeholder)) continue;
+            result.Add(new DailyProjectSchedule { DailyScheduleDate = date, Shift = shift, ProjectID = placeholder });
+        }
+
+        // b. Saved Draft projects (unconfirmed iJobs) stay on the left too, in their saved order.
+        for (int i = 0; i < saved.Count; i++)
+        {
+            if (used.Contains(i)) continue;
+            if (DailyDispatchTokens.IsPlaceholder(saved[i].ProjectID) ||
+                Roster.FindProject(saved[i].ProjectID)?.Status == ProjectStatus.Draft)
+            {
+                used.Add(i);
+                result.Add(saved[i]);
+            }
+        }
+
+        foreach (var project in activeProjects)
         {
             if (_dismissedProjects.Contains(project.Id)) continue;
+            if (result.Any(r => r.ProjectID.Trim().Equals(project.Id, StringComparison.OrdinalIgnoreCase))) continue;
 
             int idx = -1;
             for (int i = 0; i < saved.Count && idx < 0; i++)
@@ -642,6 +723,8 @@ internal static class ScheduleBoardMapper
             var outFallback = new bool[WorkerRowsPerBand, slotCount];
             var inNotes = new string?[WorkerRowsPerBand, slotCount];
             var outNotes = new string?[WorkerRowsPerBand, slotCount];
+            var headerStyles = new HeaderStyle[slotCount];
+            var leaderBold = new bool[slotCount];
 
             for (int slot = 0; slot < slotCount; slot++)
             {
@@ -691,6 +774,15 @@ internal static class ScheduleBoardMapper
                     }
                 }
 
+                // Row 1 = Team Leader (primary Telegram contact): bold name + note on top of the match breakdown.
+                if (data.Workers.Count > 0 && !string.IsNullOrWhiteSpace(data.Workers[0]))
+                {
+                    leaderBold[slot] = true;
+                    workerComments[0, slot] = string.IsNullOrEmpty(workerComments[0, slot])
+                        ? TeamLeaderNote
+                        : TeamLeaderNote + "\n\n" + workerComments[0, slot];
+                }
+
                 // Keep pending skill filters (Staff Skills set, Staff Name still empty) on unassigned rows,
                 // even when no worker currently matches them.
                 if (existingGrid != null && SlotColumn(slot) + 1 <= existingLastColumn)
@@ -737,10 +829,11 @@ internal static class ScheduleBoardMapper
                     }
                 }
 
-                var h = BuildHeader(data, assignedSkills, vehicleTypes);
+                var h = BuildHeader(data, date, assignedSkills, vehicleTypes);
                 header[0, c0] = h.Text;
                 header[0, c0 + 1] = FormatPremixCell(data);
                 headerComments[slot] = h.Comment;
+                headerStyles[slot] = h.Style;
                 typeComments[slot] = BuildProjectTypeComment(data);
                 if (window != null)
                 {
@@ -756,6 +849,30 @@ internal static class ScheduleBoardMapper
             WriteBlock(ws, band.HeaderRow, band.HeaderRow, header);
             WriteBlock(ws, band.FirstWorkerRow, band.LastWorkerRow, workers);
             WriteBlock(ws, band.FirstVehicleRow, band.LastVehicleRow, vehicles);
+
+            // Team Leader row: bold only on an assigned Row 1; every other name cell is reset so formatting never bleeds.
+            for (int slot = 0; slot < slotCount; slot++)
+            {
+                try { ws.Range[ws.Cells[band.FirstWorkerRow, SlotColumn(slot)], ws.Cells[band.LastWorkerRow, SlotColumn(slot)]].Font.Bold = false; } catch { }
+                if (leaderBold[slot])
+                    try { ws.Cells[band.FirstWorkerRow, SlotColumn(slot)].Font.Bold = true; } catch { }
+            }
+
+            // Header font: muted grey italic for Daily Dispatch placeholders, amber for Draft projects, automatic otherwise.
+            for (int slot = 0; slot < slotCount; slot++)
+            {
+                try
+                {
+                    dynamic hc = ws.Cells[band.HeaderRow, SlotColumn(slot)];
+                    switch (headerStyles[slot])
+                    {
+                        case HeaderStyle.Placeholder: hc.Font.Color = MutedHeaderColor; hc.Font.Italic = true; break;
+                        case HeaderStyle.Draft: hc.Font.Color = FallbackAmberColor; hc.Font.Italic = false; break;
+                        default: hc.Font.ColorIndex = -4105; hc.Font.Italic = false; break;
+                    }
+                }
+                catch { }
+            }
 
             try { ws.Range[ws.Cells[band.FirstWorkerRow, FirstSlotColumn], ws.Cells[band.LastWorkerRow, FirstSlotColumn + cols - 1]].ClearComments(); } catch { }
             for (int slot = 0; slot < slotCount; slot++)
@@ -974,11 +1091,35 @@ internal static class ScheduleBoardMapper
     }
 
     // ---- header: "CODE ⚠" + requirements note (Start / End live in their own columns) -----------
-    private static (string Text, string? Comment) BuildHeader(
+    private enum HeaderStyle { Normal, Placeholder, Draft }
+
+    private const string TeamLeaderNote = "★ Team Leader (primary Telegram contact)";
+
+    private static (string Text, string? Comment, HeaderStyle Style) BuildHeader(
+        DailyProjectSchedule data, DateOnly date, List<string> assignedSkills, List<VehicleType> assignedVehicleTypes)
+    {
+        if (data.ProjectID.Length == 0) return (EmptyHeaderText, null, HeaderStyle.Normal);
+
+        if (DailyDispatchTokens.IsPlaceholder(data.ProjectID))
+        {
+            string company = DispatchCompanyLabel(data.ProjectID);
+            return (HeaderValueFor(data.ProjectID),
+                $"Daily Dispatch slot ({company}) — assign staff to create a Draft iJob on Save.",
+                HeaderStyle.Placeholder);
+        }
+
+        var (text, comment) = BuildProjectHeader(data, assignedSkills, assignedVehicleTypes);
+        if (Roster.FindProject(data.ProjectID)?.Status != ProjectStatus.Draft) return (text, comment, HeaderStyle.Normal);
+
+        var draft = new StringBuilder("Status: Draft (Unconfirmed — excluded from payroll bonuses until Pending_Claim / Completed)");
+        if (date < DateOnly.FromDateTime(DateTime.Today).AddDays(-3)) draft.Append("\n⚠ Overdue Confirmation (>3 days)");
+        if (!string.IsNullOrEmpty(comment)) draft.Append("\n\n").Append(comment);
+        return (text, draft.ToString(), HeaderStyle.Draft);
+    }
+
+    private static (string Text, string? Comment) BuildProjectHeader(
         DailyProjectSchedule data, List<string> assignedSkills, List<VehicleType> assignedVehicleTypes)
     {
-        if (data.ProjectID.Length == 0) return (EmptyHeaderText, null);
-
         var info = Roster.FindProject(data.ProjectID);
         var (reqSkills, reqVehicles) = BoardContext.RequirementsFor(info?.Types ?? Array.Empty<ProjectType>());
         var missingSkills = reqSkills.Where(r => !assignedSkills.Contains(r, StringComparer.OrdinalIgnoreCase)).ToList();
@@ -1362,6 +1503,19 @@ internal static class ScheduleBoardMapper
         if (currentCode.Length > 0)
             options.Add(new DropdownOption { Display = RemoveSlotDisplay, Raw = RemoveSlotToken, Section = rank++, IsValid = true });
 
+        // "New Daily Dispatch (Draft)": one "+ New iJob — <Company>" placeholder per active rule of this band.
+        foreach (var rule in Roster.ActiveDailyDispatchRules(loc.Shift))
+        {
+            string cat = (rule.Category == GeneralProjectCategory.None ? GeneralProjectCategory.iJob : rule.Category).ToString();
+            options.Add(new DropdownOption
+            {
+                Display = $"+ New {cat} — {rule.CompanyName.Trim()}",
+                Raw = DailyDispatchTokens.MakePlaceholder(rule.CompanyName),
+                Section = rank++,
+                IsValid = true
+            });
+        }
+
         var listed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         void AddProjects(IEnumerable<ProjectInfo> projects, bool isValid)
         {
@@ -1398,7 +1552,7 @@ internal static class ScheduleBoardMapper
 
         pickedProjectId = pickedProjectId.Trim();
         _dismissedProjects.Remove(pickedProjectId);
-        if (band == null) { cell.Value2 = pickedProjectId; return; }
+        if (band == null) { cell.Value2 = HeaderValueFor(pickedProjectId); return; }
 
         int otherSlot = -1;
         try
@@ -1418,7 +1572,7 @@ internal static class ScheduleBoardMapper
 
         if (otherSlot < 0)
         {
-            cell.Value2 = pickedProjectId;
+            cell.Value2 = HeaderValueFor(pickedProjectId);
             RestorePlannedWorkers(ws, band, loc.Slot, pickedProjectId);
             return;
         }
@@ -1437,7 +1591,7 @@ internal static class ScheduleBoardMapper
         catch (Exception ex)
         {
             AppLogger.Warn($"[ScheduleBoard] slot swap failed: {ex.Message}");
-            cell.Value2 = pickedProjectId;
+            cell.Value2 = HeaderValueFor(pickedProjectId);
         }
     }
 

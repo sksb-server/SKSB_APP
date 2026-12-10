@@ -270,7 +270,7 @@ WHERE c.relkind = 'S'
             cmd.ExecuteScalar();
         }
 
-        // Production file metadata is never mirrored; create an empty debug.project_files if the source table exists.
+        // project_files is mirrored excluding 06_Site_Photos (matches the Debug server folder mirror).
         bool hasProjectFiles;
         using (var cmd = new NpgsqlCommand("SELECT to_regclass('public.project_files') IS NOT NULL;", conn, trans))
             hasProjectFiles = (bool)cmd.ExecuteScalar()!;
@@ -282,6 +282,13 @@ WHERE c.relkind = 'S'
             Exec("ALTER SEQUENCE debug.project_files_file_id_seq OWNED BY debug.project_files.file_id;", out _);
             Exec("ALTER TABLE debug.project_files DROP CONSTRAINT IF EXISTS project_files_project_id_fkey;", out _);
             Exec("ALTER TABLE debug.project_files ADD CONSTRAINT project_files_project_id_fkey FOREIGN KEY (project_id) REFERENCES debug.project_master(project_id) ON UPDATE CASCADE;", out _);
+            Exec(@"INSERT INTO debug.project_files
+SELECT * FROM public.project_files
+WHERE COALESCE(category, '') <> 'Site_Photo'
+  AND COALESCE(relative_path, '') NOT LIKE '%/06_Site_Photos/%';", out int pfRows);
+            totalRows += pfRows;
+            using var seqCmd = new NpgsqlCommand("SELECT setval('debug.project_files_file_id_seq', COALESCE((SELECT MAX(file_id) FROM debug.project_files), 0) + 1, false);", conn, trans);
+            seqCmd.ExecuteScalar();
         }
 
         // Comments are never mirrored; recreate empty debug.manager_comments / debug.manager_comment_reads.
@@ -292,7 +299,7 @@ WHERE c.relkind = 'S'
             Exec(CommentsRepository.LoadSchemaSql(), out _);
 
         trans.Commit();
-        tableCount = tables.Count;
+        tableCount = tables.Count + (hasProjectFiles ? 1 : 0);
     }
 #endif
 

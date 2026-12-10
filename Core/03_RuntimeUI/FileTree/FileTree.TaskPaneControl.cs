@@ -445,7 +445,8 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
             || name.StartsWith("Pending", StringComparison.OrdinalIgnoreCase)) return 0;
         if (name.Equals("UNASSIGNED", StringComparison.OrdinalIgnoreCase)
             || name.StartsWith("Unassigned", StringComparison.OrdinalIgnoreCase)) return 1;
-        if (name.Equals("Fuel Statements", StringComparison.OrdinalIgnoreCase)) return 2;
+        if (name.Equals("Fuel Statements", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("Payment Vouchers", StringComparison.OrdinalIgnoreCase)) return 2;
         return -1;
     }
 

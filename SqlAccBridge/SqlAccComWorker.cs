@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 
 namespace SqlAccBridge;
 
-public sealed record PvLineRequest(long ClaimId, string GlCode, string ProjectCode, string Description, string TaxCode, decimal TaxAmount, decimal Amount);
+public sealed record PvLineRequest(long ClaimId, string GlCode, string ProjectCode, string Description, string TaxCode, decimal TaxAmount, decimal Amount, string ReceiptDate = "", string ReceiptNo = "", string VendorName = "");
 
 public sealed record PvCreateRequest(string Env, string DocDate, string Description, string PaymentMethod, List<PvLineRequest> Lines);
 
@@ -114,6 +114,12 @@ public sealed class SqlAccComWorker : IDisposable
                     SetField(detail, "TAXAMT", (double)decimal.Round(line.TaxAmount, 2));
                     SetField(detail, "TAXINCLUSIVE", false);
                 }
+                if (DateOnly.TryParseExact(line.ReceiptDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var rcptDate))
+                    SetField(detail, "GST_DOCDATE", rcptDate.ToDateTime(TimeOnly.MinValue));
+                if (!string.IsNullOrWhiteSpace(line.ReceiptNo))
+                    SetField(detail, "GST_DOCNO", Trunc(line.ReceiptNo, 40));
+                if (!string.IsNullOrWhiteSpace(line.VendorName))
+                    SetField(detail, "COMPANYNAME", Trunc(line.VendorName, 100));
                 detail.Post();
                 total += amount;
             }

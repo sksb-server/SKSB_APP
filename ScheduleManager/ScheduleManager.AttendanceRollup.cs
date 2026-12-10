@@ -774,10 +774,13 @@ internal static class AttendanceRollupService
             decimal regular = !present ? 0m
                 : nightBand ? (clockOut.HasValue && WorkedHours(inOffset, outOffset) < HalfShiftBelowHours ? 0.5m : 1m)
                 : (isLate || earlyOut ? 0.5m : 1m);
-            decimal additionalShifts = Math.Max(0, projectsDone.Count - 2) * 0.5m;
-            // +1.0 OT hour per premix hole on Road_Reinstatement projects, no thresholds - but only for a worker who actually clocked in.
+            // +0.5 shift per proven non-Office project beyond the second.
+            int provenProjectCount = projectsDone.Count(p => !string.Equals(p, OfficeProjectName, StringComparison.OrdinalIgnoreCase) && Roster.IsProvenForPayroll(p));
+            decimal additionalShifts = Math.Max(0, provenProjectCount - 2) * 0.5m;
+            // +1.0 OT hour per premix hole on proven premix-capable projects, no thresholds - but only for a worker who actually clocked in.
             decimal additionalOt = present
-                ? mySlots.Where(s => Roster.SupportsPremixHoles(s.ProjectID)).Sum(s => Math.Max(0, s.PremixHoles)) * 1.0m
+                ? mySlots.Where(s => Roster.IsProvenForPayroll(s.ProjectID) && Roster.SupportsPremixHoles(s.ProjectID))
+                    .Sum(s => Roster.EffectivePremixHoles(s.ProjectID, s.PremixHoles)) * 1.0m
                 : 0m;
 
             // ---- displayed clock-in / clock-out + OT (raw punches by default) ----

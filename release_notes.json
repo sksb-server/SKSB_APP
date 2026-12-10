@@ -1,6 +1,17 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.5.5",
+        "date":  "2026-12-10",
+        "notes":  [
+                      "Project Manager: automatic project statuses (Pending Proof/Claim, Claimed) \u0026 crew/premix columns",
+                      "Schedule Manager: Daily Dispatch templates, team leader tracking, and proof-gated payroll bonuses",
+                      "Claim Manager: Project Code/Name sync, auto-linked OneDrive Payment Vouchers \u0026 richer SQL Acc PV export",
+                      "Portal \u0026 Auth: live Open badge on running managers and admin password reset for user self-setup",
+                      "Stability: smoother Excel exit without crash popups and full Release-to-Debug file mirroring"
+                  ]
+    },
+    {
         "version":  "1.5.4",
         "date":  "2026-12-09",
         "notes":  [

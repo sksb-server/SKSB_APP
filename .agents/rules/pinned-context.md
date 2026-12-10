@@ -8,17 +8,21 @@ description: >-
 
 # SKSB_App Pinned & Active Context Index
 
-*Last synced: 2026-12-09 (auto-maintained by the Global Weekday Conversation Cleanup automation).*
+*Last synced: 2026-12-10 (auto-maintained by the Global Weekday Conversation Cleanup automation).*
 
 ## Pinned Conversations
-- **[Vehicle Manager Pipeline Investigation](conversation://3d0b3596-e0f9-4cca-bc2a-a649274b8ad6)** (`vehicle-manager`, `roadmap-erp`)
-- **[App Pipeline Review and Adoption](conversation://b918d9c2-8e2d-4beb-9662-0a2f97d49a0a)** (`roadmap-erp`)
 - **[WhatsApp SKSB App Development Plan](conversation://99391b48-dbfa-4d1c-97b9-8b486571e3cc)** (`roadmap-erp`)
 
 ## Active Ongoing Planning & Architecture
-- **[Claim And Schedule Manager SQL Integration](conversation://41935d53-c65e-438d-a242-9f01ff86b55e)** (`schedule-manager`, `roadmap-erp`)
-- **[Project Upload Pane Redesign](conversation://8e49419c-04b9-4447-a048-7b2d2b90b3be)** (`project-manager`, `core-ui`)
+- **[Redesigning iJob Staging Architecture](conversation://d6685221-a34e-48a4-9cd4-23733016464c)** (`project-manager`, `roadmap-erp`)
+- **[iJob Project Naming Convention](conversation://1d9751c3-cfda-4701-848b-97d6b1e5a098)** (`project-manager`, `roadmap-erp`)
+- **[Read-Only Manager Access Pipeline](conversation://bccca059-c312-443e-bdf4-aa1a131e972e)** (`core-ui`, `roadmap-erp`)
+- **[Vehicle Manager Pipeline Investigation](conversation://3d0b3596-e0f9-4cca-bc2a-a649274b8ad6)** (`vehicle-manager`, `roadmap-erp`)
+- **[App Pipeline Review and Adoption](conversation://b918d9c2-8e2d-4beb-9662-0a2f97d49a0a)** (`roadmap-erp`)
+- **[Claim Manager Vs Project Manager](conversation://132573c4-4540-4780-8215-8cd55865bad9)** (`roadmap-erp`, `project-manager`)
 - **[Vehicle Manager Cost Integration](conversation://7302d475-c89f-4e12-85b1-8ae5f62acb54)** (`vehicle-manager`, `roadmap-erp`)
+- **[Project Upload Pane Redesign](conversation://8e49419c-04b9-4447-a048-7b2d2b90b3be)** (`project-manager`, `core-ui`)
+- **[Claim And Schedule Manager SQL Integration](conversation://41935d53-c65e-438d-a242-9f01ff86b55e)** (`schedule-manager`, `roadmap-erp`)
 - **[Claim Manager System Expansion](conversation://9bc0176b-c3ec-47ea-a881-70751052b7b4)** (`roadmap-erp`)
 - **[Project Manager SQL Accounting Integration](conversation://d0dfbd28-f17c-459b-8d49-a9a415db4c96)** (`project-manager`, `roadmap-erp`)
 - **[Todoist Read Only User Phase](conversation://567e1b77-06e9-4976-b940-55ffcc55f606)** (`roadmap-erp`)

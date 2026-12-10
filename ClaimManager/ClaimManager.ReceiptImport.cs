@@ -569,6 +569,15 @@ internal static class ClaimReceiptImporter
             c.Description = c.VendorName.Length > 0 ? $"{c.VendorName} receipt" : string.Empty;
             warnings.Add("Description could not be determined; please fill it in.");
         }
+        if (string.IsNullOrWhiteSpace(c.ProjectId))
+        {
+            string matchedProject = ServerSyncCommands.TryMatchProjectFromDescription(c.Description);
+            if (matchedProject.Length > 0)
+            {
+                c.ProjectId = matchedProject;
+                c.ProjectName = ServerSyncCommands.ProjectNameOf(matchedProject);
+            }
+        }
 
         // ---- Amounts / tax ----
         ResolveAmounts(c, NormalizeTaxCode(Str(root, "tax_code"), warnings),

@@ -46,7 +46,7 @@ internal sealed class ProjectPdfImportDialog : Form
     private readonly TextBox _reference;
     private readonly CheckedListBox _types;
     private readonly ComboBox _priority;
-    private readonly ComboBox _status;
+    private readonly TextBox _status;
     private readonly ComboBox _company;
     private readonly ComboBox _sqlProject;
     private readonly ComboBox _pic;
@@ -262,7 +262,7 @@ internal sealed class ProjectPdfImportDialog : Form
 
         _priority = EnumCombo(d.Priority);
         AddRow("Priority", _priority);
-        _status = EnumCombo(d.Status);
+        _status = new TextBox { ReadOnly = true, TabStop = false, Text = "Auto-evaluated on upload" };
         AddRow("Status", _status);
 
         _company = new ComboBox { DropDownStyle = ComboBoxStyle.DropDown, AutoCompleteMode = AutoCompleteMode.SuggestAppend, AutoCompleteSource = AutoCompleteSource.ListItems };
@@ -688,7 +688,7 @@ internal sealed class ProjectPdfImportDialog : Form
         if (checkedTypes.Count == 0) errors.Add("Select at least one Project Type.");
         var start = DateOnly.FromDateTime(_start.Value.Date);
         var end = DateOnly.FromDateTime(_end.Value.Date);
-        if (end <= start) errors.Add("Target End Date must be after the Start Date.");
+        if (end < start) errors.Add("Target End Date must be on or after the Start Date.");
         if (!IsInternal && company == null)
             errors.Add(_company.Text.Trim().Length == 0
                 ? "Company is required for General projects."
@@ -724,8 +724,7 @@ internal sealed class ProjectPdfImportDialog : Form
             .Select(t => Enum.TryParse<ProjectType>(t, ignoreCase: true, out var pt) ? pt : ProjectType.Other)
             .Distinct().ToList();
         d.Priority = Enum.TryParse<ProjectPriority>(_priority.SelectedItem as string, ignoreCase: true, out var pr) ? pr : ProjectPriority.Standard;
-        d.Status = Enum.TryParse<ProjectStatus>(_status.SelectedItem as string, ignoreCase: true, out var st) ? st : ProjectStatus.Active;
-        if (d.Status == ProjectStatus.Active && end < DateOnly.FromDateTime(DateTime.Today)) d.Status = ProjectStatus.Expired;
+        d.Status = ProjectStatus.Draft; // server evaluates the real status once the queued PDF is uploaded
 
         if (IsInternal)
         {

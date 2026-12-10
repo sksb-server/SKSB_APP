@@ -57,7 +57,7 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
     // Manager-scoped rotating tips (guide.spotlight.mgr.<manager>.<id>): only rotate inside their own manager.
     private static readonly Dictionary<string, string[]> ManagerTipIds = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["project"] = ["dynamic_cost", "close_project", "companies_master", "summary_view", "ai_pdf_import", "file_vault", "category_migration", "summary_claims"],
+        ["project"] = ["dynamic_cost", "close_project", "companies_master", "summary_view", "ai_pdf_import", "file_vault", "category_migration", "summary_claims", "onedrive_sync"],
         ["schedule"] = ["attendance_vs_entries", "entries_date_filter", "entries_add_row", "board_date_switch", "project_times", "ot_and_icons", "no_time_labels"],
         ["staff"] = ["deactivate_staff", "payroll_sync", "terminal_push", "license_history", "summary_view", "email_and_access"],
         ["vehicle"] = ["retire_vehicle", "fuel_import", "sort_odometers", "service_history", "summary_view", "services_schedule"],

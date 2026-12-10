@@ -145,6 +145,7 @@
   "guide.spotlight.mgr.project.file_vault": "Klik cell `Files` mana-mana projek (atau buka 'Folder Tree' kat ribbon) untuk upload dan archive dokumen projek; double-click projek dalam tree akan lompat balik ke row dia.",
   "guide.spotlight.mgr.project.category_migration": "Projek revenue operasi (`iJob`, `MWO`, `PVT`, `Other`) duduk sekali kat `General Projects` (set melalui `Category`), manakala kerja internal bukan operasi masuk `Internal Projects`.",
   "guide.spotlight.mgr.project.summary_claims": "Kat `Project Summary`, semak jumlah Claim Out / Claim In yang linked dan klik cell `Claim Files` atau `Daily Reports` mana-mana row harian (atau `Files` row 5) untuk lompat ke fail tu dalam Folder Tree.",
+  "guide.spotlight.mgr.project.onedrive_sync": "Teruskan save fail projek dalam folder OneDrive Shortcuts biasa kau (`MWO 2026`, `KERJA PRIVATE IKA`, `IJOB` bulan ni/bulan lepas) — server sync fail baru/diubah setiap ~12 minit dan mirror deletion ke Trash; guna butang `☁ OneDrive` dalam Folder Tree untuk mirror read-only.",
   "guide.spotlight.mgr.schedule.attendance_vs_entries": "`Daily Attendances` ni rollup read-only yang dikira daripada `Attendance Entries` dan board `Daily Schedule` — edit punch kat `Attendance Entries` dan klik 'Roll Up Attendance' untuk update.",
   "guide.spotlight.mgr.schedule.entries_date_filter": "`Attendance Entries` simpan semua tarikh dan auto filter column `Date` ke tarikh board semasa — clear filter header `Date` bila anda nak tengok hari lain.",
   "guide.spotlight.mgr.schedule.entries_add_row": "Bila tambah punch kat `Attendance Entries`, entry `WhatsApp` default `Is Approved = FALSE` (tick TRUE untuk masuk rollup), manakala override `Manual` perlukan `Override Reason`.",
@@ -165,9 +166,9 @@
   "guide.spotlight.mgr.vehicle.summary_view": "Buka `Vehicle Summary` dan pilih `Vehicle Plate` atau `Vehicle Type` kat A2:B2 untuk semak kos fuel dan maintenance, tarikh expiry compliance, dan status service seterusnya dalam satu view read-only.",
   "guide.spotlight.mgr.vehicle.services_schedule": "Kat `Services`, setiap `Service Category` jejak kitaran sendiri; `All Vehicles` auto papar `Next Service Odometer` dan `Next Service Date` paling awal merentas semua kategori yang tak dibatalkan.",
   "guide.spotlight.mgr.claim.import_receipts": "On-kan 'Folder Tree' kat ribbon dan drag-and-drop resit, invois, atau payment slip — AI extract detail masuk `Claims Out` atau `Claims In` dan attach fail secara automatik.",
-  "guide.spotlight.mgr.claim.receipt_file": "Klik cell `Claim Files` / `Receipt File` pada claim (atau on-kan 'Folder Tree' kat ribbon) untuk tengok atau attach resit, DO, dan payment slip untuk audit.",
+  "guide.spotlight.mgr.claim.receipt_file": "Klik cell `Claim Files` / `Receipt File` pada claim (atau on-kan 'Folder Tree' kat ribbon) untuk tengok atau attach resit individu (auto-file ke `05_Claims` projek). Payment Voucher yang linked dari OneDrive pun auto muncul bawah `05_Claims / Payment Vouchers` setiap projek — tak perlu upload semula resit lama.",
   "guide.spotlight.mgr.claim.sync_types": "`Claim Types` ni mirror read-only bagi akaun GL dari SQL Accounting yang auto refresh setiap kali anda klik 'Load from System'.",
-  "guide.spotlight.mgr.claim.export_pv": "Set `Status = Approved`, isi `Payment Account` dan `Payout Date`, then tekan 'Save to System (Ctrl+S)' — SKSB auto post claim Petty Cash yang Approved ke SQL Accounting sebagai Payment Voucher dan mark `Paid` (jangan taip `Paid`).",
+  "guide.spotlight.mgr.claim.export_pv": "Set `Status = Approved`, isi `Payment Account` dan `Payout Date`, then tekan 'Save to System (Ctrl+S)' — SKSB auto post claim Petty Cash yang Approved ke SQL Accounting sebagai Payment Voucher rasmi (`PV-xxxxx`, dengan receipt date, receipt no, dan vendor) dan mark `Paid` (jangan taip `Paid`). Archive PV yang signed + bank slip dalam OneDrive `PAYMENT VOUCHER` untuk auto-link.",
   "guide.spotlight.mgr.claim.summary_view": "Buka `Claim Summary` dan guna filter row 2 (`Date Range`, `Start/End Date`, `Status`, `Project`, `Direction` kat A2:F2) untuk check jumlah KPI live dan claim yang match dalam satu view read-only.",
   "table.allstaffstable.name": "Semua Staff",
   "table.vehiclelicensestable.name": "Lesen Kenderaan",
@@ -346,5 +347,11 @@
   "col.soldclaimid.name": "Sold Claim ID",
   "col.soldclaimid.desc": "Approved, Paid or Settled Claim Manager In ID(s) linked to this vehicle's sale. Auto set Sold Price.",
   "col.otherclaimcost.name": "Other Claim Cost",
-  "col.otherclaimcost.desc": "Unlinked Approved, Paid or Settled Claim Manager Out costs for this vehicle outside 906/960 GL accounts. Read-only."
+  "col.otherclaimcost.desc": "Unlinked Approved, Paid or Settled Claim Manager Out costs for this vehicle outside 906/960 GL accounts. Read-only.",
+  "col.generalprojectstable.status.name": "Status",
+  "col.generalprojectstable.status.desc": "Auto-evaluated; only Cancelled is set manually (kosongkan cell to re-evaluate). Draft = belum ada PO/LOA file; Planned = future start date; Active = sedang berjalan; Pending / On_Hold = paused; Pending_Proof = work logged, perlu site photos/report; Work_Done = photos uploaded, perlu completion report; Pending_Claim = report uploaded, ready to claim; Claimed = claim/invoice uploaded, tunggu payment; Completed = paid/closed; Cancelled = stopped.",
+  "col.internalprojectstable.status.name": "Status",
+  "col.internalprojectstable.status.desc": "Auto-evaluated; only Cancelled is set manually (kosongkan cell to re-evaluate). Planned = future start; Active = sedang berjalan; Pending / On_Hold = paused; Completed = Actual End Date filled atau completion doc uploaded; Cancelled = stopped manually.",
+  "note.generalprojectstable.status": "Draft: belum ada PO/LOA file\nPlanned: future start date\nActive: sedang berjalan\nPending / On_Hold: paused\nPending_Proof: work logged, perlu photos/report\nWork_Done: photos in, perlu completion report\nPending_Claim: report in, ready to claim\nClaimed: invoice uploaded, tunggu payment\nCompleted: paid / closed\nCancelled: stopped\nAuto-evaluated; only Cancelled is manual (kosongkan cell to re-evaluate).",
+  "note.internalprojectstable.status": "Planned: future start date\nActive: sedang berjalan\nPending / On_Hold: paused\nCompleted: Actual End Date filled / completion doc uploaded\nCancelled: stopped manually\nAuto-evaluated; only Cancelled is manual (kosongkan cell to re-evaluate)."
 }

@@ -1,5 +1,16 @@
 namespace SKSB_App.Core.Integration.Files;
 
+public sealed class ProjectStatusEvalResult
+{
+    public string ProjectId { get; set; } = string.Empty;
+    public string PreviousStatus { get; set; } = string.Empty;
+    public string NewStatus { get; set; } = string.Empty;
+    public string Reason { get; set; } = string.Empty;
+    public bool ManualOverride { get; set; }
+    public DateTime? ActualEndDate { get; set; }
+    public bool Changed { get; set; }
+}
+
 public static class ProjectFileCategory
 {
     public const string Letter = "Letter";

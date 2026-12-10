@@ -17,10 +17,10 @@ public static partial class RuleRegistry
     private const string NoteFontName = "Segoe UI";
     private const float NoteFontSizePt = 9f;
     private const double NoteMinWidthPt = 140.0;
-    private const double NoteMaxWidthPt = 340.0;
+    private const double NoteMaxWidthPt = 380.0;
     private const double NoteMinHeightPt = 36.0;
     private const double NoteHorizontalPaddingPt = 20.0;
-    private const double NoteVerticalPaddingPt = 16.0;
+    private const double NoteVerticalPaddingPt = 20.0;
 
     private const int XlValidateInputOnly = 0;
     private const int MsoTrue = -1;
@@ -152,6 +152,9 @@ public static partial class RuleRegistry
                 lines.Add(guardLine);
         }
 
+        if (Loc.TryTip(CustomNoteKey(rule), out string customNote) && !string.IsNullOrWhiteSpace(customNote))
+            lines.Add(customNote);
+
         if (lines.Count == 0)
             lines.Add(Loc.Tip("note.optionalText"));
 
@@ -277,9 +280,16 @@ public static partial class RuleRegistry
             });
         }
 
+        string customKey = CustomNoteKey(rule);
+        if (Loc.TryTip(customKey, out string customNote) && !string.IsNullOrWhiteSpace(customNote)) Add(customKey);
+
         if (keys.Count == 0) Add("note.optionalText");
         return keys;
     }
+
+    /// <summary>Optional per-column custom header note key: <c>note.&lt;table&gt;.&lt;column&gt;</c> (e.g. Status legends).</summary>
+    private static string CustomNoteKey(PropertyRuleDescriptor rule) =>
+        $"note.{Loc.NormalizeKeyPart(rule.TableName)}.{Loc.NormalizeKeyPart(rule.HeaderName)}";
 
     private static string? DescribeDefault(ColumnDefaultAttribute? def)
     {
@@ -399,7 +409,7 @@ public static partial class RuleRegistry
 
     /// <summary>
     /// Deterministic GDI measurement (Segoe UI 9pt) so sizing works while ScreenUpdating = false.
-    /// Width clamped to 140..340pt, height >= 36pt.
+    /// Width clamped to 140..380pt, height >= 36pt.
     /// </summary>
     private static (double WidthPt, double HeightPt) MeasureNoteSize(string text)
     {
@@ -420,7 +430,7 @@ public static partial class RuleRegistry
 
             int wrapWidthPx = (int)Math.Ceiling((widthPt - NoteHorizontalPaddingPt) / pxToPt);
             Size wrapped = TextRenderer.MeasureText(g, text, font, new Size(Math.Max(1, wrapWidthPx), int.MaxValue), flags);
-            heightPt = Math.Max(NoteMinHeightPt, wrapped.Height * pxToPt + NoteVerticalPaddingPt);
+            heightPt = Math.Max(NoteMinHeightPt, wrapped.Height * pxToPt * 1.18 + NoteVerticalPaddingPt);
         }
         catch { }
 

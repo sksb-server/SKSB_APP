@@ -385,28 +385,28 @@ public static class PortalRouter
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
-    private static readonly (string Display, string Needle)[] ManagerWindowNames =
+    private static readonly (string Key, string Display, string Needle)[] ManagerWindowNames =
     [
-        ("Schedule Manager", StripTemplateSuffix(Path.GetFileNameWithoutExtension(ModuleRegistry.ScheduleManager.Template()))),
-        ("Project Manager", StripTemplateSuffix(Path.GetFileNameWithoutExtension(ModuleRegistry.ProjectManager.Template()))),
-        ("Staff Manager", StripTemplateSuffix(Path.GetFileNameWithoutExtension(ModuleRegistry.StaffManager.Template()))),
-        ("Vehicle Manager", StripTemplateSuffix(Path.GetFileNameWithoutExtension(ModuleRegistry.VehicleManager.Template()))),
-        ("Claim Manager", StripTemplateSuffix(Path.GetFileNameWithoutExtension(ModuleRegistry.ClaimManager.Template()))),
+        (ManagerKeys.Schedule, "Schedule Manager", StripTemplateSuffix(Path.GetFileNameWithoutExtension(ModuleRegistry.ScheduleManager.Template()))),
+        (ManagerKeys.Project, "Project Manager", StripTemplateSuffix(Path.GetFileNameWithoutExtension(ModuleRegistry.ProjectManager.Template()))),
+        (ManagerKeys.Staff, "Staff Manager", StripTemplateSuffix(Path.GetFileNameWithoutExtension(ModuleRegistry.StaffManager.Template()))),
+        (ManagerKeys.Vehicle, "Vehicle Manager", StripTemplateSuffix(Path.GetFileNameWithoutExtension(ModuleRegistry.VehicleManager.Template()))),
+        (ManagerKeys.Claim, "Claim Manager", StripTemplateSuffix(Path.GetFileNameWithoutExtension(ModuleRegistry.ClaimManager.Template()))),
     ];
 
     private static string StripTemplateSuffix(string name) =>
         name.EndsWith("_Template", StringComparison.OrdinalIgnoreCase) ? name[..^"_Template".Length] : name;
 
-    private static string? MatchManager(string title)
+    private static (string Key, string Display)? MatchManager(string title)
     {
-        foreach (var (display, needle) in ManagerWindowNames)
-            if (title.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0) return display;
+        foreach (var (key, display, needle) in ManagerWindowNames)
+            if (title.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0) return (key, display);
         return null;
     }
 
-    private static List<(IntPtr Hwnd, string Manager)> FindManagerWindows()
+    private static List<(IntPtr Hwnd, string Key, string Manager, bool IsTemplate)> FindManagerWindows()
     {
-        var found = new List<(IntPtr, string)>();
+        var found = new List<(IntPtr, string, string, bool)>();
         EnumWindows((hWnd, _) =>
         {
             if (!IsWindowVisible(hWnd)) return true;
@@ -414,13 +414,14 @@ public static class PortalRouter
             if (len <= 0) return true;
             var sb = new StringBuilder(len + 1);
             GetWindowText(hWnd, sb, sb.Capacity);
-            string? mgr = MatchManager(sb.ToString());
+            string title = sb.ToString();
+            var mgr = MatchManager(title);
             if (mgr == null) return true;
             try
             {
                 GetWindowThreadProcessId(hWnd, out uint pid);
                 using var p = Process.GetProcessById((int)pid);
-                if (p.ProcessName.Equals("EXCEL", StringComparison.OrdinalIgnoreCase)) found.Add((hWnd, mgr));
+                if (p.ProcessName.Equals("EXCEL", StringComparison.OrdinalIgnoreCase)) found.Add((hWnd, mgr.Value.Key, mgr.Value.Display, IsTemplateWindowName(title)));
             }
             catch { }
             return true;
@@ -438,14 +439,18 @@ public static class PortalRouter
                 try
                 {
                     if (launch.Process.HasExited) continue;
-                    string? mgr = MatchManager(key);
-                    if (mgr != null) names.Add(mgr);
+                    var mgr = MatchManager(key);
+                    if (mgr != null) names.Add(mgr.Value.Display);
                 }
                 catch { }
             }
         }
         return names.Distinct().ToList();
     }
+
+    /// <summary>Manager keys with a visible Excel window (workbook vs template per <paramref name="editTemplate"/>). EnumWindows only, no COM.</summary>
+    public static HashSet<string> GetOpenManagerKeys(bool editTemplate = false) =>
+        new(FindManagerWindows().Where(w => w.IsTemplate == editTemplate).Select(w => w.Key), StringComparer.OrdinalIgnoreCase);
 
     public static bool CloseAllOpenManagers(out List<string> failedNames)
     {

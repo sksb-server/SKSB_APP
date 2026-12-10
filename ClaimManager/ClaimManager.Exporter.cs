@@ -54,7 +54,8 @@ internal static class ClaimExporter
                 DateOnly docDate = c.PayoutDate ?? DateOnly.FromDateTime(DateTime.Today);
                 string payee = PayeeOf(c);
                 var line = new SqlAccPvLineRequest(c.ClaimId, glCode, sqlProject, BuildDescription(c, payee),
-                    (c.TaxCode ?? string.Empty).Trim(), decimal.Round(c.TaxAmount, 2), decimal.Round(c.Amount, 2));
+                    (c.TaxCode ?? string.Empty).Trim(), decimal.Round(c.TaxAmount, 2), decimal.Round(c.Amount, 2),
+                    c.ReceiptDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), (c.ReceiptNo ?? string.Empty).Trim(), (c.VendorName ?? string.Empty).Trim());
                 ready.Add((c, pmGl, docDate, line));
             }
 

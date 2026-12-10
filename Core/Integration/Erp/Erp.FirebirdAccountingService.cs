@@ -94,7 +94,7 @@ public sealed record AccountingOpenInvoiceRow(
     decimal OutstandingAmount);
 
 /// <summary>AP_KNOCKOFF link: supplier payment (AP_SP) settling a purchase invoice (AP_PI).</summary>
-public sealed record AccountingApKnockoffLink(long SpDocKey, long PiDocKey, string SpDocNo, DateOnly? SpDocDate);
+public sealed record AccountingApKnockoffLink(long SpDocKey, long PiDocKey, string SpDocNo, DateOnly? SpDocDate, string PiDocNo = "");
 
 /// <summary>Read-only snapshot for the unified Money Flow ledger.</summary>
 public sealed record AccountingMoneyFlowSyncSnapshot(
@@ -385,10 +385,12 @@ SELECT h.DOCKEY, d.DTLKEY, d.SEQ, COALESCE(h.DOCTYPE, ''), COALESCE(h.FROMDOCTYP
        COALESCE(h.DESCRIPTION, ''), h.DOCNO, h.DOCDATE, COALESCE(h.PAYMENTMETHOD, ''),
        COALESCE(d.CODE, ''), COALESCE(d.PROJECT, ''), COALESCE(d.DESCRIPTION, ''),
        d.GST_DOCDATE, COALESCE(d.GST_DOCNO, ''),
-       COALESCE(NULLIF(TRIM(d.COMPANYNAME), ''), TRIM(h.COMPANYNAME), ''),
+       COALESCE(NULLIF(TRIM(d.COMPANYNAME), ''), NULLIF(TRIM(h.COMPANYNAME), ''), NULLIF(TRIM(sup.COMPANYNAME), ''), NULLIF(TRIM(cust.COMPANYNAME), ''), CASE WHEN UPPER(COALESCE(h.DESCRIPTION, '')) NOT LIKE '%PETTY%' AND UPPER(COALESCE(h.DESCRIPTION, '')) NOT LIKE '%SALARY%' THEN TRIM(h.DESCRIPTION) ELSE '' END, ''),
        d.AMOUNT, COALESCE(d.TAX, ''), d.TAXAMT
 FROM GL_CB h
 JOIN GL_CBDTL d ON d.DOCKEY = h.DOCKEY
+LEFT JOIN AP_SUPPLIER sup ON sup.CODE = d.CODE
+LEFT JOIN AR_CUSTOMER cust ON cust.CODE = d.CODE
 WHERE COALESCE(h.CANCELLED, FALSE) = FALSE
   AND (UPPER(COALESCE(h.DESCRIPTION, '')) LIKE '%PETTY%' OR h.DOCDATE >= @StartDate)
 ORDER BY h.DOCDATE DESC, h.DOCNO DESC, d.SEQ ASC";
@@ -414,9 +416,10 @@ WHERE COALESCE(i.CANCELLED, FALSE) = FALSE
 ORDER BY i.DOCDATE DESC, i.DOCKEY DESC";
 
     private const string SqlApKnockoffs = @"
-SELECT k.FROMDOCKEY, k.TODOCKEY, COALESCE(p.DOCNO, ''), p.DOCDATE
+SELECT k.FROMDOCKEY, k.TODOCKEY, COALESCE(p.DOCNO, ''), p.DOCDATE, COALESCE(pi.DOCNO, '')
 FROM AP_KNOCKOFF k
 JOIN AP_SP p ON p.DOCKEY = k.FROMDOCKEY
+LEFT JOIN AP_PI pi ON pi.DOCKEY = k.TODOCKEY
 WHERE k.FROMDOCTYPE = 'SP'
   AND COALESCE(p.CANCELLED, FALSE) = FALSE
   AND p.DOCDATE >= @StartDate";
@@ -484,7 +487,7 @@ WHERE k.FROMDOCTYPE = 'SP'
                 cmd.Parameters.AddWithValue("@StartDate", startParam);
                 using var reader = cmd.ExecuteReader();
                 while (reader.Read())
-                    knockoffs.Add(new AccountingApKnockoffLink(Long(reader, 0), Long(reader, 1), Str(reader, 2).Trim(), Date(reader, 3)));
+                    knockoffs.Add(new AccountingApKnockoffLink(Long(reader, 0), Long(reader, 1), Str(reader, 2).Trim(), Date(reader, 3), Str(reader, 4).Trim()));
             }
 
             return new AccountingMoneyFlowSyncSnapshot(cashLines, supplierInvoices, customerInvoices, knockoffs,

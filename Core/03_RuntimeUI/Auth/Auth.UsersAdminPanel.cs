@@ -62,6 +62,8 @@ public sealed class UsersAdminPanel : UserControl
     private List<AccessDelegation> _delegations = new();
     private List<UserAccount> _users = new();
     private UserAccount? _current;
+    private CheckBox _chkAllowSelfSetup = null!;
+    private bool _updatingSelfSetup;
     private Dictionary<long, (string ShortName, string Email)> _staffLookup = new();
     private bool _loading;
 
@@ -178,6 +180,9 @@ public sealed class UsersAdminPanel : UserControl
         _btnSetPwd.Click += (s, e) => SetPassword();
         var pwdGroup = MakeGroup("Set / Reset Password");
         var pwdTbl = NewInnerTable();
+        _chkAllowSelfSetup = new CheckBox { Text = "Allow user to set own password on next login (no password required)", AutoSize = true };
+        _chkAllowSelfSetup.CheckedChanged += (s, e) => OnAllowSelfSetupChanged();
+        AddRow(pwdTbl, "", _chkAllowSelfSetup);
         AddRow(pwdTbl, "New Password", _txtNewPwd);
         AddRow(pwdTbl, "Confirm Password", _txtConfirmPwd);
         AddRow(pwdTbl, "", _chkMustChange);
@@ -415,6 +420,35 @@ public sealed class UsersAdminPanel : UserControl
         _txtNewPwd.Enabled = _txtConfirmPwd.Enabled = _chkMustChange.Enabled = saved;
         _txtNewPwd.Text = _txtConfirmPwd.Text = string.Empty;
         _chkMustChange.Checked = false;
+
+        _updatingSelfSetup = true;
+        try
+        {
+            if (u == null)
+            {
+                _chkAllowSelfSetup.Checked = false; _chkAllowSelfSetup.Enabled = false;
+            }
+            else if (u.IsAdmin)
+            {
+                _chkAllowSelfSetup.Checked = false; _chkAllowSelfSetup.Enabled = false;
+                _tip.SetToolTip(_chkAllowSelfSetup, "Admin accounts always require a password.");
+            }
+            else if (u.UserId <= 0)
+            {
+                _chkAllowSelfSetup.Checked = true; _chkAllowSelfSetup.Enabled = false;
+                _tip.SetToolTip(_chkAllowSelfSetup, "New non-admin users set their own password on first login.");
+            }
+            else
+            {
+                bool hasNoPwd = string.IsNullOrEmpty(u.PasswordHash);
+                _chkAllowSelfSetup.Checked = hasNoPwd;
+                _chkAllowSelfSetup.Enabled = !hasNoPwd;
+                _tip.SetToolTip(_chkAllowSelfSetup, hasNoPwd
+                    ? "Password is cleared. User can sign in without a password and will be prompted to set a new one."
+                    : "Clears the current password so the user can sign in without a password and set a new one on next login.");
+            }
+        }
+        finally { _updatingSelfSetup = false; }
 
         _txtUsername.Text = u?.Username ?? string.Empty;
         _txtDisplay.Text = u?.DisplayName ?? string.Empty;
@@ -746,11 +780,38 @@ public sealed class UsersAdminPanel : UserControl
         {
             AuthRepository.SetPassword(_current.UserId, p, _chkMustChange.Checked);
             _txtNewPwd.Text = _txtConfirmPwd.Text = string.Empty;
-            SetStatus($"Password set for '{_current.Username}'.", false);
+            string username = _current.Username;
+            RefreshData();
+            SetStatus($"Password set for '{username}'.", false);
         }
         catch (Exception ex)
         {
             SetStatus("Set password failed: " + ex.Message, true);
+        }
+    }
+
+    private void OnAllowSelfSetupChanged()
+    {
+        if (_updatingSelfSetup || !_chkAllowSelfSetup.Checked) return;
+        if (_current == null || _current.UserId <= 0 || _current.IsAdmin || string.IsNullOrEmpty(_current.PasswordHash)) return;
+        string username = _current.Username;
+        if (MessageBox.Show(this, $"Clear password for '{username}'?\n\nThey will be able to sign in without a password and will be prompted to set a new password on next login.",
+                "Reset Password for Self-Setup", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+        {
+            _updatingSelfSetup = true; _chkAllowSelfSetup.Checked = false; _updatingSelfSetup = false;
+            return;
+        }
+        try
+        {
+            if (!AuthRepository.ClearPassword(_current.UserId))
+                throw new InvalidOperationException("User not found or is an admin.");
+            RefreshData();
+            SetStatus($"Password cleared for '{username}'. They will set a new password on next login.", false);
+        }
+        catch (Exception ex)
+        {
+            _updatingSelfSetup = true; _chkAllowSelfSetup.Checked = false; _updatingSelfSetup = false;
+            SetStatus("Clear password failed: " + ex.Message, true);
         }
     }
 }

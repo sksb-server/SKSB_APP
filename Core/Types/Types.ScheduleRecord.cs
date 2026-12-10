@@ -176,6 +176,9 @@ public record ScheduleRecord
     public List<TeamRecord> Teams { get; set; } = new();
     public List<ScheduleSkillRecord> Skills { get; set; } = new();
     public List<ProjectSkillRequirement> ProjectSkillRequirements { get; set; } = new();
+
+    /// <summary>Global Daily Dispatch templates (optional "Daily Dispatch" sheet; <c>daily_dispatch_templates</c>).</summary>
+    public List<DailyDispatchRule> DailyDispatchRules { get; set; } = new();
 }
 
 // =========================================================================
@@ -379,6 +382,58 @@ public record DailyProjectSchedule
 
     /// <summary>Manual project End override for the day; null = auto fallback (earliest worker exit).</summary>
     public TimeOnly? ActualEndTime { get; set; }
+
+    /// <summary>Row 1 of the slot (Workers[0]) = Team Leader / primary Telegram contact; null when unassigned.</summary>
+    public long? TeamLeaderStaffID { get; set; }
+}
+
+// =========================================================================
+// 5b. DAILY DISPATCH TEMPLATES ("DailyDispatchTable" on optional "Daily Dispatch" sheet)
+// =========================================================================
+
+[ExcelTable("DailyDispatchTable")]
+public record DailyDispatchRule
+{
+    [ExcelColumn("Order", isRequired: true)]
+    public int DispatchOrder { get; set; } = 1;
+
+    [ExcelColumn("Company ID", isRequired: false)]
+    public long CompanyID { get; set; }
+
+    [ExcelColumn("Company Name", isRequired: true)]
+    public string CompanyName { get; set; } = string.Empty;
+
+    [ExcelColumn("Category", isRequired: false)]
+    public GeneralProjectCategory Category { get; set; } = GeneralProjectCategory.iJob;
+
+    [ExcelColumn("Shift", isRequired: false)]
+    public Shifts Shift { get; set; } = Shifts.Morning;
+
+    [ExcelColumn("Default Team", isRequired: false)]
+    public string DefaultTeam { get; set; } = string.Empty;
+
+    [ExcelColumn("Active", isRequired: false)]
+    public bool Active { get; set; } = true;
+
+    /// <summary>Server <c>updated_at</c>; never written to Excel or JSON.</summary>
+    [JsonIgnore]
+    public DateTime? ServerUpdatedAt { get; set; }
+}
+
+/// <summary>Placeholder project IDs (<c>DISPATCH:&lt;COMPANY&gt;</c>) for unstaffed Daily Dispatch board slots.</summary>
+public static class DailyDispatchTokens
+{
+    public const string Prefix = "DISPATCH:";
+
+    public static bool IsPlaceholder(string? projectId) =>
+        !string.IsNullOrWhiteSpace(projectId) &&
+        projectId.Trim().StartsWith(Prefix, StringComparison.OrdinalIgnoreCase);
+
+    public static string MakePlaceholder(string companyName) =>
+        Prefix + (companyName ?? string.Empty).Trim().ToUpperInvariant();
+
+    public static string ExtractCompanyName(string? projectId) =>
+        IsPlaceholder(projectId) ? projectId!.Trim().Substring(Prefix.Length).Trim() : string.Empty;
 }
 
 // =========================================================================

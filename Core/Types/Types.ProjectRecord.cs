@@ -95,10 +95,38 @@ public enum ProjectStatus
     Active,
     Pending,
     On_Hold,
+    Work_Done,
+    Pending_Proof,
+    Pending_Claim,
+    Claimed,
     Completed,
-    Expired,
     Cancelled,
     None
+}
+
+/// <summary>Lifecycle rules shared by ProjectManager (file gating, labour costs) and ScheduleManager (payroll bonuses).</summary>
+public static class ProjectStatusRules
+{
+    /// <summary>True once site work is finished (Work_Done onward through Completed).</summary>
+    public static bool IsPostWork(ProjectStatus s) =>
+        s is ProjectStatus.Work_Done or ProjectStatus.Pending_Proof or ProjectStatus.Pending_Claim
+            or ProjectStatus.Claimed or ProjectStatus.Completed;
+
+    /// <summary>True when the project's work is proven enough to pay project-count / premix bonuses.</summary>
+    public static bool IsProvenForPayroll(ProjectStatus s, ProjectCategory cat) => s switch
+    {
+        ProjectStatus.Pending_Claim or ProjectStatus.Claimed or ProjectStatus.Completed => true,
+        ProjectStatus.Draft or ProjectStatus.Pending_Proof or ProjectStatus.Cancelled
+            or ProjectStatus.None => false,
+        ProjectStatus.Active or ProjectStatus.Planned or ProjectStatus.Pending
+            or ProjectStatus.On_Hold or ProjectStatus.Work_Done => cat != ProjectCategory.iJob,
+        _ => false
+    };
+
+    /// <summary>True when the status may only be held once a proof file has been uploaded.</summary>
+    public static bool RequiresUploadedFile(ProjectStatus s) =>
+        s is not (ProjectStatus.Draft or ProjectStatus.Work_Done or ProjectStatus.Pending_Proof
+            or ProjectStatus.Cancelled or ProjectStatus.None);
 }
 
 /// <summary>
@@ -155,6 +183,7 @@ public record ProjectRecord
 public record ProjectDetails
 {
     [ExcelColumn("Project Name")]
+    [DataList("ProjectNameList")]
     public string ProjectName { get; set; } = string.Empty;
 
     [ExcelColumn("Reference No")]
@@ -182,9 +211,15 @@ public record ProjectDetails
     [ExcelColumn("Status")]
     [ColumnRule("ProjectStatusList", IsRequired = false)]
     [ColumnDefault(DefaultKind.Literal, literalValue: "Draft")]
-    [ColumnStateGuard(1, StateConditionKind.ColumnNotEmpty, "Completed", "Active", "Actual End Date")]
-    [ColumnStateGuard(2, StateConditionKind.DateExpired, "Expired", "Active", "Target End Date")]
     public ProjectStatus Status { get; set; } = ProjectStatus.Draft;
+
+    /// <summary>Server-side metadata (not an Excel column): true when Status was manually set to Cancelled.</summary>
+    [JsonIgnore]
+    public bool StatusManualOverride { get; set; }
+
+    /// <summary>Server-side metadata (not an Excel column): human-readable reason for the evaluated Status.</summary>
+    [JsonIgnore]
+    public string StatusReason { get; set; } = string.Empty;
 
     // Optional column: required on GeneralProjectsTable, absent on InternalProjectsTable.
     // Category-aware 'SQL Account Project' defaults are applied by ProjectManager's sheet-change observer.
@@ -225,7 +260,7 @@ public record ProjectDetails
 
     [ExcelColumn("Target End Date", isRequired: true)]
     [ColumnDefault(DefaultKind.DateOffsetDays, referenceHeader: "Start Date", offset: 365)]
-    [ColumnDateGreaterThan("Start Date")]
+    [ColumnDateGreaterThan("Start Date", AllowEqual = true)]
     public DateOnly TargetEndDate { get; set; } = DateOnly.FromDateTime(DateTime.Today.AddDays(365));
 
     [ExcelColumn("Actual End Date")]
@@ -244,6 +279,24 @@ public record ProjectDetails
 
     [ExcelColumn("Remarks")]
     public string Remarks { get; set; } = string.Empty;
+
+    /// <summary>Optional premix hole count (GeneralProjectsTable); feeds ScheduleManager Additional OT Hours.</summary>
+    [ExcelColumn("Premix Holes", isRequired: false)]
+    [ColumnRule(IsRequired = false, AllowNonNegativeZero = true)]
+    public int? PremixHoles { get; set; }
+
+    /// <summary>
+    /// Optional crew column (GeneralProjectsTable only; ignored when absent). Not stored on project_master: loaded
+    /// from / synced to daily_project_schedules (Row 1 = Team Leader) for single-day projects.
+    /// </summary>
+    [ExcelColumn("Workers", isRequired: false)]
+    [ColumnRule("StaffShortNameList", IsRequired = false, IsMultiSelect = true, IsWarningOnly = true)]
+    public List<string> Workers { get; set; } = new();
+
+    /// <summary>Optional vehicle column (GeneralProjectsTable only); synced like <see cref="Workers"/>.</summary>
+    [ExcelColumn("Vehicles", isRequired: false)]
+    [ColumnRule("VehiclePlateList", IsRequired = false, IsMultiSelect = true, IsWarningOnly = true)]
+    public List<string> Vehicles { get; set; } = new();
 
     // ---- Work / cost totals (plain columns; Actual Project Cost and Profit / Margin are calculated below) ----
     [ExcelColumn("Days Worked")]

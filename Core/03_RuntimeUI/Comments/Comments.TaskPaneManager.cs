@@ -364,6 +364,7 @@ public static class CommentsTaskPaneManager
             {
                 AppLogger.Warn($"[CommentsTaskPane] Badge refresh failed: {ex.Message}");
             }
+            if (SKSB_App.Core.RuntimeUI.BugReport.AutoBugReporter.IsShuttingDown || Environment.HasShutdownStarted) return;
             try { ExcelAsyncUtil.QueueAsMacro(() => { try { RibbonInvalidator?.Invoke(); } catch { } }); } catch { }
         });
     }

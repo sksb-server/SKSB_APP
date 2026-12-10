@@ -8,6 +8,7 @@ using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Comments;
 using SKSB_App.Core.Integration.Database;
+using SKSB_App.Core.Integration.Files;
 using SKSB_App.Core.Localization;
 using SKSB_App.Core.RuntimeUI.Auth;
 using SKSB_App.Core.RuntimeUI.BugReport;
@@ -338,7 +339,7 @@ public abstract class ManagerRibbonBase : ExcelRibbon
                           size='large'
                           imageMso='DatabaseCopyDatabaseFile'
                           screentip='Mirror Release Data to Debug Server'
-                          supertip='Resets the isolated Debug schema (debug.*) to an exact copy of the live Release database (public.*) and reloads this workbook.'
+                          supertip='Resets the Debug database (debug.*) from Release, mirrors the Debug server folder (/srv/SKSB_Files_Debug, excluding 06_Site_Photos), starts a background OneDrive mirror (SKSB_Debug_Data), and reloads this workbook.'
                           onAction='OnMirrorReleaseDataClicked' />
                 </group>
                 <group id='grpDebugAccess' label='Access Simulation'>
@@ -1364,6 +1365,8 @@ public abstract class ManagerRibbonBase : ExcelRibbon
         });
     }
 
+    private static int _mirrorInProgress;
+
     public void OnMirrorReleaseDataClicked(IRibbonControl control)
     {
         if (ServerEnvironment.IsOffline)
@@ -1374,23 +1377,82 @@ public abstract class ManagerRibbonBase : ExcelRibbon
         }
 
         var answer = MessageBox.Show(
-            "Reset the Debug database (schema 'debug') to an exact mirror of the live Release database (schema 'public')?\n\nAll current Debug-only database changes across all tables will be overwritten with live Release data, and this workbook will reload.",
+            "Mirror live Release data into Debug?\n\n1. Reset the Debug database (debug.*) from Release (excluding 06_Site_Photos rows)\n2. Mirror the Debug server folder (/srv/SKSB_Files_Debug, excluding 06_Site_Photos files)\n3. Start a background OneDrive mirror (SKSB_Debug_Data)\n\nAll current Debug-only changes will be overwritten, and this workbook will reload.",
             "Mirror Data from Release", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
         if (answer != DialogResult.Yes) return;
 
-        if (!ServerEnvironment.MirrorReleaseToDebug(out int tables, out int rows, out string err))
-        {
-            MessageBox.Show($"Failed to mirror Release database:\n\n{err}", "Mirror Failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            return;
-        }
+        if (Interlocked.CompareExchange(ref _mirrorInProgress, 1, 0) != 0) return;
 
-        AppLogger.Info($"[Debug Server] Mirrored {tables} tables ({rows} total rows) from 'public' to 'debug'.");
-        Contract.ClearPendingUpload();
-        OnLoadClicked(control);
-        ExcelAsyncUtil.QueueAsMacro(() =>
+        Task.Run(async () =>
         {
-            try { SheetOperations.ShowStatusConfirmation($"[DEBUG SERVER] Mirrored {rows} row(s) across {tables} table(s) from Release and reloaded {Contract.ModuleName}."); }
-            catch { }
+            try
+            {
+                int tables = 0, rows = 0;
+                string err = "";
+                bool ok;
+                string fileNote;
+                string? fileWarning = null;
+
+                using (LoadingOverlay.BeginScope("Mirror Data from Release", "Step 1/2 — Mirroring database (public → debug)..."))
+                {
+                    ok = ServerEnvironment.MirrorReleaseToDebug(out tables, out rows, out err);
+                    if (ok)
+                    {
+                        AppLogger.Info($"[Debug Server] Mirrored {tables} tables ({rows} total rows) from 'public' to 'debug'.");
+                        LoadingOverlay.Report("Step 2/2 — Mirroring server folder (/srv/SKSB_Files → Debug)...");
+                        try
+                        {
+                            var fileRes = await FileTreeClient.MirrorReleaseToDebugAsync().ConfigureAwait(false);
+                            AppLogger.Info($"[Debug Server] Mirrored {fileRes.Files} files ({fileRes.Directories} folders) to /srv/SKSB_Files_Debug in {fileRes.DurationMs} ms (OneDrive background sync started: {fileRes.OneDriveSyncStarted}).");
+                            fileNote = $"{fileRes.Files} file(s) mirrored; OneDrive sync running in background.";
+                        }
+                        catch (Exception ex)
+                        {
+                            AppLogger.Warn($"[Debug Server] Server folder / OneDrive mirror failed: {ex.Message}");
+                            fileWarning = ex.Message;
+                            fileNote = "file mirror failed.";
+                        }
+                    }
+                    else
+                    {
+                        fileNote = "";
+                    }
+                }
+
+                if (!ok)
+                {
+                    var failMsg = err;
+                    ExcelAsyncUtil.QueueAsMacro(() =>
+                        MessageBox.Show($"Failed to mirror Release database:\n\n{failMsg}", "Mirror Failed", MessageBoxButtons.OK, MessageBoxIcon.Error));
+                    return;
+                }
+
+                int t = tables, r = rows;
+                ExcelAsyncUtil.QueueAsMacro(() =>
+                {
+                    if (fileWarning != null)
+                    {
+                        MessageBox.Show($"The Debug database was mirrored, but server folder / OneDrive mirroring failed:\n\n{fileWarning}",
+                            "Mirror Data from Release", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
+
+                    Contract.ClearPendingUpload();
+                    OnLoadClicked(control);
+                    ExcelAsyncUtil.QueueAsMacro(() =>
+                    {
+                        try { SheetOperations.ShowStatusConfirmation($"[DEBUG SERVER] Mirrored {r} row(s) across {t} table(s) from Release and reloaded {Contract.ModuleName}; {fileNote}"); }
+                        catch { }
+                    });
+                });
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn($"[Debug Server] Mirror failed unexpectedly: {ex.Message}");
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _mirrorInProgress, 0);
+            }
         });
     }
 

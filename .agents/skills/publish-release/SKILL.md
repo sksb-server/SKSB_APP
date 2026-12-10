@@ -30,6 +30,7 @@ git rev-parse --abbrev-ref HEAD; git status --short; git log -n 5 --oneline; git
 - Warn the user if:
   - They are not on `main` / `master`.
   - There are unexpected untracked/temporary files (never commit `SKSB_Release_Package.zip`, `publish_staging/`, `*.log`, or `*.tmp`).
+- **Pre-flight DB Ownership Check (`sksb-db` MCP `query`):** Confirm no function or table in `app` or `debug` is owned by a role other than `sksb_server` (`pg_proc` + `pg_tables` where owner `<> 'sksb_server'`). If any mismatch is found, warn or fix it before publishing so Release clients' `EnsureSchema()` cannot fail with `42501`.
 
 ### 2. Draft Update Details & Git Commit Description
 Prepare two clear outputs based on the actual diff:

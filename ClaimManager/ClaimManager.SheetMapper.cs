@@ -54,7 +54,9 @@ internal static partial class SheetMapper
     private static ClaimSheet SheetForDirection(string? direction) => IsInDirection(direction) ? InSheet : OutSheet;
 
     // Column headers used by the sheet-change auto-fill.
-    private const string HdrProjectId = "Project ID";
+    private const string HdrProjectId = "Project Code";
+    private const string HdrProjectName = "Project Name";
+    private const string HdrDescription = "Description";
     private const string HdrPaymentAccount = "Payment Account";
     private const string HdrClaimType = "Claim Type";
     private const string HdrGlCode = "GL Code";
@@ -400,6 +402,9 @@ internal static partial class SheetMapper
         }
 
         c.ProjectId = RowDelta.NormUpperKey(c.ProjectId);
+        if (c.ProjectId.Length == 0 && !string.IsNullOrWhiteSpace(c.Description))
+            c.ProjectId = ServerSyncCommands.TryMatchProjectFromDescription(c.Description);
+        c.ProjectName = ServerSyncCommands.ProjectNameOf(c.ProjectId);
         // Vehicle Plate is derived from project_master via Project ID; ERP-imported (GL sub-account) plates are preserved.
         string derivedPlate = ServerSyncCommands.VehiclePlateOf(c.ProjectId);
         if (derivedPlate.Length > 0) c.VehiclePlate = derivedPlate;
@@ -670,7 +675,7 @@ internal static partial class SheetMapper
             }
 
             if (string.IsNullOrWhiteSpace(c.ProjectId) && !Flagged(HdrProjectId))
-                AddIssue(ValidationSeverity.Error, HdrProjectId, "'Project ID' is required.");
+                AddIssue(ValidationSeverity.Error, HdrProjectId, "'Project Code' is required.");
             if (c.StaffId <= 0 && !Flagged(HdrStaffId))
                 AddIssue(ValidationSeverity.Error, HdrStaffId, "'Staff ID' is required.");
             if (string.IsNullOrWhiteSpace(c.VendorName) && !Flagged(HdrVendor))
@@ -694,7 +699,7 @@ internal static partial class SheetMapper
                 if (string.IsNullOrWhiteSpace(c.VehiclePlate))
                 {
                     AddIssue(ValidationSeverity.Error, HdrProjectId,
-                        $"Claim type '{code}' requires a vehicle-linked Project ID (a Project with a Vehicle Plate in Project Manager).");
+                        $"Claim type '{code}' requires a vehicle-linked Project Code (a Project with a Vehicle Plate in Project Manager).");
                 }
                 else
                 {
@@ -835,6 +840,9 @@ internal static partial class SheetMapper
             bool glCodeChanged = changedHeaders.Contains(HdrGlCode);
             bool typeChanged = changedHeaders.Contains(HdrClaimType);
             bool plateChanged = changedHeaders.Contains(HdrProjectId);
+            int projectNameCol = grid.Col(HdrProjectName), descCol = grid.Col(HdrDescription);
+            bool descChanged = changedHeaders.Contains(HdrDescription);
+            bool projectNameChanged = changedHeaders.Contains(HdrProjectName);
             bool taxChanged = changedHeaders.Contains(HdrTaxCode) || changedHeaders.Contains(HdrAmount);
 
             if (changedHeaders.Any(h => !string.Equals(h, HdrRemarks, StringComparison.OrdinalIgnoreCase)))
@@ -870,7 +878,7 @@ internal static partial class SheetMapper
                     if (openAp)
                     {
                         var editable = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-                            { HdrStatus, HdrProjectId, HdrRemarks, HdrApprovedBy, HdrApprovedDate, HdrClaimType, HdrGlCode };
+                            { HdrStatus, HdrProjectId, HdrProjectName, HdrRemarks, HdrApprovedBy, HdrApprovedDate, HdrClaimType, HdrGlCode };
                         if (!changedHeaders.Any(h => !editable.Contains(h))) continue;
                     }
 
@@ -890,6 +898,7 @@ internal static partial class SheetMapper
                     if (!openAp)
                     {
                         Put(HdrProjectId, TextVal(baseline.ProjectId));
+                        Put(HdrProjectName, TextVal(baseline.ProjectName));
                         Put(HdrPaymentAccount, TextVal(baseline.PaymentAccount));
                     }
                     Put("Staff ID", (double)baseline.StaffId);
@@ -935,7 +944,24 @@ internal static partial class SheetMapper
                     if (flowOk && statusOk) grid.Set(r, pmCol, ServerSyncCommands.DefaultPaymentAccountName);
                 }
 
-                if ((glCodeChanged || typeChanged || plateChanged) && typeCol > 0 && glCol > 0)
+                bool rowProjectChanged = plateChanged || projectNameChanged;
+                if (descChanged && descCol > 0 && projectCol > 0 && grid.Text(r, projectCol).Length == 0)
+                {
+                    string matched = ServerSyncCommands.TryMatchProjectFromDescription(grid.Text(r, descCol));
+                    if (matched.Length > 0)
+                    {
+                        grid.Set(r, projectCol, matched);
+                        if (projectNameCol > 0) grid.Set(r, projectNameCol, ServerSyncCommands.ProjectNameOf(matched) is { Length: > 0 } pn ? pn : null);
+                        rowProjectChanged = true;
+                    }
+                }
+                else if (plateChanged && projectCol > 0 && projectNameCol > 0)
+                {
+                    string code = RowDelta.NormUpperKey(grid.Text(r, projectCol));
+                    grid.Set(r, projectNameCol, ServerSyncCommands.ProjectNameOf(code) is { Length: > 0 } pn2 ? pn2 : null);
+                }
+
+                if ((glCodeChanged || typeChanged || rowProjectChanged) && typeCol > 0 && glCol > 0)
                 {
                     string curGl = grid.Text(r, glCol);
                     string curType = grid.Text(r, typeCol);
@@ -975,7 +1001,7 @@ internal static partial class SheetMapper
                             newGl = ServerDispatcher.ResolveVehicleGlCode(t.GlCode, plate, vehicleGl).ResolvedCode;
                         }
                     }
-                    else if (plateChanged)
+                    else if (rowProjectChanged)
                     {
                         string parent = curGl.Length > 0
                             ? ServerDispatcher.ResolveParentGlCode(curGl, vehicleGl)
@@ -1200,6 +1226,7 @@ internal static partial class SheetMapper
             int fileCol = grid.Col(ClaimFilesCoordinator.ReceiptHeader);
             if (fileCol <= 0) fileCol = grid.Col(ClaimFilesCoordinator.LegacyReceiptHeader);
             int dateCol = grid.Col(HdrReceiptDate), projCol = grid.Col(HdrProjectId), staffCol = grid.Col(HdrStaffId);
+            int projNameCol = grid.Col(HdrProjectName);
             int typeCol = grid.Col(HdrClaimType), amtCol = grid.Col(HdrAmount), recNoCol = grid.Col("Receipt / Inv No");
 
             // Existing Claim ID -> grid row; blank-ID data rows (in sheet order) with their signatures.
@@ -1276,6 +1303,9 @@ internal static partial class SheetMapper
             {
                 grid.Set(r, idCol, (double)claim.ClaimId);
                 if (glCol > 0) grid.Set(r, glCol, TextVal(claim.ResolvedGlCode));
+                if (projCol > 0 && grid.Text(r, projCol).Length == 0 && !string.IsNullOrWhiteSpace(claim.ProjectId))
+                    grid.Set(r, projCol, claim.ProjectId);
+                if (projNameCol > 0) grid.Set(r, projNameCol, TextVal(ServerSyncCommands.ProjectNameOf(claim.ProjectId)));
                 if (typeCol > 0) grid.Set(r, typeCol, TextVal(claim.ClaimType));
                 if (apprByCol > 0) grid.Set(r, apprByCol, TextVal(claim.ApprovedBy));
                 if (apprDateCol > 0) grid.Set(r, apprDateCol, DateVal(claim.ApprovedDate));

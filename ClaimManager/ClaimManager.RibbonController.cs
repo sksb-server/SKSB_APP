@@ -36,19 +36,23 @@ public class RibbonController : ManagerRibbonBase
         Steps: new[]
         {
             new WorkflowGuideStep("Staff: Drop Receipts / Invoices into the Folder Tree",
-                "Drop the receipt, invoice, or payment slip into the Folder Tree dropzone (left side). AI auto-extracts date, vendor, amount, tax, and details into Claims Out (Petty Cash, Supplier Payment, Direct Expense) or Claims In (Customer Invoice, Customer Receipt, Other Inflow) and attaches the file. Key in manually only when no file exists."),
+                "Drop the receipt, invoice, or payment slip into the Folder Tree dropzone (left side). AI auto-extracts date, vendor, amount, tax, and details into Claims Out (Petty Cash, Supplier Payment, Direct Expense) or Claims In (Customer Invoice, Customer Receipt, Other Inflow) and attaches the file. Attached receipts are automatically filed under the project's `05_Claims` folder and linked to the claim — no need to upload them into project folders manually. Key in manually only when no file exists."),
             new WorkflowGuideStep("Staff: Review Details & Attach Supporting Docs",
                 "Review the entry on Claims Out / Claims In: Flow Type, Project (must have an umbrella SQL Account Project), Claim Type (GL) plus Vehicle Plate if the GL is vehicle-linked, and Tax Code. Attach extra Delivery Orders, Payment Slips, or MCs via the Folder Tree."),
             new WorkflowGuideStep("Approver: Set Status to Approved",
                 "The approver sets Status = Approved. For Petty Cash, also fill in Payment Account and Payout Date."),
             new WorkflowGuideStep("Press Save to System (Ctrl+S)",
-                "Approved Petty Cash PVs are auto-posted to SQL Accounting (grouped by Payment Account + Payout Date) and auto-marked Paid. Supplier Payments are settled in SQL Accounting and auto-marked Paid on sync."),
+                "Approved Petty Cash claims are auto-posted into SQL Accounting as official auto-numbered Payment Vouchers (`PV-xxxxx`, including receipt date, receipt no, and vendor name; grouped by Payment Account + Payout Date) and auto-marked Paid. SQL Accounting stays the single source of truth for PV numbering, GL, and bank reconciliation. Supplier Payments are settled in SQL Accounting and auto-marked Paid on sync."),
+            new WorkflowGuideStep("Accounts: Archive Signed PV & Bank Slip in OneDrive",
+                "After paying via HLB ConnectFirst, save the signed SQL Accounting PV printout and bank slip into OneDrive `PAYMENT VOUCHER`. SKSB auto-syncs it into `Payment Vouchers / YYYY / YYYY-MM`, links it to matching claims by `PV No`, and shows it under each project's `05_Claims / Payment Vouchers` — no need to re-scan receipts already attached in Claim Manager."),
         },
         RulesHeading: "Quick Claim Manager Rules",
         Rules: new[]
         {
             new WorkflowGuideRule("Upload Files First (Avoid Manual Key-In)",
                 "Always upload the receipt/invoice in the Folder Tree rather than keying in by hand — it prevents typos, saves time, and ensures every claim has its supporting document attached for audit."),
+            new WorkflowGuideRule("New vs Historical Receipts & Payment Vouchers",
+                "For new claims, attach individual receipts in Claim Manager (auto-filed to each project's `05_Claims`). For older historical PVs, do not re-upload individual receipts — the linked PV PDF automatically appears under each project's `05_Claims / Payment Vouchers`."),
             new WorkflowGuideRule("Never Delete Rows & Never Type Paid Manually",
                 "Claims are audit-tracked and never deleted — set Status = Rejected to cancel an invalid or duplicate claim. Never type Paid by hand; the system sets it after SQL Accounting posting/sync."),
             new WorkflowGuideRule("Petty Cash Auto-Posts on Ctrl+S",

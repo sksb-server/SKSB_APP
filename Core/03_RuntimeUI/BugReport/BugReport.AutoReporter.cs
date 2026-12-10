@@ -113,6 +113,7 @@ public static class AutoBugReporter
     {
 #if !DEBUG
         Volatile.Write(ref _isShuttingDown, true);
+        try { Environment.SetEnvironmentVariable(ShuttingDownEnvVar, "1"); } catch { }
         UninstallForExcelAddIn();
 #endif
     }
@@ -149,7 +150,8 @@ public static class AutoBugReporter
         get
         {
 #if !DEBUG
-            return Volatile.Read(ref _isShuttingDown) || Environment.HasShutdownStarted;
+            if (Volatile.Read(ref _isShuttingDown) || Environment.HasShutdownStarted) return true;
+            try { return Environment.GetEnvironmentVariable(ShuttingDownEnvVar) == "1"; } catch { return false; }
 #else
             return false;
 #endif
@@ -205,7 +207,7 @@ public static class AutoBugReporter
 #if !DEBUG
         try
         {
-            if (Volatile.Read(ref _isShuttingDown) || Environment.HasShutdownStarted || _isReporting || ServerEnvironment.IsOffline) return;
+            if (IsShuttingDown || _isReporting || ServerEnvironment.IsOffline) return;
 
             string shortFile = string.IsNullOrEmpty(file) ? string.Empty : Path.GetFileName(file);
             if (shortFile.StartsWith("BugReport.", StringComparison.OrdinalIgnoreCase)) return;
@@ -264,6 +266,7 @@ public static class AutoBugReporter
     private static ExcelDnaErrorTraceListener? _listener;
     private static bool _globalHooksInstalled;
     private static bool _isShuttingDown;
+    private static readonly string ShuttingDownEnvVar = $"SKSB_SHUTTING_DOWN_{Environment.ProcessId}";
     private static bool _udfHandlerRegistered;
 
     private static readonly ConcurrentDictionary<string, DateTime> _recent = new();
@@ -349,7 +352,7 @@ public static class AutoBugReporter
     private static void SubmitAutoReport(string category, string summary, string details, bool waitBriefly,
         IReadOnlyList<BugReportAttachmentInput>? attachments = null)
     {
-        if (Volatile.Read(ref _isShuttingDown) || Environment.HasShutdownStarted) return;
+        if (IsShuttingDown) return;
         if (_isReporting) return;
         _isReporting = true;
         try

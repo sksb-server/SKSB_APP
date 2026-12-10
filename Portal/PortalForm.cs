@@ -38,6 +38,8 @@ public class PortalForm : Form
     private readonly List<ModuleCardBinding> _moduleCards = new();
     private bool _editTemplateMode;
     private readonly HashSet<string> _launchingManagerKeys = new(StringComparer.OrdinalIgnoreCase);
+    private HashSet<string> _openManagerKeys = new(StringComparer.OrdinalIgnoreCase);
+    private System.Windows.Forms.Timer? _openManagersTimer;
     private int _activeLaunchCount;
     private bool _suppressLanguageEvent;
     private bool _languageRefreshPending;
@@ -242,6 +244,7 @@ public class PortalForm : Form
         FitClientSizeToLayout();
         CenterToScreen();
         EnsureServicesInitialized();
+        RefreshOpenManagers();
     }
 
     protected override void SetVisibleCore(bool value)
@@ -262,6 +265,12 @@ public class PortalForm : Form
     {
         if (_servicesInitialized) return;
         _servicesInitialized = true;
+        _openManagersTimer = new System.Windows.Forms.Timer { Interval = 1500 };
+        _openManagersTimer.Tick += (_, _) =>
+        {
+            if (!IsDisposed && Visible && WindowState != FormWindowState.Minimized) RefreshOpenManagers();
+        };
+        _openManagersTimer.Start();
         CollectiveDictionaryRepository.SyncFromServerInBackground();
         ApplySession(_initialAuth.Session, _initialAuth.IsOnline);
         StartNotificationPolling();
@@ -419,6 +428,21 @@ public class PortalForm : Form
         FitClientSizeToLayout();
         Activate();
         PortalRouter.FocusWindow(Handle);
+        RefreshOpenManagers();
+    }
+
+    private void RefreshOpenManagers()
+    {
+        if (IsDisposed) return;
+        HashSet<string> next;
+        try { next = PortalRouter.GetOpenManagerKeys(_editTemplateMode); }
+        catch { return; }
+        if (_openManagerKeys.SetEquals(next)) return;
+        var changed = new HashSet<string>(_openManagerKeys, StringComparer.OrdinalIgnoreCase);
+        changed.SymmetricExceptWith(next);
+        _openManagerKeys = next;
+        foreach (var card in _moduleCards)
+            if (changed.Contains(card.ManagerKey) && !card.Button.IsDisposed) card.Button.Invalidate();
     }
 
     private void MinimizeToTray(bool showFirstTimeTip)
@@ -455,6 +479,7 @@ public class PortalForm : Form
     protected override void OnActivated(EventArgs e)
     {
         base.OnActivated(e);
+        RefreshOpenManagers();
         if (_languageRefreshPending)
         {
             _languageRefreshPending = false;
@@ -467,6 +492,9 @@ public class PortalForm : Form
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         WindowsToastService.Shutdown();
+        _openManagersTimer?.Stop();
+        _openManagersTimer?.Dispose();
+        _openManagersTimer = null;
         _notificationPollTimer?.Stop();
         _notificationPollTimer?.Dispose();
         _notificationPollTimer = null;
@@ -993,10 +1021,11 @@ public class PortalForm : Form
                 float subW = g.MeasureString(card.GetSubtitle(), subFont).Width;
                 float badgeW = 0f;
                 string? badge = GetCardBadgeText(card.ManagerKey, AuthContext.GetAccess(card.ManagerKey));
-                string launchBadge = Loc.T("portal.launchingBadge");
                 using var badgeFont = new Font("Segoe UI", 7.5f, FontStyle.Bold);
-                if (badge != null) badgeW = g.MeasureString(badge, badgeFont).Width + (32f * scale);
-                badgeW = Math.Max(badgeW, g.MeasureString(launchBadge, badgeFont).Width + (32f * scale));
+                float launchW = g.MeasureString(Loc.T("portal.launchingBadge"), badgeFont).Width + (12f * scale);
+                float openW = g.MeasureString(Loc.T("portal.openBadge"), badgeFont).Width + (12f * scale) + (10f * scale);
+                badgeW = Math.Max(launchW, openW) + (20f * scale);
+                if (badge != null) badgeW += g.MeasureString(badge, badgeFont).Width + (12f * scale) + (6f * scale);
                 int needed = (int)Math.Ceiling(textX + Math.Max(titleW, subW) + (16f * scale) + badgeW);
                 required = Math.Max(required, needed);
             }
@@ -1640,6 +1669,7 @@ public class PortalForm : Form
     protected override void OnShown(EventArgs e)
     {
         base.OnShown(e);
+        RefreshOpenManagers();
         if (IsHandleCreated && ShowInTaskbar) _taskbarBadge?.Reapply(Handle);
     }
 
@@ -2095,6 +2125,7 @@ public class PortalForm : Form
                 Loc.T("auth.switch.warnTitle"), MessageBoxButtons.OK, MessageBoxIcon.Error);
             return false;
         }
+        RefreshOpenManagers();
         return true;
     }
 
@@ -2180,6 +2211,7 @@ public class PortalForm : Form
         {
             _launchingManagerKeys.Remove(managerKey);
             _activeLaunchCount = Math.Max(0, _activeLaunchCount - 1);
+            RefreshOpenManagers();
             if (!IsDisposed)
             {
                 if (_activeLaunchCount == 0) Cursor = Cursors.Default;
@@ -2219,6 +2251,7 @@ public class PortalForm : Form
 
     private void UpdateEditTemplateVisuals()
     {
+        RefreshOpenManagers();
         if (_editTemplateMode)
         {
             _btnEditTemplate.Text = Loc.T("portal.editTemplateOn");
@@ -2398,21 +2431,38 @@ public class PortalForm : Form
                 e.Graphics.DrawRectangle(dash, barWidth + 3, 3, Math.Max(0, btn.ClientSize.Width - barWidth - 7), Math.Max(0, btn.ClientSize.Height - 7));
             }
             bool launching = _launchingManagerKeys.Contains(binding.ManagerKey);
-            string? badge = launching ? Loc.T("portal.launchingBadge") : GetCardBadgeText(binding.ManagerKey, access);
-            if (badge != null)
+            bool isOpen = !launching && _openManagerKeys.Contains(binding.ManagerKey);
+            string? accessBadge = GetCardBadgeText(binding.ManagerKey, access);
+            using var badgeFont = new Font("Segoe UI", 7.5f, FontStyle.Bold);
+            float right = btn.ClientSize.Width - (10f * scale);
+            float gap = 6f * scale;
+            void DrawPill(string text, Color fill, Color fore, bool dot)
             {
-                using var badgeFont = new Font("Segoe UI", 7.5f, FontStyle.Bold);
-                SizeF ts = e.Graphics.MeasureString(badge, badgeFont);
-                float bw = ts.Width + (12f * scale), bh = ts.Height + (2f * scale);
-                float bx = btn.ClientSize.Width - bw - (10f * scale), by = (btn.ClientSize.Height - bh) / 2f;
-                Color fill = launching ? Color.FromArgb(224, 242, 254) : readOnly ? Color.FromArgb(226, 232, 240) : Color.FromArgb(209, 250, 229);
-                Color fore = launching ? Color.FromArgb(3, 105, 161) : readOnly ? Color.FromArgb(71, 85, 105) : Color.FromArgb(4, 120, 87);
+                SizeF ts = e.Graphics.MeasureString(text, badgeFont);
+                float dotW = dot ? 10f * scale : 0f;
+                float bw = ts.Width + (12f * scale) + dotW, bh = ts.Height + (2f * scale);
+                float bx = right - bw, by = (btn.ClientSize.Height - bh) / 2f;
                 using var path = RoundedRect(new RectangleF(bx, by, bw, bh), bh / 2f);
                 using var fillBrush = new SolidBrush(fill);
                 using var textBrush = new SolidBrush(fore);
                 e.Graphics.FillPath(fillBrush, path);
-                e.Graphics.DrawString(badge, badgeFont, textBrush, bx + (6f * scale), by + (1f * scale));
+                if (dot)
+                {
+                    using var dotBrush = new SolidBrush(Color.FromArgb(34, 197, 94));
+                    float d = 6f * scale;
+                    e.Graphics.FillEllipse(dotBrush, bx + (6f * scale), by + (bh - d) / 2f, d, d);
+                }
+                e.Graphics.DrawString(text, badgeFont, textBrush, bx + (6f * scale) + dotW, by + (1f * scale));
+                right = bx - gap;
             }
+            if (launching)
+                DrawPill(Loc.T("portal.launchingBadge"), Color.FromArgb(224, 242, 254), Color.FromArgb(3, 105, 161), false);
+            else if (isOpen)
+                DrawPill(Loc.T("portal.openBadge"), Color.FromArgb(220, 252, 231), Color.FromArgb(21, 128, 61), true);
+            if (accessBadge != null)
+                DrawPill(accessBadge,
+                    readOnly ? Color.FromArgb(226, 232, 240) : Color.FromArgb(209, 250, 229),
+                    readOnly ? Color.FromArgb(71, 85, 105) : Color.FromArgb(4, 120, 87), false);
 
             float x = barWidth + (12f * scale);
             float titleY = 8f * scale;

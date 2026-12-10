@@ -132,6 +132,32 @@ public static class ProjectFileClient
         }
     }
 
+    public static async Task<ProjectStatusEvalResult?> ReEvaluateProjectStatusAsync(string projectCode, bool clearManualCancel = false, CancellationToken ct = default)
+    {
+        if (ServerEnvironment.IsOffline || string.IsNullOrWhiteSpace(projectCode)) return null;
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(8));
+            var url = $"http://{PostgreSqlService.ActiveHost}:5000/api/projects/{Uri.EscapeDataString(projectCode.Trim())}/re-evaluate-status";
+            using var req = NewRequest(HttpMethod.Post, url);
+            req.Content = new StringContent(JsonSerializer.Serialize(new { clearManualCancel }), System.Text.Encoding.UTF8, "application/json");
+            using var resp = await _http.SendAsync(req, cts.Token).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+            {
+                AppLogger.Warn($"Project status re-evaluation failed for '{projectCode}' ({(int)resp.StatusCode} {resp.ReasonPhrase}).");
+                return null;
+            }
+            var json = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+            return JsonSerializer.Deserialize<ProjectStatusEvalResult>(json, _json);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"Project status re-evaluation failed for '{projectCode}': {ex.Message}");
+            return null;
+        }
+    }
+
     public static async Task<ProjectFileRelocateResult?> RelocateProjectFilesAsync(string projectCode, string? oldProjectCode = null,
         string? oldCategory = null, DateOnly? oldStartDate = null, string? oldProjectName = null, CancellationToken ct = default)
     {
