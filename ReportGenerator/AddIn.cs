@@ -55,8 +55,13 @@ public class AddIn : IExcelAddIn
         }
     }
 
+    internal static bool IsSuppressedByManagerSession()
+        => string.Equals(Environment.GetEnvironmentVariable("SKSB_MANAGER_SESSION"), "1", StringComparison.Ordinal);
+
     public void AutoOpen()
     {
+        if (IsSuppressedByManagerSession()) return;
+
         if (!IsPrimaryInstance())
         {
             Logger.Log($"[AddIn] Duplicate instance detected in Excel PID {Process.GetCurrentProcess().Id} ({ExcelDnaUtil.XllPath}); skipping initialization.");
@@ -118,6 +123,8 @@ public class AddIn : IExcelAddIn
 
     public void AutoClose()
     {
+        if (IsSuppressedByManagerSession()) return;
+
         if (_isPrimaryInstance == false)
         {
             _isPrimaryInstance = null;

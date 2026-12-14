@@ -223,7 +223,7 @@ public static class PhotoManager
             {
                 string p1Name = string.Empty;
                 try { p1Name = (string)photo1.Name; } catch { }
-                var oldBounds = TryGetPictureBounds(photo1);
+                (double L, double T, double W, double H)? oldBounds = TryGetPictureBounds(photo1);
                 try
                 {
                     if (FitShapeToSlot(photo1, aL + padX, aT + 4.0, slotW, slotH) && !string.IsNullOrEmpty(p1Name) && oldBounds.HasValue)
@@ -840,7 +840,8 @@ public static class PhotoManager
         if (type != 6)
         {
             double curW = Math.Max(1.0, (double)s.Width), curH = Math.Max(1.0, (double)s.Height);
-            var fit = ComputeFit(StoredAspect(s, curW, curH), slotL, slotT, slotW, slotH);
+            double storedAr = StoredAspect(s, curW, curH);
+            var fit = ComputeFit(storedAr,slotL, slotT, slotW, slotH);
             if (Within(fit.W, curW) && Within(fit.H, curH) && Within(fit.L, (double)s.Left) && Within(fit.T, (double)s.Top))
                 return false;
             SetPictureBounds(s, fit);

@@ -5,6 +5,7 @@ using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
+using SKSB_App.Core.Integration.Erp;
 using SKSB_App.Core.RuntimeUI.FileButton;
 using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Sheet;
@@ -64,6 +65,7 @@ internal static partial class SheetMapper
     private const string HdrTaxCode = "Tax Code";
     private const string HdrTaxAmount = "Tax Amount";
     private const string HdrStatus = "Status";
+    private const string HdrApproved = "Approved";
     private const string HdrApprovedBy = "Approved By";
     private const string HdrApprovedDate = "Approved Date";
     private const string HdrClaimId = "Claim ID";
@@ -349,7 +351,11 @@ internal static partial class SheetMapper
                     "Amounts and dates are read-only. Edit financial figures directly in SQL Accounting; you may still add Remarks or attach files here.");
             if (Is(status, nameof(ClaimStatus.Receivable)) || (Is(flow, ClaimFlowTypes.CustomerInvoice) && fromErp))
                 return ("Customer Invoice (Receivable)",
-                    "Read-only unpaid AR invoice from SQL Accounting. Settle via Customer Payment in SQL Accounting (auto-marks Paid on next sync). Remarks and files can still be added here.");
+                    "Open AR invoice from SQL Accounting; financial figures are read-only. Auto-approved by SQL Accounting; assign Project / GL Code, add Remarks and attach files here. Settle via Customer Payment in SQL Accounting (auto-marks Paid on next sync).");
+
+            if (Is(flow, ClaimFlowTypes.SupplierPayment) && Is(status, nameof(ClaimStatus.Unpaid)))
+                return ("Supplier Payment — Unpaid",
+                    "Open supplier invoice from SQL Accounting awaiting payment. Auto-approved by SQL Accounting; attach documents here. Accounts settles via bank + Supplier Payment in SQL Accounting (auto-marks Paid on next sync).");
 
             if (Is(flow, ClaimFlowTypes.SupplierPayment))
                 return Is(status, nameof(ClaimStatus.Approved))
@@ -396,14 +402,13 @@ internal static partial class SheetMapper
                 if (string.IsNullOrWhiteSpace(c.StaffName)) c.StaffName = bl.StaffName;
                 if (string.IsNullOrWhiteSpace(c.OtherStaffs)) c.OtherStaffs = bl.OtherStaffs;
                 if (string.IsNullOrWhiteSpace(c.PvNo)) c.PvNo = bl.PvNo;
-                if (string.IsNullOrWhiteSpace(c.ApprovedBy)) c.ApprovedBy = bl.ApprovedBy;
-                if (!c.ApprovedDate.HasValue) c.ApprovedDate = bl.ApprovedDate;
             }
         }
 
         c.ProjectId = RowDelta.NormUpperKey(c.ProjectId);
-        if (c.ProjectId.Length == 0 && !string.IsNullOrWhiteSpace(c.Description))
-            c.ProjectId = ServerSyncCommands.TryMatchProjectFromDescription(c.Description);
+        if (c.ProjectId.Length == 0 && !c.IsFromSqlAccounting)
+            c.ProjectId = ServerSyncCommands.TryMatchClaimProject(c.Description, c.ReceiptNo, c.ErpProjectCode, c.VehiclePlate,
+                ServerSyncCommands.ResolveParentGlCode(c), c.ReceiptDate);
         c.ProjectName = ServerSyncCommands.ProjectNameOf(c.ProjectId);
         // Vehicle Plate is derived from project_master via Project ID; ERP-imported (GL sub-account) plates are preserved.
         string derivedPlate = ServerSyncCommands.VehiclePlateOf(c.ProjectId);
@@ -438,15 +443,43 @@ internal static partial class SheetMapper
         c.ResolvedGlCode = ServerDispatcher.ResolveVehicleGlCode(parentCode, c.VehiclePlate, ServerSyncCommands.CurrentVehicleGlAccounts).ResolvedCode;
         if (string.IsNullOrWhiteSpace(c.StaffName)) c.StaffName = ServerSyncCommands.StaffNameOf(c.StaffId);
 
-        c.ApprovedBy = (c.ApprovedBy ?? string.Empty).Trim();
-        if (c.Status is ClaimStatus.Draft or ClaimStatus.Rejected)
+        // ---- Approval tick-box (decoupled from Status). Legacy 'Approved' status folds into the tick-box.
+        if (c.Status == ClaimStatus.Approved)
         {
-            c.ApprovedBy = string.Empty;
-            c.ApprovedDate = null;
+            c.IsApproved = true;
+            c.Status = ServerSyncCommands.IsOpenApInvoice(c) ? ClaimStatus.Unpaid : ClaimStatus.Draft;
+        }
+        c.ApprovedBy = (c.ApprovedBy ?? string.Empty).Trim();
+        var syncedBl = c.ClaimId > 0 ? ServerSyncCommands.TryGetBaselineClaim(c.ClaimId) : null;
+        if (syncedBl != null && (ServerSyncCommands.IsClaimSyncedToErp(syncedBl) || syncedBl.IsFromSqlAccounting))
+        {
+            // Synced rows are read-only: the approval trail is whatever the server holds.
+            c.IsApproved = syncedBl.IsApproved;
+            c.ApprovedBy = syncedBl.ApprovedBy;
+            c.ApprovedDate = syncedBl.ApprovedDate;
+        }
+        else
+        {
+            if (c.Status == ClaimStatus.Rejected) c.IsApproved = false;
+            NormalizeApprovalTrail(c);
         }
         // Receipt link ([JsonIgnore], not a sheet value) and creation-only Source come from the server cache.
         ClaimFilesCoordinator.RestoreServerFields(c);
         c.ReceiptFileDisplay = (c.ReceiptFileDisplay ?? string.Empty).Trim();
+    }
+
+    private static void NormalizeApprovalTrail(ClaimRecord c)
+    {
+        if (c.IsApproved)
+        {
+            if (string.IsNullOrWhiteSpace(c.ApprovedBy)) c.ApprovedBy = AuthContext.ResolvedUsername;
+            c.ApprovedDate ??= DateOnly.FromDateTime(DateTime.Today);
+        }
+        else
+        {
+            c.ApprovedBy = string.Empty;
+            c.ApprovedDate = null;
+        }
     }
 
     private static string DefaultDirectionFor(string? flowType) =>
@@ -614,8 +647,13 @@ internal static partial class SheetMapper
             }
             bool Flagged(string header) => existingErrorCells.Contains((row, ExcelCol(header)));
 
-            if ((c.ReceiptDate == default || c.ReceiptDate.Year <= 1900) && !Flagged(HdrReceiptDate))
-                AddIssue(ValidationSeverity.Error, HdrReceiptDate, "'Receipt Date' is required.");
+            if ((!c.ReceiptDate.HasValue || c.ReceiptDate.Value.Year <= 1900) && !Flagged(HdrReceiptDate))
+            {
+                if (c.Status == ClaimStatus.Draft && !c.IsApproved)
+                    AddIssue(ValidationSeverity.Warning, HdrReceiptDate, "'Receipt Date' is missing — fill it in before approving or posting to SQL Accounting.");
+                else
+                    AddIssue(ValidationSeverity.Error, HdrReceiptDate, "'Receipt Date' is required.");
+            }
             // Manual 'Paid' is never allowed (any flow type): it is set automatically from SQL Accounting.
             if (c.Status == ClaimStatus.Paid)
             {
@@ -623,27 +661,45 @@ internal static partial class SheetMapper
                 bool alreadyPaid = paidBaseline?.Status == ClaimStatus.Paid || ServerSyncCommands.IsClaimSyncedToErp(c);
                 if (!alreadyPaid)
                     AddIssue(ValidationSeverity.Error, HdrStatus,
-                        "Status 'Paid' is managed automatically from SQL Accounting once settled. Set Status to 'Approved' here and settle in SQL Accounting.");
+                        "Status 'Paid' is managed automatically from SQL Accounting once settled. Tick 'Approved' here and sync / settle in SQL Accounting.");
             }
-            if (c.Status == ClaimStatus.Approved && c.IsPettyCash && !ServerSyncCommands.IsClaimSyncedToErp(c)
+            if (c.IsApproved && c.IsPettyCash && !ServerSyncCommands.IsClaimSyncedToErp(c)
                 && ServerSyncCommands.SqlProjectOf(c.ProjectId).Length == 0 && !Flagged(HdrProjectId))
                 AddIssue(ValidationSeverity.Error, HdrProjectId,
                     $"Project '{c.ProjectId}' has no SQL Account Project mapped in Project Manager (required before approving for SQL Accounting sync).");
-            if (ServerSyncCommands.IsOpenApInvoice(c) && c.Status == ClaimStatus.Receivable)
-                AddIssue(ValidationSeverity.Error, HdrStatus, "Open supplier invoices can only be Draft, Approved or Rejected.");
+            if (ServerSyncCommands.IsOpenApInvoice(c) && c.Status is not (ClaimStatus.Unpaid or ClaimStatus.Draft or ClaimStatus.Approved or ClaimStatus.Rejected))
+                AddIssue(ValidationSeverity.Error, HdrStatus, "Open supplier invoices can only be Unpaid, Draft or Rejected.");
 
-            // Strict Draft-until-file: non-ERP claims beyond Draft/Rejected need an uploaded or pending file.
-            if (!ServerEnvironment.IsOffline && !c.IsFromSqlAccounting && !ServerSyncCommands.IsClaimSyncedToErp(c)
-                && c.Status != ClaimStatus.Draft && c.Status != ClaimStatus.Rejected)
+            bool syncedRow = ServerSyncCommands.IsClaimSyncedToErp(c);
+            // The row's own (already saved) PV No is never a "duplicate".
+            bool pvUnchanged = c.ClaimId > 0 && ServerSyncCommands.TryGetBaselineClaim(c.ClaimId) is { } pvBl
+                && string.Equals((pvBl.PvNo ?? string.Empty).Trim(), (c.PvNo ?? string.Empty).Trim(), StringComparison.OrdinalIgnoreCase);
+
+            // Approval gate: a PV can only be synced to SQL Accounting for approved claims.
+            if (!c.IsFromSqlAccounting && !syncedRow && c.IsPettyCash && !string.IsNullOrWhiteSpace(c.PvNo) && !c.IsApproved && !Flagged(HdrApproved))
+                AddIssue(ValidationSeverity.Error, HdrApproved,
+                    "Claim must be Approved before it can be synced to SQL Accounting (tick 'Approved' first).");
+
+            // A PV No that already exists in SQL Accounting cannot be reused for a new / unsynced claim.
+            if (!c.IsFromSqlAccounting && !string.IsNullOrWhiteSpace(c.PvNo) && ServerSyncCommands.IsPvSyncedInErp(c.PvNo)
+                && !pvUnchanged && !Flagged(HdrPvNo))
+                AddIssue(ValidationSeverity.Error, HdrPvNo,
+                    $"PV No '{c.PvNo.Trim()}' already exists in SQL Accounting. Choose from the dropdown instead.");
+
+            // Strict Approved-until-file: unsynced non-ERP claims need an uploaded or pending file before approval.
+            if (!ServerEnvironment.IsOffline && !c.IsFromSqlAccounting && !syncedRow && c.IsApproved)
             {
                 bool hasFile = c.ReceiptFileId is > 0 || (c.AttachedFiles is { Count: > 0 })
                     || (c.ClaimId > 0 && ClaimFilesCoordinator.GetServerFiles(c.ClaimId).Count > 0)
+                    || (c.ClaimId <= 0 && ClaimFilesCoordinator.HasPendingExistingLinks(c))
                     || ClaimFilesCoordinator.GetPendingFor(c.ClaimId, c.ClaimId <= 0 ? ClaimFilesCoordinator.SignatureOf(c) : null).Count > 0;
                 if (!hasFile && (c.ClaimId <= 0 || ServerSyncCommands.IsClaimNewOrModified(c)))
                 {
-                    c.Status = ClaimStatus.Draft;
-                    AddIssue(ValidationSeverity.Warning, HdrStatus,
-                        $"Claim {(c.ClaimId > 0 ? $"#{c.ClaimId}" : "(new)")} has no uploaded file — Status was automatically set to Draft until a file is uploaded.");
+                    c.IsApproved = false;
+                    c.ApprovedBy = string.Empty;
+                    c.ApprovedDate = null;
+                    AddIssue(ValidationSeverity.Warning, HdrApproved,
+                        $"Claim {(c.ClaimId > 0 ? $"#{c.ClaimId}" : "(new)")} has no uploaded file — Approved was unchecked until a file is attached.");
                 }
             }
 
@@ -832,8 +888,11 @@ internal static partial class SheetMapper
             int typeCol = grid.Col(HdrClaimType), projectCol = grid.Col(HdrProjectId), glCol = grid.Col(HdrGlCode);
             int amtCol = grid.Col(HdrAmount), taxCodeCol = grid.Col(HdrTaxCode), taxAmtCol = grid.Col(HdrTaxAmount);
             int statusCol = grid.Col(HdrStatus), apprByCol = grid.Col(HdrApprovedBy), apprDateCol = grid.Col(HdrApprovedDate);
+            int apprCol = grid.Col(HdrApproved);
+            int srcCol = grid.Col(HdrSource);
 
             bool statusChanged = changedHeaders.Contains(HdrStatus);
+            bool approvedChanged = changedHeaders.Contains(HdrApproved);
             int flowCol = grid.Col(HdrFlowType);
             int pmCol = grid.Col(HdrPaymentAccount);
             bool pmChanged = changedHeaders.Contains(HdrPaymentAccount);
@@ -847,7 +906,7 @@ internal static partial class SheetMapper
 
             if (changedHeaders.Any(h => !string.Equals(h, HdrRemarks, StringComparison.OrdinalIgnoreCase)))
             {
-                int srcCol = grid.Col(HdrSource), pvCol = grid.Col(HdrPvNo), idCol = grid.Col(HdrClaimId);
+                int pvCol = grid.Col(HdrPvNo), idCol = grid.Col(HdrClaimId);
                 static object? DateVal(DateOnly? d) => d.HasValue && d.Value.Year > 1900 ? (object)d.Value.ToDateTime(TimeOnly.MinValue).ToOADate() : null;
                 static object? TextVal(string? s) => string.IsNullOrWhiteSpace(s) ? null : s;
 
@@ -873,12 +932,12 @@ internal static partial class SheetMapper
                         || ServerSyncCommands.IsPvSyncedInErp(pvNo);
                     if (!isSynced) continue;
 
-                    // Open AP_PI invoices: only ERP-owned columns are reverted; Status / Project / Remarks / Approval / Claim Type stay editable.
-                    bool openAp = baseline != null && ServerSyncCommands.IsOpenApInvoice(baseline) && !ServerSyncCommands.IsPvSyncedInErp(baseline.PvNo);
+                    // Open AP_PI invoices: only ERP-owned columns are reverted; Status / Project / Remarks / Claim Type / GL Code stay editable; Approval is auto-set by SQL Accounting and locked.
+                    bool openAp = baseline != null && baseline.IsOpenErpInvoice && !ServerSyncCommands.IsPvSyncedInErp(baseline.PvNo);
                     if (openAp)
                     {
                         var editable = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-                            { HdrStatus, HdrProjectId, HdrProjectName, HdrRemarks, HdrApprovedBy, HdrApprovedDate, HdrClaimType, HdrGlCode };
+                            { HdrStatus, HdrProjectId, HdrProjectName, HdrRemarks, HdrClaimType, HdrGlCode };
                         if (!changedHeaders.Any(h => !editable.Contains(h))) continue;
                     }
 
@@ -918,11 +977,9 @@ internal static partial class SheetMapper
                     if (!openAp) Put(HdrStatus, baseline.Status.ToString());
                     Put(HdrPvNo, TextVal(baseline.PvNo));
                     Put("Payout Date", DateVal(baseline.PayoutDate));
-                    if (!openAp)
-                    {
-                        Put(HdrApprovedBy, TextVal(baseline.ApprovedBy));
-                        Put(HdrApprovedDate, DateVal(baseline.ApprovedDate));
-                    }
+                    Put(HdrApproved, baseline.IsApproved);
+                    Put(HdrApprovedBy, TextVal(baseline.ApprovedBy));
+                    Put(HdrApprovedDate, DateVal(baseline.ApprovedDate));
                     Put(HdrSource, TextVal(baseline.SubmittedVia));
                     Put(HdrFlowType, TextVal(baseline.FlowType));
                     Put(HdrDueDate, DateVal(baseline.DueDate));
@@ -989,7 +1046,10 @@ internal static partial class SheetMapper
                         if (t != null)
                         {
                             newType = t.Description;
-                            newGl = ServerDispatcher.ResolveVehicleGlCode(t.GlCode, plate, vehicleGl).ResolvedCode;
+                            // Explicit vehicle sub-account pick stays as-is unless a plate/parent re-resolve applies.
+                            newGl = plate.Length > 0 || t.RequiresVehiclePlate
+                                ? ServerDispatcher.ResolveVehicleGlCode(t.GlCode, plate, vehicleGl).ResolvedCode
+                                : t.GlCode;
                         }
                     }
                     else if (glCodeChanged)
@@ -998,7 +1058,9 @@ internal static partial class SheetMapper
                         if (t != null)
                         {
                             newType = t.Description;
-                            newGl = ServerDispatcher.ResolveVehicleGlCode(t.GlCode, plate, vehicleGl).ResolvedCode;
+                            newGl = plate.Length > 0 || t.RequiresVehiclePlate
+                                ? ServerDispatcher.ResolveVehicleGlCode(t.GlCode, plate, vehicleGl).ResolvedCode
+                                : t.GlCode;
                         }
                     }
                     else if (rowProjectChanged)
@@ -1006,7 +1068,26 @@ internal static partial class SheetMapper
                         string parent = curGl.Length > 0
                             ? ServerDispatcher.ResolveParentGlCode(curGl, vehicleGl)
                             : (ServerSyncCommands.FindClaimTypeByDescription(curType)?.GlCode ?? string.Empty);
-                        if (parent.Length > 0)
+
+                        // Vehicle internal project with no GL/type yet: auto-target the matching parent account.
+                        if (plate.Length > 0 && curGl.Length == 0 && curType.Length == 0)
+                        {
+                            string autoParent = ServerSyncCommands.ProjectTypeOf(grid.Text(r, projectCol)) switch
+                            {
+                                "Vehicle_Maintenance" or "Vehicle_Service" => FirebirdAccountingService.VehicleRepairGlCode,
+                                "Vehicle_Renewal" or "Vehicle_Inspection" => FirebirdAccountingService.VehicleUpkeepGlCode,
+                                _ => string.Empty
+                            };
+                            if (autoParent.Length > 0 && ServerSyncCommands.FindClaimType(autoParent) is { } autoType)
+                            {
+                                newType = autoType.Description;
+                                newGl = ServerDispatcher.ResolveVehicleGlCode(autoParent, plate, vehicleGl).ResolvedCode;
+                                parent = string.Empty;
+                            }
+                        }
+                        if (parent.Length > 0 && plate.Length > 0)
+                            newGl = ServerDispatcher.ResolveVehicleGlCode(parent, plate, vehicleGl).ResolvedCode;
+                        else if (parent.Length > 0 && ServerSyncCommands.FindClaimType(parent) is { RequiresVehiclePlate: true })
                             newGl = ServerDispatcher.ResolveVehicleGlCode(parent, plate, vehicleGl).ResolvedCode;
                     }
 
@@ -1023,10 +1104,12 @@ internal static partial class SheetMapper
                         grid.Set(r, taxAmtCol, (double)Math.Round(grid.Decimal(r, amtCol) * Sst8Rate, 2, MidpointRounding.AwayFromZero));
                 }
 
-                // Approval stamp: Approved fills empty Approved By / Date; Draft / Rejected clear them; Paid keeps them.
-                if (statusChanged && statusCol > 0 && Enum.TryParse<ClaimStatus>(grid.Text(r, statusCol), ignoreCase: true, out var status))
+                // Approval stamp (tick-box): ticked fills empty Approved By / Date; unticked clears them.
+                bool fromSqlAcc = srcCol > 0 && string.Equals(grid.Text(r, srcCol), ClaimSources.SqlAccounting, StringComparison.OrdinalIgnoreCase);
+                if (approvedChanged && apprCol > 0 && !fromSqlAcc)
                 {
-                    if (status == ClaimStatus.Approved)
+                    bool ticked = TableMapper.ConvertValue(grid.Raw(r, apprCol), typeof(bool)) is true;
+                    if (ticked)
                     {
                         string flowText = flowCol > 0 ? grid.Text(r, flowCol).Trim() : string.Empty;
                         if (string.Equals(flowText, ClaimFlowTypes.SupplierPayment, StringComparison.OrdinalIgnoreCase)) approvedSupplier = true;
@@ -1034,11 +1117,20 @@ internal static partial class SheetMapper
                         if (apprByCol > 0 && grid.Text(r, apprByCol).Length == 0) grid.Set(r, apprByCol, AuthContext.ResolvedUsername);
                         if (apprDateCol > 0 && grid.Text(r, apprDateCol).Length == 0) grid.Set(r, apprDateCol, DateTime.Today.ToOADate());
                     }
-                    else if (status is ClaimStatus.Draft or ClaimStatus.Rejected)
+                    else
                     {
                         if (apprByCol > 0) grid.Set(r, apprByCol, null);
                         if (apprDateCol > 0) grid.Set(r, apprDateCol, null);
                     }
+                }
+
+                // Rejected always clears the approval.
+                if (!fromSqlAcc && statusChanged && statusCol > 0 && Enum.TryParse<ClaimStatus>(grid.Text(r, statusCol), ignoreCase: true, out var status)
+                    && status == ClaimStatus.Rejected)
+                {
+                    if (apprCol > 0) grid.Set(r, apprCol, false);
+                    if (apprByCol > 0) grid.Set(r, apprByCol, null);
+                    if (apprDateCol > 0) grid.Set(r, apprDateCol, null);
                 }
             }
 
@@ -1061,7 +1153,7 @@ internal static partial class SheetMapper
         if (approvedSupplier)
             SheetOperations.ShowStatusConfirmation("Approved — settle via Supplier Payment in SQL Accounting (Status will auto-update to Paid on next sync).");
         else if (approvedPetty)
-            SheetOperations.ShowStatusConfirmation("Approved — press 'Save to System' (Ctrl+S) to auto-post the PV to SQL Accounting.");
+            SheetOperations.ShowStatusConfirmation("Approved — pick a 'PV No' and press 'Save to System' (Ctrl+S); you will be asked to confirm the SQL Accounting sync.");
 
         if (syncedEdits.Count > 0)
         {
@@ -1135,8 +1227,8 @@ internal static partial class SheetMapper
                     {
                         StampSheetDirection(c, sheet);
                         c.TotalAmount = c.Amount + c.TaxAmount;
-                        rows.Add(c);
                     }
+                    rows.InsertRange(0, bySheet[sheet]);
 
                     TableMapper.PopulateTableSafe<ClaimRecord>(wsObj, sheet.TableName, rows);
                     try
@@ -1162,6 +1254,147 @@ internal static partial class SheetMapper
         RefreshClaimSummary(wb, summaryRows);
         return newClaims.Count;
     }
+
+    // =========================================================================
+    // 6b'. SPLIT ACTIVE CLAIM (macro thread)
+    // =========================================================================
+    /// <summary>Splits the active unsynced claim row into 2..N lines that share its file(s). Must run on the macro thread.</summary>
+    internal static void RunSplitActiveClaim()
+    {
+        try
+        {
+            dynamic xlApp = ExcelDnaUtil.Application;
+            dynamic? wb = xlApp.ActiveWorkbook;
+            dynamic? cell = xlApp.ActiveCell;
+            dynamic? table = null;
+            try { table = cell?.ListObject; } catch { }
+            ClaimSheet? sheet = table == null ? null : SheetForTable(Convert.ToString((object)table.Name));
+            if (wb == null || cell == null || table == null || sheet == null)
+            {
+                SheetOperations.ShowStatusConfirmation("Select a claim row in Claims Out / Claims In first.");
+                return;
+            }
+
+            ClaimGrid? grid = ClaimGrid.Read((object)table);
+            int r = grid == null ? 0 : Convert.ToInt32((object)cell.Row) - grid.FirstRow + 1;
+            if (grid == null || r < 1 || r > grid.RowCount)
+            {
+                SheetOperations.ShowStatusConfirmation("Select a claim row in Claims Out / Claims In first.");
+                return;
+            }
+
+            ServerSyncCommands.EnsureLookupCaches();
+            long claimId = TableMapper.ConvertValue(grid.Raw(r, grid.Col(HdrClaimId)), typeof(long)) is long l ? l : 0;
+            ClaimRecord? baseline = claimId > 0 ? ServerSyncCommands.TryGetBaselineClaim(claimId) : null;
+            DateOnly? Date(string h) => TableMapper.ConvertValue(grid.Raw(r, grid.Col(h)), typeof(DateOnly)) is DateOnly d && d.Year > 1900 ? d : null;
+
+            var orig = baseline != null ? baseline with { } : new ClaimRecord();
+            orig.ClaimId = claimId;
+            orig.Direction = sheet.Direction;
+            string flow = grid.Text(r, grid.Col(HdrFlowType));
+            if (flow.Length > 0) orig.FlowType = flow;
+            orig.ReceiptDate = Date(HdrReceiptDate);
+            orig.DueDate = Date(HdrDueDate);
+            orig.ProjectId = RowDelta.NormUpperKey(grid.Text(r, grid.Col(HdrProjectId)));
+            orig.ProjectName = grid.Text(r, grid.Col(HdrProjectName));
+            orig.StaffId = TableMapper.ConvertValue(grid.Raw(r, grid.Col(HdrStaffId)), typeof(long)) is long sid ? sid : 0;
+            orig.StaffName = grid.Text(r, grid.Col("Staff Name"));
+            orig.OtherStaffs = grid.Text(r, grid.Col("Other Staffs"));
+            orig.ResolvedGlCode = grid.Text(r, grid.Col(HdrGlCode));
+            orig.ClaimType = grid.Text(r, grid.Col(HdrClaimType));
+            orig.Description = grid.Text(r, grid.Col(HdrDescription));
+            orig.VendorName = grid.Text(r, grid.Col(HdrVendor));
+            orig.ReceiptNo = grid.Text(r, grid.Col("Receipt / Inv No"));
+            orig.Amount = grid.Decimal(r, grid.Col(HdrAmount));
+            orig.TaxCode = grid.Text(r, grid.Col(HdrTaxCode));
+            orig.TaxAmount = grid.Decimal(r, grid.Col(HdrTaxAmount));
+            orig.TotalAmount = orig.Amount + orig.TaxAmount;
+            orig.Status = Enum.TryParse<ClaimStatus>(grid.Text(r, grid.Col(HdrStatus)), ignoreCase: true, out var st) ? st : ClaimStatus.Draft;
+            orig.PvNo = grid.Text(r, grid.Col(HdrPvNo));
+            orig.PaymentAccount = grid.Text(r, grid.Col(HdrPaymentAccount));
+            orig.ReceiptFileDisplay = grid.Text(r, grid.Col(ClaimFilesCoordinator.ReceiptHeader));
+            string source = grid.Text(r, grid.Col(HdrSource));
+            if (source.Length > 0 && baseline == null) orig.SubmittedVia = source;
+            ClaimFilesCoordinator.RestoreServerFields(orig);
+
+            bool synced = (baseline != null && ServerSyncCommands.IsClaimSyncedToErp(baseline))
+                || string.Equals(source, ClaimSources.SqlAccounting, StringComparison.OrdinalIgnoreCase)
+                || (orig.PvNo.Length > 0 && ServerSyncCommands.IsPvSyncedInErp(orig.PvNo));
+            if (synced)
+            {
+                SheetOperations.ShowStatusConfirmation("This record is already synced to SQL Accounting; it cannot be split here.");
+                return;
+            }
+            if (orig.Amount == 0m)
+            {
+                SheetOperations.ShowStatusConfirmation("Enter an Amount on this row before splitting it.");
+                return;
+            }
+
+            string oldSig = ClaimFilesCoordinator.SignatureOf(orig);
+            SheetOperations.UnfreezeForModal();
+            using var dlg = new ClaimSplitDialog(orig);
+            if (dlg.ShowDialog() != DialogResult.OK || dlg.SplitRecords.Count < 2) return;
+            var lines = dlg.SplitRecords;
+
+            var accounts = ServerSyncCommands.CurrentVehicleGlAccounts;
+            foreach (var c in lines)
+            {
+                c.ProjectName = ServerSyncCommands.ProjectNameOf(c.ProjectId);
+                var t = ServerSyncCommands.FindClaimType(c.ResolvedGlCode);
+                if (t == null) continue;
+                c.ResolvedGlCode = ServerDispatcher.ResolveVehicleGlCode(t.GlCode, ServerSyncCommands.VehiclePlateOf(c.ProjectId), accounts).ResolvedCode;
+                c.ClaimType = t.Description;
+            }
+
+            // Files to share with the new lines (captured before the original's signature changes).
+            var serverFiles = claimId > 0 ? ClaimFilesCoordinator.GetServerFiles(claimId).ToList() : new List<ClaimFileLink>();
+            var existingQueued = claimId > 0 ? new List<ClaimFileLink>() : ClaimFilesCoordinator.GetPendingExistingFor(oldSig).ToList();
+            var localPending = ClaimFilesCoordinator.GetPendingFor(claimId, claimId <= 0 ? oldSig : null).ToList();
+
+            var first = lines[0];
+            using (SheetOperations.Freeze((object)xlApp))
+            {
+                _isAutoFilling = true;
+                try
+                {
+                    grid.Set(r, grid.Col(HdrProjectId), first.ProjectId);
+                    grid.Set(r, grid.Col(HdrProjectName), first.ProjectName);
+                    grid.Set(r, grid.Col(HdrGlCode), first.ResolvedGlCode);
+                    grid.Set(r, grid.Col(HdrClaimType), first.ClaimType);
+                    grid.Set(r, grid.Col(HdrDescription), first.Description);
+                    grid.Set(r, grid.Col(HdrAmount), (double)first.Amount);
+                    grid.Set(r, grid.Col(HdrTaxCode), first.TaxCode);
+                    grid.Set(r, grid.Col(HdrTaxAmount), (double)first.TaxAmount);
+                    grid.WriteDirtyColumns((object)sheetWorksheetOf(table));
+                }
+                finally { _isAutoFilling = false; }
+            }
+
+            if (claimId <= 0) ClaimFilesCoordinator.RekeyPendingForNewClaim(oldSig, first);
+
+            var newLines = lines.Skip(1).ToList();
+            foreach (var line in newLines)
+            {
+                var shared = serverFiles.Concat(existingQueued).ToList();
+                if (shared.Count > 0) ClaimFilesCoordinator.QueueExistingFilesForNewClaim(line, shared);
+                foreach (var p in localPending)
+                    ClaimFilesCoordinator.QueueForNewClaim(line, p.LocalPath, p.Source, p.DocType);
+                line.ReceiptFileDisplay = ClaimFilesCoordinator.DisplayFor(line);
+            }
+
+            InsertImportedClaims(newLines);
+            SheetOperations.ShowStatusConfirmation($"Claim split into {lines.Count} lines. Review and press 'Save to System' (Ctrl+S) to commit.");
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("[ClaimManager] Split claim failed", ex);
+            SheetOperations.UnfreezeForModal();
+            MessageBox.Show("Could not split the claim: " + ex.Message, "Split Claim", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private static object sheetWorksheetOf(dynamic table) => table.Parent;
 
     // =========================================================================
     // 6c. SURGICAL POST-SAVE PATCH (macro thread)
@@ -1223,6 +1456,7 @@ internal static partial class SheetMapper
             if (idCol <= 0) return false;
             int glCol = grid.Col(HdrGlCode), apprByCol = grid.Col(HdrApprovedBy), apprDateCol = grid.Col(HdrApprovedDate);
             int srcCol = grid.Col(HdrSource);
+            int apprCol = grid.Col(HdrApproved), statusCol = grid.Col(HdrStatus), pvCol = grid.Col(HdrPvNo), payoutCol = grid.Col(HdrPayoutDate);
             int fileCol = grid.Col(ClaimFilesCoordinator.ReceiptHeader);
             if (fileCol <= 0) fileCol = grid.Col(ClaimFilesCoordinator.LegacyReceiptHeader);
             int dateCol = grid.Col(HdrReceiptDate), projCol = grid.Col(HdrProjectId), staffCol = grid.Col(HdrStaffId);
@@ -1250,7 +1484,7 @@ internal static partial class SheetMapper
                 if (!any) continue;
                 var probe = new ClaimRecord
                 {
-                    ReceiptDate = TableMapper.ConvertValue(grid.Raw(r, dateCol), typeof(DateOnly)) is DateOnly d ? d : default,
+                    ReceiptDate = TableMapper.ConvertValue(grid.Raw(r, dateCol), typeof(DateOnly)) is DateOnly d && d.Year > 1900 ? d : null,
                     ProjectId = RowDelta.NormUpperKey(grid.Text(r, projCol)),
                     StaffId = TableMapper.ConvertValue(grid.Raw(r, staffCol), typeof(long)) is long s ? s : 0L,
                     ClaimType = grid.Text(r, typeCol),
@@ -1307,6 +1541,10 @@ internal static partial class SheetMapper
                     grid.Set(r, projCol, claim.ProjectId);
                 if (projNameCol > 0) grid.Set(r, projNameCol, TextVal(ServerSyncCommands.ProjectNameOf(claim.ProjectId)));
                 if (typeCol > 0) grid.Set(r, typeCol, TextVal(claim.ClaimType));
+                if (apprCol > 0) grid.Set(r, apprCol, claim.IsApproved);
+                if (statusCol > 0) grid.Set(r, statusCol, claim.Status.ToString());
+                if (pvCol > 0) grid.Set(r, pvCol, TextVal(claim.PvNo));
+                if (payoutCol > 0) grid.Set(r, payoutCol, DateVal(claim.PayoutDate));
                 if (apprByCol > 0) grid.Set(r, apprByCol, TextVal(claim.ApprovedBy));
                 if (apprDateCol > 0) grid.Set(r, apprDateCol, DateVal(claim.ApprovedDate));
                 if (srcCol > 0) grid.Set(r, srcCol, TextVal(claim.SubmittedVia));
@@ -1452,7 +1690,7 @@ internal static partial class SheetMapper
                 var c = new ClaimRecord
                 {
                     ClaimId = TableMapper.ConvertValue(Raw(r, id), typeof(long)) is long l ? l : 0,
-                    ReceiptDate = TableMapper.ConvertValue(Raw(r, date), typeof(DateOnly)) is DateOnly d ? d : default,
+                    ReceiptDate = TableMapper.ConvertValue(Raw(r, date), typeof(DateOnly)) is DateOnly d && d.Year > 1900 ? d : null,
                     ProjectId = RowDelta.NormUpperKey(Text(r, proj)),
                     StaffId = TableMapper.ConvertValue(Raw(r, staff), typeof(long)) is long s ? s : 0,
                     ClaimType = claimType,

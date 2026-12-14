@@ -10,7 +10,8 @@ using SKSB_App.Core.Types;
 
 public static partial class ServerDispatcher
 {
-    private static bool _scheduleSchemaEnsured;
+    private static volatile bool _scheduleSchemaEnsured;
+    private static readonly object _scheduleSchemaLock = new();
 
     // =========================================================================
     // 1. SCHEMA BOOTSTRAP (embedded schedule_schema.sql, idempotent)
@@ -18,18 +19,23 @@ public static partial class ServerDispatcher
     public static void EnsureScheduleSchema()
     {
         if (_scheduleSchemaEnsured) return;
-
-        using Stream? stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("schedule_schema.sql");
-        if (stream == null) throw new InvalidOperationException("Embedded resource 'schedule_schema.sql' is missing from Core.");
-        using var reader = new StreamReader(stream);
-        string ddl = reader.ReadToEnd();
-
-        Db.ExecuteInTransaction((conn, trans) =>
+        lock (_scheduleSchemaLock)
         {
-            conn.Execute(ddl, transaction: trans);
-            conn.Execute(SqlPayrollCalendarSchema, transaction: trans);
-        });
-        _scheduleSchemaEnsured = true;
+            if (_scheduleSchemaEnsured) return;
+
+            using Stream? stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("schedule_schema.sql");
+            if (stream == null) throw new InvalidOperationException("Embedded resource 'schedule_schema.sql' is missing from Core.");
+            using var reader = new StreamReader(stream);
+            string ddl = reader.ReadToEnd();
+
+            Db.ExecuteInTransaction((conn, trans) =>
+            {
+                conn.Execute(ddl, transaction: trans);
+                conn.Execute(SqlPayrollCalendarSchema, transaction: trans);
+                EnsureStandingDutyProjects(conn, trans);
+            });
+            _scheduleSchemaEnsured = true;
+        }
     }
 
     /// <summary>SQL Payroll calendar mirror: per-date holiday flag, public holidays and date-scoped leave days.</summary>
@@ -68,6 +74,7 @@ public static partial class ServerDispatcher
             active         BOOLEAN NOT NULL DEFAULT TRUE,
             updated_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
+        ALTER TABLE daily_dispatch_templates ADD COLUMN IF NOT EXISTS dispatch_type VARCHAR(16) NOT NULL DEFAULT 'Project';
 
         DO $seed$
         BEGIN
@@ -311,13 +318,13 @@ public static partial class ServerDispatcher
         DateTime date = schedule.DailyScheduleDate.ToDateTime(TimeOnly.MinValue);
 
         // Lazy Draft iJob: staffed DISPATCH:* placeholders become real Draft projects in this same transaction.
-        PromoteDispatchPlaceholders(conn, trans, schedule, promoted);
+        PromoteDispatchPlaceholders(conn, trans, schedule, promoted, out var dutySlots);
         string SlotProjectId(DailyProjectSchedule p) =>
             (promoted.TryGetValue(p, out var code) ? code : (p.ProjectID ?? string.Empty)).Trim().ToUpperInvariant();
 
         var slots = schedule.Projects
             .Where(p => p.SlotIndex >= 0 &&
-                        !(DailyDispatchTokens.IsPlaceholder(p.ProjectID) && !promoted.ContainsKey(p)) &&
+                        !(DailyDispatchTokens.IsPlaceholder(p.ProjectID) && !promoted.ContainsKey(p) && !dutySlots.Contains(p)) &&
                         (p.Workers.Count > 0 || p.Vehicles.Count > 0 || p.PremixHoles > 0
                          || p.ActualStartTime.HasValue || p.ActualEndTime.HasValue))
             .Select(p => new
@@ -385,9 +392,10 @@ public static partial class ServerDispatcher
     // 2a. DAILY DISPATCH TEMPLATES & LAZY DRAFT iJOB PROMOTION
     // =========================================================================
     private const string SqlDispatchRuleUpsert = @"
-        INSERT INTO daily_dispatch_templates (dispatch_order, company_id, company_name, category, shift, default_team, active, updated_at)
-        VALUES (@DispatchOrder, @CompanyId, @CompanyName, @Category, @Shift, @DefaultTeam, @Active, CURRENT_TIMESTAMP)
+        INSERT INTO daily_dispatch_templates (dispatch_order, company_id, company_name, category, shift, default_team, active, dispatch_type, updated_at)
+        VALUES (@DispatchOrder, @CompanyId, @CompanyName, @Category, @Shift, @DefaultTeam, @Active, @DispatchType, CURRENT_TIMESTAMP)
         ON CONFLICT (company_name) DO UPDATE SET
+            dispatch_type  = EXCLUDED.dispatch_type,
             dispatch_order = EXCLUDED.dispatch_order,
             company_id     = EXCLUDED.company_id,
             category       = EXCLUDED.category,
@@ -400,7 +408,8 @@ public static partial class ServerDispatcher
            OR daily_dispatch_templates.category       IS DISTINCT FROM EXCLUDED.category
            OR daily_dispatch_templates.shift          IS DISTINCT FROM EXCLUDED.shift
            OR daily_dispatch_templates.default_team   IS DISTINCT FROM EXCLUDED.default_team
-           OR daily_dispatch_templates.active         IS DISTINCT FROM EXCLUDED.active;";
+           OR daily_dispatch_templates.active         IS DISTINCT FROM EXCLUDED.active
+           OR daily_dispatch_templates.dispatch_type  IS DISTINCT FROM EXCLUDED.dispatch_type;";
 
     /// <summary>Upserts the Daily Dispatch templates by <c>company_name</c> (upsert-only; no-op when empty). Returns rows written.</summary>
     private static int UpsertDailyDispatchRules(IDbConnection conn, IDbTransaction trans, IEnumerable<DailyDispatchRule>? rules)
@@ -416,9 +425,41 @@ public static partial class ServerDispatcher
                 Category = (r.Category == GeneralProjectCategory.None ? GeneralProjectCategory.iJob : r.Category).ToString(),
                 Shift = (r.Shift == Shifts.None ? Shifts.Morning : r.Shift).ToString(),
                 DefaultTeam = (r.DefaultTeam ?? string.Empty).Trim(),
-                r.Active
+                r.Active,
+                DispatchType = r.DispatchType.ToString()
             }).ToList();
-        return rows.Count == 0 ? 0 : conn.Execute(SqlDispatchRuleUpsert, rows, trans);
+        if (rows.Count == 0) return 0;
+        int written = conn.Execute(SqlDispatchRuleUpsert, rows, trans);
+        EnsureStandingDutyProjects(conn, trans);
+        return written;
+    }
+
+    /// <summary>Ensures one permanent standing Internal project (<c>DUTY-*</c>) per active Duty dispatch rule. Insert-only; never overwrites user edits.</summary>
+    private static void EnsureStandingDutyProjects(IDbConnection conn, IDbTransaction trans)
+    {
+        if (conn.ExecuteScalar<string?>("SELECT to_regclass('project_master')::text", transaction: trans) == null
+            || conn.ExecuteScalar<string?>("SELECT to_regclass('daily_dispatch_templates')::text", transaction: trans) == null)
+            return;
+
+        var companies = conn.Query<string>(@"
+            SELECT company_name FROM daily_dispatch_templates
+            WHERE active = TRUE AND UPPER(TRIM(COALESCE(dispatch_type, ''))) = 'DUTY' AND COALESCE(TRIM(company_name), '') <> '';",
+            transaction: trans).ToList();
+
+        foreach (string companyName in companies)
+        {
+            string codePart = SanitizeCodePart(companyName);
+            if (codePart.Length == 0) continue;
+            conn.Execute(@"
+                INSERT INTO project_master (
+                    project_id, project_name, project_type, category, sql_account_project_code,
+                    priority, status, start_date, target_end_date, updated_at)
+                VALUES (
+                    @ProjectId, @ProjectName, 'Admin_Internal', 'Internal', '----',
+                    'Standard', 'Active', CURRENT_DATE, DATE '2099-12-31', clock_timestamp())
+                ON CONFLICT (project_id) DO NOTHING;",
+                new { ProjectId = $"DUTY-{codePart}", ProjectName = $"{companyName.Trim()} (Duty)" }, trans);
+        }
     }
 
     private sealed class DispatchTemplateRow
@@ -426,6 +467,7 @@ public static partial class ServerDispatcher
         public long? CompanyId { get; set; }
         public string CompanyName { get; set; } = string.Empty;
         public string Category { get; set; } = string.Empty;
+        public string DispatchType { get; set; } = "Project";
     }
 
     /// <summary>Uppercase letters / digits only (e.g. "SKSB A" -> "SKSBA").</summary>
@@ -449,9 +491,11 @@ public static partial class ServerDispatcher
     /// placeholders are skipped. The caller applies the codes to <c>slot.ProjectID</c> only after the transaction commits.
     /// </summary>
     private static void PromoteDispatchPlaceholders(
-        IDbConnection conn, IDbTransaction trans, ScheduleRecord schedule, Dictionary<DailyProjectSchedule, string> promoted)
+        IDbConnection conn, IDbTransaction trans, ScheduleRecord schedule, Dictionary<DailyProjectSchedule, string> promoted,
+        out HashSet<DailyProjectSchedule> dutySlots)
     {
         promoted.Clear();
+        dutySlots = new HashSet<DailyProjectSchedule>(ReferenceEqualityComparer.Instance);
         var candidates = schedule.Projects
             .Where(p => p.SlotIndex >= 0 && DailyDispatchTokens.IsPlaceholder(p.ProjectID) && p.Workers is { Count: > 0 })
             .ToList();
@@ -460,11 +504,19 @@ public static partial class ServerDispatcher
         DateTime date = schedule.DailyScheduleDate.ToDateTime(TimeOnly.MinValue);
         string yyMM = schedule.DailyScheduleDate.ToString("yyMM", CultureInfo.InvariantCulture);
         var serverRules = conn.Query<DispatchTemplateRow>(
-            "SELECT company_id AS CompanyId, company_name AS CompanyName, category AS Category FROM daily_dispatch_templates;",
+            "SELECT company_id AS CompanyId, company_name AS CompanyName, category AS Category, dispatch_type AS DispatchType FROM daily_dispatch_templates;",
             transaction: trans).ToList();
+
+        // Duty slots (workers-less staffed ones included) never touch project_master; they persist as DISPATCH:<NAME>.
+        foreach (var p in schedule.Projects.Where(p => p.SlotIndex >= 0 && DailyDispatchTokens.IsPlaceholder(p.ProjectID)))
+        {
+            string key = DailyDispatchTokens.ExtractCompanyName(p.ProjectID).ToUpperInvariant();
+            if (key.Length > 0 && IsDutyRule(schedule, serverRules, key)) dutySlots.Add(p);
+        }
 
         foreach (var slot in candidates)
         {
+            if (dutySlots.Contains(slot)) continue;
             string company = DailyDispatchTokens.ExtractCompanyName(slot.ProjectID);
             if (company.Length == 0) continue;
             string companyKey = company.ToUpperInvariant();
@@ -523,6 +575,18 @@ public static partial class ServerDispatcher
             promoted[slot] = newCode;
             AppLogger.Info($"[ServerDispatcher] Daily Dispatch '{company}' promoted to Draft project {newCode} ({schedule.DailyScheduleDate:yyyy-MM-dd}).");
         }
+    }
+
+    /// <summary>True when the matching rule (local first, then server) for <paramref name="companyKey"/> is a Duty.</summary>
+    private static bool IsDutyRule(ScheduleRecord schedule, List<DispatchTemplateRow> serverRules, string companyKey)
+    {
+        var localRule = schedule.DailyDispatchRules?.FirstOrDefault(r =>
+            string.Equals((r.CompanyName ?? string.Empty).Trim(), companyKey, StringComparison.OrdinalIgnoreCase));
+        if (localRule != null) return localRule.DispatchType == DispatchType.Duty;
+        var serverRule = serverRules.FirstOrDefault(r =>
+            string.Equals((r.CompanyName ?? string.Empty).Trim(), companyKey, StringComparison.OrdinalIgnoreCase));
+        return serverRule != null &&
+               Enum.TryParse<DispatchType>(serverRule.DispatchType, ignoreCase: true, out var dt) && dt == DispatchType.Duty;
     }
 
     /// <summary>Applies committed placeholder -&gt; Draft code promotions to the in-memory record. Returns promotions applied.</summary>

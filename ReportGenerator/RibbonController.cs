@@ -21,7 +21,7 @@ public class RibbonController : ExcelRibbon
 
     public override string GetCustomUI(string ribbonId)
     {
-        if (!AddIn.IsPrimaryInstance()) return string.Empty;
+        if (AddIn.IsSuppressedByManagerSession() || !AddIn.IsPrimaryInstance()) return string.Empty;
 
         Loc.ReloadFromPreferences();
 

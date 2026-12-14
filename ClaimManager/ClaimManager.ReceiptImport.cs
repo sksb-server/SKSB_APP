@@ -174,7 +174,7 @@ internal static class ClaimReceiptImporter
             foreach (var r in accepted)
             {
                 r.Record.Status = ClaimStatus.Draft;
-                r.Record.SubmittedVia = ClaimSources.ReceiptImport;
+                r.Record.SubmittedVia = ClaimSources.SksbApp;
                 foreach (var f in r.Files)
                 {
                     ClaimFilesCoordinator.QueueForNewClaim(r.Record, f.FilePath, ClaimFilesCoordinator.SourceImport, f.DocType);
@@ -550,7 +550,7 @@ internal static class ClaimReceiptImporter
         var c = new ClaimRecord
         {
             Status = ClaimStatus.Draft,
-            SubmittedVia = ClaimSources.ReceiptImport,
+            SubmittedVia = ClaimSources.SksbApp,
             VendorName = GeminiClient.SanitizeExcelText(Str(root, "vendor_name"), 120),
             ReceiptNo = GeminiClient.SanitizeExcelText(Str(root, "receipt_no"), 60),
             Remarks = GeminiClient.SanitizeExcelText(Str(root, "notes"), 250)
@@ -558,9 +558,9 @@ internal static class ClaimReceiptImporter
 
         // ---- Date ----
         var date = Date(root, "receipt_date");
-        if (date == null) { date = DateOnly.FromDateTime(DateTime.Today); warnings.Add("Receipt Date was not found; defaulted to today."); }
+        if (date == null) warnings.Add("Receipt Date was not found; left blank.");
         else if (date.Value > DateOnly.FromDateTime(DateTime.Today)) warnings.Add($"Receipt Date {date.Value:yyyy-MM-dd} is in the future; please check.");
-        c.ReceiptDate = date.Value;
+        c.ReceiptDate = date;
 
         // ---- Description ----
         c.Description = GeminiClient.SanitizeExcelText(Str(root, "description"), 120);
@@ -571,7 +571,7 @@ internal static class ClaimReceiptImporter
         }
         if (string.IsNullOrWhiteSpace(c.ProjectId))
         {
-            string matchedProject = ServerSyncCommands.TryMatchProjectFromDescription(c.Description);
+            string matchedProject = ServerSyncCommands.TryMatchClaimProject(c.Description, c.ReceiptNo, null, c.VehiclePlate, null, c.ReceiptDate);
             if (matchedProject.Length > 0)
             {
                 c.ProjectId = matchedProject;
@@ -629,6 +629,16 @@ internal static class ClaimReceiptImporter
             {
                 c.VehiclePlate = RowDelta.NormUpperKey(rawPlate);
                 warnings.Add($"Vehicle '{rawPlate}' is not in the vehicle list; please check the plate.");
+            }
+        }
+        if (string.IsNullOrWhiteSpace(c.ProjectId))
+        {
+            string vehProject = ServerSyncCommands.TryMatchClaimProject(c.Description, c.ReceiptNo, null, c.VehiclePlate,
+                ServerSyncCommands.ResolveParentGlCode(c), c.ReceiptDate);
+            if (vehProject.Length > 0)
+            {
+                c.ProjectId = vehProject;
+                c.ProjectName = ServerSyncCommands.ProjectNameOf(vehProject);
             }
         }
         RefreshResolvedGl(c, ctx, warnings);
@@ -741,11 +751,11 @@ internal static class ClaimReceiptImporter
                     || (a.DocType == ClaimDocTypes.Invoice && b.DocType is ClaimDocTypes.Receipt or ClaimDocTypes.PaymentSlip)
                     || (b.DocType == ClaimDocTypes.Invoice && a.DocType is ClaimDocTypes.Receipt or ClaimDocTypes.PaymentSlip);
                 if (vendor && ra.TotalAmount > 0m && Math.Abs(ra.TotalAmount - rb.TotalAmount) <= 0.05m
-                    && Math.Abs(ra.ReceiptDate.DayNumber - rb.ReceiptDate.DayNumber) <= 3 && pairOk)
+                    && DaysApart(ra.ReceiptDate, rb.ReceiptDate) <= 3 && pairOk)
                 { Link(i, j, $"Same vendor, total RM {ra.TotalAmount:N2} and date (±3 days)"); continue; }
 
                 if (vendor && ((ra.ReceiptNo.Trim().Length > 0 && string.Equals(ra.ReceiptNo.Trim(), rb.ReceiptNo.Trim(), StringComparison.OrdinalIgnoreCase))
-                    || (ra.ReceiptDate == rb.ReceiptDate && (ra.TotalAmount == 0m || rb.TotalAmount == 0m))))
+                    || (ra.ReceiptDate.HasValue && ra.ReceiptDate == rb.ReceiptDate && (ra.TotalAmount == 0m || rb.TotalAmount == 0m))))
                     Link(i, j, "Same vendor and receipt (multiple photos/pages)");
             }
 
@@ -760,9 +770,9 @@ internal static class ClaimReceiptImporter
             {
                 var p = extracted[j];
                 if (j == i || Find(j) == Find(i) || !p.IsFinancialPrimary || p.ExtractedRecord.TotalAmount <= 0m) continue;
-                int diff = Math.Abs(s.ExtractedRecord.ReceiptDate.DayNumber - p.ExtractedRecord.ReceiptDate.DayNumber);
+                int diff = DaysApart(s.ExtractedRecord.ReceiptDate, p.ExtractedRecord.ReceiptDate);
                 if (diff <= 2 && ContextFits(s, p)
-                    && (best < 0 || diff < Math.Abs(s.ExtractedRecord.ReceiptDate.DayNumber - extracted[best].ExtractedRecord.ReceiptDate.DayNumber)))
+                    && (best < 0 || diff < DaysApart(s.ExtractedRecord.ReceiptDate, extracted[best].ExtractedRecord.ReceiptDate)))
                     best = j;
             }
             if (best >= 0) Link(i, best, $"{s.DocType} matched to '{extracted[best].ExtractedRecord.Description}' by date (±2 days) and claim context — please confirm");
@@ -806,6 +816,9 @@ internal static class ClaimReceiptImporter
         return bundles;
     }
 
+    private static int DaysApart(DateOnly? a, DateOnly? b) =>
+        a.HasValue && b.HasValue ? Math.Abs(a.Value.DayNumber - b.Value.DayNumber) : int.MaxValue;
+
     /// <summary>Hard duplicate check against existing ClaimsTable rows and claims accepted earlier in this session.</summary>
     internal static (ClaimRecord? Match, string Reason) FindDuplicateConflict(
         ClaimRecord candidate, IReadOnlyList<ClaimRecord> existingClaims, IReadOnlyList<ClaimRecord> batchAccepted)
@@ -824,7 +837,7 @@ internal static class ClaimReceiptImporter
             if (no.Length > 0 && string.Equals(no, other.ReceiptNo.Trim(), StringComparison.OrdinalIgnoreCase))
                 return (other, $"same Receipt No '{no}'");
             if (vendor.Length > 0 && string.Equals(vendor, other.VendorName.Trim(), StringComparison.OrdinalIgnoreCase)
-                && candidate.ReceiptDate == other.ReceiptDate && candidate.TotalAmount > 0m
+                && candidate.ReceiptDate.HasValue && candidate.ReceiptDate == other.ReceiptDate && candidate.TotalAmount > 0m
                 && Math.Abs(candidate.TotalAmount - other.TotalAmount) <= 0.05m)
                 return (other, "same vendor, date and total");
         }

@@ -125,6 +125,7 @@ internal static class Roster
 
     /// <summary>True when <paramref name="p"/> belongs to the company + category of <paramref name="rule"/>.</summary>
     internal static bool MatchesDispatchRule(ProjectInfo p, DailyDispatchRule rule) =>
+        rule.DispatchType != DispatchType.Duty &&
         string.Equals(p.CompanyName.Trim(), rule.CompanyName.Trim(), StringComparison.OrdinalIgnoreCase) &&
         string.Equals(p.Category.ToString(), rule.Category.ToString(), StringComparison.OrdinalIgnoreCase);
 
@@ -208,9 +209,24 @@ internal static class Roster
         return !string.IsNullOrWhiteSpace(id) && _projectById.TryGetValue(id.Trim(), out var p) ? p : null;
     }
 
+    /// <summary>True for a <c>DISPATCH:&lt;NAME&gt;</c> placeholder whose Daily Dispatch rule is a <see cref="DispatchType.Duty"/>.</summary>
+    internal static bool IsDutyPlaceholder(string? projectId)
+    {
+        if (!DailyDispatchTokens.IsPlaceholder(projectId)) return false;
+        string name = DailyDispatchTokens.ExtractCompanyName(projectId);
+        return DailyDispatchRules.Any(r => r.DispatchType == DispatchType.Duty &&
+            string.Equals((r.CompanyName ?? string.Empty).Trim(), name, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>True for a Duty placeholder whose name contains "PREMIX" (can carry premix holes).</summary>
+    internal static bool IsPremixDutyPlaceholder(string? projectId) =>
+        IsDutyPlaceholder(projectId) &&
+        DailyDispatchTokens.ExtractCompanyName(projectId).Contains("PREMIX", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>True when the project includes <see cref="ProjectType.Road_Reinstatement"/>, is an iJob, or carries premix holes.</summary>
     internal static bool SupportsPremixHoles(string? projectId)
     {
+        if (IsPremixDutyPlaceholder(projectId)) return true;
         var p = FindProject(projectId);
         if (p == null) return false;
         return p.Types.Contains(ProjectType.Road_Reinstatement) || p.Category == ProjectCategory.iJob || p.PremixHoles > 0;
@@ -381,12 +397,13 @@ internal static class Roster
             {
                 ServerDispatcher.EnsureScheduleSchema();
                 foreach (var r in db.Query<dynamic>(
-                    "SELECT dispatch_order, company_id, company_name, category, shift, default_team, active, updated_at FROM daily_dispatch_templates ORDER BY dispatch_order, company_name;"))
+                    "SELECT dispatch_order, company_id, company_name, category, shift, default_team, active, dispatch_type, updated_at FROM daily_dispatch_templates ORDER BY dispatch_order, company_name;"))
                 {
                     object? cid = r.company_id;
                     string? cat = r.category;
                     string? shiftText = r.shift;
                     object? updated = r.updated_at;
+                    string? dispatchTypeText = r.dispatch_type;
                     _dispatchRules.Add(new DailyDispatchRule
                     {
                         DispatchOrder = Convert.ToInt32(r.dispatch_order),
@@ -396,6 +413,7 @@ internal static class Roster
                         Shift = Enum.TryParse<Shifts>(shiftText, true, out var sh) ? sh : Shifts.Morning,
                         DefaultTeam = ((string?)r.default_team)?.Trim() ?? string.Empty,
                         Active = (bool)r.active,
+                        DispatchType = Enum.TryParse<DispatchType>(dispatchTypeText, true, out var dtp) ? dtp : DispatchType.Project,
                         ServerUpdatedAt = updated is DateTime dt ? dt : null
                     });
                 }
@@ -422,9 +440,11 @@ internal static class Roster
         _staff = _attendanceStaff.Where(s => IsFieldDepartment(s.Department)).ToList();
         _adminStaff = _attendanceStaff.Where(s => IsAdminDepartment(s.Department)).ToList();
         _attendanceByName = new Dictionary<string, StaffInfo>(StringComparer.OrdinalIgnoreCase);
+        foreach (var s in _attendanceStaff.Where(s => s.FullName.Length > 0)) _attendanceByName.TryAdd(s.FullName, s);
         foreach (var s in _attendanceStaff.Where(s => s.ShortName.Length > 0)) _attendanceByName.TryAdd(s.ShortName, s);
         _attendanceById = _attendanceStaff.GroupBy(s => s.Id).ToDictionary(g => g.Key, g => g.First());
         _staffByName = new Dictionary<string, StaffInfo>(StringComparer.OrdinalIgnoreCase);
+        foreach (var s in _staff.Where(s => s.FullName.Length > 0)) _staffByName.TryAdd(s.FullName, s);
         foreach (var s in _staff.Where(s => s.ShortName.Length > 0)) _staffByName.TryAdd(s.ShortName, s);
         _staffById = _staff.GroupBy(s => s.Id).ToDictionary(g => g.Key, g => g.First());
         _vehicleByPlate = _vehicles.GroupBy(v => v.Plate, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);

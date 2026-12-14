@@ -8,6 +8,7 @@ using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Integration.Files;
+using SKSB_App.Core.Integration.ReportGenerator;
 using Timer = System.Windows.Forms.Timer;
 
 [ComVisible(true)]
@@ -1016,8 +1017,15 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         }
         else if (!dto.IsFolder)
         {
-            node.ToolTipText = $"{dto.Name} ({FormatSize(dto.FileSize)})" +
-                (dto.ModifiedAt.HasValue ? $" — {dto.ModifiedAt.Value:yyyy-MM-dd HH:mm}" : string.Empty);
+            string modText = string.Empty;
+            if (dto.ModifiedAt.HasValue)
+            {
+                var localMod = dto.ModifiedAt.Value.Kind == DateTimeKind.Local
+                    ? dto.ModifiedAt.Value
+                    : DateTime.SpecifyKind(dto.ModifiedAt.Value, DateTimeKind.Utc).ToLocalTime();
+                modText = $" — {localMod:yyyy-MM-dd HH:mm}";
+            }
+            node.ToolTipText = $"{dto.Name} ({FormatSize(dto.FileSize)})" + modText;
             if (!string.IsNullOrWhiteSpace(dto.EvalNote))
                 node.ToolTipText += "\n\n" + dto.EvalNote.Trim();
         }
@@ -1170,26 +1178,10 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
             SetStatus($"Downloading {dto.Name}…");
             if (download) await ProjectFileClient.DownloadFileToPathAsync(fileId, path);
             _editCopies[fileId] = path;
-            LaunchExcelWithReportGenerator(path);
+            ReportGeneratorLauncher.OpenFile(path, new ReportLaunchContext(projectCode ?? string.Empty, fileId, SourceModule: _managerKey));
             SetStatus($"Opened '{dto.Name}' in Report Generator — right-click to Save Edits to Server.");
         }
         catch (Exception ex) { ShowActionError($"Could not open '{dto.Name}' for editing", ex); }
-    }
-
-    private static void LaunchExcelWithReportGenerator(string localExcelPath)
-    {
-        string excelPath = string.IsNullOrWhiteSpace(ExcelRegistry.ExcelPath) ? "excel.exe" : ExcelRegistry.ExcelPath;
-
-        string[] candidates =
-        {
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Microsoft", "AddIns", "PhotoReportAddIn.xll"),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SKSB_App", "AddIns",
-                ExcelRegistry.OfficeBitness == Bitness.Win32 ? "Report_Generator-AddIn-packed.xll" : "Report_Generator-AddIn64-packed.xll")
-        };
-        string? xll = candidates.FirstOrDefault(File.Exists);
-
-        string args = xll != null ? $"/x \"{localExcelPath}\" \"{xll}\"" : $"/x \"{localExcelPath}\"";
-        Process.Start(new ProcessStartInfo { FileName = excelPath, Arguments = args, UseShellExecute = true });
     }
 
     private async Task SaveEditsToServerAsync(FileTreeNodeDto dto)

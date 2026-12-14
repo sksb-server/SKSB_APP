@@ -6,9 +6,9 @@ namespace SqlAccBridge;
 
 public sealed record PvLineRequest(long ClaimId, string GlCode, string ProjectCode, string Description, string TaxCode, decimal TaxAmount, decimal Amount, string ReceiptDate = "", string ReceiptNo = "", string VendorName = "");
 
-public sealed record PvCreateRequest(string Env, string DocDate, string Description, string PaymentMethod, List<PvLineRequest> Lines);
+public sealed record PvCreateRequest(string Env, string DocDate, string Description, string PaymentMethod, List<PvLineRequest> Lines, string? DocNo = null);
 
-public sealed record PvCreateResponse(bool Ok, string DocNo, long DocKey, string Env, int LineCount, decimal TotalAmount, string? Error = null);
+public sealed record PvCreateResponse(bool Ok, string DocNo, long DocKey, string Env, int LineCount, decimal TotalAmount, string? Error = null, List<long>? DtlKeys = null);
 
 public sealed class SqlAccOptions
 {
@@ -88,7 +88,7 @@ public sealed class SqlAccComWorker : IDisposable
             pv.New();
             main = pv.DataSets.Find("MainDataSet");
 
-            SetField(main, "DOCNO", "<<New>>");
+            SetField(main, "DOCNO", string.IsNullOrWhiteSpace(req.DocNo) ? "<<New>>" : req.DocNo.Trim());
             SetField(main, "DOCDATE", docDate.ToDateTime(TimeOnly.MinValue));
             SetField(main, "DESCRIPTION", string.IsNullOrWhiteSpace(req.Description) ? "PETTY CASH" : req.Description.Trim());
             SetField(main, "PAYMENTMETHOD", pm);
@@ -136,7 +136,25 @@ public sealed class SqlAccComWorker : IDisposable
 
             string docNo = Convert.ToString(main.FindField("DOCNO")?.AsString ?? main.FindField("DOCNO")?.Value ?? "")!.Trim();
             long docKey = Convert.ToInt64(main.FindField("DOCKEY")?.Value ?? 0L);
-            return new PvCreateResponse(true, docNo, docKey, env, req.Lines.Count, total);
+
+            // DTLKEY per detail line (posting order) so callers can soft-link rows to GL_CBDTL.
+            // A COM quirk here must never fail an already-saved PV.
+            var dtlKeys = new List<long>();
+            try
+            {
+                detail.First();
+                while (!(bool)detail.Eof)
+                {
+                    long k = 0;
+                    try { k = Convert.ToInt64(detail.FindField("DTLKEY")?.Value ?? 0L); } catch { }
+                    dtlKeys.Add(k);
+                    detail.Next();
+                }
+            }
+            catch { dtlKeys.Clear(); }
+
+            return new PvCreateResponse(true, docNo, docKey, env, req.Lines.Count, total, null,
+                dtlKeys.Count == req.Lines.Count ? dtlKeys : null);
         }
         finally
         {

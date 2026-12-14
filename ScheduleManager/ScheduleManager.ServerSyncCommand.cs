@@ -239,7 +239,7 @@ internal static class ServerSyncCommands
 
         foreach (var p in s.Projects
                      .Where(p => p.SlotIndex >= 0 &&
-                                 !(DailyDispatchTokens.IsPlaceholder(p.ProjectID) && p.Workers.Count == 0) &&
+                                 !(DailyDispatchTokens.IsPlaceholder(p.ProjectID) && p.Workers.Count == 0 && !Roster.IsDutyPlaceholder(p.ProjectID)) &&
                                  (p.Workers.Count > 0 || p.Vehicles.Count > 0 || p.PremixHoles > 0
                                   || p.ActualStartTime.HasValue || p.ActualEndTime.HasValue))
                      .OrderBy(p => p.Shift.ToString(), StringComparer.Ordinal).ThenBy(p => p.SlotIndex))
@@ -751,7 +751,7 @@ internal static class ServerSyncCommands
         try
         {
             foreach (var r in db.Query<dynamic>(
-                "SELECT dispatch_order, company_id, company_name, category, shift, default_team, active, updated_at FROM daily_dispatch_templates ORDER BY dispatch_order, company_name;"))
+                "SELECT dispatch_order, company_id, company_name, category, shift, default_team, active, dispatch_type, updated_at FROM daily_dispatch_templates ORDER BY dispatch_order, company_name;"))
             {
                 object? cid = r.company_id;
                 record.DailyDispatchRules.Add(new DailyDispatchRule
@@ -763,6 +763,7 @@ internal static class ServerSyncCommands
                     Shift = Parse(r.shift, Shifts.Morning),
                     DefaultTeam = Text(r.default_team).Trim(),
                     Active = (bool)r.active,
+                    DispatchType = Parse(r.dispatch_type, DispatchType.Project),
                     ServerUpdatedAt = RowDelta.ToUtcDateTime((object?)r.updated_at)
                 });
             }

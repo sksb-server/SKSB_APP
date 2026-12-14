@@ -6,6 +6,7 @@ using Dapper;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Erp;
 using SKSB_App.Core.Types;
+using SKSB_App.Core.WorkbookSave.SheetMapper;
 
 public static partial class ServerDispatcher
 {
@@ -64,15 +65,16 @@ CREATE TABLE IF NOT EXISTS claims_master (
     receipt_file_name VARCHAR(255)  NOT NULL DEFAULT '',
     approved_by       VARCHAR(120)  NOT NULL DEFAULT '',
     approved_date     DATE          NULL,
-    submitted_via     VARCHAR(32)   NOT NULL DEFAULT 'Excel',
+    submitted_via     VARCHAR(32)   NOT NULL DEFAULT 'SKSB App',
     created_at       TIMESTAMP     DEFAULT CURRENT_TIMESTAMP,
     updated_at       TIMESTAMP     DEFAULT CURRENT_TIMESTAMP
 );
+ALTER TABLE claims_master ALTER COLUMN receipt_date DROP NOT NULL;
 ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS receipt_file_id   BIGINT       NULL;
 ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS receipt_file_name VARCHAR(255) NOT NULL DEFAULT '';
 ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS approved_by       VARCHAR(120) NOT NULL DEFAULT '';
 ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS approved_date     DATE         NULL;
-ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS submitted_via     VARCHAR(32)  NOT NULL DEFAULT 'Excel';
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS submitted_via     VARCHAR(32)  NOT NULL DEFAULT 'SKSB App';
 ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS erp_dockey       BIGINT      NULL;
 ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS erp_dtlkey       BIGINT      NULL;
 ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS erp_project_code VARCHAR(40) NOT NULL DEFAULT '';
@@ -94,6 +96,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_claims_master_erp_dtlkey
     ON claims_master (erp_dtlkey) WHERE erp_dtlkey IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS ux_claims_master_erp_doc
     ON claims_master (erp_source_table, erp_dockey) WHERE erp_source_table IN ('AP_PI', 'AR_IV') AND erp_dockey IS NOT NULL;
+UPDATE claims_master SET status = 'Unpaid' WHERE erp_source_table = 'AP_PI' AND status = 'Draft';
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS is_approved BOOLEAN NOT NULL DEFAULT FALSE;
+UPDATE claims_master SET is_approved = TRUE WHERE is_approved = FALSE AND (status = 'Approved' OR COALESCE(TRIM(approved_by), '') <> '');
+UPDATE claims_master SET is_approved = TRUE WHERE is_approved = FALSE AND submitted_via = 'SQL Accounting' AND status <> 'Rejected';
+UPDATE claims_master SET status = CASE WHEN erp_source_table = 'AP_PI' THEN 'Unpaid' ELSE 'Draft' END WHERE status = 'Approved';
 CREATE INDEX IF NOT EXISTS ix_claims_master_direction_flow ON claims_master (direction, flow_type);
 CREATE INDEX IF NOT EXISTS ix_claims_master_project_id   ON claims_master (project_id);
 CREATE INDEX IF NOT EXISTS ix_claims_master_staff_id     ON claims_master (staff_id);
@@ -124,13 +131,31 @@ WHERE m.max_id IS NOT NULL
   AND m.max_id > (SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END FROM claims_master_claim_id_seq);";
 
     /// <summary>Idempotent claim DDL + forward-only sequence sync. Runs once per process; returns true when it ran.</summary>
+    /// <remarks>Never sets <c>_claimSchemaEnsured</c>: the surrounding transaction may still roll back. <see cref="EnsureClaimSchema"/> sets it after commit.</remarks>
     private static bool EnsureClaimSchemaAndSequences(IDbConnection conn, IDbTransaction trans)
     {
         if (_claimSchemaEnsured) return false;
         conn.Execute(SqlEnsureClaimSchema, transaction: trans);
         conn.Execute(SqlSyncClaimSequence, transaction: trans);
-        _claimSchemaEnsured = true;
         return true;
+    }
+
+    private static readonly object _claimSchemaLock = new();
+
+    /// <summary>Runs the claim DDL + sequence sync in its own transaction; flags success only after commit.</summary>
+    public static void EnsureClaimSchema()
+    {
+        if (_claimSchemaEnsured) return;
+        lock (_claimSchemaLock)
+        {
+            if (_claimSchemaEnsured) return;
+            Db.ExecuteInTransaction((conn, trans) =>
+            {
+                conn.Execute(SqlEnsureClaimSchema, transaction: trans);
+                conn.Execute(SqlSyncClaimSequence, transaction: trans);
+            });
+            _claimSchemaEnsured = true;
+        }
     }
 
     // =========================================================================
@@ -193,6 +218,7 @@ ON CONFLICT (gl_code) DO UPDATE SET
         string[] typeCodes = types.Select(t => t.GlCode).ToArray();
         string[] vehicleCodes = vehicles.Select(v => v.GlCode).ToArray();
 
+        EnsureClaimSchema();
         Db.ExecuteInTransaction((conn, trans) =>
         {
             EnsureClaimSchemaAndSequences(conn, trans);
@@ -233,6 +259,7 @@ ON CONFLICT (gl_code) DO UPDATE SET
             .ToList();
         if (clean.Count == 0) return;
 
+        EnsureClaimSchema();
         Db.ExecuteInTransaction((conn, trans) =>
         {
             EnsureClaimSchemaAndSequences(conn, trans);
@@ -250,6 +277,7 @@ ON CONFLICT (gl_code) DO UPDATE SET
     public static List<AccountingPaymentAccountRow> FetchSqlPaymentAccounts()
     {
         var list = new List<AccountingPaymentAccountRow>();
+        EnsureClaimSchema();
         Db.ExecuteInTransaction((conn, trans) =>
         {
             EnsureClaimSchemaAndSequences(conn, trans);
@@ -269,6 +297,7 @@ ON CONFLICT (gl_code) DO UPDATE SET
     public static List<ClaimTypeRecord> FetchClaimTypes()
     {
         var list = new List<ClaimTypeRecord>();
+        EnsureClaimSchema();
         Db.ExecuteInTransaction((conn, trans) =>
         {
             EnsureClaimSchemaAndSequences(conn, trans);
@@ -292,6 +321,7 @@ ORDER BY t.gl_code;", transaction: trans).ToList();
     public static List<VehicleGlAccountRecord> FetchVehicleGlAccounts()
     {
         var list = new List<VehicleGlAccountRecord>();
+        EnsureClaimSchema();
         Db.ExecuteInTransaction((conn, trans) =>
         {
             EnsureClaimSchemaAndSequences(conn, trans);
@@ -318,7 +348,8 @@ ORDER BY parent_gl_code, gl_code;", transaction: trans).ToList();
         var index = VehicleGlIndex.For(vehicleGlAccounts);
         bool hasChildren = index.ByParent.TryGetValue(code, out var byPlate);
         bool isVehicleParent = hasChildren ||
-            code is FirebirdAccountingService.VehicleRepairGlCode or FirebirdAccountingService.VehicleUpkeepGlCode;
+            code is FirebirdAccountingService.VehicleRepairGlCode or FirebirdAccountingService.VehicleUpkeepGlCode
+                or FirebirdAccountingService.VehicleAssetGlCode;
         if (!isVehicleParent) return (code, false);
 
         string plateKey = VehicleGlAccountRecord.NormalizePlateKey(vehiclePlate);
@@ -392,10 +423,11 @@ LEFT JOIN lookup_sql_claim_types t ON t.gl_code = c.claim_type_code";
     private static List<ClaimRecord> FetchClaims(IReadOnlyList<VehicleGlAccountRecord> vehicleGl)
     {
         var list = new List<ClaimRecord>();
+        EnsureClaimSchema();
         Db.ExecuteInTransaction((conn, trans) =>
         {
             EnsureClaimSchemaAndSequences(conn, trans);
-            list = conn.Query(SqlClaimSelect + " WHERE c.status <> 'Settled' ORDER BY c.receipt_date DESC, c.claim_id DESC;", transaction: trans)
+            list = conn.Query(SqlClaimSelect + " WHERE c.status <> 'Settled' ORDER BY (CASE WHEN c.receipt_date IS NULL THEN 0 WHEN c.submitted_via = 'SKSB App' AND c.status = 'Draft' THEN 1 ELSE 2 END), c.receipt_date DESC NULLS FIRST, c.claim_id DESC;", transaction: trans)
                 .Select(r => MapClaimRow((object)r, vehicleGl))
                 .ToList();
             AttachFileLinks(conn, trans, list, (long[]?)null);
@@ -410,10 +442,11 @@ LEFT JOIN lookup_sql_claim_types t ON t.gl_code = c.claim_type_code";
     public static List<ClaimRecord> FetchApprovedClaims()
     {
         var list = new List<ClaimRecord>();
+        EnsureClaimSchema();
         Db.ExecuteInTransaction((conn, trans) =>
         {
             EnsureClaimSchemaAndSequences(conn, trans);
-            list = conn.Query(SqlClaimSelect + " WHERE c.status = 'Approved' ORDER BY c.receipt_date, c.claim_id;", transaction: trans)
+            list = conn.Query(SqlClaimSelect + " WHERE (c.is_approved = TRUE OR c.status = 'Approved') AND c.status NOT IN ('Paid', 'Rejected') ORDER BY c.receipt_date, c.claim_id;", transaction: trans)
                 .Select(r => MapClaimRow((object)r, Array.Empty<VehicleGlAccountRecord>()))
                 .ToList();
         });
@@ -427,6 +460,7 @@ LEFT JOIN lookup_sql_claim_types t ON t.gl_code = c.claim_type_code";
     public static List<VehicleClaimLinkRow> FetchVehicleQualifyingClaims()
     {
         var list = new List<VehicleClaimLinkRow>();
+        EnsureClaimSchema();
         Db.ExecuteInTransaction((conn, trans) =>
         {
             EnsureClaimSchemaAndSequences(conn, trans);
@@ -446,7 +480,7 @@ SELECT c.claim_id,
 FROM claims_master c
 LEFT JOIN lookup_sql_vehicle_gl_accounts vg ON vg.gl_code = c.resolved_gl_code
 LEFT JOIN project_master p ON UPPER(TRIM(p.project_id)) = UPPER(TRIM(c.project_id))
-WHERE c.status IN ('Approved', 'Paid', 'Settled')
+WHERE (c.status IN ('Approved', 'Paid', 'Settled') OR (c.is_approved = TRUE AND c.status <> 'Rejected'))
   AND (NULLIF(TRIM(c.vehicle_plate), '') IS NOT NULL OR NULLIF(TRIM(p.vehicle_plate), '') IS NOT NULL OR vg.vehicle_plate_norm IS NOT NULL)
 ORDER BY c.receipt_date DESC, c.claim_id DESC;", transaction: trans)
                 .Select(r =>
@@ -518,7 +552,7 @@ ORDER BY c.receipt_date DESC, c.claim_id DESC;", transaction: trans)
         var claim = new ClaimRecord
         {
             ClaimId = Convert.ToInt64(ServerSyncHelper.Col(row, "claim_id") ?? 0L, CultureInfo.InvariantCulture),
-            ReceiptDate = ServerSyncHelper.DateOrDefault(ServerSyncHelper.Col(row, "receipt_date"), DateOnly.FromDateTime(DateTime.Today)),
+            ReceiptDate = ServerSyncHelper.ValidDate(ServerSyncHelper.Col(row, "receipt_date")),
             ProjectId = RowDelta.NormUpperKey(ServerSyncHelper.ColumnText(row, "project_id")),
             SqlAccountProject = sqlProj.Length > 0 ? sqlProj : erpProj,
             StaffId = Convert.ToInt64(ServerSyncHelper.Col(row, "staff_id") ?? 0L, CultureInfo.InvariantCulture),
@@ -535,6 +569,7 @@ ORDER BY c.receipt_date DESC, c.claim_id DESC;", transaction: trans)
             PvNo = ServerSyncHelper.ColumnText(row, "pv_no"),
             PayoutDate = ServerSyncHelper.ValidDate(ServerSyncHelper.Col(row, "payout_date")),
             Remarks = ServerSyncHelper.ColumnText(row, "remarks"),
+            IsApproved = ReadBool(ServerSyncHelper.Col(row, "is_approved")),
             ApprovedBy = ServerSyncHelper.ColumnText(row, "approved_by"),
             ApprovedDate = ServerSyncHelper.ValidDate(ServerSyncHelper.Col(row, "approved_date")),
             SubmittedVia = NormalizeClaimSource(ServerSyncHelper.ColumnText(row, "submitted_via")),
@@ -564,11 +599,11 @@ ORDER BY c.receipt_date DESC, c.claim_id DESC;", transaction: trans)
     private const string SqlClaimInsertColumns = @"
 INSERT INTO claims_master (claim_id, receipt_date, project_id, sql_account_project_code, staff_id, other_staffs, claim_type_code, vehicle_plate,
     resolved_gl_code, description, vendor_name, receipt_no, amount, tax_code, tax_amount, status, pv_no, payout_date,
-    remarks, receipt_file_id, receipt_file_name, approved_by, approved_date, submitted_via,
+    remarks, receipt_file_id, receipt_file_name, is_approved, approved_by, approved_date, submitted_via,
     direction, flow_type, due_date, erp_source_table, company_code, payment_method_gl, created_at, updated_at)
 VALUES (@ClaimId, @ReceiptDate, @ProjectId, @SqlAccountProjectCode, @StaffId, @OtherStaffs, @ClaimTypeCode, @VehiclePlate,
     @ResolvedGlCode, @Description, @VendorName, @ReceiptNo, @Amount, @TaxCode, @TaxAmount, @Status, @PvNo, @PayoutDate,
-    @Remarks, @ReceiptFileId, @ReceiptFileName, @ApprovedBy, @ApprovedDate, @SubmittedVia,
+    @Remarks, @ReceiptFileId, @ReceiptFileName, @IsApproved, @ApprovedBy, @ApprovedDate, @SubmittedVia,
     @Direction, @FlowType, @DueDate, @ErpSourceTable, @CompanyCode, @PaymentMethodGl, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)";
 
     private const string SqlClaimSetColumns = @"
@@ -591,6 +626,7 @@ VALUES (@ClaimId, @ReceiptDate, @ProjectId, @SqlAccountProjectCode, @StaffId, @O
     pv_no            = @PvNo,
     payout_date      = @PayoutDate,
     remarks          = @Remarks,
+    is_approved      = @IsApproved,
     approved_by      = @ApprovedBy,
     approved_date    = @ApprovedDate,
     direction        = @Direction,
@@ -627,7 +663,7 @@ WHERE claim_id = @ClaimId
         return new
         {
             c.ClaimId,
-            ReceiptDate = ToDbDate(c.ReceiptDate),
+            ReceiptDate = ToDbDateN(ValidExpiry(c.ReceiptDate)),
             ProjectId = RowDelta.NormUpperKey(c.ProjectId),
             SqlAccountProjectCode = Truncate(RowDelta.Norm(c.SqlAccountProject), 40),
             c.StaffId,
@@ -647,6 +683,7 @@ WHERE claim_id = @ClaimId
             Remarks = RowDelta.Norm(c.Remarks),
             ReceiptFileId = c.ReceiptFileId is > 0 ? c.ReceiptFileId : null,
             ReceiptFileName = c.ReceiptFileId is > 0 ? Truncate(RowDelta.Norm(c.ReceiptFileName), 255) : string.Empty,
+            c.IsApproved,
             ApprovedBy = Truncate(RowDelta.Norm(c.ApprovedBy), 120),
             ApprovedDate = ToDbDateN(ValidExpiry(c.ApprovedDate)),
             SubmittedVia = NormalizeClaimSource(c.SubmittedVia),
@@ -662,15 +699,13 @@ WHERE claim_id = @ClaimId
 
     private static string Truncate(string s, int max) => s.Length <= max ? s : s[..max];
 
-    /// <summary>"" / unknown -> "Excel"; known sources keep their canonical casing.</summary>
+    /// <summary>"SQL Accounting" / "Telegram" keep canonical casing; everything else (empty, legacy "Excel"/"ReceiptImport", unknown) -> "SKSB App".</summary>
     public static string NormalizeClaimSource(string? source)
     {
         string s = (source ?? string.Empty).Trim();
-        if (s.Equals(ClaimSources.ReceiptImport, StringComparison.OrdinalIgnoreCase)) return ClaimSources.ReceiptImport;
-        if (s.Equals(ClaimSources.Telegram, StringComparison.OrdinalIgnoreCase)) return ClaimSources.Telegram;
         if (s.Equals(ClaimSources.SqlAccounting, StringComparison.OrdinalIgnoreCase)) return ClaimSources.SqlAccounting;
-        if (s.Length == 0 || s.Equals(ClaimSources.Excel, StringComparison.OrdinalIgnoreCase)) return ClaimSources.Excel;
-        return Truncate(s, 32);
+        if (s.Equals(ClaimSources.Telegram, StringComparison.OrdinalIgnoreCase)) return ClaimSources.Telegram;
+        return ClaimSources.SksbApp;
     }
 
     /// <summary>"" / unknown -> "Out"; "in" -> "In".</summary>
@@ -685,6 +720,13 @@ WHERE claim_id = @ClaimId
         foreach (string known in ClaimFlowTypes.All)
             if (string.Equals(s, known, StringComparison.OrdinalIgnoreCase)) return known;
         return ClaimFlowTypes.PettyCash;
+    }
+
+    private static bool ReadBool(object? raw)
+    {
+        if (raw == null || raw is DBNull) return false;
+        if (raw is bool b) return b;
+        try { return Convert.ToBoolean(raw, CultureInfo.InvariantCulture); } catch { return false; }
     }
 
     private static long? ReadReceiptFileId(object? raw)
@@ -717,6 +759,7 @@ WHERE claim_id = @ClaimId
         RowDelta.Norm(c.PvNo),
         RowDelta.Norm(c.PayoutDate),
         RowDelta.Norm(c.Remarks),
+        c.IsApproved ? "1" : "0",
         RowDelta.Norm(c.ApprovedBy),
         RowDelta.Norm(c.ApprovedDate),
         NormalizeClaimSource(c.SubmittedVia),
@@ -792,6 +835,7 @@ WHERE claim_id = @ClaimId
         List<ClaimRecord>? touchedFresh = null;
         int serverTotal = 0;
 
+        EnsureClaimSchema();
         Db.ExecuteInTransaction((conn, trans) =>
         {
             EnsureClaimSchemaAndSequences(conn, trans);
@@ -937,6 +981,7 @@ WHERE claim_id = @ClaimId
         Add("PV No", RowDelta.Norm(server.PvNo), RowDelta.Norm(local.PvNo), Text(RowDelta.Norm(server.PvNo)));
         Add("Payout Date", RowDelta.Norm(server.PayoutDate), RowDelta.Norm(local.PayoutDate), Date(server.PayoutDate));
         Add("Remarks", RowDelta.Norm(server.Remarks), RowDelta.Norm(local.Remarks), Text(RowDelta.Norm(server.Remarks)));
+        Add("Approved", server.IsApproved ? "TRUE" : "FALSE", local.IsApproved ? "TRUE" : "FALSE", server.IsApproved);
         Add("Approved By", RowDelta.Norm(server.ApprovedBy), RowDelta.Norm(local.ApprovedBy), Text(RowDelta.Norm(server.ApprovedBy)));
         Add("Approved Date", RowDelta.Norm(server.ApprovedDate), RowDelta.Norm(local.ApprovedDate), Date(server.ApprovedDate));
         Add("Source", NormalizeClaimSource(server.SubmittedVia), NormalizeClaimSource(local.SubmittedVia), server.SubmittedVia);
@@ -1008,6 +1053,7 @@ ON CONFLICT (claim_id, file_id) DO UPDATE SET file_name = EXCLUDED.file_name, do
     {
         var vehicleGl = FetchVehicleGlAccounts();
         ClaimRecord? fresh = null;
+        EnsureClaimSchema();
         Db.ExecuteInTransaction((conn, trans) =>
         {
             EnsureClaimSchemaAndSequences(conn, trans);
@@ -1041,6 +1087,7 @@ WHERE c.claim_id = k.claim_id;", new { ClaimId = claimId }, trans);
         if (ids.Length == 0) return 0;
 
         int updated = 0;
+        EnsureClaimSchema();
         Db.ExecuteInTransaction((conn, trans) =>
         {
             EnsureClaimSchemaAndSequences(conn, trans);
@@ -1051,7 +1098,7 @@ UPDATE claims_master SET
     payout_date = @PayoutDate,
     updated_at  = GREATEST(CURRENT_TIMESTAMP, updated_at + INTERVAL '1 millisecond')
 WHERE claim_id = ANY(@Ids)
-  AND status IN ('Approved', 'Paid');",
+  AND (is_approved = TRUE OR status IN ('Approved', 'Paid'));",
                 new { Status = ClaimStatus.Paid.ToString(), PvNo = RowDelta.Norm(pvNo), PayoutDate = ToDbDate(payoutDate), Ids = ids }, trans);
         });
 
@@ -1059,28 +1106,54 @@ WHERE claim_id = ANY(@Ids)
         return updated;
     }
 
-    /// <summary>Marks Approved claims Paid after the SQL Accounting bridge created their PV. Returns the updated rows.</summary>
+    /// <summary>Legacy overload (no DOCKEY / DTLKEY soft-link).</summary>
     public static List<ClaimRecord> MarkClaimsSyncedToErp(IEnumerable<long> claimIds, string pvNo, DateOnly payoutDate, string paymentMethodGl)
+        => MarkClaimsSyncedToErp((claimIds ?? Enumerable.Empty<long>()).Select(id => (id, (long?)null)).ToList(), pvNo, 0L, payoutDate, paymentMethodGl);
+
+    /// <summary>
+    /// Marks Approved claims Paid after the SQL Accounting bridge created their PV and soft-links each row to its
+    /// GL_CB.DOCKEY / GL_CBDTL.DTLKEY so later SQL Accounting edits flow back in-place (no delete / re-insert).
+    /// App-owned columns (submitted_via, claim_files, remarks, approval trail, project_id, staff_id, other_staffs) are untouched.
+    /// Returns the updated rows.
+    /// </summary>
+    public static List<ClaimRecord> MarkClaimsSyncedToErp(IReadOnlyList<(long ClaimId, long? DtlKey)> lineMappings, string pvNo, long docKey,
+        DateOnly payoutDate, string paymentMethodGl)
     {
-        long[] ids = (claimIds ?? Enumerable.Empty<long>()).Where(id => id > 0).Distinct().ToArray();
-        if (ids.Length == 0) return new List<ClaimRecord>();
+        var pairs = (lineMappings ?? Array.Empty<(long, long?)>())
+            .Where(p => p.ClaimId > 0)
+            .GroupBy(p => p.ClaimId).Select(g => g.First())
+            .ToList();
+        if (pairs.Count == 0) return new List<ClaimRecord>();
 
         var vehicleGl = FetchVehicleGlAccounts();
         var rows = new List<ClaimRecord>();
+        EnsureClaimSchema();
         Db.ExecuteInTransaction((conn, trans) =>
         {
             EnsureClaimSchemaAndSequences(conn, trans);
-            long[] updatedIds = conn.Query<long>(@"
+            var updated = new List<long>();
+            string normPv = RowDelta.Norm(pvNo);
+            var payout = ToDbDate(payoutDate);
+            string pmGl = Truncate(RowDelta.Norm(paymentMethodGl), 40);
+            foreach (var (claimId, dtlKey) in pairs)
+            {
+                long? id = conn.ExecuteScalar<long?>(@"
 UPDATE claims_master SET
     status            = 'Paid',
     pv_no             = @PvNo,
     payout_date       = @PayoutDate,
     payment_method_gl = @PaymentMethodGl,
+    erp_source_table  = 'GL_CBDTL',
+    erp_dockey        = CASE WHEN @DocKey > 0 THEN @DocKey ELSE erp_dockey END,
+    erp_dtlkey        = COALESCE(@DtlKey, erp_dtlkey),
     updated_at        = GREATEST(CURRENT_TIMESTAMP, updated_at + INTERVAL '1 millisecond')
-WHERE claim_id = ANY(@Ids)
-  AND status = 'Approved'
+WHERE claim_id = @ClaimId
+  AND (is_approved = TRUE OR status = 'Approved')
 RETURNING claim_id;",
-                new { PvNo = RowDelta.Norm(pvNo), PayoutDate = ToDbDate(payoutDate), PaymentMethodGl = Truncate(RowDelta.Norm(paymentMethodGl), 40), Ids = ids }, trans).ToArray();
+                    new { PvNo = normPv, PayoutDate = payout, PaymentMethodGl = pmGl, DocKey = docKey, DtlKey = dtlKey is > 0 ? dtlKey : null, ClaimId = claimId }, trans);
+                if (id is > 0) updated.Add(id.Value);
+            }
+            long[] updatedIds = updated.ToArray();
             if (updatedIds.Length == 0) return;
             rows = conn.Query(SqlClaimSelect + " WHERE c.claim_id = ANY(@Ids) ORDER BY c.receipt_date, c.claim_id;", new { Ids = updatedIds }, trans)
                 .Select(r => MapClaimRow((object)r, vehicleGl))
@@ -1103,6 +1176,7 @@ RETURNING claim_id;",
         if (ids.Length == 0) return 0;
 
         int updated = 0;
+        EnsureClaimSchema();
         Db.ExecuteInTransaction((conn, trans) =>
         {
             EnsureClaimSchemaAndSequences(conn, trans);
@@ -1112,7 +1186,8 @@ UPDATE claims_master SET
     payout_date = @PayoutDate,
     updated_at  = GREATEST(CURRENT_TIMESTAMP, updated_at + INTERVAL '1 millisecond')
 WHERE claim_id = ANY(@Ids)
-  AND status = 'Approved';",
+  AND (is_approved = TRUE OR status = 'Approved')
+  AND status NOT IN ('Paid', 'Rejected');",
                 new { PvNo = RowDelta.Norm(pvNo), PayoutDate = ToDbDate(payoutDate), Ids = ids }, trans);
             LinkStoredPaymentVouchers(conn, trans);
         });
@@ -1147,12 +1222,12 @@ ON CONFLICT (claim_id, file_id) DO NOTHING;", transaction: trans);
 INSERT INTO claims_master (
     receipt_date, project_id, staff_id, other_staffs, claim_type_code, vehicle_plate,
     resolved_gl_code, description, vendor_name, receipt_no, amount, tax_code, tax_amount,
-    status, pv_no, payout_date, remarks, approved_by, approved_date, submitted_via,
+    status, pv_no, payout_date, remarks, is_approved, approved_by, approved_date, submitted_via,
     erp_dockey, erp_dtlkey, erp_project_code, created_at, updated_at)
 SELECT
     u.receipt_date, u.project_id, u.staff_id, '', u.claim_type_code, u.vehicle_plate,
     u.resolved_gl_code, u.description, u.vendor_name, u.receipt_no, u.amount, u.tax_code, u.tax_amount,
-    'Paid', u.pv_no, u.payout_date, '', '', NULL, @ErpSource,
+    'Paid', u.pv_no, u.payout_date, '', TRUE, '', NULL, @ErpSource,
     u.erp_dockey, u.erp_dtlkey, u.erp_project_code, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
 FROM UNNEST(
     @ReceiptDates::date[], @ProjectIds::text[], @StaffIds::bigint[], @ClaimTypeCodes::text[],
@@ -1178,6 +1253,7 @@ ON CONFLICT (erp_dtlkey) WHERE erp_dtlkey IS NOT NULL DO UPDATE SET
     tax_code         = EXCLUDED.tax_code,
     tax_amount       = EXCLUDED.tax_amount,
     status           = 'Paid',
+    is_approved      = TRUE,
     pv_no            = EXCLUDED.pv_no,
     payout_date      = EXCLUDED.payout_date,
     erp_dockey       = EXCLUDED.erp_dockey,
@@ -1194,32 +1270,12 @@ WHERE claims_master.receipt_date     IS DISTINCT FROM EXCLUDED.receipt_date
    OR claims_master.tax_code         IS DISTINCT FROM EXCLUDED.tax_code
    OR claims_master.tax_amount       IS DISTINCT FROM EXCLUDED.tax_amount
    OR claims_master.status           IS DISTINCT FROM 'Paid'
+   OR claims_master.is_approved      IS DISTINCT FROM TRUE
    OR claims_master.pv_no            IS DISTINCT FROM EXCLUDED.pv_no
    OR claims_master.payout_date      IS DISTINCT FROM EXCLUDED.payout_date
    OR claims_master.erp_project_code IS DISTINCT FROM EXCLUDED.erp_project_code
    OR (COALESCE(TRIM(claims_master.project_id), '') = '' AND EXCLUDED.project_id <> '')
    OR (claims_master.staff_id <= 0 AND EXCLUDED.staff_id > 0);";
-
-    private static bool IsTokenChar(char ch, bool lettersOrDigits) =>
-        lettersOrDigits ? char.IsLetterOrDigit(ch) : char.IsAsciiLetterOrDigit(ch);
-
-    /// <summary>True when <paramref name="token"/> occurs in <paramref name="text"/> bordered by start/end or non-alphanumerics.</summary>
-    private static bool ContainsWholeToken(string text, string token, bool unicode)
-    {
-        if (token.Length == 0) return false;
-        int from = 0;
-        while (from <= text.Length - token.Length)
-        {
-            int i = text.IndexOf(token, from, StringComparison.OrdinalIgnoreCase);
-            if (i < 0) return false;
-            bool leftOk = i == 0 || !IsTokenChar(text[i - 1], unicode);
-            int end = i + token.Length;
-            bool rightOk = end >= text.Length || !IsTokenChar(text[end], unicode);
-            if (leftOk && rightOk) return true;
-            from = i + 1;
-        }
-        return false;
-    }
 
     public static string TryMatchProject(string? text, IReadOnlyList<string> sortedProjectsUpper)
     {
@@ -1234,6 +1290,8 @@ WHERE claims_master.receipt_date     IS DISTINCT FROM EXCLUDED.receipt_date
     /// Zero-allocation whole-token match of a project code. Tolerates optional ' '/'-' where the code
     /// has a separator or at ASCII letter&lt;-&gt;digit transitions; digit-digit/letter-letter runs stay exact.
     /// </summary>
+    private static bool IsProjectCodeSeparator(char c) => c is ' ' or '-' or '/' or '.' or '_';
+
     private static bool ContainsProjectCodeToken(string text, string projectCode)
     {
         char firstChar = '\0';
@@ -1241,7 +1299,7 @@ WHERE claims_master.receipt_date     IS DISTINCT FROM EXCLUDED.receipt_date
         for (int k = 0; k < projectCode.Length; k++)
         {
             char c = projectCode[k];
-            if (c != '-' && c != ' ') { firstChar = c; firstIdx = k; break; }
+            if (!IsProjectCodeSeparator(c)) { firstChar = c; firstIdx = k; break; }
         }
         if (firstIdx < 0) return false;
         char firstUp = char.ToUpperInvariant(firstChar);
@@ -1258,13 +1316,13 @@ WHERE claims_master.receipt_date     IS DISTINCT FROM EXCLUDED.receipt_date
             for (int pi = firstIdx + 1; pi < projectCode.Length; pi++)
             {
                 char pChar = projectCode[pi];
-                if (pChar == '-' || pChar == ' ') { hadCodeSep = true; continue; }
+                if (IsProjectCodeSeparator(pChar)) { hadCodeSep = true; continue; }
 
                 bool lenient = hadCodeSep ||
                     (char.IsAsciiLetterOrDigit(prevCodeChar) && char.IsAsciiLetterOrDigit(pChar) &&
                      char.IsAsciiLetter(prevCodeChar) != char.IsAsciiLetter(pChar));
                 if (lenient)
-                    while (ti < text.Length && (text[ti] == ' ' || text[ti] == '-')) ti++;
+                    while (ti < text.Length && IsProjectCodeSeparator(text[ti])) ti++;
 
                 if (ti >= text.Length || char.ToUpperInvariant(text[ti]) != char.ToUpperInvariant(pChar))
                 { ok = false; break; }
@@ -1277,11 +1335,249 @@ WHERE claims_master.receipt_date     IS DISTINCT FROM EXCLUDED.receipt_date
         return false;
     }
 
-    private static long TryMatchStaff(string desc, List<(long Id, string Name)> staffNames)
+    // ===========================================================================
+    // Claim -> project targeting (general / iJob / MWO / PVT / F-series + vehicle project codes)
+    // ===========================================================================
+
+    public sealed record ClaimProjectCandidate(string ProjectId, string ReferenceNo, string SqlAccountProjectCode,
+        string VehiclePlate, string ProjectType, DateOnly? StartDate, DateOnly? TargetEndDate, string Status,
+        bool IsAuthoritativeVehicleLink);
+
+    public sealed class ClaimProjectMatcher
     {
-        foreach (var (id, name) in staffNames)
-            if (ContainsWholeToken(desc, name, unicode: true)) return id;
-        return 0L;
+        public sealed record VehicleProjectEntry(string ProjectId, string Kind, DateOnly? StartDate, DateOnly? EndDate,
+            bool IsAuthoritativeVehicleLink, bool IsActive);
+
+        public static ClaimProjectMatcher Empty { get; } = new(Array.Empty<ClaimProjectCandidate>());
+
+        private static readonly System.Text.RegularExpressions.Regex DocTokenRegex =
+            new(@"SA-\d{5,}|\b\d{6,10}\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+        public IReadOnlyList<string> SortedProjectsUpper { get; }
+        public IReadOnlyList<(string RefNorm, string ProjectId)> ReferenceNoEntries { get; }
+        public IReadOnlyDictionary<string, string> UniqueSqlAccountProjectMap { get; }
+        public IReadOnlyDictionary<string, List<VehicleProjectEntry>> VehicleProjectsByPlate { get; }
+        public IReadOnlyList<string> KnownVehiclePlates { get; }
+        private readonly HashSet<string> _ambiguousSqlCodes = new(StringComparer.OrdinalIgnoreCase);
+
+        public ClaimProjectMatcher(IEnumerable<ClaimProjectCandidate> candidates)
+        {
+            var list = (candidates ?? Array.Empty<ClaimProjectCandidate>())
+                .Where(c => !string.IsNullOrWhiteSpace(c.ProjectId)).ToList();
+
+            SortedProjectsUpper = list.Select(c => c.ProjectId.Trim().ToUpperInvariant())
+                .Distinct().OrderByDescending(p => p.Length).ThenBy(p => p, StringComparer.Ordinal).ToList();
+
+            // Reference numbers: unique across projects only.
+            var refOwners = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+            void AddRef(string r, string pid)
+            {
+                if (!refOwners.TryGetValue(r, out var set)) refOwners[r] = set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                set.Add(pid);
+            }
+            foreach (var c in list)
+            {
+                string r = (c.ReferenceNo ?? string.Empty).Trim().ToUpperInvariant();
+                string pid = c.ProjectId.Trim().ToUpperInvariant();
+                if (r.Length >= 5) AddRef(r, pid);
+                string t = r.TrimStart('0');
+                if (t.Length >= 6 && t != r) AddRef(t, pid);
+            }
+            ReferenceNoEntries = refOwners.Where(kv => kv.Value.Count == 1)
+                .Select(kv => (kv.Key, kv.Value.First()))
+                .OrderByDescending(e => e.Key.Length).ThenBy(e => e.Key, StringComparer.Ordinal).ToList();
+
+            // SQL Account project code -> project (only when exactly one project owns the code and it is non-vehicle).
+            var bySql = list.Select(c => (Code: (c.SqlAccountProjectCode ?? string.Empty).Trim().ToUpperInvariant(), C: c))
+                .Where(x => x.Code.Length > 0 && x.Code != "----")
+                .GroupBy(x => x.Code, StringComparer.OrdinalIgnoreCase);
+            var uniq = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var g in bySql)
+            {
+                var ids = g.Select(x => x.C.ProjectId.Trim().ToUpperInvariant()).Distinct().ToList();
+                if (ids.Count > 1) { _ambiguousSqlCodes.Add(g.Key); continue; }
+                if (string.IsNullOrWhiteSpace(g.First().C.VehiclePlate)) uniq[g.Key] = ids[0];
+            }
+            UniqueSqlAccountProjectMap = uniq;
+
+            var veh = new Dictionary<string, List<VehicleProjectEntry>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var c in list)
+            {
+                if (string.IsNullOrWhiteSpace(c.VehiclePlate)) continue;
+                if ((c.Status ?? string.Empty).Equals("Cancelled", StringComparison.OrdinalIgnoreCase)) continue;
+                string plate = VehicleGlAccountRecord.NormalizePlateKey(c.VehiclePlate);
+                if (plate.Length == 0) continue;
+                string pid = c.ProjectId.Trim().ToUpperInvariant();
+                if (!veh.TryGetValue(plate, out var l)) veh[plate] = l = new List<VehicleProjectEntry>();
+                l.Add(new VehicleProjectEntry(pid, DeriveKind(pid, c.ProjectType), c.StartDate, c.TargetEndDate ?? c.StartDate,
+                    c.IsAuthoritativeVehicleLink, (c.Status ?? string.Empty).Equals("Active", StringComparison.OrdinalIgnoreCase)));
+            }
+            VehicleProjectsByPlate = veh;
+            KnownVehiclePlates = veh.Keys.OrderByDescending(k => k.Length).ThenBy(k => k, StringComparer.Ordinal).ToList();
+        }
+
+        private static string DeriveKind(string projectIdUpper, string? projectType)
+        {
+            foreach (var k in new[] { "RTX", "INS", "ISP", "PRM", "SVC", "MNT", "CLM" })
+                if (projectIdUpper.Contains("-" + k + "-", StringComparison.Ordinal)) return k;
+            return (projectType ?? string.Empty).Trim().ToLowerInvariant() switch
+            {
+                "vehicle_inspection" => "ISP",
+                "vehicle_service" => "SVC",
+                "vehicle_maintenance" => "MNT",
+                _ => string.Empty
+            };
+        }
+
+        private static bool Has(string up, params string[] needles)
+        {
+            foreach (var n in needles) if (up.Contains(n, StringComparison.Ordinal)) return true;
+            return false;
+        }
+
+        private static string InferClaimKind(string? description, string? claimTypeCode)
+        {
+            string up = (description ?? string.Empty).ToUpperInvariant();
+            if (Has(up, "ROADTAX", "ROAD TAX", "R/TAX", "LESEN KENDERAAN") || ContainsProjectCodeToken(up, "LKM")) return "RTX";
+            if (Has(up, "INSUR", "TAKAFUL", "MOTOR POLICY", "COVER NOTE")) return "INS";
+            if (Has(up, "PUSPAKOM", "INSPECT", "BERKALA", "PEMERIKSAAN")) return "ISP";
+            if (Has(up, "PERMIT", "APAD", "SPAD", "LPKP")) return "PRM";
+            if (Has(up, "ACCIDENT", "INSURANCE CLAIM")) return "CLM";
+            if (Has(up, "SERVIS", "ENGINE OIL", "OIL FILTER", "MINYAK HITAM") ||
+                (up.Contains("SERVICE", StringComparison.Ordinal) && !up.Contains("SERVICE CHARGE", StringComparison.Ordinal) && !up.Contains("CALIBRATION", StringComparison.Ordinal)))
+                return "SVC";
+            return "MNT"; // 906-000 or default fallback for vehicle-linked claims
+        }
+
+        private static bool KindCompatible(string claimKind, string candKind) => claimKind switch
+        {
+            "SVC" or "MNT" => candKind is "SVC" or "MNT",
+            _ => candKind == claimKind
+        };
+
+        private static int DiffDays(DateOnly d, DateOnly? start, DateOnly? end)
+        {
+            if (!start.HasValue) return int.MaxValue;
+            var s = start.Value; var e = end ?? s;
+            if (e < s) e = s;
+            if (d >= s && d <= e) return 0;
+            return Math.Min(Math.Abs(d.DayNumber - s.DayNumber), Math.Abs(d.DayNumber - e.DayNumber));
+        }
+
+        public (string ProjectId, string MatchedVehiclePlate) Match(string? description, string? receiptNo = null,
+            string? erpProjectCode = null, string? vehiclePlate = null, string? claimTypeCode = null, DateOnly? receiptDate = null)
+        {
+            // 1. Direct project code token.
+            string hit = TryMatchProject(description, SortedProjectsUpper);
+            if (hit.Length == 0) hit = TryMatchProject(receiptNo, SortedProjectsUpper);
+            if (hit.Length > 0) return (hit, string.Empty);
+
+            // 2. IJOB prefix fallback.
+            string desc = description ?? string.Empty;
+            string docNo = (receiptNo ?? string.Empty).Trim();
+            bool ijob = (erpProjectCode?.Contains("IJOB", StringComparison.OrdinalIgnoreCase) ?? false)
+                || desc.Contains("IJOB", StringComparison.OrdinalIgnoreCase)
+                || desc.Contains("CLAIM NO", StringComparison.OrdinalIgnoreCase);
+            if (ijob)
+            {
+                if (docNo.Any(char.IsDigit))
+                {
+                    hit = TryMatchProject("IJOB-" + docNo.TrimStart('0') + " IJOB-" + docNo, SortedProjectsUpper);
+                    if (hit.Length > 0) return (hit, string.Empty);
+                }
+                foreach (System.Text.RegularExpressions.Match m in DocTokenRegex.Matches(desc))
+                {
+                    foreach (string tok in new[] { m.Value, m.Value.TrimStart('0') }.Where(t => t.Length > 0).Distinct())
+                    {
+                        hit = TryMatchProject("IJOB-" + tok, SortedProjectsUpper);
+                        if (hit.Length > 0) return (hit, string.Empty);
+                    }
+                }
+            }
+
+            // 3. Reference number.
+            foreach (string? text in new[] { description, receiptNo })
+            {
+                if (string.IsNullOrWhiteSpace(text)) continue;
+                foreach (var (refNorm, pid) in ReferenceNoEntries)
+                {
+                    if (refNorm.All(char.IsAsciiDigit) && refNorm.Length < 6) continue;
+                    if (ContainsProjectCodeToken(text, refNorm)) return (pid, string.Empty);
+                }
+            }
+
+            // 4. Vehicle project code.
+            string plateNorm = VehicleGlAccountRecord.NormalizePlateKey(vehiclePlate);
+            if (plateNorm.Length == 0 && !string.IsNullOrWhiteSpace(description))
+            {
+                foreach (string plate in KnownVehiclePlates)
+                    if (ContainsProjectCodeToken(description, plate)) { plateNorm = plate; break; }
+            }
+            if (plateNorm.Length > 0 && receiptDate.HasValue && VehicleProjectsByPlate.TryGetValue(plateNorm, out var cands))
+            {
+                string claimKind = InferClaimKind(description, claimTypeCode);
+                var best = cands
+                    .Where(c => KindCompatible(claimKind, c.Kind))
+                    .Select(c => (C: c, Diff: DiffDays(receiptDate.Value, c.StartDate, c.EndDate)))
+                    .Where(x => x.C.StartDate.HasValue && x.Diff <= 30)
+                    .OrderByDescending(x => x.C.Kind == claimKind)
+                    .ThenBy(x => x.Diff)
+                    .ThenByDescending(x => x.C.IsAuthoritativeVehicleLink)
+                    .ThenByDescending(x => x.C.IsActive)
+                    .ThenByDescending(x => !x.C.ProjectId.StartsWith("VEH-", StringComparison.OrdinalIgnoreCase))
+                    .ThenBy(x => x.C.ProjectId, StringComparer.Ordinal)
+                    .Select(x => x.C).FirstOrDefault();
+                if (best != null) return (best.ProjectId, plateNorm);
+            }
+
+            // 5. Unique 1-to-1 SQL Account project code fallback.
+            if (!string.IsNullOrWhiteSpace(erpProjectCode))
+            {
+                string code = erpProjectCode.Trim().ToUpperInvariant();
+                if (UniqueSqlAccountProjectMap.TryGetValue(code, out var pid)) return (pid, string.Empty);
+                if (code != "----" && !_ambiguousSqlCodes.Contains(code))
+                {
+                    hit = TryMatchProject(code, SortedProjectsUpper);
+                    if (hit.Length > 0) return (hit, string.Empty);
+                }
+            }
+            return (string.Empty, string.Empty);
+        }
+    }
+
+    private static ClaimProjectMatcher LoadClaimProjectMatcher(IDbConnection conn, IDbTransaction trans)
+    {
+        var linked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string table in new[] { "vehicle_road_taxes", "vehicle_inspections", "vehicle_insurances", "vehicle_permits",
+                     "vehicle_maintenance", "vehicle_services", "vehicle_insurance_claims" })
+        {
+            try
+            {
+                bool exists = conn.ExecuteScalar<bool>("SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = @T AND column_name = 'project_code');", new { T = table }, trans);
+                if (!exists) continue;
+                foreach (string code in conn.Query<string>($"SELECT DISTINCT TRIM(project_code) FROM {table} WHERE COALESCE(TRIM(project_code), '') <> '';", transaction: trans))
+                    linked.Add(code.ToUpperInvariant());
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Info($"[ServerDispatcher] Claim project matcher: skipped {table} linked codes ({ex.Message}).");
+            }
+        }
+
+        var candidates = conn.Query(@"
+SELECT project_id, COALESCE(reference_no, '') AS reference_no, COALESCE(sql_account_project_code, '') AS sql_code,
+       COALESCE(vehicle_plate, '') AS plate, COALESCE(project_type, '') AS project_type,
+       start_date, target_end_date, COALESCE(status, '') AS status
+FROM project_master;", transaction: trans)
+            .Select(r =>
+            {
+                string pid = ((string)r.project_id).Trim();
+                return new ClaimProjectCandidate(pid, (string)r.reference_no, (string)r.sql_code, (string)r.plate, (string)r.project_type,
+                    ServerSyncHelper.ValidDate((object?)r.start_date),
+                    ServerSyncHelper.ValidDate((object?)r.target_end_date),
+                    (string)r.status, linked.Contains(pid));
+            }).ToList();
+        return new ClaimProjectMatcher(candidates);
     }
 
     /// <summary>
@@ -1301,18 +1597,17 @@ WHERE claims_master.receipt_date     IS DISTINCT FROM EXCLUDED.receipt_date
             .OrderByDescending(p => p.Length)
             .ToList();
 
-        var sortedStaff = (staffList ?? Array.Empty<(long, string, string)>())
-            .SelectMany(s => new[] { (Id: s.StaffId, Name: (s.ShortName ?? string.Empty).Trim()), (Id: s.StaffId, Name: (s.FullName ?? string.Empty).Trim()) })
-            .Where(s => s.Id > 0 && s.Name.Length >= 2)
-            .OrderByDescending(s => s.Name.Length)
-            .ToList();
+        var staffMatcher = StaffLookupHelper.BuildFullNameTextMatcher(
+            (staffList ?? Array.Empty<(long, string, string)>()).Select(s => (s.StaffId, s.FullName ?? string.Empty)));
 
         int upserted = 0, autoPaid = 0;
         string erpSource = ClaimSources.SqlAccounting;
 
+        EnsureClaimSchema();
         Db.ExecuteInTransaction((conn, trans) =>
         {
             EnsureClaimSchemaAndSequences(conn, trans);
+            var projectMatcher = LoadClaimProjectMatcher(conn, trans);
 
             if (snapshot.ActivePvNos.Count > 0)
             {
@@ -1321,7 +1616,8 @@ UPDATE claims_master
 SET status = 'Paid',
     updated_at = GREATEST(CURRENT_TIMESTAMP, updated_at + INTERVAL '1 millisecond')
 WHERE submitted_via <> @ErpSource
-  AND status = 'Approved'
+  AND (is_approved = TRUE OR status = 'Approved')
+  AND status NOT IN ('Paid', 'Rejected')
   AND COALESCE(TRIM(pv_no), '') <> ''
   AND UPPER(TRIM(pv_no)) = ANY(@ActivePvNos);",
                     new { ErpSource = erpSource, ActivePvNos = snapshot.ActivePvNos.Select(p => p.Trim().ToUpperInvariant()).ToArray() }, trans);
@@ -1330,7 +1626,7 @@ WHERE submitted_via <> @ErpSource
             var appOwnedPvNos = new HashSet<string>(
                 conn.Query<string>(@"
 SELECT DISTINCT UPPER(TRIM(pv_no)) FROM claims_master
-WHERE submitted_via <> @ErpSource AND COALESCE(TRIM(pv_no), '') <> '';",
+WHERE submitted_via <> @ErpSource AND erp_dtlkey IS NULL AND COALESCE(TRIM(pv_no), '') <> '';",
                     new { ErpSource = erpSource }, trans),
                 StringComparer.OrdinalIgnoreCase);
 
@@ -1372,9 +1668,12 @@ FROM lookup_sql_vehicle_gl_accounts;", transaction: trans)
                     vehiclePlate = veh.Plate;
                 }
 
-                receiptDates.Add(ToDbDate(line.GstDocDate ?? line.DocDate));
-                projectIdsArr.Add(TryMatchProject(line.Description, sortedProjects));
-                staffIdsArr.Add(TryMatchStaff(line.Description, sortedStaff));
+                var pcReceiptDate = line.GstDocDate ?? line.DocDate;
+                receiptDates.Add(ToDbDate(pcReceiptDate));
+                var (pcProj, pcPlate) = projectMatcher.Match(line.Description, line.GstDocNo, line.ProjectCode, vehiclePlate, claimTypeCode, pcReceiptDate);
+                if (vehiclePlate.Length == 0 && pcPlate.Length > 0) vehiclePlate = pcPlate;
+                projectIdsArr.Add(pcProj);
+                staffIdsArr.Add(staffMatcher.MatchInText(line.Description));
                 claimTypeCodes.Add(claimTypeCode);
                 vehiclePlates.Add(vehiclePlate);
                 resolvedGlCodes.Add(gl);
@@ -1444,13 +1743,13 @@ WHERE submitted_via = @ErpSource
 INSERT INTO claims_master (
     receipt_date, project_id, staff_id, other_staffs, claim_type_code, vehicle_plate,
     resolved_gl_code, description, vendor_name, receipt_no, amount, tax_code, tax_amount,
-    status, pv_no, payout_date, remarks, approved_by, approved_date, submitted_via,
+    status, pv_no, payout_date, remarks, is_approved, approved_by, approved_date, submitted_via,
     erp_dockey, erp_dtlkey, erp_project_code, direction, flow_type, erp_source_table, company_code, payment_method_gl,
     created_at, updated_at)
 SELECT
     u.receipt_date, u.project_id, u.staff_id, '', u.claim_type_code, u.vehicle_plate,
     u.resolved_gl_code, u.description, u.vendor_name, u.receipt_no, u.amount, u.tax_code, u.tax_amount,
-    'Paid', u.pv_no, u.payout_date, '', '', NULL, @ErpSource,
+    'Paid', u.pv_no, u.payout_date, '', TRUE, '', NULL, @ErpSource,
     u.erp_dockey, u.erp_dtlkey, u.erp_project_code, u.direction, u.flow_type, 'GL_CBDTL', '', u.payment_method_gl,
     CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
 FROM UNNEST(
@@ -1477,6 +1776,7 @@ ON CONFLICT (erp_dtlkey) WHERE erp_dtlkey IS NOT NULL DO UPDATE SET
     tax_code         = EXCLUDED.tax_code,
     tax_amount       = EXCLUDED.tax_amount,
     status           = 'Paid',
+    is_approved      = TRUE,
     pv_no            = EXCLUDED.pv_no,
     payout_date      = EXCLUDED.payout_date,
     erp_dockey       = EXCLUDED.erp_dockey,
@@ -1497,6 +1797,7 @@ WHERE claims_master.receipt_date     IS DISTINCT FROM EXCLUDED.receipt_date
    OR claims_master.tax_code         IS DISTINCT FROM EXCLUDED.tax_code
    OR claims_master.tax_amount       IS DISTINCT FROM EXCLUDED.tax_amount
    OR claims_master.status           IS DISTINCT FROM 'Paid'
+   OR claims_master.is_approved      IS DISTINCT FROM TRUE
    OR claims_master.pv_no            IS DISTINCT FROM EXCLUDED.pv_no
    OR claims_master.payout_date      IS DISTINCT FROM EXCLUDED.payout_date
    OR claims_master.erp_project_code IS DISTINCT FROM EXCLUDED.erp_project_code
@@ -1508,29 +1809,34 @@ WHERE claims_master.receipt_date     IS DISTINCT FROM EXCLUDED.receipt_date
    OR (claims_master.staff_id <= 0 AND EXCLUDED.staff_id > 0);";
 
     /// <summary>
-    /// Open invoice upsert (AP_PI / AR_IV). On conflict the user's status (Draft/Approved/Rejected), approval fields,
-    /// remarks and project_id are preserved; only a previously Settled row is reopened with the insert status.
+    /// Open invoice upsert (AP_PI / AR_IV). On conflict the user's status, remarks and project_id are preserved;
+    /// SQL Accounting rows are auto-approved (is_approved = TRUE) unless Rejected; only a previously Settled row is reopened with the insert status.
     /// </summary>
     private const string SqlErpInvoiceBulkUpsert = @"
 INSERT INTO claims_master (
     receipt_date, due_date, project_id, staff_id, other_staffs, claim_type_code, vehicle_plate,
     resolved_gl_code, description, vendor_name, receipt_no, amount, tax_code, tax_amount,
-    status, pv_no, payout_date, remarks, approved_by, approved_date, submitted_via,
+    status, pv_no, payout_date, remarks, is_approved, approved_by, approved_date, submitted_via,
     erp_dockey, erp_dtlkey, erp_project_code, direction, flow_type, erp_source_table, company_code,
     created_at, updated_at)
 SELECT
-    u.receipt_date, u.due_date, u.project_id, 0, '', '', '',
-    '', u.description, u.vendor_name, u.receipt_no, u.amount, '', 0,
-    @InsertStatus, '', NULL, '', '', NULL, @ErpSource,
+    u.receipt_date, u.due_date, u.project_id, 0, '', u.claim_type_code, u.vehicle_plate,
+    u.resolved_gl_code, u.description, u.vendor_name, u.receipt_no, u.amount, '', 0,
+    @InsertStatus, '', NULL, '', TRUE, '', NULL, @ErpSource,
     u.erp_dockey, NULL, u.erp_project_code, @Direction, @FlowType, @SourceTable, u.company_code,
     CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
 FROM UNNEST(
     @ReceiptDates::date[], @DueDates::date[], @ProjectIds::text[], @Descriptions::text[], @VendorNames::text[],
-    @ReceiptNos::text[], @Amounts::numeric[], @ErpDocKeys::bigint[], @ErpProjectCodes::text[], @CompanyCodes::text[]
+    @ReceiptNos::text[], @Amounts::numeric[], @ErpDocKeys::bigint[], @ErpProjectCodes::text[], @CompanyCodes::text[],
+    @ClaimTypeCodes::text[], @VehiclePlates::text[], @ResolvedGlCodes::text[]
 ) AS u(
     receipt_date, due_date, project_id, description, vendor_name,
-    receipt_no, amount, erp_dockey, erp_project_code, company_code)
+    receipt_no, amount, erp_dockey, erp_project_code, company_code,
+    claim_type_code, vehicle_plate, resolved_gl_code)
 ON CONFLICT (erp_source_table, erp_dockey) WHERE erp_source_table IN ('AP_PI', 'AR_IV') AND erp_dockey IS NOT NULL DO UPDATE SET
+    claim_type_code  = EXCLUDED.claim_type_code,
+    vehicle_plate    = EXCLUDED.vehicle_plate,
+    resolved_gl_code = EXCLUDED.resolved_gl_code,
     receipt_date     = EXCLUDED.receipt_date,
     due_date         = EXCLUDED.due_date,
     description      = EXCLUDED.description,
@@ -1541,6 +1847,7 @@ ON CONFLICT (erp_source_table, erp_dockey) WHERE erp_source_table IN ('AP_PI', '
     erp_project_code = EXCLUDED.erp_project_code,
     project_id       = CASE WHEN COALESCE(TRIM(claims_master.project_id), '') = '' THEN EXCLUDED.project_id ELSE claims_master.project_id END,
     status           = CASE WHEN claims_master.status = 'Settled' THEN EXCLUDED.status ELSE claims_master.status END,
+    is_approved      = CASE WHEN claims_master.status = 'Rejected' THEN claims_master.is_approved ELSE TRUE END,
     updated_at       = CURRENT_TIMESTAMP
 WHERE claims_master.receipt_date     IS DISTINCT FROM EXCLUDED.receipt_date
    OR (COALESCE(TRIM(claims_master.project_id), '') = '' AND EXCLUDED.project_id <> '')
@@ -1551,6 +1858,10 @@ WHERE claims_master.receipt_date     IS DISTINCT FROM EXCLUDED.receipt_date
    OR claims_master.receipt_no       IS DISTINCT FROM EXCLUDED.receipt_no
    OR claims_master.amount           IS DISTINCT FROM EXCLUDED.amount
    OR claims_master.erp_project_code IS DISTINCT FROM EXCLUDED.erp_project_code
+   OR claims_master.claim_type_code  IS DISTINCT FROM EXCLUDED.claim_type_code
+   OR claims_master.vehicle_plate    IS DISTINCT FROM EXCLUDED.vehicle_plate
+   OR claims_master.resolved_gl_code IS DISTINCT FROM EXCLUDED.resolved_gl_code
+   OR (claims_master.status <> 'Rejected' AND claims_master.is_approved IS DISTINCT FROM TRUE)
    OR claims_master.status           = 'Settled';";
 
     /// <summary>direction / flow_type of a settled cash book line from its document types and header description.</summary>
@@ -1586,18 +1897,17 @@ WHERE claims_master.receipt_date     IS DISTINCT FROM EXCLUDED.receipt_date
             .OrderByDescending(p => p.Length)
             .ToList();
 
-        var sortedStaff = (staffList ?? Array.Empty<(long, string, string)>())
-            .SelectMany(s => new[] { (Id: s.StaffId, Name: (s.ShortName ?? string.Empty).Trim()), (Id: s.StaffId, Name: (s.FullName ?? string.Empty).Trim()) })
-            .Where(s => s.Id > 0 && s.Name.Length >= 2)
-            .OrderByDescending(s => s.Name.Length)
-            .ToList();
+        var staffMatcher = StaffLookupHelper.BuildFullNameTextMatcher(
+            (staffList ?? Array.Empty<(long, string, string)>()).Select(s => (s.StaffId, s.FullName ?? string.Empty)));
 
         int upserted = 0, autoPaid = 0, settled = 0;
         string erpSource = ClaimSources.SqlAccounting;
 
+        EnsureClaimSchema();
         Db.ExecuteInTransaction((conn, trans) =>
         {
             EnsureClaimSchemaAndSequences(conn, trans);
+            var projectMatcher = LoadClaimProjectMatcher(conn, trans);
 
             // ---- Step A: app-owned Approved petty cash claims whose PV now exists in the ERP -> Paid.
             if (snapshot.ActivePvNos.Count > 0)
@@ -1608,16 +1918,19 @@ SET status = 'Paid',
     updated_at = GREATEST(CURRENT_TIMESTAMP, updated_at + INTERVAL '1 millisecond')
 WHERE (flow_type = 'Petty Cash' OR submitted_via <> @ErpSource)
   AND submitted_via <> @ErpSource
-  AND status = 'Approved'
+  AND (is_approved = TRUE OR status = 'Approved')
+  AND status NOT IN ('Paid', 'Rejected')
   AND COALESCE(TRIM(pv_no), '') <> ''
   AND UPPER(TRIM(pv_no)) = ANY(@ActivePvNos);",
                     new { ErpSource = erpSource, ActivePvNos = snapshot.ActivePvNos.Select(p => p.Trim().ToUpperInvariant()).ToArray() }, trans);
             }
 
+            // Only legacy app-owned rows (no DTLKEY soft-link) block the mirror; soft-linked rows are updated in-place
+            // by SqlErpCashBookBulkUpsert (ON CONFLICT (erp_dtlkey)) preserving project/staff/remarks/approval/files.
             var appOwnedPvNos = new HashSet<string>(
                 conn.Query<string>(@"
 SELECT DISTINCT UPPER(TRIM(pv_no)) FROM claims_master
-WHERE submitted_via <> @ErpSource AND COALESCE(TRIM(pv_no), '') <> '';",
+WHERE submitted_via <> @ErpSource AND erp_dtlkey IS NULL AND COALESCE(TRIM(pv_no), '') <> '';",
                     new { ErpSource = erpSource }, trans),
                 StringComparer.OrdinalIgnoreCase);
 
@@ -1693,17 +2006,21 @@ WHERE c.submitted_via <> @ErpSource
                 }
                 var (direction, flowType) = ClassifyCashBookLine(line);
 
-                receiptDates.Add(ToDbDate(line.GstDocDate ?? line.DocDate));
-                projectIdsArr.Add(TryMatchProject(line.Description, sortedProjects));
-                staffIdsArr.Add(TryMatchStaff(line.Description, sortedStaff));
+                string receiptNo = !string.IsNullOrWhiteSpace(line.GstDocNo) ? Truncate(line.GstDocNo, 80)
+                    : knockoffInvoicesByPv.TryGetValue(line.DocNo.Trim(), out var invList) ? Truncate(invList, 80)
+                    : string.Empty;
+                var lineDate = line.GstDocDate ?? line.DocDate;
+                receiptDates.Add(ToDbDate(lineDate));
+                var (matchedProj, matchedPlate) = projectMatcher.Match(line.Description, receiptNo, line.ProjectCode, vehiclePlate, claimTypeCode, lineDate);
+                if (vehiclePlate.Length == 0 && matchedPlate.Length > 0) vehiclePlate = matchedPlate;
+                projectIdsArr.Add(matchedProj);
+                staffIdsArr.Add(staffMatcher.MatchInText(line.Description));
                 claimTypeCodes.Add(claimTypeCode);
                 vehiclePlates.Add(vehiclePlate);
                 resolvedGlCodes.Add(gl);
                 descriptions.Add(line.Description ?? string.Empty);
                 vendorNames.Add(Truncate(line.CompanyName, 256));
-                receiptNos.Add(!string.IsNullOrWhiteSpace(line.GstDocNo) ? Truncate(line.GstDocNo, 80)
-                    : knockoffInvoicesByPv.TryGetValue(line.DocNo.Trim(), out var invList) ? Truncate(invList, 80)
-                    : string.Empty);
+                receiptNos.Add(receiptNo);
                 amounts.Add(decimal.Round(line.Amount, 2));
                 taxCodes.Add(Truncate(line.TaxCode, 16));
                 taxAmounts.Add(decimal.Round(line.TaxAmount, 2));
@@ -1750,6 +2067,31 @@ WHERE c.submitted_via <> @ErpSource
             {
                 var rows = invoices.Where(i => i.DocKey > 0).GroupBy(i => i.DocKey).Select(g => g.First()).ToList();
                 if (rows.Count == 0) return 0;
+
+                var invClaimTypeCodes = new string[rows.Count];
+                var invVehiclePlates = new string[rows.Count];
+                var invResolvedGlCodes = new string[rows.Count];
+                var invProjectIds = new string[rows.Count];
+                for (int r = 0; r < rows.Count; r++)
+                {
+                    var i = rows[r];
+                    string gl = (i.GlCode ?? string.Empty).Trim();
+                    string claimTypeCode = gl, vehiclePlate = string.Empty;
+                    if (gl.Length > 0 && vehicleByGl.TryGetValue(gl, out var veh))
+                    {
+                        claimTypeCode = veh.Parent;
+                        vehiclePlate = veh.Plate;
+                    }
+                    string docNo = (i.DocNo ?? string.Empty).Trim();
+                    string projectCode = i.ProjectCode ?? string.Empty;
+                    var (matchedProj, matchedPlate) = projectMatcher.Match(i.Description, docNo, projectCode, vehiclePlate, claimTypeCode, i.DocDate);
+                    if (vehiclePlate.Length == 0 && matchedPlate.Length > 0) vehiclePlate = matchedPlate;
+                    invClaimTypeCodes[r] = claimTypeCode;
+                    invVehiclePlates[r] = vehiclePlate;
+                    invResolvedGlCodes[r] = gl;
+                    invProjectIds[r] = matchedProj;
+                }
+
                 return conn.Execute(SqlErpInvoiceBulkUpsert, new
                 {
                     ErpSource = erpSource,
@@ -1759,7 +2101,10 @@ WHERE c.submitted_via <> @ErpSource
                     InsertStatus = insertStatus,
                     ReceiptDates = rows.Select(i => ToDbDate(i.DocDate)).ToArray(),
                     DueDates = rows.Select(i => i.DueDate.HasValue ? (DateTime?)ToDbDate(i.DueDate.Value) : null).ToArray(),
-                    ProjectIds = rows.Select(i => TryMatchProject(i.Description + " " + i.ProjectCode, sortedProjects)).ToArray(),
+                    ProjectIds = invProjectIds,
+                    ClaimTypeCodes = invClaimTypeCodes,
+                    VehiclePlates = invVehiclePlates,
+                    ResolvedGlCodes = invResolvedGlCodes,
                     Descriptions = rows.Select(i => i.Description ?? string.Empty).ToArray(),
                     VendorNames = rows.Select(i => Truncate(i.CompanyName ?? string.Empty, 256)).ToArray(),
                     ReceiptNos = rows.Select(i => Truncate(i.DocNo ?? string.Empty, 80)).ToArray(),
@@ -1771,7 +2116,7 @@ WHERE c.submitted_via <> @ErpSource
             }
 
             upserted += UpsertInvoices(snapshot.OpenSupplierInvoices, ClaimErpSources.ApPi,
-                ClaimDirections.Out, ClaimFlowTypes.SupplierPayment, ClaimStatus.Draft.ToString());
+                ClaimDirections.Out, ClaimFlowTypes.SupplierPayment, ClaimStatus.Unpaid.ToString());
             upserted += UpsertInvoices(snapshot.OpenCustomerInvoices, ClaimErpSources.ArIv,
                 ClaimDirections.In, ClaimFlowTypes.CustomerInvoice, ClaimStatus.Receivable.ToString());
 
@@ -1804,6 +2149,7 @@ ON CONFLICT (claim_id, file_id) DO NOTHING;",
 UPDATE claims_master t SET
     receipt_file_id   = COALESCE(t.receipt_file_id, f.file_id),
     receipt_file_name = CASE WHEN t.receipt_file_id IS NULL AND f.file_id IS NOT NULL THEN COALESCE(f.file_name, '') ELSE t.receipt_file_name END,
+    is_approved       = (t.is_approved OR s.is_approved),
     approved_by       = CASE WHEN COALESCE(TRIM(t.approved_by), '') = '' THEN s.approved_by ELSE t.approved_by END,
     approved_date     = COALESCE(t.approved_date, s.approved_date),
     updated_at        = GREATEST(CURRENT_TIMESTAMP, t.updated_at + INTERVAL '1 millisecond')
@@ -1846,6 +2192,35 @@ WHERE erp_source_table = 'GL_CBDTL'
   AND NOT (erp_dtlkey = ANY(@Keys));", new { Keys = allKeys }, trans);
             }
 
+            // ---- Backfill: claims still without a project (any source) get a second matching pass.
+            var blanks = conn.Query(@"
+SELECT claim_id, COALESCE(description, '') AS description, COALESCE(receipt_no, '') AS receipt_no,
+       COALESCE(erp_project_code, '') AS erp_project_code, COALESCE(vehicle_plate, '') AS vehicle_plate,
+       COALESCE(claim_type_code, '') AS claim_type_code, receipt_date
+FROM claims_master
+WHERE COALESCE(TRIM(project_id), '') = '' AND status <> 'Rejected';", transaction: trans).ToList();
+            var bfIds = new List<long>(); var bfProjects = new List<string>(); var bfPlates = new List<string>();
+            foreach (var b in blanks)
+            {
+                DateOnly? rd = ServerSyncHelper.ValidDate((object?)b.receipt_date);
+                var (bp, bpl) = projectMatcher.Match((string)b.description, (string)b.receipt_no, (string)b.erp_project_code,
+                    (string)b.vehicle_plate, (string)b.claim_type_code, rd);
+                if (bp.Length == 0) continue;
+                bfIds.Add((long)b.claim_id); bfProjects.Add(bp); bfPlates.Add(bpl);
+            }
+            if (bfIds.Count > 0)
+            {
+                conn.Execute(@"
+UPDATE claims_master c
+SET project_id = u.project_id,
+    vehicle_plate = CASE WHEN COALESCE(TRIM(c.vehicle_plate), '') = '' AND u.vehicle_plate <> '' THEN u.vehicle_plate ELSE c.vehicle_plate END,
+    updated_at = GREATEST(CURRENT_TIMESTAMP, c.updated_at + INTERVAL '1 millisecond')
+FROM UNNEST(@Ids::bigint[], @ProjectIds::text[], @Plates::text[]) AS u(claim_id, project_id, vehicle_plate)
+WHERE c.claim_id = u.claim_id AND COALESCE(TRIM(c.project_id), '') = '';",
+                    new { Ids = bfIds.ToArray(), ProjectIds = bfProjects.ToArray(), Plates = bfPlates.ToArray() }, trans);
+            }
+            AppLogger.Info($"[ServerDispatcher] Claim project backfill: {bfIds.Count} blank claim(s) matched of {blanks.Count}.");
+
             LinkStoredPaymentVouchers(conn, trans);
         });
 
@@ -1857,13 +2232,14 @@ WHERE erp_source_table = 'GL_CBDTL'
     public static Dictionary<string, decimal> FetchProjectClaimTotals()
     {
         var totals = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+        EnsureClaimSchema();
         Db.ExecuteInTransaction((conn, trans) =>
         {
             EnsureClaimSchemaAndSequences(conn, trans);
             foreach (var r in conn.Query(@"
 SELECT UPPER(TRIM(project_id)) AS project_id, SUM(amount + tax_amount) AS total
 FROM claims_master
-WHERE status IN ('Approved', 'Paid')
+WHERE (status IN ('Approved', 'Paid') OR (is_approved = TRUE AND status NOT IN ('Rejected', 'Settled')))
   AND direction = 'Out' AND status <> 'Settled'
 GROUP BY UPPER(TRIM(project_id));", transaction: trans))
             {
@@ -1878,6 +2254,7 @@ GROUP BY UPPER(TRIM(project_id));", transaction: trans))
     public static Dictionary<string, decimal> FetchProjectActualReturnTotals()
     {
         var totals = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+        EnsureClaimSchema();
         Db.ExecuteInTransaction((conn, trans) =>
         {
             EnsureClaimSchemaAndSequences(conn, trans);
@@ -1885,7 +2262,7 @@ GROUP BY UPPER(TRIM(project_id));", transaction: trans))
 SELECT UPPER(TRIM(project_id)) AS project_id, SUM(amount + tax_amount) AS total
 FROM claims_master
 WHERE direction = 'In'
-  AND status IN ('Approved', 'Paid', 'Receivable')
+  AND (is_approved = TRUE OR status IN ('Approved', 'Paid', 'Receivable'))
 GROUP BY UPPER(TRIM(project_id));", transaction: trans))
             {
                 string key = ServerSyncHelper.ColumnText((object)r, "project_id");
@@ -1899,6 +2276,7 @@ GROUP BY UPPER(TRIM(project_id));", transaction: trans))
     public static List<ProjectClaimBreakdownRow> FetchProjectClaimBreakdown()
     {
         var list = new List<ProjectClaimBreakdownRow>();
+        EnsureClaimSchema();
         Db.ExecuteInTransaction((conn, trans) =>
         {
             EnsureClaimSchemaAndSequences(conn, trans);
@@ -1906,9 +2284,9 @@ GROUP BY UPPER(TRIM(project_id));", transaction: trans))
 SELECT UPPER(TRIM(c.project_id))                                                AS project_id,
        c.claim_type_code,
        COALESCE(MAX(t.description), '')                                         AS claim_type_description,
-       COALESCE(SUM(CASE WHEN c.status = 'Approved' THEN c.amount + c.tax_amount END), 0) AS approved_total,
+       COALESCE(SUM(CASE WHEN c.status NOT IN ('Paid', 'Rejected', 'Settled') AND (c.is_approved = TRUE OR c.status = 'Approved') THEN c.amount + c.tax_amount END), 0) AS approved_total,
        COALESCE(SUM(CASE WHEN c.status = 'Paid'     THEN c.amount + c.tax_amount END), 0) AS paid_total,
-       COALESCE(SUM(CASE WHEN c.status = 'Draft'    THEN c.amount + c.tax_amount END), 0) AS pending_total,
+       COALESCE(SUM(CASE WHEN c.status = 'Draft' AND c.is_approved = FALSE THEN c.amount + c.tax_amount END), 0) AS pending_total,
        COALESCE(SUM(c.amount + c.tax_amount), 0)                                AS total_amount,
        COUNT(*)::int                                                            AS claim_count
 FROM claims_master c

@@ -30,12 +30,16 @@ internal static class ServerSyncCommands
     private static Dictionary<string, string> _projectSqlMap = new(StringComparer.OrdinalIgnoreCase);
     private static Dictionary<string, string> _projectVehiclePlateMap = new(StringComparer.OrdinalIgnoreCase);
     private static Dictionary<string, string> _projectNameMap = new(StringComparer.OrdinalIgnoreCase);
+    private static Dictionary<string, string> _projectTypeMap = new(StringComparer.OrdinalIgnoreCase);
+    private static Dictionary<string, DateOnly?> _projectStartDateMap = new(StringComparer.OrdinalIgnoreCase);
     private static List<string> _sortedProjectCodes = new();
+    private static ServerDispatcher.ClaimProjectMatcher _projectMatcher = ServerDispatcher.ClaimProjectMatcher.Empty;
     private static Dictionary<long, string> _staffNameMap = new();
     private static bool _cachesLoaded;
 
     // ERP sync state (guarded by _cacheSync).
     private static HashSet<string> _activeErpPvNos = new(StringComparer.OrdinalIgnoreCase);
+    private static string _suggestedNextPvNo = string.Empty;
     private static List<AccountingPaymentAccountRow> _paymentAccounts = new();
     private static string? _pendingErpSyncWarning;
     private static Dictionary<long, ClaimRecord> _baselineRecords = new();
@@ -57,9 +61,40 @@ internal static class ServerSyncCommands
         lock (_cacheSync) return _activeErpPvNos.Contains(pvNo.Trim());
     }
 
+    private static readonly System.Text.RegularExpressions.Regex PvNumberRegex =
+        new(@"^\s*PV-(\d+)\s*$", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Next free "PV-#####" number: max of (SQL Accounting suggestion - 1), every active ERP PV and
+    /// <paramref name="usedSheetPvNos"/>, plus one. Zero-padding of the widest number seen is preserved. Empty when nothing is known.
+    /// </summary>
+    internal static string ComputeNextAvailablePvNo(IEnumerable<string> usedSheetPvNos)
+    {
+        long max = -1;
+        int width = 0;
+        void Consider(string? pv, long offset = 0)
+        {
+            var m = PvNumberRegex.Match(pv ?? string.Empty);
+            if (!m.Success || !long.TryParse(m.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out long n)) return;
+            n += offset;
+            if (n > max) max = n;
+            if (m.Groups[1].Value.Length > width) width = m.Groups[1].Value.Length;
+        }
+
+        string suggested;
+        List<string> erp;
+        lock (_cacheSync) { suggested = _suggestedNextPvNo; erp = _activeErpPvNos.ToList(); }
+        Consider(suggested, -1);
+        foreach (var pv in erp) Consider(pv);
+        foreach (var pv in usedSheetPvNos ?? Enumerable.Empty<string>()) Consider(pv);
+
+        if (max < 0) return string.Empty;
+        return "PV-" + (max + 1).ToString(CultureInfo.InvariantCulture).PadLeft(width, '0');
+    }
+
     /// <summary>Settled/locked ERP rows (open AP_PI supplier invoices stay partly editable, see <see cref="IsOpenApInvoice"/>).</summary>
     internal static bool IsClaimSyncedToErp(ClaimRecord c) =>
-        c != null && ((c.IsFromSqlAccounting && !string.Equals(c.ErpSourceTable, ClaimErpSources.ApPi, StringComparison.OrdinalIgnoreCase)) || IsPvSyncedInErp(c.PvNo));
+        c != null && ((c.IsFromSqlAccounting && !c.IsOpenErpInvoice) || IsPvSyncedInErp(c.PvNo));
 
     internal static bool IsOpenApInvoice(ClaimRecord c) =>
         c != null && string.Equals(c.ErpSourceTable, ClaimErpSources.ApPi, StringComparison.OrdinalIgnoreCase);
@@ -77,7 +112,10 @@ internal static class ServerSyncCommands
         ServerDispatcher.NormalizeClaimFlowType(c.FlowType),
         RowDelta.Norm(c.PvNo),
         RowDelta.Norm(c.PayoutDate),
-        ServerDispatcher.NormalizeClaimSource(c.SubmittedVia));
+        ServerDispatcher.NormalizeClaimSource(c.SubmittedVia),
+        c.IsApproved ? "1" : "0",
+        RowDelta.Norm(c.ApprovedBy),
+        RowDelta.Norm(c.ApprovedDate));
 
     /// <summary>Shows (once) the warning left by the last post-save SQL Accounting auto-sync, if any.</summary>
     internal static void ShowPendingErpSyncWarningIfAny()
@@ -168,6 +206,7 @@ internal static class ServerSyncCommands
         c.Status.ToString(),
         RowDelta.Norm(c.PvNo),
         RowDelta.Norm(c.PayoutDate),
+        c.IsApproved ? "1" : "0",
         RowDelta.Norm(c.ApprovedBy),
         RowDelta.Norm(c.ApprovedDate),
         ServerDispatcher.NormalizeClaimSource(c.SubmittedVia),
@@ -201,6 +240,7 @@ internal static class ServerSyncCommands
         AddDiff(d, "Status", o.Status.ToString(), c.Status.ToString());
         AddDiff(d, "PV No", RowDelta.Norm(o.PvNo), RowDelta.Norm(c.PvNo));
         AddDiff(d, "Payout Date", RowDelta.Norm(o.PayoutDate), RowDelta.Norm(c.PayoutDate));
+        AddDiff(d, "Approved", o.IsApproved ? "TRUE" : "FALSE", c.IsApproved ? "TRUE" : "FALSE");
         AddDiff(d, "Approved By", RowDelta.Norm(o.ApprovedBy), RowDelta.Norm(c.ApprovedBy));
         AddDiff(d, "Approved Date", RowDelta.Norm(o.ApprovedDate), RowDelta.Norm(c.ApprovedDate));
         AddDiff(d, "Source", ServerDispatcher.NormalizeClaimSource(o.SubmittedVia), ServerDispatcher.NormalizeClaimSource(c.SubmittedVia));
@@ -226,6 +266,9 @@ internal static class ServerSyncCommands
         AddDiff(d, "PV No", RowDelta.Norm(o.PvNo), RowDelta.Norm(c.PvNo));
         AddDiff(d, "Payout Date", RowDelta.Norm(o.PayoutDate), RowDelta.Norm(c.PayoutDate));
         AddDiff(d, "Source", ServerDispatcher.NormalizeClaimSource(o.SubmittedVia), ServerDispatcher.NormalizeClaimSource(c.SubmittedVia));
+        AddDiff(d, "Approved", o.IsApproved ? "TRUE" : "FALSE", c.IsApproved ? "TRUE" : "FALSE");
+        AddDiff(d, "Approved By", RowDelta.Norm(o.ApprovedBy), RowDelta.Norm(c.ApprovedBy));
+        AddDiff(d, "Approved Date", RowDelta.Norm(o.ApprovedDate), RowDelta.Norm(c.ApprovedDate));
         if (badStatus) d.Add(new BlockedSyncedFieldDiff("Status", o.Status.ToString(), c.Status.ToString()));
         return d;
     }
@@ -241,7 +284,11 @@ internal static class ServerSyncCommands
         try
         {
             var snapshot = new FirebirdAccountingService().FetchMoneyFlowSyncSnapshot();
-            lock (_cacheSync) _activeErpPvNos = snapshot.ActivePvNos;
+            lock (_cacheSync)
+            {
+                _activeErpPvNos = snapshot.ActivePvNos;
+                _suggestedNextPvNo = (snapshot.SuggestedNextPvNo ?? string.Empty).Trim();
+            }
             var staffList = StaffLookupHelper.LoadCachedStaff()
                 .Where(s => s.StaffID > 0)
                 .Select(s => (s.StaffID, s.StaffDetails?.StaffShortName ?? string.Empty, s.StaffDetails?.StaffName ?? string.Empty))
@@ -279,6 +326,29 @@ internal static class ServerSyncCommands
         lock (_cacheSync) return _projectVehiclePlateMap.TryGetValue(key, out var plate) ? plate : string.Empty;
     }
 
+    /// <summary>project_master.project_type of <paramref name="projectId"/> (e.g. "Vehicle_Maintenance"), or empty.</summary>
+    internal static string ProjectTypeOf(string? projectId)
+    {
+        string key = RowDelta.NormUpperKey(projectId ?? string.Empty);
+        if (key.Length == 0) return string.Empty;
+        lock (_cacheSync) return _projectTypeMap.TryGetValue(key, out var t) ? t : string.Empty;
+    }
+
+    /// <summary>project_master.start_date of <paramref name="projectId"/>, or null.</summary>
+    internal static DateOnly? ProjectStartDateOf(string? projectId)
+    {
+        string key = RowDelta.NormUpperKey(projectId ?? string.Empty);
+        if (key.Length == 0) return null;
+        lock (_cacheSync) return _projectStartDateMap.TryGetValue(key, out var d) ? d : null;
+    }
+
+    /// <summary>Snapshot ordering: dateless / SKSB App drafts first, then newest receipt date.</summary>
+    private static List<ClaimRecord> OrderSnapshot(IEnumerable<ClaimRecord> claims) => claims
+        .OrderBy(c => !c.ReceiptDate.HasValue ? 0 : (c.SubmittedVia == ClaimSources.SksbApp && c.Status == ClaimStatus.Draft ? 1 : 2))
+        .ThenByDescending(c => c.ReceiptDate ?? DateOnly.MaxValue)
+        .ThenByDescending(c => c.ClaimId)
+        .Select(c => c with { }).ToList();
+
     /// <summary>project_master.project_name of <paramref name="projectId"/>, or empty.</summary>
     internal static string ProjectNameOf(string? projectId)
     {
@@ -288,12 +358,15 @@ internal static class ServerSyncCommands
     }
 
     /// <summary>Whole-token project code found in <paramref name="description"/>, or empty.</summary>
-    internal static string TryMatchProjectFromDescription(string? description)
+    internal static string TryMatchProjectFromDescription(string? description) => TryMatchClaimProject(description);
+
+    /// <summary>Best project (general / iJob / reference no. / vehicle RTX-INS-ISP-PRM-SVC-MNT-CLM) for a claim, or empty.</summary>
+    internal static string TryMatchClaimProject(string? description, string? receiptNo = null, string? erpProjectCode = null,
+        string? vehiclePlate = null, string? claimTypeCode = null, DateOnly? receiptDate = null)
     {
-        if (string.IsNullOrWhiteSpace(description)) return string.Empty;
-        List<string> codes;
-        lock (_cacheSync) codes = _sortedProjectCodes;
-        return ServerDispatcher.TryMatchProject(description, codes);
+        ServerDispatcher.ClaimProjectMatcher matcher;
+        lock (_cacheSync) matcher = _projectMatcher;
+        return matcher.Match(description, receiptNo, erpProjectCode, vehiclePlate, claimTypeCode, receiptDate).ProjectId;
     }
 
     /// <summary>staff_id -> short name (full name when no short name exists).</summary>
@@ -472,8 +545,8 @@ internal static class ServerSyncCommands
                 EnrichClaims(touched);
                 MergeBaselineRecords(touched, res.MaxServerUpdatedAt, res.ServerTotalCount);
                 // Shallow copies: the background serializer never races macro-thread mutations of the live records.
-                lock (_cacheSync) snapshotCopy = _baselineRecords.Values.OrderByDescending(c => c.ReceiptDate).ThenByDescending(c => c.ClaimId).Select(c => c with { }).ToList();
-                _lastSaveOutcome = new SaveOutcome(null, touched, false);
+                lock (_cacheSync) snapshotCopy = OrderSnapshot(_baselineRecords.Values);
+_lastSaveOutcome = new SaveOutcome(null, touched, false);
             }
             else
             {
@@ -512,39 +585,7 @@ internal static class ServerSyncCommands
                 catch (Exception ex) { AppLogger.Warn($"[{Module}] Draft folder creation skipped: {ex.Message}"); }
             }
 
-            // Automatic SQL Accounting sync of Approved Petty Cash claims (failures never fail the save).
-            if (ServerEnvironment.IsOnline)
-            {
-                try
-                {
-                    List<ClaimRecord> approved;
-                    lock (_cacheSync) approved = _baselineRecords.Values.Where(c => c.Status == ClaimStatus.Approved).ToList();
-                    var paid = ClaimExporter.AutoSyncApprovedClaims(approved, out string? erpWarn);
-                    if (!string.IsNullOrWhiteSpace(erpWarn)) _pendingErpSyncWarning = erpWarn;
-                    if (paid.Count > 0)
-                    {
-                        ClaimFilesCoordinator.RememberServerRows(paid);
-                        EnrichClaims(paid);
-                        foreach (var p in paid) ClaimBaseline.UpsertEntry(p.ClaimId, ServerDispatcher.ClaimFingerprint(p), p.ServerUpdatedAt);
-                        MergeBaselineRecords(paid, newMax: null, newCount: null);
-
-                        var outcome = _lastSaveOutcome;
-                        if (outcome != null)
-                        {
-                            var ids = paid.Select(p => p.ClaimId).ToHashSet();
-                            List<ClaimRecord> Merge(List<ClaimRecord> rows) => rows.Where(r => !ids.Contains(r.ClaimId)).Concat(paid).ToList();
-                            _lastSaveOutcome = outcome.FullList != null
-                                ? outcome with { FullList = Merge(outcome.FullList), TouchedRows = Merge(outcome.TouchedRows) }
-                                : outcome with { TouchedRows = Merge(outcome.TouchedRows) };
-                        }
-                        lock (_cacheSync) snapshotCopy = _baselineRecords.Values.OrderByDescending(c => c.ReceiptDate).ThenByDescending(c => c.ClaimId).Select(c => c with { }).ToList();
-                    }
-                }
-                catch (Exception ex)
-                {
-                    AppLogger.Warn($"[{Module}] SQL Accounting auto-sync skipped: {ex.Message}");
-                }
-            }
+            // SQL Accounting PV sync is NOT automatic: RefreshAfterSave prompts the user (ClaimExporter.PromptAndSyncApprovedPvs).
 
             // Local snapshot (server ids included) + self-learning off the macro thread, after the commit succeeded.
             _ = Task.Run(() =>
@@ -575,6 +616,49 @@ internal static class ServerSyncCommands
             errorMessage = ex.Message;
             AppLogger.Error($"[{Module}] SaveClaimsWithDelta failed", ex);
             return false;
+        }
+    }
+
+    /// <summary>Saved, Approved, unsynced Petty Cash claims (baseline = last server state) ready for a PV.</summary>
+    internal static List<ClaimRecord> GetUnsyncedApprovedPettyCashClaims()
+    {
+        List<ClaimRecord> all;
+        lock (_cacheSync) all = _baselineRecords.Values.ToList();
+        return all.Where(c => c.ClaimId > 0 && c.IsPettyCash && c.IsApproved && !IsClaimSyncedToErp(c)
+                              && c.Status != ClaimStatus.Rejected && c.Status != ClaimStatus.Paid).ToList();
+    }
+
+    /// <summary>Saved, unsynced Petty Cash claims (approved or not) — used to detect partially-approved PV batches.</summary>
+    internal static List<ClaimRecord> GetUnsyncedPettyCashClaims()
+    {
+        List<ClaimRecord> all;
+        lock (_cacheSync) all = _baselineRecords.Values.ToList();
+        return all.Where(c => c.ClaimId > 0 && c.IsPettyCash && !c.IsFromSqlAccounting && !IsClaimSyncedToErp(c)
+                              && c.Status != ClaimStatus.Rejected && c.Status != ClaimStatus.Paid).ToList();
+    }
+
+    /// <summary>Re-baselines rows the user just synced to SQL Accounting (baseline, records cache, offline snapshot).</summary>
+    internal static void ApplySyncedClaimsToBaseline(List<ClaimRecord> paid)
+    {
+        if (paid == null || paid.Count == 0) return;
+        try
+        {
+            ClaimFilesCoordinator.RememberServerRows(paid);
+            EnsureLookupCaches();
+            EnrichClaims(paid);
+            foreach (var p in paid) ClaimBaseline.UpsertEntry(p.ClaimId, ServerDispatcher.ClaimFingerprint(p), p.ServerUpdatedAt);
+            MergeBaselineRecords(paid, newMax: null, newCount: null);
+            List<ClaimRecord> snapshotCopy;
+            lock (_cacheSync) snapshotCopy = OrderSnapshot(_baselineRecords.Values);
+            _ = Task.Run(() =>
+            {
+                try { OfflineSnapshot.Save(snapshotCopy, writeToDatabase: false); }
+                catch (Exception ex) { AppLogger.Warn($"[{Module}] Post-sync offline snapshot failed: {ex.Message}"); }
+            });
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[{Module}] ApplySyncedClaimsToBaseline failed: {ex.Message}");
         }
     }
 
@@ -623,10 +707,13 @@ internal static class ServerSyncCommands
                             blocked.Add(new BlockedSyncedEdit(c, diffs));
                         }
                     }
-                    else if (IsOpenApInvoice(orig))
+                    else if (orig.IsOpenErpInvoice)
                     {
-                        // Editable: Status (Draft/Approved/Rejected), ProjectId, Remarks, Approved*, ClaimType.
-                        bool badStatus = c.Status is not (ClaimStatus.Draft or ClaimStatus.Approved or ClaimStatus.Rejected) && c.Status != orig.Status;
+                        // Editable: Status (Draft/Approved/Rejected), ProjectId, Remarks, ClaimType, GL Code.
+                        bool isAr = string.Equals(orig.ErpSourceTable, ClaimErpSources.ArIv, StringComparison.OrdinalIgnoreCase);
+                        bool badStatus = (isAr
+                            ? c.Status is not (ClaimStatus.Draft or ClaimStatus.Receivable or ClaimStatus.Approved or ClaimStatus.Rejected)
+                            : c.Status is not (ClaimStatus.Draft or ClaimStatus.Unpaid or ClaimStatus.Approved or ClaimStatus.Rejected)) && c.Status != orig.Status;
                         var diffs = DiffApInvoiceLockedFields(orig, c, badStatus);
                         if (diffs.Count > 0)
                         {
@@ -694,7 +781,7 @@ internal static class ServerSyncCommands
         return new ClaimRecord
         {
             ClaimId = Convert.ToInt64(ServerSyncHelper.Col(row, "claim_id") ?? 0L, CultureInfo.InvariantCulture),
-            ReceiptDate = ServerSyncHelper.DateOrDefault(ServerSyncHelper.Col(row, "receipt_date"), DateOnly.FromDateTime(DateTime.Today)),
+            ReceiptDate = ServerSyncHelper.ValidDate(ServerSyncHelper.Col(row, "receipt_date")),
             ProjectId = RowDelta.NormUpperKey(ServerSyncHelper.ColumnText(row, "project_id")),
             SqlAccountProject = sqlProj,
             PaymentMethodGl = paymentGl,
@@ -714,6 +801,7 @@ internal static class ServerSyncCommands
             PvNo = ServerSyncHelper.ColumnText(row, "pv_no"),
             PayoutDate = ServerSyncHelper.ValidDate(ServerSyncHelper.Col(row, "payout_date")),
             Remarks = ServerSyncHelper.ColumnText(row, "remarks"),
+            IsApproved = ServerSyncHelper.Col(row, "is_approved") is bool approved && approved,
             ApprovedBy = ServerSyncHelper.ColumnText(row, "approved_by"),
             ApprovedDate = ServerSyncHelper.ValidDate(ServerSyncHelper.Col(row, "approved_date")),
             SubmittedVia = ServerDispatcher.NormalizeClaimSource(ServerSyncHelper.ColumnText(row, "submitted_via")),
@@ -803,9 +891,9 @@ internal static class ServerSyncCommands
         foreach (var c in claims)
         {
             c.ProjectId = RowDelta.NormUpperKey(c.ProjectId);
-            if (c.ProjectId.Length == 0 && !string.IsNullOrWhiteSpace(c.Description))
+            if (c.ProjectId.Length == 0 && !c.IsFromSqlAccounting)
             {
-                string matched = TryMatchProjectFromDescription(c.Description);
+                string matched = TryMatchClaimProject(c.Description, c.ReceiptNo, c.ErpProjectCode, c.VehiclePlate, ResolveParentGlCode(c), c.ReceiptDate);
                 if (matched.Length > 0)
                 {
                     c.ProjectId = matched;
@@ -825,7 +913,16 @@ internal static class ServerSyncCommands
             c.ClaimType = type != null && !string.IsNullOrWhiteSpace(type.Description)
                 ? type.Description
                 : (string.IsNullOrWhiteSpace(c.ClaimType) ? parentCode : c.ClaimType);
-            c.ResolvedGlCode = ServerDispatcher.ResolveVehicleGlCode(parentCode, c.VehiclePlate, vehicleGl).ResolvedCode;
+            string existingGl = (c.ResolvedGlCode ?? string.Empty).Trim();
+            var exactSub = existingGl.Length == 0 ? null
+                : vehicleGl.FirstOrDefault(v => string.Equals(v.GlCode, existingGl, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(v.ParentGlCode, parentCode, StringComparison.OrdinalIgnoreCase));
+            string plateKeyOfClaim = VehicleGlAccountRecord.NormalizePlateKey(c.VehiclePlate);
+            if (exactSub != null && (plateKeyOfClaim.Length == 0
+                    || string.Equals(exactSub.VehiclePlateNorm, plateKeyOfClaim, StringComparison.OrdinalIgnoreCase)))
+                c.ResolvedGlCode = exactSub.GlCode;
+            else
+                c.ResolvedGlCode = ServerDispatcher.ResolveVehicleGlCode(parentCode, c.VehiclePlate, vehicleGl).ResolvedCode;
             c.TotalAmount = c.Amount + c.TaxAmount;
 
             // Receipt file / Source are [JsonIgnore] or creation-only: restore from the server cache, then label.
@@ -887,7 +984,7 @@ internal static class ServerSyncCommands
             DataList.SyncValues("ClaimFlowTypeList", ClaimFlowTypes.All.Where(c => c.Length > 0).ToList());
             DataList.SyncValues("ClaimStatusList", new List<string>
             {
-                nameof(ClaimStatus.Draft), nameof(ClaimStatus.Approved), nameof(ClaimStatus.Paid),
+                nameof(ClaimStatus.Draft), nameof(ClaimStatus.Unpaid), nameof(ClaimStatus.Approved), nameof(ClaimStatus.Paid),
                 nameof(ClaimStatus.Rejected), nameof(ClaimStatus.Receivable)
             });
             // Per-sheet lists: "Claims Out" (ClaimsOutTable) / "Claims In" (ClaimsInTable).
@@ -895,7 +992,7 @@ internal static class ServerSyncCommands
             DataList.SyncValues("ClaimInFlowTypeList", ClaimFlowTypes.InTypes.ToList());
             DataList.SyncValues("ClaimOutStatusList", new List<string>
             {
-                nameof(ClaimStatus.Draft), nameof(ClaimStatus.Approved), nameof(ClaimStatus.Paid), nameof(ClaimStatus.Rejected)
+                nameof(ClaimStatus.Draft), nameof(ClaimStatus.Unpaid), nameof(ClaimStatus.Paid), nameof(ClaimStatus.Rejected)
             });
             DataList.SyncValues("ClaimInStatusList", new List<string>
             {
@@ -926,21 +1023,41 @@ internal static class ServerSyncCommands
         var projectMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var projectPlateMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var projectNameMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var projectTypeMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var projectStartMap = new Dictionary<string, DateOnly?>(StringComparer.OrdinalIgnoreCase);
+        var matcherCandidates = new List<ServerDispatcher.ClaimProjectCandidate>();
         try
         {
+            var linkedVehicleCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var rows = ServerSyncHelper.LookupFromServerOrSnapshot(Module, "project_master",
-                db => db.Query<dynamic>("SELECT project_id, COALESCE(sql_account_project_code, '') AS sql_code, COALESCE(vehicle_plate, '') AS plate, COALESCE(project_name, '') AS project_name FROM project_master ORDER BY project_id;")
-                    .Select(r => (Id: ((object?)r.project_id)?.ToString() ?? string.Empty, Sql: ((object?)r.sql_code)?.ToString() ?? string.Empty, Plate: ((object?)r.plate)?.ToString() ?? string.Empty, Name: ((object?)r.project_name)?.ToString() ?? string.Empty))
-                    .ToList(),
+                db =>
+                {
+                    foreach (string table in new[] { "vehicle_road_taxes", "vehicle_inspections", "vehicle_insurances", "vehicle_permits", "vehicle_maintenance", "vehicle_services", "vehicle_insurance_claims" })
+                    {
+                        try
+                        {
+                            foreach (string code in db.Query<string>($"SELECT DISTINCT TRIM(project_code) FROM {table} WHERE COALESCE(TRIM(project_code), '') <> '';"))
+                                linkedVehicleCodes.Add(code.ToUpperInvariant());
+                        }
+                        catch (Exception) { /* table/column may not exist yet */ }
+                    }
+                    return db.Query<dynamic>("SELECT project_id, COALESCE(sql_account_project_code, '') AS sql_code, COALESCE(vehicle_plate, '') AS plate, COALESCE(project_name, '') AS project_name, COALESCE(project_type, '') AS project_type, start_date, COALESCE(reference_no, '') AS ref_no, target_end_date, COALESCE(status, '') AS status FROM project_master ORDER BY project_id;")
+                        .Select(r => (Id: ((object?)r.project_id)?.ToString() ?? string.Empty, Sql: ((object?)r.sql_code)?.ToString() ?? string.Empty, Plate: ((object?)r.plate)?.ToString() ?? string.Empty, Name: ((object?)r.project_name)?.ToString() ?? string.Empty, Type: ((object?)r.project_type)?.ToString() ?? string.Empty, Start: ServerSyncHelper.ValidDate((object?)r.start_date), Ref: ((object?)r.ref_no)?.ToString() ?? string.Empty, End: ServerSyncHelper.ValidDate((object?)r.target_end_date), Status: ((object?)r.status)?.ToString() ?? string.Empty))
+                        .ToList();
+                },
                 () => (OfflineSnapshot.Load<List<ProjectRecord>>() ?? new List<ProjectRecord>())
-                    .Select(p => (Id: p.ProjectCode ?? string.Empty, Sql: p.ProjectDetails?.SqlAccountProjectCode ?? string.Empty, Plate: p.ProjectDetails?.VehiclePlate ?? string.Empty, Name: p.ProjectDetails?.ProjectName ?? string.Empty))
+                    .Select(p => (Id: p.ProjectCode ?? string.Empty, Sql: p.ProjectDetails?.SqlAccountProjectCode ?? string.Empty, Plate: p.ProjectDetails?.VehiclePlate ?? string.Empty, Name: p.ProjectDetails?.ProjectName ?? string.Empty, Type: p.ProjectDetails?.ProjectType.ToString() ?? string.Empty, Start: p.ProjectDetails == null ? (DateOnly?)null : (DateOnly?)p.ProjectDetails.StartDate, Ref: p.ProjectDetails?.ReferenceNo ?? string.Empty, End: p.ProjectDetails == null ? (DateOnly?)null : (DateOnly?)p.ProjectDetails.TargetEndDate, Status: p.ProjectDetails?.Status.ToString() ?? string.Empty))
                     .ToList());
-            foreach (var (id, sql, plate, pname) in rows)
+            foreach (var (id, sql, plate, pname, ptype, pstart, pref, pend, pstatus) in rows)
             {
                 string key = RowDelta.NormUpperKey(id);
                 if (key.Length == 0) continue;
+                matcherCandidates.Add(new ServerDispatcher.ClaimProjectCandidate(key, pref.Trim(), sql.Trim(), plate.Trim(), ptype.Trim(),
+                    pstart, pend, pstatus.Trim(), linkedVehicleCodes.Contains(key)));
+                projectStartMap[key] = pstart;
                 projectMap[key] = sql.Trim();
                 projectNameMap[key] = pname.Trim();
+                projectTypeMap[key] = ptype.Trim();
                 string p = plate.Trim().ToUpperInvariant();
                 if (p.Length > 0) projectPlateMap[key] = p;
             }
@@ -958,7 +1075,10 @@ internal static class ServerSyncCommands
             _paymentAccounts = paymentAccounts;
             _staffNameMap = staffMap;
             _projectNameMap = projectNameMap;
+            _projectTypeMap = projectTypeMap;
+            _projectStartDateMap = projectStartMap;
             _sortedProjectCodes = sortedCodes;
+            _projectMatcher = new ServerDispatcher.ClaimProjectMatcher(matcherCandidates);
             _projectSqlMap = projectMap;
             _projectVehiclePlateMap = projectPlateMap;
             _claimTypes = types;

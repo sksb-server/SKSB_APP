@@ -31,6 +31,7 @@ internal sealed class ClaimReceiptImportDialog : Form
     private readonly Action<ClaimImportFileItem>? _onSplitFile;
 
     private readonly DateTimePicker _date;
+    private DateOnly? PickedDate() => _date.Checked ? DateOnly.FromDateTime(_date.Value.Date) : null;
     private readonly ComboBox _project;
     private readonly ComboBox _staff;
     private readonly ComboBox _claimType;
@@ -109,7 +110,7 @@ internal sealed class ClaimReceiptImportDialog : Form
         stack.Controls.Add(_header);
         stack.Controls.Add(new Label
         {
-            Text = $"Will be added as Draft (Source: {ClaimSources.ReceiptImport})",
+            Text = $"Will be added as Draft (Source: {ClaimSources.SksbApp})",
             ForeColor = Slate500,
             AutoSize = true,
             MaximumSize = new Size(ContentWidth, 0),
@@ -238,10 +239,11 @@ internal sealed class ClaimReceiptImportDialog : Form
             grid.Controls.Add(field);
         }
 
-        _date = new DateTimePicker { Format = DateTimePickerFormat.Custom, CustomFormat = "dd MMM yyyy" };
-        var dt = c.ReceiptDate.ToDateTime(TimeOnly.MinValue);
+        _date = new DateTimePicker { Format = DateTimePickerFormat.Custom, CustomFormat = "dd MMM yyyy", ShowCheckBox = true };
+        var dt = (c.ReceiptDate ?? DateOnly.FromDateTime(DateTime.Today)).ToDateTime(TimeOnly.MinValue);
         if (dt >= _date.MinDate && dt <= _date.MaxDate) _date.Value = dt;
-        AddRow("Receipt Date *", _date);
+        _date.Checked = c.ReceiptDate.HasValue;
+        AddRow("Receipt Date", _date);
 
         _project = new ComboBox { DropDownStyle = ComboBoxStyle.DropDown, AutoCompleteMode = AutoCompleteMode.SuggestAppend, AutoCompleteSource = AutoCompleteSource.ListItems };
         _project.Items.AddRange(ctx.ProjectIds.Cast<object>().ToArray());
@@ -489,7 +491,7 @@ internal sealed record StaffItem(long Id, string Name)
                 ProjectId = string.Empty,
                 Amount = 0m,
                 TaxAmount = 0m,
-                ReceiptDate = DateOnly.FromDateTime(_date.Value.Date),
+                ReceiptDate = PickedDate(),
                 VendorName = _vendor.Text.Trim(),
                 ReceiptNo = _receiptNo.Text.Trim(),
                 Description = _description.Text.Trim(),
@@ -522,7 +524,7 @@ internal sealed record StaffItem(long Id, string Name)
         {
             ReceiptNo = _receiptNo.Text.Trim(),
             VendorName = _vendor.Text.Trim(),
-            ReceiptDate = DateOnly.FromDateTime(_date.Value.Date),
+            ReceiptDate = PickedDate(),
             Amount = a,
             TaxAmount = t,
             TotalAmount = a + t
@@ -546,7 +548,7 @@ internal sealed record StaffItem(long Id, string Name)
             _conflictGrid.Controls.Add(new Label { Text = existing, ForeColor = Slate900, Font = font, AutoSize = true, MaximumSize = new Size(240, 0), Margin = new Padding(0, 2, 6, 2) });
             _conflictGrid.Controls.Add(new Label { Text = incoming, ForeColor = Slate900, Font = font, AutoSize = true, MaximumSize = new Size(240, 0), Margin = new Padding(0, 2, 0, 2) });
         }
-        static string D(DateOnly d) => d.ToString("dd MMM yyyy", CultureInfo.InvariantCulture);
+        static string D(DateOnly? d) => d.HasValue ? d.Value.ToString("dd MMM yyyy", CultureInfo.InvariantCulture) : "—";
         static string Dash(string s) => string.IsNullOrWhiteSpace(s) ? "—" : s;
 
         string staffText = _staff.SelectedItem is StaffItem si ? si.Name : "—";
@@ -635,7 +637,7 @@ internal sealed record StaffItem(long Id, string Name)
         }
 
         var c = _result.Record;
-        c.ReceiptDate = DateOnly.FromDateTime(_date.Value.Date);
+        c.ReceiptDate = PickedDate();
         c.ProjectId = project;
         c.ProjectName = ServerSyncCommands.ProjectNameOf(project);
         c.StaffId = staff!.Id;

@@ -354,7 +354,7 @@ internal static partial class SheetMapper
             string label = $"{(slot.Shift == Shifts.Night ? "Night" : "Day")} Work slot {slot.SlotIndex + 1}";
             if (slot.Workers.Count > 0 && slot.ProjectID.Length == 0)
                 warnings.Add($"  [Daily Schedule - {label}]: workers are assigned but no project code is set.");
-            if (slot.ProjectID.Length > 0 && Roster.FindProject(slot.ProjectID) == null)
+            if (slot.ProjectID.Length > 0 && !DailyDispatchTokens.IsPlaceholder(slot.ProjectID) && Roster.FindProject(slot.ProjectID) == null)
                 warnings.Add($"  [Daily Schedule - {label}]: project '{slot.ProjectID}' was not found in project master.");
 
             if (slot.PremixHoles > 0 && !Roster.SupportsPremixHoles(slot.ProjectID))
@@ -459,6 +459,27 @@ internal static partial class SheetMapper
         // Project Start / End auto-filled from fallbacks, inverted windows, and Clock-Outs that fell back to the project End.
         warnings.AddRange(AttendanceRollupService.CollectTimeWarnings(scheduleDate, record.Projects, record.AttendanceEntries,
             record.DayStartTime, record.NextDayStartTime, record.OTStartTime).Select(w => "  " + w));
+
+        // 100% active field-worker accountability: every worker is planned, on approved leave, or has a Project/Duty check-in.
+        var activeWorkers = Roster.ActiveOn(scheduleDate);
+        var leaveStaffIds = (LeavesFor(scheduleDate)?.Keys ?? Enumerable.Empty<long>()).ToHashSet();
+        var plannedStaffIds = record.Projects
+            .SelectMany(p => p.Workers)
+            .Select(w => Roster.FindStaff(w)?.Id ?? 0)
+            .Where(id => id > 0)
+            .ToHashSet();
+        var approvedCheckIns = dayEntries.Where(e => e.IsApproved && e.EntryType == AttendanceEntryType.CheckIn && e.StaffID > 0).ToList();
+        var clockedInStaffIds = approvedCheckIns.Select(e => e.StaffID).ToHashSet();
+        var checkedInWithProjectStaffIds = approvedCheckIns
+            .Where(e => !string.IsNullOrWhiteSpace(e.ProjectID)).Select(e => e.StaffID).ToHashSet();
+
+        foreach (var staff in activeWorkers)
+        {
+            if (clockedInStaffIds.Contains(staff.Id) && !checkedInWithProjectStaffIds.Contains(staff.Id))
+                warnings.Add($"  [Daily Attendance]: {staff.ShortName} (#{staff.Id}) clocked in on {scheduleDate:dd/MM/yyyy} with no Project/Duty check-in.");
+            if (!plannedStaffIds.Contains(staff.Id) && !leaveStaffIds.Contains(staff.Id))
+                warnings.Add($"  [Daily Schedule]: {staff.ShortName} (#{staff.Id}) is active on {scheduleDate:dd/MM/yyyy} with no Project/Duty assignment and no approved leave.");
+        }
     }
 
     // =========================================================================

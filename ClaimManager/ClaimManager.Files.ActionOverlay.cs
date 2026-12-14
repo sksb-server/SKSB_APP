@@ -81,6 +81,22 @@ internal static class ClaimFileActionOverlay
         }
     }
 
+    /// <summary>Opens (and focuses) the Folder Tree for the claim file cell <paramref name="target"/> (used by the Claim Files dropdown).</summary>
+    internal static void OpenCellInTree(dynamic target)
+    {
+        try
+        {
+            if (TryResolveReceiptCell(target, out long claimId, out string projectId))
+                QueueOpenInTree(claimId, projectId, focusTree: true);
+            else
+                ExcelAsyncUtil.QueueAsMacro(() => ManagerRibbonBase.OpenDefaultFileTreeIfSupported());
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ClaimFiles] Open in tree failed: {ex.Message}");
+        }
+    }
+
     /// <summary>True when <paramref name="target"/> is one data-body cell in a claims table's file column.</summary>
     private static bool TryResolveReceiptCell(dynamic target, out long claimId, out string projectId)
     {

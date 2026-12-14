@@ -197,12 +197,12 @@ internal static class ExcelPopupWatcher
         "replace the contents of the destination cells",
         "validation issues panel at the bottom of excel", "saving to the server is blocked until all errors are resolved",
         "saving is blocked until all errors are resolved", "critical validation errors were found",
-        "concurrent edit conflict(s) were detected"
+        "concurrent edit conflict(s) were detected", "you have a local draft with unfixed errors"
     };
 
     private static readonly string[] IgnoredTitlePhrases =
     {
-        "— Save Blocked", "— Validation Warnings", "— Concurrent Edit Conflict", "- Data Integrity Check", "Upload Rejected"
+        "— Save Blocked", "— Validation Warnings", "— Concurrent Edit Conflict", "- Data Integrity Check", "Upload Rejected", "— Discard Local Draft"
     };
 
     private static readonly string[] ErrorKeywords =

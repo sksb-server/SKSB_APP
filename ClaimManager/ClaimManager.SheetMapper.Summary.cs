@@ -5,6 +5,7 @@ using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.RuntimeUI.DropDown;
+using SKSB_App.Core.RuntimeUI.FileButton;
 using SKSB_App.Core.RuntimeUI.RuleEngine;
 using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Sheet;
@@ -41,7 +42,7 @@ internal static partial class SheetMapper
     private const string StatusAllActive = "All (excl. Rejected)";
     private const string StatusUnpaid = "Unpaid (Draft + Approved)";
     private static readonly string[] StatusOptions =
-        { StatusAllActive, StatusUnpaid, nameof(ClaimStatus.Draft), nameof(ClaimStatus.Approved), nameof(ClaimStatus.Paid), nameof(ClaimStatus.Rejected), nameof(ClaimStatus.Receivable) };
+        { StatusAllActive, StatusUnpaid, nameof(ClaimStatus.Draft), nameof(ClaimStatus.Unpaid), nameof(ClaimStatus.Approved), nameof(ClaimStatus.Paid), nameof(ClaimStatus.Rejected), nameof(ClaimStatus.Receivable) };
 
     private static readonly string[] DirectionOptions = { RangeAll, ClaimDirections.Out, ClaimDirections.In };
 
@@ -123,18 +124,44 @@ internal static partial class SheetMapper
 
             dynamic ws = singleCell.Worksheet;
             string header = ws.Cells[(int)table.HeaderRowRange.Row, col].Value2?.ToString()?.Trim() ?? string.Empty;
-            if (!string.Equals(header, HdrClaimType, StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(header, HdrGlCode, StringComparison.OrdinalIgnoreCase)) return false;
+            var kind = ClaimDropdownKindOf(header);
+            if (kind == ClaimDropdownKind.None) return false;
 
             return SheetOperations.IsModuleWorkbook((object)ws.Parent, Events.ClaimSyncDescriptor);
         }
         catch { return false; }
     }
 
+    private enum ClaimDropdownKind { None, ClaimType, Project, Files, PvNo }
+
+    private static ClaimDropdownKind ClaimDropdownKindOf(string header)
+    {
+        if (string.Equals(header, HdrClaimType, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(header, HdrGlCode, StringComparison.OrdinalIgnoreCase)) return ClaimDropdownKind.ClaimType;
+        if (string.Equals(header, HdrProjectId, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(header, HdrProjectName, StringComparison.OrdinalIgnoreCase)) return ClaimDropdownKind.Project;
+        if (ClaimFilesCoordinator.IsFileColumnHeader(header)) return ClaimDropdownKind.Files;
+        if (string.Equals(header, HdrPvNo, StringComparison.OrdinalIgnoreCase)) return ClaimDropdownKind.PvNo;
+        return ClaimDropdownKind.None;
+    }
+
     private static CustomDropdownResult? BuildClaimDropdown(dynamic singleCell)
     {
         try
         {
+            string header;
+            try
+            {
+                dynamic t = singleCell.ListObject;
+                header = ((dynamic)singleCell.Worksheet).Cells[(int)t.HeaderRowRange.Row, (int)singleCell.Column].Value2?.ToString()?.Trim() ?? string.Empty;
+            }
+            catch { return null; }
+            var kind = ClaimDropdownKindOf(header);
+            if (kind == ClaimDropdownKind.Project)
+                return BuildProjectDropdown(string.Equals(header, HdrProjectName, StringComparison.OrdinalIgnoreCase));
+            if (kind == ClaimDropdownKind.Files) return BuildFilesDropdown();
+            if (kind == ClaimDropdownKind.PvNo) return BuildPvNoDropdown(singleCell);
+
             ServerSyncCommands.EnsureLookupCaches();
             var types = ServerSyncCommands.CurrentClaimTypes;
             var labels = ClaimTypeRecord.BuildDropdownLabels(types);
@@ -183,7 +210,7 @@ internal static partial class SheetMapper
             bool synced = (baseline != null && ServerSyncCommands.IsClaimSyncedToErp(baseline))
                 || string.Equals(source, ClaimSources.SqlAccounting, StringComparison.OrdinalIgnoreCase)
                 || ServerSyncCommands.IsPvSyncedInErp(pvNo);
-            bool openAp = baseline != null && ServerSyncCommands.IsOpenApInvoice(baseline) && !ServerSyncCommands.IsPvSyncedInErp(baseline.PvNo);
+            bool openAp = baseline != null && baseline.IsOpenErpInvoice && !ServerSyncCommands.IsPvSyncedInErp(baseline.PvNo);
             if (synced && !openAp)
             {
                 AppLogger.Warn("[ClaimManager] Claim Type / GL Code pick ignored: row is already synced to SQL Accounting.");
@@ -212,6 +239,313 @@ internal static partial class SheetMapper
         catch (Exception ex)
         {
             AppLogger.Error("[ClaimManager] Claim dropdown commit failed", ex);
+        }
+    }
+
+    // =========================================================================
+    // 2b'. PV NO DROPDOWN (ClaimsOutTable: next available PV + unsynced PVs already used in the sheet)
+    // =========================================================================
+    private static CustomDropdownResult? BuildPvNoDropdown(dynamic singleCell)
+    {
+        var unsynced = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            dynamic table = singleCell.ListObject;
+            object? raw = null;
+            try { raw = table.ListColumns[HdrPvNo].DataBodyRange.Value2; } catch { }
+            void Count(object? v)
+            {
+                string pv = (Convert.ToString(v, CultureInfo.InvariantCulture) ?? string.Empty).Trim();
+                if (pv.Length == 0 || ServerSyncCommands.IsPvSyncedInErp(pv)) return;
+                unsynced[pv] = unsynced.TryGetValue(pv, out int n) ? n + 1 : 1;
+            }
+            if (raw is object[,] arr)
+            {
+                int lo0 = arr.GetLowerBound(0), hi0 = arr.GetUpperBound(0), lo1 = arr.GetLowerBound(1);
+                for (int r = lo0; r <= hi0; r++) Count(arr[r, lo1]);
+            }
+            else Count(raw);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ClaimManager] PV No dropdown scan failed: {ex.Message}");
+        }
+
+        string nextPv = ServerSyncCommands.ComputeNextAvailablePvNo(unsynced.Keys);
+        var options = new List<DropdownOption>();
+        if (nextPv.Length > 0)
+            options.Add(new DropdownOption { Raw = nextPv, Display = $"{nextPv}  (Next available PV)", Section = 0, IsValid = true });
+        foreach (var kv in unsynced.OrderBy(k => k.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            if (string.Equals(kv.Key, nextPv, StringComparison.OrdinalIgnoreCase)) continue;
+            options.Add(new DropdownOption
+            {
+                Raw = kv.Key,
+                Display = $"{kv.Key}  ({kv.Value} {(kv.Value == 1 ? "entry" : "entries")} — unsynced)",
+                Section = 1,
+                IsValid = true
+            });
+        }
+        if (options.Count == 0) return null;
+        return new CustomDropdownResult(options, (cell, opt) => CommitPvNoDropdown(cell, opt.Raw));
+    }
+
+    private static void CommitPvNoDropdown(dynamic cell, string pvNo)
+    {
+        try
+        {
+            dynamic table = cell.ListObject;
+            dynamic body = table.DataBodyRange;
+            int rowIdx = (int)cell.Row - (int)body.Row + 1;
+            string ReadText(string header)
+            {
+                try { return (Convert.ToString(table.ListColumns[header].DataBodyRange.Cells[rowIdx, 1].Text) ?? string.Empty).Trim(); }
+                catch { return string.Empty; }
+            }
+
+            // Synced-row guard: PV No of an ERP-synced row is owned by SQL Accounting.
+            long.TryParse(ReadText(HdrClaimId), NumberStyles.Any, CultureInfo.InvariantCulture, out long claimId);
+            ClaimRecord? baseline = claimId > 0 ? ServerSyncCommands.TryGetBaselineClaim(claimId) : null;
+            bool synced = (baseline != null && ServerSyncCommands.IsClaimSyncedToErp(baseline))
+                || string.Equals(ReadText(HdrSource), ClaimSources.SqlAccounting, StringComparison.OrdinalIgnoreCase)
+                || ServerSyncCommands.IsPvSyncedInErp(ReadText(HdrPvNo));
+            if (synced)
+            {
+                AppLogger.Warn("[ClaimManager] PV No pick ignored: row is already synced to SQL Accounting.");
+                SheetOperations.ShowStatusConfirmation("This record is already synced to SQL Accounting; edit it in SQL Accounting instead.");
+                return;
+            }
+            cell.Value2 = pvNo;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("[ClaimManager] PV No dropdown commit failed", ex);
+        }
+    }
+
+    // =========================================================================
+    // 2c. PROJECT CODE / PROJECT NAME DROPDOWN (with Start Date) + CLAIM FILES DROPDOWN
+    // =========================================================================
+    private const string FileActionUpload = "__UPLOAD__";
+    private const string FileActionOpenTree = "__OPEN_TREE__";
+    private const string FilePickPrefix = "FILE:";
+
+    private static CustomDropdownResult? BuildProjectDropdown(bool byName)
+    {
+        ServerSyncCommands.EnsureLookupCaches();
+        var options = ServerSyncCommands.ProjectSqlMap.Keys
+            .Where(k => !string.IsNullOrWhiteSpace(k))
+            .OrderByDescending(k => ServerSyncCommands.ProjectStartDateOf(k) ?? DateOnly.MinValue)
+            .ThenBy(k => k, StringComparer.OrdinalIgnoreCase)
+            .Select((code, i) =>
+            {
+                string name = ServerSyncCommands.ProjectNameOf(code);
+                DateOnly? start = ServerSyncCommands.ProjectStartDateOf(code);
+                string date = start.HasValue ? $" ({start.Value.ToString("dd MMM yyyy", CultureInfo.InvariantCulture)})" : string.Empty;
+                string display = byName
+                    ? (name.Length > 0 ? $"{name} [{code}]" : code) + date
+                    : code + (name.Length > 0 ? $" — {name}" : string.Empty) + date;
+                return new DropdownOption { Raw = code, Display = display, Section = i, IsValid = true };
+            })
+            .ToList();
+        if (options.Count == 0) return null;
+        return new CustomDropdownResult(options, (cell, opt) => CommitProjectDropdown(cell, opt.Raw));
+    }
+
+    private static void CommitProjectDropdown(dynamic cell, string code)
+    {
+        try
+        {
+            dynamic table = cell.ListObject;
+            dynamic body = table.DataBodyRange;
+            int rowIdx = (int)cell.Row - (int)body.Row + 1;
+            string ReadText(string header)
+            {
+                try { return (Convert.ToString(table.ListColumns[header].DataBodyRange.Cells[rowIdx, 1].Text) ?? string.Empty).Trim(); }
+                catch { return string.Empty; }
+            }
+
+            // Synced-row guard (same rule as the Claim Type / GL Code dropdown).
+            long.TryParse(ReadText(HdrClaimId), NumberStyles.Any, CultureInfo.InvariantCulture, out long claimId);
+            ClaimRecord? baseline = claimId > 0 ? ServerSyncCommands.TryGetBaselineClaim(claimId) : null;
+            bool synced = (baseline != null && ServerSyncCommands.IsClaimSyncedToErp(baseline))
+                || string.Equals(ReadText(HdrSource), ClaimSources.SqlAccounting, StringComparison.OrdinalIgnoreCase)
+                || ServerSyncCommands.IsPvSyncedInErp(ReadText(HdrPvNo));
+            bool openAp = baseline != null && baseline.IsOpenErpInvoice && !ServerSyncCommands.IsPvSyncedInErp(baseline.PvNo);
+            if (synced && !openAp)
+            {
+                SheetOperations.ShowStatusConfirmation("This record is already synced to SQL Accounting; edit it in SQL Accounting instead.");
+                return;
+            }
+
+            string key = RowDelta.NormUpperKey(code);
+            table.ListColumns[HdrProjectId].DataBodyRange.Cells[rowIdx, 1].Value2 = key;
+            try
+            {
+                dynamic nameCell = table.ListColumns[HdrProjectName].DataBodyRange.Cells[rowIdx, 1];
+                if (!(bool)nameCell.HasFormula) nameCell.Value2 = ServerSyncCommands.ProjectNameOf(key);
+            }
+            catch { /* Project Name column absent */ }
+
+            // Vehicle project -> re-resolve the per-vehicle GL sub-account (as AutoFillClaimRows does).
+            string plate = ServerSyncCommands.VehiclePlateOf(key);
+            if (plate.Length > 0)
+            {
+                var t = ServerSyncCommands.FindClaimType(ReadText(HdrClaimType));
+                if (t != null && !string.IsNullOrWhiteSpace(t.GlCode))
+                    table.ListColumns[HdrGlCode].DataBodyRange.Cells[rowIdx, 1].Value2 =
+                        ServerDispatcher.ResolveVehicleGlCode(t.GlCode, plate, ServerSyncCommands.CurrentVehicleGlAccounts).ResolvedCode;
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("[ClaimManager] Project dropdown commit failed", ex);
+        }
+    }
+
+    private static CustomDropdownResult BuildFilesDropdown()
+    {
+        var options = new List<DropdownOption>
+        {
+            new() { Raw = FileActionUpload, Display = "⬆ Upload file from PC…", Section = 0, IsValid = true },
+            new() { Raw = FileActionOpenTree, Display = "📂 Open in Folder Tree", Section = 0, IsValid = true }
+        };
+        try
+        {
+            var tree = Task.Run(() => SKSB_App.Core.Integration.Files.FileTreeClient.GetTreeAsync("claim", refresh: false)).GetAwaiter().GetResult();
+            var seen = new HashSet<long>();
+            void Walk(IEnumerable<SKSB_App.Core.Integration.Files.FileTreeNodeDto> nodes)
+            {
+                foreach (var n in nodes)
+                {
+                    if (!n.IsFolder && n.FileId is > 0 && seen.Add(n.FileId.Value)
+                        && ((n.RelativePath ?? string.Empty).StartsWith("_Inbox/", StringComparison.OrdinalIgnoreCase)
+                            || string.IsNullOrWhiteSpace(n.LinkedEntityId)
+                            || n.TrackingState is "New" or "Failed"))
+                    {
+                        string hint = n.TrackingState is "New" or "Failed" ? $" ({n.TrackingState})" : string.Empty;
+                        options.Add(new DropdownOption
+                        {
+                            Raw = $"{FilePickPrefix}{n.FileId.Value}|{n.Name}",
+                            Display = $"📄 {n.Name}{hint}",
+                            Section = 1,
+                            IsValid = true
+                        });
+                    }
+                    if (n.Children.Count > 0) Walk(n.Children);
+                }
+            }
+            Walk(tree.Nodes);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ClaimManager] Claim Files dropdown: Folder Tree unavailable ({ex.Message}); showing actions only.");
+        }
+        return new CustomDropdownResult(options, (cell, opt) => CommitFileDropdown(cell, opt.Raw), AllowOnLockedCell: true);
+    }
+
+    private static void CommitFileDropdown(dynamic cell, string raw)
+    {
+        try
+        {
+            if (raw == FileActionOpenTree) { ClaimFileActionOverlay.OpenCellInTree(cell); return; }
+
+            dynamic table = cell.ListObject;
+            dynamic body = table.DataBodyRange;
+            int rowIdx = (int)cell.Row - (int)body.Row + 1;
+            string ReadText(string header)
+            {
+                try { return (Convert.ToString(table.ListColumns[header].DataBodyRange.Cells[rowIdx, 1].Text) ?? string.Empty).Trim(); }
+                catch { return string.Empty; }
+            }
+            object? ReadValue(string header)
+            {
+                try { return table.ListColumns[header].DataBodyRange.Cells[rowIdx, 1].Value2; }
+                catch { return null; }
+            }
+            long.TryParse(ReadText(HdrClaimId), NumberStyles.Any, CultureInfo.InvariantCulture, out long claimId);
+            string projectId = RowDelta.NormUpperKey(ReadText(HdrProjectId));
+
+            void ShowCell(ClaimRecord fresh)
+            {
+                string text = ClaimFilesCoordinator.DisplayFor(fresh);
+                cell.Value2 = text;
+                FileButtonCellStyler.StyleSingleCell(cell, ClaimFilesCoordinator.ClassifyCellLabel(text));
+            }
+
+            if (raw.StartsWith(FilePickPrefix, StringComparison.Ordinal))
+            {
+                string[] parts = raw.Substring(FilePickPrefix.Length).Split('|', 2);
+                if (!long.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out long fileId) || fileId <= 0) return;
+                string fileName = parts.Length > 1 ? parts[1] : string.Empty;
+                SheetOperations.UnfreezeForModal();
+                if (claimId <= 0)
+                {
+                    MessageBox.Show(ExcelOwnerWindow.TryCreate(), "Save this new claim first (Ctrl+S), then pick the server file again to link it.",
+                        "Claim Files", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+                var fresh = ServerSyncCommands.AttachFilesToSavedClaim(claimId, new[] { new ClaimFileLink(fileId, fileName) });
+                if (fresh == null)
+                {
+                    MessageBox.Show(ExcelOwnerWindow.TryCreate(), $"Claim {claimId} was not found on the server.", "Claim Files",
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                ShowCell(fresh);
+                SKSB_App.Core.RuntimeUI.FileTree.FileTreeTaskPaneManager.RefreshActiveIfVisible();
+                return;
+            }
+
+            if (raw != FileActionUpload) return;
+
+            decimal amount = 0m;
+            try { amount = Convert.ToDecimal(ReadValue(HdrAmount) ?? 0m, CultureInfo.InvariantCulture); } catch { }
+            DateOnly? receiptDate = null;
+            if (ReadValue(HdrReceiptDate) is double oa && oa > 0) receiptDate = DateOnly.FromDateTime(DateTime.FromOADate(oa));
+            long.TryParse(ReadText(HdrStaffId), NumberStyles.Any, CultureInfo.InvariantCulture, out long staffId);
+            var probe = new ClaimRecord
+            {
+                ClaimId = claimId,
+                ReceiptDate = receiptDate,
+                ProjectId = projectId,
+                StaffId = staffId,
+                ClaimType = ReadText(HdrClaimType),
+                ResolvedGlCode = ReadText(HdrGlCode),
+                Amount = amount,
+                ReceiptNo = ReadText("Receipt / Inv No"),
+                Description = ReadText(HdrDescription)
+            };
+
+            SheetOperations.UnfreezeForModal();
+            string[] paths;
+            using (var dlg = new OpenFileDialog { Title = "Select claim file(s)", Filter = ClaimFilesCoordinator.ReceiptFileFilter, Multiselect = true, CheckFileExists = true })
+            {
+                if (dlg.ShowDialog(ExcelOwnerWindow.TryCreate()) != DialogResult.OK) return;
+                paths = dlg.FileNames;
+            }
+            if (paths.Length == 0) return;
+
+            if (claimId > 0)
+            {
+                bool ok = ClaimFilesCoordinator.TryUploadAndLinkMany(claimId, projectId, probe.Description, receiptDate ?? DateOnly.FromDateTime(DateTime.Today),
+                    paths.Select(p => (p, ClaimDocTypes.Receipt)), ClaimFilesCoordinator.SourceManual, out string err);
+                if (!ok)
+                    MessageBox.Show(ExcelOwnerWindow.TryCreate(), $"Some files could not be uploaded:\n{err}", "Claim Files", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                var fresh = ServerSyncCommands.TryGetBaselineClaim(claimId);
+                if (fresh != null) ShowCell(fresh);
+                SKSB_App.Core.RuntimeUI.FileTree.FileTreeTaskPaneManager.RefreshActiveIfVisible();
+            }
+            else
+            {
+                foreach (string p in paths)
+                    ClaimFilesCoordinator.QueueForNewClaim(probe, p, ClaimFilesCoordinator.SourceManual);
+                ShowCell(probe);
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("[ClaimManager] Claim Files dropdown commit failed", ex);
         }
     }
 
@@ -265,7 +599,7 @@ internal static partial class SheetMapper
             if (merged[i].ClaimId > 0) indexById.TryAdd(merged[i].ClaimId, i);
 
         static string PlaceholderKey(ClaimRecord c) => string.Join("|",
-            c.ReceiptDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            c.ReceiptDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? string.Empty,
             RowDelta.NormUpperKey(c.ProjectId),
             c.StaffId.ToString(CultureInfo.InvariantCulture),
             ServerSyncCommands.ResolveParentGlCode(c).ToUpperInvariant(),
@@ -376,8 +710,8 @@ internal static partial class SheetMapper
         decimal Sum(IEnumerable<ClaimRecord> list) => list.Sum(c => c.Amount + c.TaxAmount);
         try { ws.Range[KpiTotalCountCell].Value2 = (double)filtered.Count; } catch { }
         try { ws.Range[KpiTotalClaimedCell].Value2 = (double)Sum(filtered); } catch { }
-        try { ws.Range[KpiDraftTotalCell].Value2 = (double)Sum(scoped.Where(c => c.Status == ClaimStatus.Draft)); } catch { }
-        try { ws.Range[KpiApprovedTotalCell].Value2 = (double)Sum(scoped.Where(c => c.Status == ClaimStatus.Approved)); } catch { }
+        try { ws.Range[KpiDraftTotalCell].Value2 = (double)Sum(scoped.Where(c => c.Status == ClaimStatus.Draft && !c.IsApproved)); } catch { }
+        try { ws.Range[KpiApprovedTotalCell].Value2 = (double)Sum(scoped.Where(c => c.IsApproved && c.Status != ClaimStatus.Paid && c.Status != ClaimStatus.Rejected)); } catch { }
         try { ws.Range[KpiPaidTotalCell].Value2 = (double)Sum(scoped.Where(c => c.Status == ClaimStatus.Paid)); } catch { }
 
         var rows = BuildSummaryRows(filtered);
@@ -390,7 +724,9 @@ internal static partial class SheetMapper
         if (statusFilter.Length == 0 || string.Equals(statusFilter, StatusAllActive, StringComparison.OrdinalIgnoreCase))
             return c.Status != ClaimStatus.Rejected;
         if (string.Equals(statusFilter, StatusUnpaid, StringComparison.OrdinalIgnoreCase))
-            return c.Status is ClaimStatus.Draft or ClaimStatus.Approved;
+            return c.Status is ClaimStatus.Draft or ClaimStatus.Unpaid or ClaimStatus.Approved;
+        if (string.Equals(statusFilter, nameof(ClaimStatus.Approved), StringComparison.OrdinalIgnoreCase))
+            return (c.IsApproved || c.Status == ClaimStatus.Approved) && c.Status is not (ClaimStatus.Paid or ClaimStatus.Rejected);
         return Enum.TryParse<ClaimStatus>(statusFilter, ignoreCase: true, out var s) ? c.Status == s : c.Status != ClaimStatus.Rejected;
     }
 

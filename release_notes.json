@@ -1,6 +1,18 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.5.6",
+        "date":  "2026-12-14",
+        "notes":  [
+                      "Claim Manager: Split claims or invoices into multiple lines sharing the same receipt files",
+                      "Claim Manager: Post-save SQL Accounting PV sync prompt, Approved checkbox \u0026 PV No/Project/Files dropdowns",
+                      "Report Generator: Auto-loads in normal Excel sessions while staying out of SKSB Manager workbooks",
+                      "Schedule Manager: Added Dispatch Type (Project vs. Duty) and daily attendance/assignment checks",
+                      "Bug Report Inbox: Group identical errors together with batch status and group triage actions",
+                      "General: Improved staff name matching across imports and local timezone in Server Files tooltips"
+                  ]
+    },
+    {
         "version":  "1.5.5",
         "date":  "2026-12-10",
         "notes":  [

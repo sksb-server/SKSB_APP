@@ -279,7 +279,7 @@ internal sealed class ClaimFilesDialog : Form
             string error;
             using (LoadingOverlay.BeginScope("Claim Manager — Upload Claim Files", $"Uploading {paths.Length} file(s)…", operationKey: "Claim Manager — Uploading Claim Files"))
             {
-                ok = ClaimFilesCoordinator.TryUploadAndLinkMany(_claim.ClaimId, _claim.ProjectId, _claim.Description, _claim.ReceiptDate,
+                ok = ClaimFilesCoordinator.TryUploadAndLinkMany(_claim.ClaimId, _claim.ProjectId, _claim.Description, _claim.ReceiptDate ?? DateOnly.FromDateTime(DateTime.Today),
                     paths.Select(p => (p, docType)), ClaimFilesCoordinator.SourceManual, out error);
             }
             if (!ok)

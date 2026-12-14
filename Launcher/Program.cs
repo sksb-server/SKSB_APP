@@ -196,6 +196,8 @@ static class Program
             await CheckAndApplyUpdateAsync(form);
         }
 
+        EnsureReportGeneratorAutoOpenRegistration();
+
         form.SetProgress(100);
         form.UpdateStatus("Launching SKSB Operations Portal...");
         LaunchOperationsPortal(form);
@@ -539,6 +541,91 @@ static class Program
                 LogLauncher($"[TrustedLocation] Failed for Office {ver}: {ex.Message}");
             }
         }
+    }
+
+    /// <summary>
+    /// Registers ReportGenerator-AddIn[64].xll in Excel's HKCU OPEN* list (Release only) so it loads in normal Excel.
+    /// SKSB manager sessions suppress it via SKSB_MANAGER_SESSION. Never throws.
+    /// </summary>
+    private static void EnsureReportGeneratorAutoOpenRegistration()
+    {
+#if !DEBUG
+        string xllPath;
+        try
+        {
+            xllPath = Path.Combine(AddInsFolder, ModuleRegistry.ReportGenerator.AddIn());
+            if (!File.Exists(xllPath))
+            {
+                LogLauncher($"[ReportAutoOpen] Add-in not found: {xllPath}");
+                return;
+            }
+        }
+        catch (Exception ex)
+        {
+            LogLauncher($"[ReportAutoOpen] Resolve failed: {ex.Message}");
+            return;
+        }
+
+        var openRegex = new System.Text.RegularExpressions.Regex(
+            @"^OPEN(\d*)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+        foreach (string ver in new[] { "16.0", "15.0" })
+        {
+            try
+            {
+                if (ver != "16.0")
+                {
+                    using var excelKey = Registry.CurrentUser.OpenSubKey($@"Software\Microsoft\Office\{ver}\Excel");
+                    if (excelKey == null) continue;
+                }
+
+                using var key = Registry.CurrentUser.CreateSubKey($@"Software\Microsoft\Office\{ver}\Excel\Options");
+                if (key == null)
+                {
+                    LogLauncher($"[ReportAutoOpen] Could not open Options key for Office {ver}.");
+                    continue;
+                }
+
+                var entries = new List<(int Index, string Name, object Value, RegistryValueKind Kind)>();
+                foreach (string name in key.GetValueNames())
+                {
+                    var m = openRegex.Match(name);
+                    if (!m.Success) continue;
+                    int idx = m.Groups[1].Value.Length == 0 ? 0 : (int.TryParse(m.Groups[1].Value, out var n) ? n : int.MaxValue);
+                    object? val = key.GetValue(name);
+                    if (val == null) continue;
+                    entries.Add((idx, name, val, key.GetValueKind(name)));
+                }
+                entries.Sort((a, b) => a.Index.CompareTo(b.Index));
+
+                string newValue = $"\"{xllPath}\"";
+                var desired = entries
+                    .Where(e => !(e.Value is string s && s.Contains("ReportGenerator-AddIn", StringComparison.OrdinalIgnoreCase)))
+                    .Select(e => (e.Value, e.Kind))
+                    .ToList();
+                desired.Add((newValue, RegistryValueKind.String));
+
+                bool unchanged = desired.Count == entries.Count;
+                for (int i = 0; unchanged && i < desired.Count; i++)
+                {
+                    string expectedName = i == 0 ? "OPEN" : $"OPEN{i}";
+                    unchanged = string.Equals(entries[i].Name, expectedName, StringComparison.Ordinal)
+                        && Equals(entries[i].Value, desired[i].Value);
+                }
+                if (unchanged) continue;
+
+                foreach (var e in entries) key.DeleteValue(e.Name, throwOnMissingValue: false);
+                for (int i = 0; i < desired.Count; i++)
+                    key.SetValue(i == 0 ? "OPEN" : $"OPEN{i}", desired[i].Value, desired[i].Kind);
+
+                LogLauncher($"[ReportAutoOpen] Registered {xllPath} for Office {ver}.");
+            }
+            catch (Exception ex)
+            {
+                LogLauncher($"[ReportAutoOpen] Failed for Office {ver}: {ex.Message}");
+            }
+        }
+#endif
     }
 
     /// <summary>

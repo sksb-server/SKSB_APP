@@ -10,6 +10,7 @@ using SKSB_App.Core.Types.Attributes;
 public enum ClaimStatus
 {
     Draft,
+    Unpaid,
     Approved,
     Paid,
     Rejected,
@@ -57,8 +58,7 @@ public static class ClaimErpSources
 /// <summary>ClaimRecord.SubmittedVia values ("Source" column).</summary>
 public static class ClaimSources
 {
-    public const string Excel = "Excel";
-    public const string ReceiptImport = "ReceiptImport";
+    public const string SksbApp = "SKSB App";
     public const string Telegram = "Telegram";
     public const string SqlAccounting = "SQL Accounting";
 }
@@ -206,9 +206,9 @@ public record ClaimRecord
     [ColumnDefault(DefaultKind.Literal, literalValue: "Customer Invoice", TableName = "ClaimsInTable")]
     public string FlowType { get; set; } = ClaimFlowTypes.PettyCash;
 
-    [ExcelColumn("Receipt Date", isRequired: true)]
+    [ExcelColumn("Receipt Date", isRequired: false)]
     [ColumnDefault(DefaultKind.Today)]
-    public DateOnly ReceiptDate { get; set; } = DateOnly.FromDateTime(DateTime.Today);
+    public DateOnly? ReceiptDate { get; set; } = DateOnly.FromDateTime(DateTime.Today);
 
     [ExcelColumn("Due Date")]
     public DateOnly? DueDate { get; set; }
@@ -303,16 +303,20 @@ public record ClaimRecord
     public string Remarks { get; set; } = string.Empty;
 
     // ---- Approval tracking ----
+    /// <summary>Dedicated approval tick-box (decoupled from <see cref="Status"/>). Required before a PV can be synced to SQL Accounting.</summary>
+    [ExcelColumn("Approved")]
+    public bool IsApproved { get; set; }
+
     [ExcelColumn("Approved By")]
     public string ApprovedBy { get; set; } = string.Empty;
 
     [ExcelColumn("Approved Date")]
     public DateOnly? ApprovedDate { get; set; }
 
-    /// <summary>Submission channel: "Excel", "ReceiptImport" or "Telegram".</summary>
+    /// <summary>Submission channel: "SKSB App", "Telegram" or "SQL Accounting".</summary>
     [ExcelColumn("Source")]
-    [ColumnDefault(DefaultKind.Literal, literalValue: "Excel")]
-    public string SubmittedVia { get; set; } = ClaimSources.Excel;
+    [ColumnDefault(DefaultKind.Literal, literalValue: "SKSB App")]
+    public string SubmittedVia { get; set; } = ClaimSources.SksbApp;
 
     // ---- Receipt file (File Vault, category Claim_Receipt) ----
     /// <summary>UI-only: the receipt file name, "Pending Upload" while queued, or "".</summary>

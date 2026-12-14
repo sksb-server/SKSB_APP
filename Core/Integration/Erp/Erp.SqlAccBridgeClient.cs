@@ -12,9 +12,9 @@ using SKSB_App.Core.Integration.Database;
 
 public sealed record SqlAccPvLineRequest(long ClaimId, string GlCode, string ProjectCode, string Description, string TaxCode, decimal TaxAmount, decimal Amount, string ReceiptDate = "", string ReceiptNo = "", string VendorName = "");
 
-public sealed record SqlAccPvCreateRequest(string Env, string DocDate, string Description, string PaymentMethod, List<SqlAccPvLineRequest> Lines);
+public sealed record SqlAccPvCreateRequest(string Env, string DocDate, string Description, string PaymentMethod, List<SqlAccPvLineRequest> Lines, string? DocNo = null);
 
-public sealed record SqlAccPvCreateResponse(bool Ok, string DocNo, long DocKey, string Env, int LineCount, decimal TotalAmount, string? Error = null);
+public sealed record SqlAccPvCreateResponse(bool Ok, string DocNo, long DocKey, string Env, int LineCount, decimal TotalAmount, string? Error = null, List<long>? DtlKeys = null);
 
 public sealed record SqlPayPendingWageRow(string Employee, string Project, string Code, string Description, decimal WorkUnit, decimal Rate, decimal Amount);
 
@@ -77,7 +77,7 @@ public static class SqlAccBridgeClient
     }
 
     /// <summary>Posts one auto-numbered Payment Voucher. Throws <see cref="InvalidOperationException"/> with a user-facing message on any failure.</summary>
-    public static SqlAccPvCreateResponse PostPaymentVoucher(DateOnly docDate, string paymentMethodGl, string description, List<SqlAccPvLineRequest> lines)
+    public static SqlAccPvCreateResponse PostPaymentVoucher(DateOnly docDate, string paymentMethodGl, string description, List<SqlAccPvLineRequest> lines, string? docNo = null)
     {
         var request = new SqlAccPvCreateRequest(
 #if DEBUG
@@ -85,7 +85,8 @@ public static class SqlAccBridgeClient
 #else
             "prod",
 #endif
-            docDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), description, paymentMethodGl, lines);
+            docDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), description, paymentMethodGl, lines,
+            string.IsNullOrWhiteSpace(docNo) ? null : docNo.Trim());
         string body = JsonSerializer.Serialize(request, JsonOut);
 
         for (int attempt = 0; attempt < 2; attempt++)

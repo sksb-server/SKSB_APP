@@ -56,18 +56,52 @@ public class PostgreSqlService
         }
     }
 
+    [ThreadStatic] private static bool _isHealingSchema;
+
+    private static bool IsSchemaDrift(PostgresException ex) => ex.SqlState is "42703" or "42P01";
+
+    [ThreadStatic] private static bool _isRetrying;
+
+    private bool WillHeal(PostgresException ex) => IsSchemaDrift(ex) && !_isHealingSchema && !_isRetrying && _explicitConnectionString == null;
+
+    /// <summary>On undefined column/table: re-runs idempotent migrations (caches reset) and retries the action once.</summary>
+    private T WithSchemaDriftRetry<T>(Func<T> action)
+    {
+        try
+        {
+            return action();
+        }
+        catch (PostgresException pgEx) when (WillHeal(pgEx))
+        {
+            AppLogger.Warn($"[PostgreSqlService] Schema drift ({pgEx.SqlState}: {pgEx.MessageText}); re-running idempotent schema migrations and retrying once.");
+            try
+            {
+                _isHealingSchema = true;
+                ServerDispatcher.ResetAllSchemaCaches();
+                ServerDispatcher.EnsureAllSchemas();
+            }
+            finally
+            {
+                _isHealingSchema = false;
+            }
+            _isRetrying = true;
+            try { return action(); }
+            finally { _isRetrying = false; }
+        }
+    }
+
     public IEnumerable<T> Query<T>(string sql, object? param = null)
     {
-        return Guarded(() =>
+        return WithSchemaDriftRetry(() => Guarded(() =>
         {
             using var db = CreateConnection();
             return db.Query<T>(sql, param).ToList();
-        });
+        }));
     }
 
     public void ExecuteInTransaction(Action<IDbConnection, IDbTransaction> action)
     {
-        Guarded(() =>
+        WithSchemaDriftRetry(() => Guarded(() =>
         {
             using var db = CreateConnection();
             db.Open();
@@ -80,6 +114,7 @@ public class PostgreSqlService
             catch (PostgresException pgEx)
             {
                 trans.Rollback();
+                if (WillHeal(pgEx)) throw; // rolled back; the retry wrapper heals and retries without the error banner
 
                 var errSb = new StringBuilder();
                 errSb.AppendLine("==========================================================================");
@@ -102,16 +137,16 @@ public class PostgreSqlService
                 throw;
             }
             return 0;
-        });
+        }));
     }
 
     public T? ExecuteScalar<T>(string sql, object? param = null)
     {
-        return Guarded(() =>
+        return WithSchemaDriftRetry(() => Guarded(() =>
         {
             using var db = CreateConnection();
             db.Open();
             return db.ExecuteScalar<T>(sql, param);
-        });
+        }));
     }
 }

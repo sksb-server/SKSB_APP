@@ -147,6 +147,7 @@ public static class PortalRouter
             };
             if (!string.IsNullOrEmpty(handoffEventName))
                 startInfo.Environment[LoadingOverlay.LaunchHandoffEnvVar] = handoffEventName;
+            startInfo.Environment["SKSB_MANAGER_SESSION"] = "1";
 
             Process? started = Process.Start(startInfo);
             if (started == null) return new LaunchResult(LaunchOutcome.Failed, null);

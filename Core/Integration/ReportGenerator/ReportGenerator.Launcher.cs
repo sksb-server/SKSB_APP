@@ -68,7 +68,8 @@ public static class ReportGeneratorLauncher
             Arguments = arguments,
             UseShellExecute = false
         };
-        startInfo.Environment["SKSB_REPORT_PROJECT_CODE"] = context.ProjectCode ?? string.Empty;
+        startInfo.Environment.Remove("SKSB_MANAGER_SESSION");
+        startInfo.Environment["SKSB_REPORT_PROJECT_CODE"]= context.ProjectCode ?? string.Empty;
         startInfo.Environment["SKSB_REPORT_FILE_ID"] = context.FileId?.ToString() ?? string.Empty;
         startInfo.Environment["SKSB_REPORT_CATEGORY"] = context.Category ?? string.Empty;
         startInfo.Environment["SKSB_REPORT_SOURCE_MODULE"] = context.SourceModule ?? string.Empty;

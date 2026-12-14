@@ -1192,30 +1192,8 @@ internal static class ProjectPdfImporter
             if (byId != null) return byId;
         }
 
-        string needle = StaffLookupHelper.NormalizeName(rawName);
-        if (needle.Length == 0) return null;
-        var exact = staff.FirstOrDefault(s =>
-                   string.Equals(StaffLookupHelper.NormalizeName(s.StaffDetails.StaffShortName), needle, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(StaffLookupHelper.NormalizeName(s.StaffDetails.StaffName), needle, StringComparison.OrdinalIgnoreCase));
-        if (exact != null || needle.Length < 3) return exact;
-
-        // Substring either direction; prefer the longest matching name (>= 3 chars), same pattern as ResolveCompany.
-        StaffRecord? best = null;
-        int bestLen = 0;
-        foreach (var s in staff)
-        {
-            foreach (string candidate in new[] { StaffLookupHelper.NormalizeName(s.StaffDetails.StaffShortName), StaffLookupHelper.NormalizeName(s.StaffDetails.StaffName) })
-            {
-                if (candidate.Length < 3) continue;
-                if ((needle.Contains(candidate, StringComparison.OrdinalIgnoreCase) || candidate.Contains(needle, StringComparison.OrdinalIgnoreCase))
-                    && candidate.Length > bestLen)
-                {
-                    best = s;
-                    bestLen = candidate.Length;
-                }
-            }
-        }
-        return best;
+        long matchedId = StaffLookupHelper.ResolveStaffId(rawName, StaffLookupHelper.BuildExactNameMap(staff), staff);
+        return matchedId > 0 ? staff.FirstOrDefault(s => s.StaffID == matchedId) : null;
     }
 
     // -------------------------------------------------------------------------

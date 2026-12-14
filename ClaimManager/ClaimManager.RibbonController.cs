@@ -72,7 +72,17 @@ public class RibbonController : ManagerRibbonBase
                                 getSupertip='GetCustomSupertip'
                                 getPressed='GetFileTreePanelPressed'
                                 onAction='OnToggleFileTreePanelClicked' />
+                  <button id='btnSplitClaim'
+                          size='large'
+                          imageMso='WindowSplitToggle'
+                          label='Split Claim'
+                          screentip='Split Claim / Invoice'
+                          supertip='Split the selected unsynced claim into multiple editable lines sharing the same attached file(s).'
+                          onAction='OnSplitClaimClicked' />
                 </group>";
+
+    public void OnSplitClaimClicked(IRibbonControl control) =>
+        ExcelAsyncUtil.QueueAsMacro(() => SheetMapper.RunSplitActiveClaim());
 
     protected override string FileTreeManagerKey => "claim";
 

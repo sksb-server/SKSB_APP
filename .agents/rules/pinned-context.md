@@ -8,12 +8,14 @@ description: >-
 
 # SKSB_App Pinned & Active Context Index
 
-*Last synced: 2026-12-10 (auto-maintained by the Global Weekday Conversation Cleanup automation).*
+*Last synced: 2026-12-14 (auto-maintained by the Global Weekday Conversation Cleanup automation).*
 
 ## Pinned Conversations
 - **[WhatsApp SKSB App Development Plan](conversation://99391b48-dbfa-4d1c-97b9-8b486571e3cc)** (`roadmap-erp`)
 
 ## Active Ongoing Planning & Architecture
+- **[Claim Manager Review And Improvements](conversation://84b9da31-9b65-4ea8-a50c-ff5ff39b1b3d)** (`roadmap-erp`)
+- **[Optimizing iJob Scheduling Workflow](conversation://e8ab9bff-83bc-45b7-aafe-9c861da3fa15)** (`schedule-manager`, `roadmap-erp`)
 - **[Redesigning iJob Staging Architecture](conversation://d6685221-a34e-48a4-9cd4-23733016464c)** (`project-manager`, `roadmap-erp`)
 - **[iJob Project Naming Convention](conversation://1d9751c3-cfda-4701-848b-97d6b1e5a098)** (`project-manager`, `roadmap-erp`)
 - **[Read-Only Manager Access Pipeline](conversation://bccca059-c312-443e-bdf4-aa1a131e972e)** (`core-ui`, `roadmap-erp`)

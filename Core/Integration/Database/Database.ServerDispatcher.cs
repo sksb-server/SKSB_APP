@@ -850,7 +850,7 @@ WHERE COALESCE(project_code, '') = '' OR updated_at >= CURRENT_TIMESTAMP;", tran
                 if (plateKey.Length == 0) continue;
 
                 string code = string.IsNullOrWhiteSpace(r.Code)
-                    ? $"VEH-{plateKey}-{k.Abbrev}-{r.Id.ToString(CultureInfo.InvariantCulture)}"
+                    ? $"{plateKey}-{k.Abbrev}-{r.Id.ToString(CultureInfo.InvariantCulture)}"
                     : r.Code!.Trim();
                 DateTime start = (r.StartDate ?? r.EndDate ?? DateTime.Today).Date;
                 DateTime end = (r.EndDate ?? start).Date;
@@ -859,7 +859,7 @@ WHERE COALESCE(project_code, '') = '' OR updated_at >= CURRENT_TIMESTAMP;", tran
                 projects.Add(new
                 {
                     ProjectCode = code,
-                    ProjectName = $"{plate} {k.Label} #{r.Id.ToString(CultureInfo.InvariantCulture)}",
+                    ProjectName = $"{plateKey} {k.Abbrev} ({start.ToString("MMM yyyy", CultureInfo.InvariantCulture).ToUpperInvariant()})",
                     ProjectType = k.Type.ToString(),
                     VehiclePlate = plate,
                     Status = MapVehicleChildProjectStatus(r.Status),
@@ -2902,8 +2902,9 @@ WHERE EXISTS (SELECT 1 FROM unnest(dismissed_projects) AS x WHERE UPPER(TRIM(x))
             if (workers.Length > 0)
                 teamLeaderStaffId = conn.ExecuteScalar<long?>(
                     @"SELECT staff_id FROM staff_master
-                      WHERE LOWER(TRIM(COALESCE(short_name,''))) = LOWER(@Name)
-                         OR LOWER(TRIM(COALESCE(staff_name,''))) = LOWER(@Name)
+                      WHERE LOWER(TRIM(COALESCE(staff_name,''))) = LOWER(@Name)
+                         OR LOWER(TRIM(COALESCE(short_name,''))) = LOWER(@Name)
+                      ORDER BY CASE WHEN LOWER(TRIM(COALESCE(staff_name,''))) = LOWER(@Name) THEN 0 ELSE 1 END, staff_id
                       LIMIT 1;",
                     new { Name = workers[0] }, trans);
 
@@ -2975,7 +2976,9 @@ WHERE EXISTS (SELECT 1 FROM unnest(dismissed_projects) AS x WHERE UPPER(TRIM(x))
     // -------------------------------------------------------------------------
     // 4e. IDEMPOTENT SCHEMA MIGRATIONS
     // -------------------------------------------------------------------------
-    private static bool _projectSchemaEnsured;
+    private static volatile bool _projectSchemaEnsured;
+    private static readonly object _projectSchemaLock = new();
+    private static readonly object _vehicleSchemaLock = new();
 
     /// <summary>
     /// Runs the project_master migration once per process (General / Internal Projects layout: project_name,
@@ -2984,8 +2987,60 @@ WHERE EXISTS (SELECT 1 FROM unnest(dismissed_projects) AS x WHERE UPPER(TRIM(x))
     public static void EnsureProjectSchema()
     {
         if (_projectSchemaEnsured) return;
-        Db.ExecuteInTransaction((conn, trans) => EnsureProjectSchema(conn, trans));
-        _projectSchemaEnsured = true;
+        lock (_projectSchemaLock)
+        {
+            if (_projectSchemaEnsured) return;
+            Db.ExecuteInTransaction((conn, trans) => EnsureProjectSchema(conn, trans));
+            _projectSchemaEnsured = true;
+        }
+    }
+
+    /// <summary>Runs the vehicle migrations + sequence sync in their own transaction; flags success only after commit.</summary>
+    public static void EnsureVehicleSchema()
+    {
+        if (_vehicleSchemaEnsured) return;
+        lock (_vehicleSchemaLock)
+        {
+            if (_vehicleSchemaEnsured) return;
+            Db.ExecuteInTransaction((conn, trans) => EnsureVehicleSchemaAndSequences(conn, trans));
+            _vehicleSchemaEnsured = true;
+        }
+    }
+
+    public static void EnsureCompanySchema()
+    {
+        Db.ExecuteInTransaction((conn, trans) => EnsureCompanySchema(conn, trans));
+    }
+
+    /// <summary>Clears every per-process schema-ensured flag so the next ensure re-runs the idempotent migrations.</summary>
+    public static void ResetAllSchemaCaches()
+    {
+        _scheduleSchemaEnsured = false;
+        _claimSchemaEnsured = false;
+        _vehicleSchemaEnsured = false;
+        _projectSchemaEnsured = false;
+        SKSB_App.Core.Integration.Comments.CommentsRepository.ResetSchemaCache();
+        SKSB_App.Core.Integration.Notifications.NotificationsRepository.ResetSchemaCache();
+    }
+
+    /// <summary>Runs every idempotent schema ensurer; a failing step is logged and never blocks the rest.</summary>
+    public static void EnsureAllSchemas()
+    {
+        void Step(string name, Action a)
+        {
+            try { a(); }
+            catch (Exception ex) { AppLogger.Warn($"[ServerDispatcher] EnsureAllSchemas step '{name}' failed: {ex.Message}"); }
+        }
+
+        Step("Company", EnsureCompanySchema);
+        Step("Project", EnsureProjectSchema);
+        Step("Vehicle", EnsureVehicleSchema);
+        Step("Schedule", EnsureScheduleSchema);
+        Step("Claim", EnsureClaimSchema);
+#if DEBUG
+        Step("Comments", SKSB_App.Core.Integration.Comments.CommentsRepository.EnsureSchema);
+        Step("Notifications", SKSB_App.Core.Integration.Notifications.NotificationsRepository.EnsureSchema);
+#endif
     }
 
     /// <summary>Safe on a fresh database and on the legacy project_master layout.</summary>
@@ -3035,7 +3090,6 @@ ALTER TABLE project_master ADD COLUMN IF NOT EXISTS status_manual_override BOOLE
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS status_reason       TEXT          NOT NULL DEFAULT '';
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS status_updated_at   TIMESTAMPTZ;
 ALTER TABLE project_master ALTER COLUMN company_id DROP NOT NULL;", transaction: trans);
-        _projectSchemaEnsured = true;
     }
 
     private static void EnsureCompanySchema(System.Data.IDbConnection conn, System.Data.IDbTransaction trans)

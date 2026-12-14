@@ -163,11 +163,11 @@ public sealed class OfficeManagerDialog : Form
 
         SuspendLayout();
         Text = "Office Manager — Telemetry, Users & Access (Debug)";
-        StartPosition = FormStartPosition.CenterParent;
+        StartPosition = FormStartPosition.CenterScreen;
         FormBorderStyle = FormBorderStyle.Sizable;
         MinimizeBox = true;
         MaximizeBox = true;
-        ShowInTaskbar = false;
+        ShowInTaskbar = true;
         BackColor = Slate50;
         Font = new Font("Segoe UI", 9f, FontStyle.Regular);
         Padding = new Padding(12);

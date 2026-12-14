@@ -83,6 +83,7 @@ public class PortalForm : Form
 #if DEBUG
     private Button? _btnBugInbox;
     private Button? _btnOfficeManager;
+    private OfficeManagerDialog? _officeManagerDialog;
     private int _openBugCount;
     private readonly string _debugBranchLabel;
 #endif
@@ -380,6 +381,9 @@ public class PortalForm : Form
         _notificationPollTimer?.Stop();
         DisposeNotificationListener();
         try { _notificationFlyout?.Close(); } catch { }
+#if DEBUG
+        try { _officeManagerDialog?.Close(); } catch { }
+#endif
         try { WindowsToastService.ClearAll(); } catch { }
 
         string? username = AuthContext.CurrentSession?.Username;
@@ -501,6 +505,10 @@ public class PortalForm : Form
         DisposeNotificationListener();
         try { _notificationFlyout?.Close(); _notificationFlyout?.Dispose(); } catch { }
         _notificationFlyout = null;
+#if DEBUG
+        try { _officeManagerDialog?.Close(); } catch { }
+        _officeManagerDialog = null;
+#endif
         try { _showEventRegistration?.Unregister(null); } catch { }
         _showEventRegistration = null;
         try { _shutdownEventRegistration?.Unregister(null); } catch { }
@@ -833,9 +841,7 @@ public class PortalForm : Form
         _btnOfficeManager.Margin = new Padding(8, 0, 0, 0);
         _btnOfficeManager.Click += (s, e) =>
         {
-            if (!EnsureDebugAdmin()) return;
-            using var dlg = new OfficeManagerDialog();
-            dlg.ShowDialog(this);
+            ShowOfficeManagerDialog();
         };
         actionRow.Controls.Add(_btnOfficeManager);
 #endif
@@ -1171,6 +1177,12 @@ public class PortalForm : Form
         _isOnlineSession = isOnline;
         if (session != null && !isOnline) session.IsOfflineSession = true;
         AuthContext.SetCurrentSession(session, persistToDisk: true);
+#if DEBUG
+        if (!AuthContext.IsAdmin)
+        {
+            try { _officeManagerDialog?.Close(); } catch { }
+        }
+#endif
 
         if (isOnline && session != null && !session.IsAdmin && !session.IsSwitchedUser)
         {
@@ -1466,9 +1478,31 @@ public class PortalForm : Form
     private void OpenOfficeManagerFromPortal()
     {
         RestoreFromTray();
+        ShowOfficeManagerDialog();
+    }
+
+    private void ShowOfficeManagerDialog()
+    {
         if (!EnsureDebugAdmin()) return;
-        using (var dlg = new OfficeManagerDialog()) dlg.ShowDialog(this);
-        ForceDebugNotificationEvaluation();
+        if (_officeManagerDialog != null && !_officeManagerDialog.IsDisposed)
+        {
+            if (_officeManagerDialog.WindowState == FormWindowState.Minimized)
+                _officeManagerDialog.WindowState = FormWindowState.Normal;
+            _officeManagerDialog.BringToFront();
+            _officeManagerDialog.Activate();
+            PortalRouter.FocusWindow(_officeManagerDialog.Handle);
+            return;
+        }
+
+        var dlg = new OfficeManagerDialog();
+        if (_windowIcon != null) dlg.Icon = _windowIcon;
+        dlg.FormClosed += (_, _) =>
+        {
+            if (ReferenceEquals(_officeManagerDialog, dlg)) _officeManagerDialog = null;
+            if (!IsDisposed) ForceDebugNotificationEvaluation();
+        };
+        _officeManagerDialog = dlg;
+        dlg.Show();
     }
 #endif
 

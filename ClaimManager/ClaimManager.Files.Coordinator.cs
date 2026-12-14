@@ -40,15 +40,17 @@ internal static class ClaimFilesCoordinator
     // 1. STATE
     // =========================================================================
     internal sealed record PendingClaimFile(string LocalPath, string DocType, string Source, string Signature, long ClaimId);
+    internal sealed record PendingExistingFileLink(long FileId, string FileName, string DocType, string Signature);
     private sealed record ServerClaim(List<ClaimFileLink> Files, string SubmittedVia);
 
     private static readonly object _sync = new();
     private static readonly List<PendingClaimFile> _pending = new();
+    private static readonly List<PendingExistingFileLink> _pendingExistingLinks = new();
     private static readonly Dictionary<long, ServerClaim> _server = new();
 
     /// <summary>Row identity for a not-yet-saved claim (matched against the saved rows after the server assigns ids).</summary>
     internal static string SignatureOf(ClaimRecord c) => string.Join("|",
-        c.ReceiptDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+        c.ReceiptDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? string.Empty,
         RowDelta.NormUpperKey(c.ProjectId),
         c.StaffId.ToString(CultureInfo.InvariantCulture),
         ServerSyncCommands.ResolveParentGlCode(c).ToUpperInvariant(),
@@ -141,7 +143,8 @@ internal static class ClaimFilesCoordinator
             else
             {
                 string sig = SignatureOf(c);
-                p = _pending.Count(x => x.ClaimId <= 0 && x.Signature == sig);
+                p = _pending.Count(x => x.ClaimId <= 0 && x.Signature == sig)
+                    + _pendingExistingLinks.Count(x => x.Signature == sig);
                 if (p == 0 && IsPendingLabel(c.ReceiptFileDisplay) && _pending.Any(x => x.ClaimId <= 0)) p = 1;
             }
         }
@@ -205,6 +208,49 @@ internal static class ClaimFilesCoordinator
         AppLogger.Info($"[ClaimFiles] Queued '{Path.GetFileName(localPath)}' ({docType}) for a new claim ({source}).");
     }
 
+    /// <summary>Queues already-uploaded server files for a new (split) row; linked on save without re-uploading.</summary>
+    internal static void QueueExistingFilesForNewClaim(ClaimRecord claim, IEnumerable<ClaimFileLink> links)
+    {
+        string sig = SignatureOf(claim);
+        lock (_sync)
+        {
+            foreach (var l in links ?? Enumerable.Empty<ClaimFileLink>())
+            {
+                _pendingExistingLinks.RemoveAll(x => x.Signature == sig && x.FileId == l.FileId);
+                _pendingExistingLinks.Add(new PendingExistingFileLink(l.FileId, l.FileName, l.DocType, sig));
+            }
+        }
+        AppLogger.Info("[ClaimFiles] Queued existing server file link(s) for a new split claim.");
+    }
+
+    /// <summary>Re-keys pending local files of an unsaved row after its identity fields changed (split edits amount / GL).</summary>
+    internal static void RekeyPendingForNewClaim(string oldSignature, ClaimRecord edited)
+    {
+        string sig = SignatureOf(edited);
+        if (sig == oldSignature) return;
+        lock (_sync)
+        {
+            for (int i = 0; i < _pending.Count; i++)
+                if (_pending[i].ClaimId <= 0 && _pending[i].Signature == oldSignature) _pending[i] = _pending[i] with { Signature = sig };
+            for (int i = 0; i < _pendingExistingLinks.Count; i++)
+                if (_pendingExistingLinks[i].Signature == oldSignature) _pendingExistingLinks[i] = _pendingExistingLinks[i] with { Signature = sig };
+        }
+    }
+
+    /// <summary>Queued existing server links of the unsaved row identified by <paramref name="signature"/>.</summary>
+    internal static IReadOnlyList<ClaimFileLink> GetPendingExistingFor(string signature)
+    {
+        lock (_sync)
+            return _pendingExistingLinks.Where(x => x.Signature == signature).Select(x => new ClaimFileLink(x.FileId, x.FileName, x.DocType)).ToList();
+    }
+
+    /// <summary>True when queued existing server file links match the unsaved row's signature.</summary>
+    internal static bool HasPendingExistingLinks(ClaimRecord c)
+    {
+        string sig = SignatureOf(c);
+        lock (_sync) return _pendingExistingLinks.Any(x => x.Signature == sig);
+    }
+
     /// <summary>Queues a file for a saved claim (offline / attach before upload); several files per claim are kept.</summary>
     internal static void QueueForSavedClaim(long claimId, string localPath, string source, string docType = ClaimDocTypes.Receipt)
     {
@@ -260,7 +306,7 @@ internal static class ClaimFilesCoordinator
 
     internal static int PendingCount
     {
-        get { lock (_sync) return _pending.Count; }
+        get { lock (_sync) return _pending.Count + _pendingExistingLinks.Count; }
     }
 
     // =========================================================================
@@ -289,7 +335,7 @@ internal static class ClaimFilesCoordinator
         List<PendingClaimFile> snapshot;
         lock (_sync)
         {
-            if (_pending.Count == 0) return 0;
+            if (_pending.Count == 0 && _pendingExistingLinks.Count == 0) return 0;
             snapshot = _pending.ToList();
         }
         if (ServerEnvironment.IsOffline) return 0;
@@ -342,6 +388,41 @@ internal static class ClaimFilesCoordinator
 
         int linked = 0;
         var failures = new List<string>();
+
+        // d. Existing server files queued for split rows: link to the newly saved claims without re-uploading.
+        List<PendingExistingFileLink> existing;
+        lock (_sync) existing = _pendingExistingLinks.ToList();
+        foreach (var g in existing.GroupBy(x => x.Signature))
+        {
+            var targets = saved.Where(c => SignatureOf(c) == g.Key && c.ReceiptFileId is not > 0 && c.AttachedFiles.Count == 0
+                                           && GetServerFiles(c.ClaimId).Count == 0).ToList();
+            if (targets.Count == 0) continue;
+            var links = g.Select(x => new ClaimFileLink(x.FileId, x.FileName, x.DocType)).ToList();
+            bool allOk = true;
+            foreach (var t in targets)
+            {
+                try
+                {
+                    var fresh = ServerSyncCommands.AttachFilesToSavedClaim(t.ClaimId, links);
+                    if (fresh == null)
+                    {
+                        allOk = false;
+                        failures.Add($"Claim {t.ClaimId} — shared file(s) could not be linked (claim not found).");
+                        continue;
+                    }
+                    linked += links.Count;
+                    updated?.Add(fresh);
+                }
+                catch (Exception ex)
+                {
+                    allOk = false;
+                    AppLogger.Warn($"[ClaimFiles] Linking shared files for claim {t.ClaimId} failed: {ex.Message}");
+                    failures.Add($"Claim {t.ClaimId}: {ex.Message}");
+                }
+            }
+            if (allOk) lock (_sync) _pendingExistingLinks.RemoveAll(x => x.Signature == g.Key);
+        }
+
         foreach (var (claim, items) in work.Values)
         {
             var ready = new List<(string LocalPath, string DocType, string Source, PendingClaimFile Item)>();
@@ -364,7 +445,7 @@ internal static class ClaimFilesCoordinator
                 {
                     try
                     {
-                        var link = UploadOne(claim.ProjectId, claim.Description, claim.ReceiptDate, r.LocalPath, r.Source, r.DocType, out string err);
+                        var link = UploadOne(claim.ProjectId, claim.Description, claim.ReceiptDate ?? DateOnly.FromDateTime(DateTime.Today), r.LocalPath, r.Source, r.DocType, out string err);
                         if (link != null) uploaded.Add((link, r.Item));
                         else failures.Add($"Claim {claim.ClaimId} — {Path.GetFileName(r.LocalPath)}: {err}");
                     }

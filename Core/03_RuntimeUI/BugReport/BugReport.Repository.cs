@@ -254,6 +254,26 @@ SET status = @Status, dev_notes = @DevNotes, updated_at = CURRENT_TIMESTAMP
 WHERE bug_id = @BugId;", new { BugId = bugId, Status = Truncate(status, 30), DevNotes = devNotes ?? string.Empty });
     }
 
+    public static int BatchUpdateBugStatus(IReadOnlyCollection<long> bugIds, string status)
+    {
+        if (bugIds == null || bugIds.Count == 0) return 0;
+        using var conn = OpenConnection();
+        return conn.Execute(@"
+UPDATE public.bug_reports
+SET status = @Status, updated_at = CURRENT_TIMESTAMP
+WHERE bug_id = ANY(@BugIds);", new { BugIds = bugIds.ToArray(), Status = Truncate(status, 30) });
+    }
+
+    public static int BatchUpdateBugTriage(IReadOnlyCollection<long> bugIds, string status, string devNotes)
+    {
+        if (bugIds == null || bugIds.Count == 0) return 0;
+        using var conn = OpenConnection();
+        return conn.Execute(@"
+UPDATE public.bug_reports
+SET status = @Status, dev_notes = @DevNotes, updated_at = CURRENT_TIMESTAMP
+WHERE bug_id = ANY(@BugIds);", new { BugIds = bugIds.ToArray(), Status = Truncate(status, 30), DevNotes = devNotes ?? string.Empty });
+    }
+
     public static void DeleteBugReport(long bugId)
     {
         using var conn = OpenConnection();

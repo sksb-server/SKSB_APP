@@ -843,11 +843,15 @@ public abstract class ManagerRibbonBase : ExcelRibbon
         {
             if (Contract.HasLocalDraft)
             {
-                var discard = MessageBox.Show(
-                    Loc.T("ribbon.load.discardDraftBody"),
-                    Loc.T("ribbon.load.discardDraftTitle", ModuleDisplayName),
-                    MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Warning);
+                DialogResult discard;
+                using (AutoBugReporter.SuppressPopupWatcher())
+                {
+                    discard = MessageBox.Show(
+                        Loc.T("ribbon.load.discardDraftBody"),
+                        Loc.T("ribbon.load.discardDraftTitle", ModuleDisplayName),
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Warning);
+                }
                 if (discard != DialogResult.Yes) return;
 
                 Contract.ClearLocalDraft();

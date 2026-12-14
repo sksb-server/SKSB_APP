@@ -184,6 +184,9 @@ public static class ServerEnvironment
                 {
                     MirrorReleaseToDebugCore(conn, out int tableCount, out int rowCount);
                     AppLogger.Info($"[Debug Server] Bootstrapped 'debug' schema from 'public' ({tableCount} tables, {rowCount} rows mirrored).");
+                    _debugSchemaBootstrapped = true;
+                    ServerDispatcher.ResetAllSchemaCaches();
+                    ServerDispatcher.EnsureAllSchemas();
                 }
             }
             _debugSchemaBootstrapped = true;
@@ -208,8 +211,9 @@ public static class ServerEnvironment
                 using var conn = new NpgsqlConnection(csb.ConnectionString);
                 conn.Open();
                 MirrorReleaseToDebugCore(conn, out tableCount, out totalRows);
-                CommentsRepository.ResetSchemaCache();
                 _debugSchemaBootstrapped = true;
+                ServerDispatcher.ResetAllSchemaCaches();
+                ServerDispatcher.EnsureAllSchemas();
                 return true;
             }
             catch (Exception ex)

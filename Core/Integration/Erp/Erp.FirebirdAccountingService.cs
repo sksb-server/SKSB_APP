@@ -91,7 +91,8 @@ public sealed record AccountingOpenInvoiceRow(
     string ProjectCode,
     decimal DocAmount,
     decimal PaymentAmount,
-    decimal OutstandingAmount);
+    decimal OutstandingAmount,
+    string GlCode = "");
 
 /// <summary>AP_KNOCKOFF link: supplier payment (AP_SP) settling a purchase invoice (AP_PI).</summary>
 public sealed record AccountingApKnockoffLink(long SpDocKey, long PiDocKey, string SpDocNo, DateOnly? SpDocDate, string PiDocNo = "");
@@ -131,11 +132,12 @@ public class FirebirdAccountingService
     private const string ServiceTag = "SQL Accounting";
     private const string SqlProjects = "SELECT CODE, DESCRIPTION, ISACTIVE FROM PROJECT ORDER BY CODE";
     private const string SqlClaimAccounts =
-        "SELECT DOCKEY, PARENT, CODE, DESCRIPTION, ACCTYPE FROM GL_ACC WHERE ACCTYPE IN ('CO', 'EP') ORDER BY CODE";
+        "SELECT DOCKEY, PARENT, CODE, DESCRIPTION, ACCTYPE FROM GL_ACC WHERE ACCTYPE IN ('CO', 'EP', 'FA') ORDER BY CODE";
 
     /// <summary>Parents whose " - "-suffixed children are per-vehicle sub-accounts.</summary>
     public const string VehicleRepairGlCode = "906-000";
     public const string VehicleUpkeepGlCode = "960-000";
+    public const string VehicleAssetGlCode = "200-400";
 
     public static string BuildConnectionString(string host) =>
         BuildFirebirdConnectionString(host, Port, DatabasePath, UserId, Password, ConnectionTimeoutSeconds);
@@ -189,6 +191,8 @@ public class FirebirdAccountingService
         long? repairKey = raw.Where(r => r.Code == VehicleRepairGlCode).Select(r => (long?)r.DocKey).FirstOrDefault();
         long? upkeepKey = raw.Where(r => r.Code == VehicleUpkeepGlCode).Select(r => (long?)r.DocKey).FirstOrDefault();
 
+        long? assetKey = raw.Where(r => r.Code == VehicleAssetGlCode).Select(r => (long?)r.DocKey).FirstOrDefault();
+
         var claimTypes = new List<AccountingClaimTypeRow>();
         var vehicles = new List<AccountingVehicleGlRow>();
 
@@ -196,6 +200,7 @@ public class FirebirdAccountingService
         {
             string? parentCode = repairKey.HasValue && r.Parent == repairKey.Value ? VehicleRepairGlCode
                 : upkeepKey.HasValue && r.Parent == upkeepKey.Value ? VehicleUpkeepGlCode
+                : assetKey.HasValue && r.Parent == assetKey.Value ? VehicleAssetGlCode
                 : null;
 
             int sep = r.Description.IndexOf(" - ", StringComparison.Ordinal);
@@ -210,10 +215,10 @@ public class FirebirdAccountingService
                     SKSB_App.Core.Types.VehicleGlAccountRecord.NormalizePlateKey(plateToken),
                     r.Description,
                     r.Description.Contains("disposal", StringComparison.OrdinalIgnoreCase)));
-                continue;
+                // Vehicle-specific GL codes are also imported as claim types (no continue).
             }
 
-            bool isVehicleParent = r.Code is VehicleRepairGlCode or VehicleUpkeepGlCode;
+            bool isVehicleParent = r.Code is VehicleRepairGlCode or VehicleUpkeepGlCode or VehicleAssetGlCode;
             string description = r.Code == VehicleRepairGlCode
                 ? r.Description.Replace("REPAIP OF MOTOR VEHICLE", "REPAIR OF MOTOR VEHICLE", StringComparison.OrdinalIgnoreCase)
                 : r.Description;
@@ -397,7 +402,8 @@ ORDER BY h.DOCDATE DESC, h.DOCNO DESC, d.SEQ ASC";
 
     private const string SqlOpenSupplierInvoices = @"
 SELECT i.DOCKEY, i.DOCNO, i.DOCDATE, i.DUEDATE, COALESCE(i.CODE, ''), COALESCE(s.COMPANYNAME, ''),
-       COALESCE(i.DESCRIPTION, ''), COALESCE(i.PROJECT, ''), i.DOCAMT, COALESCE(i.PAYMENTAMT, 0)
+       COALESCE(i.DESCRIPTION, ''), COALESCE(i.PROJECT, ''), i.DOCAMT, COALESCE(i.PAYMENTAMT, 0),
+       COALESCE((SELECT FIRST 1 TRIM(d.ACCOUNT) FROM AP_PIDTL d WHERE d.DOCKEY = i.DOCKEY AND COALESCE(TRIM(d.ACCOUNT), '') <> '' ORDER BY ABS(COALESCE(d.AMOUNT, 0)) DESC, d.SEQ ASC), '')
 FROM AP_PI i
 LEFT JOIN AP_SUPPLIER s ON s.CODE = i.CODE
 WHERE COALESCE(i.CANCELLED, FALSE) = FALSE
@@ -407,7 +413,8 @@ ORDER BY i.DOCDATE DESC, i.DOCKEY DESC";
 
     private const string SqlOpenCustomerInvoices = @"
 SELECT i.DOCKEY, i.DOCNO, i.DOCDATE, i.DUEDATE, COALESCE(i.CODE, ''), COALESCE(c.COMPANYNAME, ''),
-       COALESCE(i.DESCRIPTION, ''), COALESCE(i.PROJECT, ''), i.DOCAMT, COALESCE(i.PAYMENTAMT, 0)
+       COALESCE(i.DESCRIPTION, ''), COALESCE(i.PROJECT, ''), i.DOCAMT, COALESCE(i.PAYMENTAMT, 0),
+       COALESCE((SELECT FIRST 1 TRIM(d.ACCOUNT) FROM AR_IVDTL d WHERE d.DOCKEY = i.DOCKEY AND COALESCE(TRIM(d.ACCOUNT), '') <> '' ORDER BY ABS(COALESCE(d.AMOUNT, 0)) DESC, d.SEQ ASC), '')
 FROM AR_IV i
 LEFT JOIN AR_CUSTOMER c ON c.CODE = i.CODE
 WHERE COALESCE(i.CANCELLED, FALSE) = FALSE
@@ -473,7 +480,8 @@ WHERE k.FROMDOCTYPE = 'SP'
                     rows.Add(new AccountingOpenInvoiceRow(
                         sourceTable, docKey, Str(reader, 1).Trim(), docDate.Value, Date(reader, 3),
                         Str(reader, 4).Trim(), NormalizeDescription(Str(reader, 5)), NormalizeDescription(Str(reader, 6)),
-                        Str(reader, 7).Trim(), docAmt, paid, decimal.Round(docAmt - paid, 2)));
+                        Str(reader, 7).Trim(), docAmt, paid, decimal.Round(docAmt - paid, 2),
+                        Str(reader, 10).Trim()));
                 }
                 return rows;
             }

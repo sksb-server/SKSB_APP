@@ -1,7 +1,10 @@
 ﻿namespace SKSB_App.ClaimManager;
 
+using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.RuntimeUI.DropDown;
 using SKSB_App.Core.Types;
+using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookOpen.Entry;
 using SKSB_App.Core.WorkbookSave.Entry;
 
@@ -52,6 +55,7 @@ public class Events : ManagerEventsBase<List<ClaimRecord>>
                 }
                 SheetMapper.PopulateWorksheet(full ?? ServerSyncCommands.FetchClaimRecords());
                 ServerSyncCommands.ShowPendingErpSyncWarningIfAny();
+                PromptPvSyncAfterSave();
                 SKSB_App.Core.RuntimeUI.FileTree.FileTreeTaskPaneManager.RefreshActiveIfVisible();
                 return;
             }
@@ -65,6 +69,7 @@ public class Events : ManagerEventsBase<List<ClaimRecord>>
             if (!SheetMapper.PatchSavedClaimsInSheet(mergedTouched))
                 SheetMapper.PopulateWorksheet(ServerSyncCommands.FetchClaimRecords());
             ServerSyncCommands.ShowPendingErpSyncWarningIfAny();
+            PromptPvSyncAfterSave();
             SKSB_App.Core.RuntimeUI.FileTree.FileTreeTaskPaneManager.RefreshActiveIfVisible();
         },
         FetchFromServer = () => ServerSyncCommands.FetchClaimRecords(),
@@ -75,6 +80,36 @@ public class Events : ManagerEventsBase<List<ClaimRecord>>
     };
 
     protected override SaveContract<List<ClaimRecord>> Contract => ClaimSyncDescriptor;
+
+    /// <summary>
+    /// Post-save (Save only) confirmation: offers to sync Approved, unsynced Petty Cash PVs to SQL Accounting, then patches
+    /// the synced rows (Status Paid / PV No / Payout Date) in place. Runs on the macro thread inside RefreshAfterSave. Never throws.
+    /// </summary>
+    private static void PromptPvSyncAfterSave()
+    {
+        if (!ServerEnvironment.IsOnline) return;
+        try
+        {
+            var syncedPaid = ClaimExporter.PromptAndSyncApprovedPvs(out string? syncWarn);
+            if (syncedPaid.Count > 0)
+            {
+                ServerSyncCommands.EnrichClaims(syncedPaid);
+                if (!SheetMapper.PatchSavedClaimsInSheet(syncedPaid))
+                    SheetMapper.PopulateWorksheet(ServerSyncCommands.FetchClaimRecords());
+            }
+            if (!string.IsNullOrWhiteSpace(syncWarn))
+            {
+                SheetOperations.UnfreezeForModal();
+                var owner = ExcelOwnerWindow.TryCreate();
+                if (owner != null) MessageBox.Show(owner, syncWarn, "SQL Accounting Sync", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                else MessageBox.Show(syncWarn, "SQL Accounting Sync", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ClaimManager] Post-save PV sync prompt failed: {ex.Message}");
+        }
+    }
 
     // =========================================================================
     // 2. SHEET-CHANGE OBSERVER (SQL Account Project / Resolved GL Code / SST 8% / summary refresh)

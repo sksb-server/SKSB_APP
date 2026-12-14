@@ -391,6 +391,9 @@ public record DailyProjectSchedule
 // 5b. DAILY DISPATCH TEMPLATES ("DailyDispatchTable" on optional "Daily Dispatch" sheet)
 // =========================================================================
 
+/// <summary>Project = lazily promoted to a Draft project; Duty = daily non-project duty that stays a <c>DISPATCH:&lt;NAME&gt;</c> slot.</summary>
+public enum DispatchType { Project, Duty }
+
 [ExcelTable("DailyDispatchTable")]
 public record DailyDispatchRule
 {
@@ -414,6 +417,11 @@ public record DailyDispatchRule
 
     [ExcelColumn("Active", isRequired: false)]
     public bool Active { get; set; } = true;
+
+    [ExcelColumn("Dispatch Type", isRequired: false)]
+    [ColumnRule("DispatchTypeList", IsRequired = false)]
+    [ColumnDefault(DefaultKind.Literal, literalValue: "Project")]
+    public DispatchType DispatchType { get; set; } = DispatchType.Project;
 
     /// <summary>Server <c>updated_at</c>; never written to Excel or JSON.</summary>
     [JsonIgnore]

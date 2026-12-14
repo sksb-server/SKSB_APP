@@ -231,7 +231,7 @@ internal static partial class SheetMapper
             string sn = StaffLookupHelper.NormalizeName(s.StaffDetails?.StaffShortName);
             string resolvedShort = !string.IsNullOrEmpty(sn) ? sn : fn;
 
-            if (!string.IsNullOrEmpty(sn)) knownDriverNames.Add(sn);
+            // FullName-first matching: ShortName is display-only.
             if (!string.IsNullOrEmpty(fn)) knownDriverNames.Add(fn);
 
             staffShortNameMap[s.StaffID] = resolvedShort;
