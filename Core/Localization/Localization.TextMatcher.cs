@@ -402,6 +402,7 @@ public static class LocalizationTextMatcher
             "ribbon.status.group", "ribbon.status.groupOffline", "ribbon.status.modeOnline", "ribbon.status.modeOffline",
             "ribbon.status.sourceOffline", "ribbon.status.sourceDebug", "ribbon.status.sourceServer",
             "ribbon.status.pendingYes", "ribbon.status.pendingNone", "ribbon.status.localDraft",
+            "ribbon.status.localDraftCount", "ribbon.status.draftCount",
             "ribbon.ping.labelOnline", "ribbon.ping.labelOffline", "ribbon.ping.screentip", "ribbon.ping.supertip")),
         Persistence("grpSchedulePersistence", "schedule", "btnLoadSchedule", "btnSaveSchedule"),
         Persistence("grpProjectPersistence", "project", "btnLoadProjects", "btnSaveProjects"),
@@ -426,9 +427,10 @@ public static class LocalizationTextMatcher
             "schedule.workingDay.pastDays", "schedule.workingDay.tomorrow", "schedule.workingDay.upcomingDays",
             Ctl("ribbon.custom.btnPrevDay"), Ctl("ribbon.custom.btnToday"), Ctl("ribbon.custom.btnNextDay"))),
         new("grpScheduleBoard", null, Flat(
-            "ribbon.custom.grpScheduleBoard.label", Ctl("ribbon.custom.btnPrintSchedule"))),
-        new("grpScheduleAttendance", null, Flat(
-            "ribbon.custom.grpScheduleAttendance.label", Ctl("ribbon.custom.btnRollup"), Ctl("ribbon.custom.btnSyncTerminal")))
+            "ribbon.custom.grpScheduleBoard.label", Ctl("ribbon.custom.btnPrintSchedule"),
+            Ctl("ribbon.custom.btnStageStore"), Ctl("ribbon.custom.btnPushTelegramSchedule"))),
+        new("grpScheduleFiles", null, Flat(
+            "ribbon.custom.grpScheduleFiles.label", Ctl("ribbon.custom.schedule.btnToggleFileTree"), Ctl("ribbon.custom.btnCheckInSites")))
     };
 
     /// <summary>"Schedule Manager" -> "schedule"; empty when unknown.</summary>
@@ -916,7 +918,9 @@ public static class LocalizationTextMatcher
         if (Is("ClaimTypesTable")) return "guide.spotlight.ctx.claim_types";
         if (Is("AttendanceEntriesTable") && (s.Zone == CellZone.Data || (s.Zone == CellZone.Header && dateHeader)))
             return dateHeader ? "guide.spotlight.ctx.attendance_entries_filter" : "guide.spotlight.ctx.attendance_entries_add";
-        if (s.Zone == CellZone.OutsideTable && string.Equals(s.SheetName, "Daily Schedule", StringComparison.OrdinalIgnoreCase))
+        if (s.Zone == CellZone.OutsideTable && (string.Equals(s.SheetName, "Daily Schedule", StringComparison.OrdinalIgnoreCase) ||
+                                                    string.Equals(s.SheetName, "Duty Schedule", StringComparison.OrdinalIgnoreCase) ||
+                                                    string.Equals(s.SheetName, "Project Schedule", StringComparison.OrdinalIgnoreCase)))
             return "guide.spotlight.ctx.schedule_board";
         if (s.Zone == CellZone.Total) return "guide.spotlight.gen.total_row_filter";
         if (s.Zone == CellZone.Header) return "guide.spotlight.gen.header_sort";

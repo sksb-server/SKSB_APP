@@ -56,6 +56,7 @@ public sealed class ManagerComment
     public long? ParentCommentId { get; set; }
     public int AuthorUserId { get; set; }
     public string Body { get; set; } = "";
+    public int[] MentionedUserIds { get; set; } = Array.Empty<int>();
     public DateTime? EditedAt { get; set; }
     public string Status { get; set; } = CommentStatuses.Open;
     public int? ResolvedByUserId { get; set; }

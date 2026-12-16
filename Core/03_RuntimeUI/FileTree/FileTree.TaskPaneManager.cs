@@ -15,7 +15,7 @@ public static class FileTreeTaskPaneManager
     // 1. PANE REGISTRY
     // =========================================================================
     private const int DefaultPaneWidth = 350;
-    private const string PaneTitle = "Server Files";
+    private const string PaneTitle = "New Entry & Files";
 
     private sealed class PaneEntry
     {
@@ -137,15 +137,20 @@ public static class FileTreeTaskPaneManager
 
     /// <summary>Shows the pane if needed and focuses the folder for <paramref name="entityId"/>. Excel macro thread only.</summary>
     public static void FocusEntity(string managerKey, string moduleName, string entityId, string? subfolderHint = null,
-        Action<string>? onNavigateToEntity = null, Action? onReloadRequested = null, bool focusTree = false)
+        Action<string>? onNavigateToEntity = null, Action? onReloadRequested = null, bool focusTree = false, bool refreshIfVisible = false)
     {
         try
         {
-            if (!IsVisibleForActiveWorkbook())
+            bool wasVisible = IsVisibleForActiveWorkbook();
+            if (!wasVisible)
                 SetVisible(managerKey, moduleName, visible: true, onNavigateToEntity, onReloadRequested);
 
-            // Newly opened panes queue the pending focus until the tree finishes loading.
-            FindForActiveWindow()?.Control.FocusEntity(entityId, subfolderHint, focusTree);
+            var control = FindForActiveWindow()?.Control;
+            if (control == null) return;
+            if (wasVisible && refreshIfVisible)
+                control.QueueFocusAndRefresh(entityId, subfolderHint, focusTree); // already-open pane: reload, then focus
+            else
+                control.FocusEntity(entityId, subfolderHint, focusTree); // newly opened panes queue focus until the tree loads
         }
         catch (Exception ex)
         {

@@ -23,7 +23,8 @@ internal static class BoardContext
         ["Crane_Lorry"] = "🏗", ["Skylift"] = "🏗", ["Backhoe"] = "🚜", ["Excavator"] = "🚜", ["Roller"] = "🚧",
         ["Compressor"] = "🔨", ["Generator"] = "⚡", ["Motorcycle"] = "🏍", ["Machinery"] = "⚙",
         ["Pipe_Repair"] = "🔧", ["Pipe_Laying"] = "🚰", ["Comm_Pipe_Meter"] = "💧", ["Valve_Hydrant"] = "🚒", ["Tapping_Connection"] = "🔗",
-        ["Road_Reinstatement"] = "🛣", ["Civil_Earthworks"] = "⛏", ["Machinery_Rental"] = "⚙", ["General_Maintenance"] = "🧰", ["Other"] = "📋"
+        ["Road_Reinstatement"] = "🛣", ["Civil_Earthworks"] = "⛏", ["General_Maintenance"] = "🧰", ["Other"] = "📋",
+        ["Pipe_Relocation"] = "🔀", ["NRW_DMZ_PMZ"] = "📊", ["Testing_Survey"] = "🧪"
     };
 
     // =========================================================================

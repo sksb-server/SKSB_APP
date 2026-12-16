@@ -110,7 +110,7 @@ internal sealed class ClaimReceiptImportDialog : Form
         stack.Controls.Add(_header);
         stack.Controls.Add(new Label
         {
-            Text = $"Will be added as Draft (Source: {ClaimSources.SksbApp})",
+            Text = $"Will be added as Pending Approval (Source: {ClaimSources.SksbApp})",
             ForeColor = Slate500,
             AutoSize = true,
             MaximumSize = new Size(ContentWidth, 0),
@@ -560,7 +560,7 @@ internal sealed record StaffItem(long Id, string Name)
         Row("Vendor", Dash(match.VendorName), Dash(probe.VendorName));
         Row("Receipt No", Dash(match.ReceiptNo), Dash(probe.ReceiptNo));
         Row("Total", $"RM {match.TotalAmount:N2}", $"RM {probe.TotalAmount:N2}");
-        Row("Status", match.ClaimId > 0 ? match.Status.ToString() : "Draft (pending)", "Draft");
+        Row("Status", match.ClaimId > 0 ? match.Status.ToString() : "Pending Approval (pending)", "Pending Approval");
         Row("PV No", Dash(match.PvNo), "—");
         _conflictGrid.ResumeLayout(true);
     }

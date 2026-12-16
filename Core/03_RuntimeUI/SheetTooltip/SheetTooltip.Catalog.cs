@@ -53,6 +53,8 @@ public static class SheetTooltipCatalog
         Add("Companies", SheetMode.Input, "sheet.companies.desc", Project);
 
         // ScheduleManager
+        Add("Project Schedule", SheetMode.Input, "sheet.dailyschedule.desc", Schedule);
+        Add("Duty Schedule", SheetMode.Input, "sheet.dailyschedule.desc", Schedule);
         Add("Daily Schedule", SheetMode.Input, "sheet.dailyschedule.desc", Schedule);
         Add("Daily Attendances", SheetMode.ReadOnly, "sheet.dailyattendances.desc", Schedule);
         Add("Attendance Entries", SheetMode.Input, "sheet.attendanceentries.desc", Schedule);

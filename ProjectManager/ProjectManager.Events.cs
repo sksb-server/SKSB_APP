@@ -74,6 +74,7 @@ public class Events : ManagerEventsBase<List<ProjectRecord>>
         base.AutoOpen();
         ParameterCells.RegisterChangeObserver(SheetObserver);
         SheetMapper.RegisterSummaryHooks();
+        SheetMapper.RegisterFocusFilterHooks();
         DynamicCostToggle.Register();
         SheetMapper.RegisterStatusDropdown();
         ProjectFileActionOverlay.Register();
@@ -87,6 +88,7 @@ public class Events : ManagerEventsBase<List<ProjectRecord>>
         SKSB_App.Core.RuntimeUI.Guide.CellContextInspector.UnregisterWorkflowGuideProvider(SheetMapper.GeneralTableName);
         SKSB_App.Core.RuntimeUI.Guide.CellContextInspector.UnregisterWorkflowGuideProvider(SheetMapper.InternalTableName);
         SheetMapper.UnregisterSummaryHooks();
+        SheetMapper.UnregisterFocusFilterHooks();
         DynamicCostToggle.Unregister();
         ParameterCells.UnregisterChangeObserver(SheetObserver);
         CustomDropdowns.Clear();

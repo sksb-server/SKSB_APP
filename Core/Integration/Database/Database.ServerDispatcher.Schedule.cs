@@ -63,6 +63,7 @@ public static partial class ServerDispatcher
         CREATE INDEX IF NOT EXISTS ix_staff_leaves_leave_date ON staff_leaves (leave_date);
 
         ALTER TABLE daily_project_schedules ADD COLUMN IF NOT EXISTS team_leader_staff_id BIGINT;
+        ALTER TABLE worker_preferences ADD COLUMN IF NOT EXISTS home_store VARCHAR(50) NOT NULL DEFAULT 'Auto';
 
         CREATE TABLE IF NOT EXISTS daily_dispatch_templates (
             dispatch_order INT NOT NULL DEFAULT 1,
@@ -75,6 +76,10 @@ public static partial class ServerDispatcher
             updated_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
         ALTER TABLE daily_dispatch_templates ADD COLUMN IF NOT EXISTS dispatch_type VARCHAR(16) NOT NULL DEFAULT 'Project';
+        UPDATE daily_dispatch_templates
+        SET category = 'Duty'
+        WHERE UPPER(TRIM(COALESCE(dispatch_type, ''))) = 'DUTY'
+          AND UPPER(TRIM(COALESCE(category, ''))) <> 'DUTY';
 
         DO $seed$
         BEGIN
@@ -89,7 +94,167 @@ public static partial class ServerDispatcher
                 ON CONFLICT (company_name) DO NOTHING;
             END IF;
         END
-        $seed$;";
+        $seed$;
+
+        CREATE TABLE IF NOT EXISTS checkin_sites (
+            site_id       BIGSERIAL PRIMARY KEY,
+            site_name     VARCHAR(128) NOT NULL UNIQUE,
+            site_type     VARCHAR(32) NOT NULL DEFAULT 'Office',
+            latitude      DOUBLE PRECISION NOT NULL,
+            longitude     DOUBLE PRECISION NOT NULL,
+            radius_meters INT NOT NULL DEFAULT 150,
+            is_active     BOOLEAN NOT NULL DEFAULT TRUE,
+            remarks       TEXT NOT NULL DEFAULT '',
+            created_at    TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at    TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS checkin_geofence_settings (
+            id                             INT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+            default_project_radius_meters  INT NOT NULL DEFAULT 250,
+            max_gps_accuracy_meters        INT NOT NULL DEFAULT 100,
+            updated_at                     TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        INSERT INTO checkin_geofence_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;";
+
+    // =========================================================================
+    // CHECK-IN SITES & GEOFENCE POLICY
+    // =========================================================================
+    private sealed class CheckInSiteRow
+    {
+        public long SiteId { get; set; }
+        public string SiteName { get; set; } = string.Empty;
+        public string SiteType { get; set; } = "Office";
+        public double Latitude { get; set; }
+        public double Longitude { get; set; }
+        public int RadiusMeters { get; set; }
+        public bool IsActive { get; set; }
+        public string Remarks { get; set; } = string.Empty;
+        public DateTime UpdatedAt { get; set; }
+    }
+
+    private static CheckInSite ToCheckInSite(CheckInSiteRow r) => new()
+    {
+        SiteId = r.SiteId,
+        SiteName = r.SiteName,
+        SiteType = Enum.TryParse<CheckInSiteType>(r.SiteType, true, out var t) ? t : CheckInSiteType.Office,
+        Latitude = r.Latitude,
+        Longitude = r.Longitude,
+        RadiusMeters = r.RadiusMeters,
+        IsActive = r.IsActive,
+        Remarks = r.Remarks ?? string.Empty,
+        UpdatedAt = r.UpdatedAt
+    };
+
+    private const string SqlCheckInSiteSelect =
+        "SELECT site_id, site_name, site_type, latitude, longitude, radius_meters, is_active, remarks, updated_at FROM checkin_sites";
+
+    public static List<CheckInSite> FetchCheckInSites()
+    {
+        EnsureScheduleSchema();
+        Dapper.DefaultTypeMap.MatchNamesWithUnderscores = true;
+        var list = new List<CheckInSite>();
+        Db.ExecuteInTransaction((conn, trans) =>
+        {
+            list = conn.Query<CheckInSiteRow>(SqlCheckInSiteSelect + " ORDER BY is_active DESC, site_name", transaction: trans)
+                .Select(ToCheckInSite).ToList();
+        });
+        return list;
+    }
+
+    public static CheckInSite UpsertCheckInSite(CheckInSite site)
+    {
+        if (site == null) throw new ArgumentNullException(nameof(site));
+        string name = (site.SiteName ?? string.Empty).Trim();
+        if (name.Length == 0) throw new ArgumentException("Site name is required.");
+        if (site.Latitude < -90 || site.Latitude > 90) throw new ArgumentException("Latitude must be between -90 and 90.");
+        if (site.Longitude < -180 || site.Longitude > 180) throw new ArgumentException("Longitude must be between -180 and 180.");
+        if (site.RadiusMeters < 10) throw new ArgumentException("Radius must be at least 10 m.");
+
+        EnsureScheduleSchema();
+        Dapper.DefaultTypeMap.MatchNamesWithUnderscores = true;
+        var p = new
+        {
+            site.SiteId,
+            SiteName = name,
+            SiteType = site.SiteType.ToString(),
+            site.Latitude,
+            site.Longitude,
+            site.RadiusMeters,
+            site.IsActive,
+            Remarks = (site.Remarks ?? string.Empty).Trim()
+        };
+        CheckInSite saved = site;
+        Db.ExecuteInTransaction((conn, trans) =>
+        {
+            CheckInSiteRow? row;
+            if (site.SiteId > 0)
+            {
+                row = conn.QuerySingleOrDefault<CheckInSiteRow>(@"
+                    UPDATE checkin_sites SET site_name = @SiteName, site_type = @SiteType, latitude = @Latitude,
+                        longitude = @Longitude, radius_meters = @RadiusMeters, is_active = @IsActive,
+                        remarks = @Remarks, updated_at = CURRENT_TIMESTAMP
+                    WHERE site_id = @SiteId
+                    RETURNING site_id, site_name, site_type, latitude, longitude, radius_meters, is_active, remarks, updated_at;",
+                    p, trans);
+            }
+            else
+            {
+                row = conn.QuerySingleOrDefault<CheckInSiteRow>(@"
+                    INSERT INTO checkin_sites (site_name, site_type, latitude, longitude, radius_meters, is_active, remarks)
+                    VALUES (@SiteName, @SiteType, @Latitude, @Longitude, @RadiusMeters, @IsActive, @Remarks)
+                    ON CONFLICT (site_name) DO UPDATE SET
+                        site_type = EXCLUDED.site_type, latitude = EXCLUDED.latitude, longitude = EXCLUDED.longitude,
+                        radius_meters = EXCLUDED.radius_meters, is_active = EXCLUDED.is_active,
+                        remarks = EXCLUDED.remarks, updated_at = CURRENT_TIMESTAMP
+                    RETURNING site_id, site_name, site_type, latitude, longitude, radius_meters, is_active, remarks, updated_at;",
+                    p, trans);
+            }
+            if (row == null) throw new InvalidOperationException("Check-in site no longer exists on the server.");
+            saved = ToCheckInSite(row);
+        });
+        return saved;
+    }
+
+    public static void DeleteCheckInSite(long siteId)
+    {
+        if (siteId <= 0) return;
+        EnsureScheduleSchema();
+        Db.ExecuteInTransaction((conn, trans) =>
+            conn.Execute("DELETE FROM checkin_sites WHERE site_id = @siteId;", new { siteId }, trans));
+    }
+
+    public static CheckInGeofenceSettings FetchCheckInGeofenceSettings()
+    {
+        EnsureScheduleSchema();
+        Dapper.DefaultTypeMap.MatchNamesWithUnderscores = true;
+        var result = new CheckInGeofenceSettings();
+        Db.ExecuteInTransaction((conn, trans) =>
+        {
+            var r = conn.QuerySingleOrDefault<CheckInGeofenceSettings>(
+                "SELECT default_project_radius_meters, max_gps_accuracy_meters, updated_at FROM checkin_geofence_settings WHERE id = 1;",
+                transaction: trans);
+            if (r != null) result = r;
+        });
+        return result;
+    }
+
+    public static void SaveCheckInGeofenceSettings(CheckInGeofenceSettings settings)
+    {
+        if (settings == null) throw new ArgumentNullException(nameof(settings));
+        if (settings.DefaultProjectRadiusMeters < 10) throw new ArgumentException("Default project radius must be at least 10 m.");
+        if (settings.MaxGpsAccuracyMeters < 10) throw new ArgumentException("Max GPS accuracy must be at least 10 m.");
+        EnsureScheduleSchema();
+        Db.ExecuteInTransaction((conn, trans) => conn.Execute(@"
+            INSERT INTO checkin_geofence_settings (id, default_project_radius_meters, max_gps_accuracy_meters)
+            VALUES (1, @DefaultProjectRadiusMeters, @MaxGpsAccuracyMeters)
+            ON CONFLICT (id) DO UPDATE SET
+                default_project_radius_meters = EXCLUDED.default_project_radius_meters,
+                max_gps_accuracy_meters = EXCLUDED.max_gps_accuracy_meters,
+                updated_at = CURRENT_TIMESTAMP;",
+            new { settings.DefaultProjectRadiusMeters, settings.MaxGpsAccuracyMeters }, trans));
+    }
 
     private static string[] CleanList(IEnumerable<string>? items) =>
         (items ?? Enumerable.Empty<string>()).Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim()).ToArray();
@@ -124,8 +289,49 @@ public static partial class ServerDispatcher
         PreferredShift = p.PreferredShift.ToString(),
         MaxDaysPerWeek = Math.Max(0, p.MaxDaysPerWeek),
         RestDayPreference = p.RestDayPreference.ToString(),
+        HomeStore = NormalizeHomeStore(p.HomeStore),
         ExpectedUpdatedAt = expectedUpdatedAt
     };
+
+    private static string NormalizeHomeStore(string? raw)
+    {
+        string t = (raw ?? string.Empty).Trim();
+        if (t.Equals("STOR PJ", StringComparison.OrdinalIgnoreCase)) return "STOR PJ";
+        if (t.Equals("STOR KLANG", StringComparison.OrdinalIgnoreCase)) return "STOR KLANG";
+        return "Auto";
+    }
+
+    /// <summary>Approved CheckIn counts per staff over the lookback window, split by store (Thumbprint = PJ terminal; proof site_name decides otherwise).</summary>
+    public static Dictionary<long, (int PjCount, int KlangCount)> FetchRecentStoreCheckInCounts(int lookbackDays = 30)
+    {
+        var result = new Dictionary<long, (int PjCount, int KlangCount)>();
+        try
+        {
+            EnsureScheduleSchema();
+            var db = new PostgreSqlService();
+            foreach (var r in db.Query<dynamic>(@"
+                SELECT staff_id,
+                       COUNT(*) FILTER (WHERE source = 'Thumbprint'
+                                           OR (UPPER(COALESCE(proof_metadata->>'site_name', '')) LIKE '%PJ%'
+                                               AND UPPER(COALESCE(proof_metadata->>'site_name', '')) NOT LIKE '%KLANG%')) AS pj_count,
+                       COUNT(*) FILTER (WHERE source <> 'Thumbprint'
+                                           AND UPPER(COALESCE(proof_metadata->>'site_name', '')) LIKE '%KLANG%') AS klang_count
+                FROM attendance_entries
+                WHERE entry_type = 'CheckIn' AND is_approved = TRUE
+                  AND entry_date >= CURRENT_DATE - (@Days * INTERVAL '1 day')
+                GROUP BY staff_id;",
+                new { Days = lookbackDays }))
+            {
+                result[Convert.ToInt64(r.staff_id)] = (Convert.ToInt32(r.pj_count), Convert.ToInt32(r.klang_count));
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ServerDispatcher.Schedule] Recent store check-in counts unavailable: {ex.Message}");
+            return new Dictionary<long, (int PjCount, int KlangCount)>();
+        }
+        return result;
+    }
 
     private static object ToTeamRow(TeamRecord t, DateTime? expectedUpdatedAt = null) => new
     {
@@ -158,10 +364,10 @@ public static partial class ServerDispatcher
     private const string SqlPrefInsert = @"
         INSERT INTO worker_preferences (
             staff_id, team, primary_skill, other_skills, blacklisted_skills, preferred_vehicle_type,
-            dedicated_vehicle_plate, preferred_shift, max_days_per_week, rest_day_preference, updated_at)
+            dedicated_vehicle_plate, preferred_shift, max_days_per_week, rest_day_preference, home_store, updated_at)
         VALUES (
             @StaffId, @Team, @PrimarySkill, @OtherSkills, @BlacklistedSkills, @PreferredVehicleType,
-            @DedicatedVehiclePlate, @PreferredShift, @MaxDaysPerWeek, @RestDayPreference, clock_timestamp())";
+            @DedicatedVehiclePlate, @PreferredShift, @MaxDaysPerWeek, @RestDayPreference, @HomeStore, clock_timestamp())";
 
     private const string SqlPrefUpsert = SqlPrefInsert + @"
         ON CONFLICT (staff_id) DO UPDATE SET
@@ -174,6 +380,7 @@ public static partial class ServerDispatcher
             preferred_shift         = EXCLUDED.preferred_shift,
             max_days_per_week       = EXCLUDED.max_days_per_week,
             rest_day_preference     = EXCLUDED.rest_day_preference,
+            home_store              = EXCLUDED.home_store,
             updated_at              = GREATEST(clock_timestamp(), worker_preferences.updated_at + INTERVAL '1 millisecond');";
 
     private const string SqlPrefInsertIfAbsent = SqlPrefInsert + @"
@@ -190,6 +397,7 @@ public static partial class ServerDispatcher
             preferred_shift         = @PreferredShift,
             max_days_per_week       = @MaxDaysPerWeek,
             rest_day_preference     = @RestDayPreference,
+            home_store              = @HomeStore,
             updated_at              = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond')
         WHERE staff_id = @StaffId
           AND ABS(EXTRACT(EPOCH FROM (updated_at - @ExpectedUpdatedAt))) < 0.001;";
@@ -417,16 +625,20 @@ public static partial class ServerDispatcher
         var rows = DistinctBy((rules ?? Enumerable.Empty<DailyDispatchRule>())
                 .Where(r => r != null && !string.IsNullOrWhiteSpace(r.CompanyName)),
                 r => r.CompanyName.Trim().ToUpperInvariant())
-            .Select(r => new
+            .Select(r =>
             {
-                DispatchOrder = Math.Max(0, r.DispatchOrder),
-                CompanyId = r.CompanyID > 0 ? (long?)r.CompanyID : null,
-                CompanyName = r.CompanyName.Trim().ToUpperInvariant(),
-                Category = (r.Category == GeneralProjectCategory.None ? GeneralProjectCategory.iJob : r.Category).ToString(),
-                Shift = (r.Shift == Shifts.None ? Shifts.Morning : r.Shift).ToString(),
-                DefaultTeam = (r.DefaultTeam ?? string.Empty).Trim(),
-                r.Active,
-                DispatchType = r.DispatchType.ToString()
+                var effectiveCategory = r.Category == DailyDispatchCategory.None ? DailyDispatchCategory.iJob : r.Category;
+                return new
+                {
+                    DispatchOrder = Math.Max(0, r.DispatchOrder),
+                    CompanyId = r.CompanyID > 0 ? (long?)r.CompanyID : null,
+                    CompanyName = r.CompanyName.Trim().ToUpperInvariant(),
+                    Category = effectiveCategory.ToString(),
+                    Shift = (r.Shift == Shifts.None ? Shifts.Morning : r.Shift).ToString(),
+                    DefaultTeam = (r.DefaultTeam ?? string.Empty).Trim(),
+                    r.Active,
+                    DispatchType = effectiveCategory == DailyDispatchCategory.Duty ? "Duty" : "Project"
+                };
             }).ToList();
         if (rows.Count == 0) return 0;
         int written = conn.Execute(SqlDispatchRuleUpsert, rows, trans);
@@ -443,7 +655,7 @@ public static partial class ServerDispatcher
 
         var companies = conn.Query<string>(@"
             SELECT company_name FROM daily_dispatch_templates
-            WHERE active = TRUE AND UPPER(TRIM(COALESCE(dispatch_type, ''))) = 'DUTY' AND COALESCE(TRIM(company_name), '') <> '';",
+            WHERE active = TRUE AND (UPPER(TRIM(COALESCE(category, ''))) = 'DUTY' OR UPPER(TRIM(COALESCE(dispatch_type, ''))) = 'DUTY') AND COALESCE(TRIM(company_name), '') <> '';",
             transaction: trans).ToList();
 
         foreach (string companyName in companies)
@@ -526,10 +738,9 @@ public static partial class ServerDispatcher
             var serverRule = serverRules.FirstOrDefault(r =>
                 string.Equals((r.CompanyName ?? string.Empty).Trim(), companyKey, StringComparison.OrdinalIgnoreCase));
 
-            GeneralProjectCategory category = localRule?.Category ?? GeneralProjectCategory.iJob;
-            if (localRule == null && serverRule != null &&
-                Enum.TryParse<GeneralProjectCategory>(serverRule.Category, ignoreCase: true, out var parsed))
-                category = parsed;
+            string? categoryText = localRule?.Category.ToString() ?? serverRule?.Category;
+            GeneralProjectCategory category =
+                Enum.TryParse<GeneralProjectCategory>(categoryText, ignoreCase: true, out var parsed) ? parsed : GeneralProjectCategory.iJob;
             if (category == GeneralProjectCategory.None) category = GeneralProjectCategory.iJob;
 
             long? companyId = localRule is { CompanyID: > 0 } ? localRule.CompanyID : serverRule?.CompanyId;
@@ -556,24 +767,37 @@ public static partial class ServerDispatcher
                     max = n;
 
             string newCode = prefix + (max + 1).ToString("00", CultureInfo.InvariantCulture);
+            var today = DateOnly.FromDateTime(DateTime.Today);
+            var dispatchDate = schedule.DailyScheduleDate;
+            string initialStatus = dispatchDate > today ? "Planned" : (dispatchDate == today ? "Active" : "Pending_Proof");
+            // Default PIC from user_pic_scopes (guarded: table may not exist yet).
+            string defaultPic = string.Empty;
+            if (companyId is > 0 && conn.ExecuteScalar<string?>("SELECT to_regclass('user_pic_scopes')::text", transaction: trans) != null)
+                defaultPic = conn.ExecuteScalar<string?>(@"
+                    SELECT pic_name FROM user_pic_scopes
+                    WHERE is_default = TRUE AND company_id = @CompanyId AND LOWER(category) = LOWER(@Category)
+                    ORDER BY id LIMIT 1;", new { CompanyId = companyId, Category = category.ToString() }, trans) ?? string.Empty;
+
             conn.Execute(@"
                 INSERT INTO project_master (
                     project_id, project_name, project_type, category, sql_account_project_code, priority, status,
-                    company_id, company_name, start_date, target_end_date, updated_at)
+                    company_id, company_name, start_date, target_end_date, pic, updated_at)
                 VALUES (
-                    @ProjectId, '', 'None', @Category, '', 'Standard', 'Draft',
-                    @CompanyId, @CompanyName, @D, @D, clock_timestamp());",
+                    @ProjectId, '', 'None', @Category, '', 'Standard', @Status,
+                    @CompanyId, @CompanyName, @D, @D, @Pic, clock_timestamp());",
                 new
                 {
                     ProjectId = newCode,
                     Category = category.ToString(),
                     CompanyId = companyId,
                     CompanyName = (localRule?.CompanyName ?? serverRule?.CompanyName ?? company).Trim(),
-                    D = date
+                    D = date,
+                    Status = initialStatus,
+                    Pic = defaultPic
                 }, trans);
 
             promoted[slot] = newCode;
-            AppLogger.Info($"[ServerDispatcher] Daily Dispatch '{company}' promoted to Draft project {newCode} ({schedule.DailyScheduleDate:yyyy-MM-dd}).");
+            AppLogger.Info($"[ServerDispatcher] Daily Dispatch '{company}' promoted to {initialStatus} project {newCode} ({schedule.DailyScheduleDate:yyyy-MM-dd}).");
         }
     }
 
@@ -582,11 +806,12 @@ public static partial class ServerDispatcher
     {
         var localRule = schedule.DailyDispatchRules?.FirstOrDefault(r =>
             string.Equals((r.CompanyName ?? string.Empty).Trim(), companyKey, StringComparison.OrdinalIgnoreCase));
-        if (localRule != null) return localRule.DispatchType == DispatchType.Duty;
+        if (localRule != null) return localRule.IsDuty;
         var serverRule = serverRules.FirstOrDefault(r =>
             string.Equals((r.CompanyName ?? string.Empty).Trim(), companyKey, StringComparison.OrdinalIgnoreCase));
         return serverRule != null &&
-               Enum.TryParse<DispatchType>(serverRule.DispatchType, ignoreCase: true, out var dt) && dt == DispatchType.Duty;
+               (string.Equals(serverRule.Category?.Trim(), "Duty", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(serverRule.DispatchType?.Trim(), "Duty", StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>Applies committed placeholder -&gt; Draft code promotions to the in-memory record. Returns promotions applied.</summary>
@@ -979,6 +1204,7 @@ public static partial class ServerDispatcher
                 Math.Max(0, local.MaxDaysPerWeek).ToString(CultureInfo.InvariantCulture), serverMax);
 
             AddParsedEnum(diffs, "Rest Day Preference", Text(row, "rest_day_preference"), local.RestDayPreference);
+            AddText(diffs, "Home Store", Text(row, "home_store"), NormalizeHomeStore(local.HomeStore));
             return diffs;
         }
 

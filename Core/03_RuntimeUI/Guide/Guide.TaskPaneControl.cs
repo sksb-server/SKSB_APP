@@ -81,7 +81,7 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
 
     private static readonly HashSet<string> ScheduleSheets = new(StringComparer.OrdinalIgnoreCase)
     {
-        "Daily Schedule", "Daily Attendances", "Attendance Entries"
+        "Project Schedule", "Project_Schedule", "Duty Schedule", "Duty_Schedule", "Daily Schedule", "Daily_Schedule", "Schedule", "Daily Attendances", "Attendance Entries"
     };
 
     private static readonly HashSet<string> ProjectTables = new(StringComparer.OrdinalIgnoreCase)
@@ -1065,7 +1065,7 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
                     : "guide.spotlight.ctx.attendance_entries_add";
             }
             else if (_snapshot.Zone == CellZone.OutsideTable
-                && string.Equals(_snapshot.SheetName, "Daily Schedule", StringComparison.OrdinalIgnoreCase))
+                && (string.Equals(_snapshot.SheetName, "Project Schedule", StringComparison.OrdinalIgnoreCase) || string.Equals(_snapshot.SheetName, "Daily Schedule", StringComparison.OrdinalIgnoreCase) ||string.Equals(_snapshot.SheetName, "Duty Schedule", StringComparison.OrdinalIgnoreCase)))
             {
                 trigger = "schedule_board";
                 builtInKey = "guide.spotlight.ctx.schedule_board";

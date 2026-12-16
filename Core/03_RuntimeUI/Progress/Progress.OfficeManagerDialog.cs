@@ -153,6 +153,8 @@ public sealed class OfficeManagerDialog : Form
     // Tab 3: Users & Access (users, PC bindings, leave delegations)
     private UsersAdminPanel _usersPanel = null!;
     private bool _usersLoaded;
+    private TelegramEnrollmentPanel _telegramPanel = null!;
+    private bool _telegramLoaded;
 
     // machine_name (case-insensitive) -> bound user label
     private Dictionary<string, string> _pcBindingLabels = new(StringComparer.OrdinalIgnoreCase);
@@ -383,12 +385,18 @@ public sealed class OfficeManagerDialog : Form
 
         // --- Tab 3: Users & Access (lazy-loaded) ---
         _usersPanel = new UsersAdminPanel();
+        _usersPanel.OpenTelegramStaffRequested += staffId => { _tabs.SelectedIndex = 3; };
         var tabUsers = new TabPage("Users & Access") { BackColor = Slate50, Padding = new Padding(6) };
         tabUsers.Controls.Add(_usersPanel);
 
         _tabs.TabPages.Add(tabRanking);
         _tabs.TabPages.Add(tabBottlenecks);
         _tabs.TabPages.Add(tabUsers);
+
+        _telegramPanel = new TelegramEnrollmentPanel();
+        var tabTelegram = new TabPage("Telegram Staff") { BackColor = Slate50, Padding = new Padding(6) };
+        tabTelegram.Controls.Add(_telegramPanel);
+        _tabs.TabPages.Add(tabTelegram);
         _tabs.SelectedIndexChanged += (s, e) => LoadAdminTabIfNeeded(false);
 
         Controls.Add(_tabs);
@@ -401,6 +409,11 @@ public sealed class OfficeManagerDialog : Form
         {
             _usersLoaded = true;
             _usersPanel.RefreshData();
+        }
+        else if (_tabs.SelectedIndex == 3 && (force || !_telegramLoaded))
+        {
+            _telegramLoaded = true;
+            _telegramPanel.RefreshData();
         }
     }
 

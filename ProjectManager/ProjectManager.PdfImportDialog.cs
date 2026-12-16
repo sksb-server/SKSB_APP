@@ -724,7 +724,7 @@ internal sealed class ProjectPdfImportDialog : Form
             .Select(t => Enum.TryParse<ProjectType>(t, ignoreCase: true, out var pt) ? pt : ProjectType.Other)
             .Distinct().ToList();
         d.Priority = Enum.TryParse<ProjectPriority>(_priority.SelectedItem as string, ignoreCase: true, out var pr) ? pr : ProjectPriority.Standard;
-        d.Status = ProjectStatus.Draft; // server evaluates the real status once the queued PDF is uploaded
+        d.Status = ProjectStatus.Pending_Proof; // server evaluates the real status once the queued PDF is uploaded
 
         if (IsInternal)
         {

@@ -5,6 +5,7 @@ using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
+using SKSB_App.Core.WorkbookSave.Storage;
 using SKSB_App.Core.WorkbookSave.Validation;
 
 internal static partial class SheetMapper
@@ -179,7 +180,7 @@ internal static partial class SheetMapper
         var result = WorkbookMapper.ExtractMasterAndChildrenWithDiagnostics(Mapping);
         if (result.Data != null)
         {
-            try { EnforceVehicleMasterDraftUntilFile(result.Data, result.Warnings); }
+            try { EnforceVehiclePendingDocumentUntilFile(result.Data, result.Warnings); }
             catch (Exception ex) { SKSB_App.Core.Diagnostics.AppLogger.Warn($"[VehicleManager] Draft gate skipped: {ex.Message}"); }
             try { AppendProofWarnings(result.Data, result.Warnings); }
             catch (Exception ex) { SKSB_App.Core.Diagnostics.AppLogger.Warn($"[VehicleManager] Proof warnings skipped: {ex.Message}"); }
@@ -188,10 +189,10 @@ internal static partial class SheetMapper
     }
 
     /// <summary>
-    /// Strict Draft gate: online, a vehicle without a VOC / Geran (server link, pending upload or linked id) is forced to Draft
-    /// (Decommissioned / None / already Draft are left alone) with a non-blocking warning on the Status cell.
+    /// Pending_Document gate: online, a vehicle without a VOC / Geran (server link, pending upload or linked id) is forced to Pending_Document
+    /// (Decommissioned / None / personal Draft / already Pending_Document are left alone) with a non-blocking warning on the Status cell.
     /// </summary>
-    private static void EnforceVehicleMasterDraftUntilFile(List<VehicleRecord> data, List<ValidationIssue> warnings)
+    private static void EnforceVehiclePendingDocumentUntilFile(List<VehicleRecord> data, List<ValidationIssue> warnings)
     {
         if (ServerEnvironment.IsOffline) return;
 
@@ -231,14 +232,14 @@ internal static partial class SheetMapper
         foreach (var v in data)
         {
             if (string.IsNullOrWhiteSpace(v.VehiclePlate)) continue;
-            if (v.VehicleStatus is VehicleStatus.Draft or VehicleStatus.Decommissioned or VehicleStatus.None) continue;
+            if (v.VehicleStatus is VehicleStatus.Draft or VehicleStatus.Pending_Document or VehicleStatus.Decommissioned or VehicleStatus.None) continue;
 
             bool hasVoc = v.VehicleDetail.SourceFileId is > 0
                 || ComplianceFilesCoordinator.GetMasterServerFile(v.VehiclePlate).FileId is > 0
                 || ComplianceFilesCoordinator.HasPendingMaster(v.VehiclePlate);
             if (hasVoc) continue;
 
-            v.VehicleStatus = VehicleStatus.Draft;
+            v.VehicleStatus = VehicleStatus.Pending_Document;
             string plate = VehiclePlateHelper.NormalizePlate(v.VehiclePlate);
             LocateOnce();
             string sheet = idx?.Sheet ?? MasterSheetName;
@@ -250,13 +251,23 @@ internal static partial class SheetMapper
                 col = idx.FirstCol + c - 1;
             }
             warnings.Add(new ValidationIssue(ValidationSeverity.Warning, sheet, MasterTableName, row, col, "Status",
-                $"Vehicle '{plate}' has no VOC / Geran uploaded — Status was automatically set to Draft until a Source File is attached."));
+                $"Vehicle '{plate}' has no VOC / Geran uploaded — Status was automatically set to Pending_Document until a Source File is attached."));
         }
     }
 
-    internal static void PopulateWorksheet(List<VehicleRecord> records)
+    internal static void PopulateWorksheet(List<VehicleRecord> serverRecords)
     {
-        foreach (var v in records ?? new List<VehicleRecord>())
+        // Merge personal local Drafts for display only; the caller's list (server / snapshot) stays untouched.
+        var records = new List<VehicleRecord>(serverRecords ?? new List<VehicleRecord>());
+        var seen = new HashSet<string>(records.Select(r => VehiclePlateHelper.NormalizePlate(r.VehiclePlate)), StringComparer.OrdinalIgnoreCase);
+        foreach (var d in PersonalDraftStore.Load<VehicleRecord>())
+        {
+            string plate = VehiclePlateHelper.NormalizePlate(d.VehiclePlate);
+            if (plate.Length == 0 || !seen.Add(plate)) continue;
+            records.Add(d);
+        }
+
+        foreach (var v in records)
         {
             ComplianceFilesCoordinator.RestoreMasterServerFields(v);
             v.VehicleDetail.SourceFileDisplay = ComplianceFilesCoordinator.DisplayForMaster(v);

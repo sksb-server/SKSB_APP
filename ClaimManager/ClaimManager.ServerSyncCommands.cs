@@ -28,6 +28,7 @@ internal static class ServerSyncCommands
     private static List<ClaimTypeRecord> _claimTypes = new();
     private static List<VehicleGlAccountRecord> _vehicleGlAccounts = new();
     private static Dictionary<string, string> _projectSqlMap = new(StringComparer.OrdinalIgnoreCase);
+    private static Dictionary<string, string> _projectStatusMap = new(StringComparer.OrdinalIgnoreCase);
     private static Dictionary<string, string> _projectVehiclePlateMap = new(StringComparer.OrdinalIgnoreCase);
     private static Dictionary<string, string> _projectNameMap = new(StringComparer.OrdinalIgnoreCase);
     private static Dictionary<string, string> _projectTypeMap = new(StringComparer.OrdinalIgnoreCase);
@@ -196,7 +197,7 @@ internal static class ServerSyncCommands
         RowDelta.Norm(c.StaffId),
         RowDelta.Norm(c.OtherStaffs),
         (!string.IsNullOrWhiteSpace(c.ResolvedGlCode) ? ResolveParentGlCode(c) : ClaimTypeRecord.ExtractGlCode(c.ClaimType)).ToUpperInvariant(),
-        RowDelta.NormUpperKey(c.VehiclePlate),
+        VehicleGlAccountRecord.NormalizePlateKey(c.VehiclePlate),
         RowDelta.Norm(c.Description),
         RowDelta.Norm(c.VendorName),
         RowDelta.Norm(c.ReceiptNo),
@@ -230,7 +231,8 @@ internal static class ServerSyncCommands
         AddDiff(d, "Staff ID", RowDelta.Norm(o.StaffId), RowDelta.Norm(c.StaffId));
         AddDiff(d, "Other Staffs", RowDelta.Norm(o.OtherStaffs), RowDelta.Norm(c.OtherStaffs));
         AddDiff(d, "GL Code", (o.ResolvedGlCode ?? string.Empty).Trim().ToUpperInvariant(), (c.ResolvedGlCode ?? string.Empty).Trim().ToUpperInvariant());
-        AddDiff(d, "Vehicle Plate", RowDelta.NormUpperKey(o.VehiclePlate), RowDelta.NormUpperKey(c.VehiclePlate));
+        if (!string.Equals(VehicleGlAccountRecord.NormalizePlateKey(o.VehiclePlate), VehicleGlAccountRecord.NormalizePlateKey(c.VehiclePlate), StringComparison.Ordinal))
+            d.Add(new BlockedSyncedFieldDiff("Vehicle Plate", RowDelta.NormUpperKey(o.VehiclePlate), RowDelta.NormUpperKey(c.VehiclePlate)));
         AddDiff(d, "Description", RowDelta.Norm(o.Description), RowDelta.Norm(c.Description));
         AddDiff(d, "Vendor / Merchant", RowDelta.Norm(o.VendorName), RowDelta.Norm(c.VendorName));
         AddDiff(d, "Receipt / Inv No", RowDelta.Norm(o.ReceiptNo), RowDelta.Norm(c.ReceiptNo));
@@ -344,7 +346,7 @@ internal static class ServerSyncCommands
 
     /// <summary>Snapshot ordering: dateless / SKSB App drafts first, then newest receipt date.</summary>
     private static List<ClaimRecord> OrderSnapshot(IEnumerable<ClaimRecord> claims) => claims
-        .OrderBy(c => !c.ReceiptDate.HasValue ? 0 : (c.SubmittedVia == ClaimSources.SksbApp && c.Status == ClaimStatus.Draft ? 1 : 2))
+        .OrderBy(c => !c.ReceiptDate.HasValue ? 0 : (c.SubmittedVia == ClaimSources.SksbApp && c.Status == ClaimStatus.Pending_Approval ? 1 : 2))
         .ThenByDescending(c => c.ReceiptDate ?? DateOnly.MaxValue)
         .ThenByDescending(c => c.ClaimId)
         .Select(c => c with { }).ToList();
@@ -355,6 +357,14 @@ internal static class ServerSyncCommands
         string key = RowDelta.NormUpperKey(projectId ?? string.Empty);
         if (key.Length == 0) return string.Empty;
         lock (_cacheSync) return _projectNameMap.TryGetValue(key, out var name) ? name : string.Empty;
+    }
+
+    /// <summary>project_master.status of <paramref name="projectId"/>, or empty.</summary>
+    internal static string ProjectStatusOf(string? projectId)
+    {
+        string key = RowDelta.NormUpperKey(projectId ?? string.Empty);
+        if (key.Length == 0) return string.Empty;
+        lock (_cacheSync) return _projectStatusMap.TryGetValue(key, out var s) ? s : string.Empty;
     }
 
     /// <summary>Whole-token project code found in <paramref name="description"/>, or empty.</summary>
@@ -458,7 +468,7 @@ internal static class ServerSyncCommands
     private static void SyncPaymentFields(ClaimRecord c)
     {
         if (c.PaymentMethodGl.Length == 0 && c.PaymentAccount.Length == 0 && c.IsPettyCash && !IsClaimSyncedToErp(c)
-            && c.Status is ClaimStatus.Draft or ClaimStatus.Approved)
+            && c.Status is ClaimStatus.Pending_Approval or ClaimStatus.Approved)
         {
             c.PaymentMethodGl = DefaultPaymentMethodGl;
         }
@@ -483,7 +493,36 @@ internal static class ServerSyncCommands
     // 2. SAVE
     // =========================================================================
     /// <summary>Offline save: snapshots the claims and queues the pending upload.</summary>
-    internal static void SaveClaimsOffline(List<ClaimRecord> claims) => OfflineSnapshot.SaveOfflineSnapshot(claims);
+    internal static void SaveClaimsOffline(List<ClaimRecord> claims)
+        => OfflineSnapshot.SaveOfflineSnapshot(PartitionAndPersistDrafts(claims));
+
+    /// <summary>
+    /// Splits rows into personal local drafts (unsaved <see cref="ClaimStatus.Draft"/> with no queued/attached files) and
+    /// server claims. Drafts are persisted to <see cref="PersonalDraftStore"/>; unsaved Draft rows that carry files (or
+    /// already have a server id) are promoted to <see cref="ClaimStatus.Pending_Approval"/>. Returns only the server claims.
+    /// </summary>
+    private static List<ClaimRecord> PartitionAndPersistDrafts(List<ClaimRecord>? claims)
+    {
+        var localDrafts = new List<ClaimRecord>();
+        var serverClaims = new List<ClaimRecord>();
+        foreach (var c in claims ?? new List<ClaimRecord>())
+        {
+            if (c.Status == ClaimStatus.Draft)
+            {
+                if (c.ClaimId <= 0 && !HasQueuedOrAttachedFiles(c)) { localDrafts.Add(c); continue; }
+                c.Status = ClaimStatus.Pending_Approval;
+            }
+            serverClaims.Add(c);
+        }
+        PersonalDraftStore.Save(localDrafts);
+        return serverClaims;
+    }
+
+    private static bool HasQueuedOrAttachedFiles(ClaimRecord c)
+        => c.ReceiptFileId is > 0
+           || (c.AttachedFiles is { Count: > 0 })
+           || ClaimFilesCoordinator.GetPendingFor(0, ClaimFilesCoordinator.SignatureOf(c)).Count > 0
+           || ClaimFilesCoordinator.HasPendingExistingLinks(c);
 
     /// <summary>Non-interactive save (startup pending upload): upsert-only, overwriting the server on conflict.</summary>
     internal static bool SaveClaimsSilent(List<ClaimRecord> claims, out string errorMessage) =>
@@ -500,7 +539,7 @@ internal static class ServerSyncCommands
         conflicts = null;
         try
         {
-            claims ??= new List<ClaimRecord>();
+            claims = PartitionAndPersistDrafts(claims);
             AppLogger.Info($"[{Module}.SaveClaimsWithDelta] force={forceOverwrite}, Claims={claims.Count}");
 
             // One fingerprint diff over every saved row, reused by learning, the synced-edit guard and the save itself.
@@ -564,7 +603,7 @@ _lastSaveOutcome = new SaveOutcome(null, touched, false);
                 try
                 {
                     var draftRows = res.TouchedServerRows
-                        .Where(c => c.ClaimId > 0 && c.Status == ClaimStatus.Draft && !c.IsFromSqlAccounting
+                        .Where(c => c.ClaimId > 0 && c.Status == ClaimStatus.Pending_Approval && !c.IsFromSqlAccounting
                                     && c.ReceiptFileId is not > 0 && (c.AttachedFiles == null || c.AttachedFiles.Count == 0))
                         .ToList();
                     foreach (var c in draftRows)
@@ -602,6 +641,20 @@ _lastSaveOutcome = new SaveOutcome(null, touched, false);
                 }
                 catch (Exception ex) { AppLogger.Warn($"[{Module}] Claim learning skipped: {ex.Message}"); }
             });
+
+            // Warn admins when claims were saved under a still-unapproved internal project.
+            try
+            {
+                var actor = SKSB_App.Core.Integration.Auth.AuthContext.CurrentSession;
+                foreach (var g in claims.Where(c => !string.IsNullOrWhiteSpace(c.ProjectId)
+                             && string.Equals(ProjectStatusOf(c.ProjectId), "Pending_Approval", StringComparison.OrdinalIgnoreCase))
+                         .GroupBy(c => RowDelta.NormUpperKey(c.ProjectId)))
+                {
+                    NotificationsRepository.NotifyAdminsPendingProjectClaim(g.Key, ProjectNameOf(g.Key), g.Count(),
+                        actor?.UserId, actor?.DisplayName ?? actor?.Username ?? "Staff");
+                }
+            }
+            catch (Exception ex) { AppLogger.Warn($"[{Module}] Pending-approval admin notification skipped: {ex.Message}"); }
             return true;
         }
         catch (ConcurrencyConflictException cex)
@@ -712,8 +765,8 @@ _lastSaveOutcome = new SaveOutcome(null, touched, false);
                         // Editable: Status (Draft/Approved/Rejected), ProjectId, Remarks, ClaimType, GL Code.
                         bool isAr = string.Equals(orig.ErpSourceTable, ClaimErpSources.ArIv, StringComparison.OrdinalIgnoreCase);
                         bool badStatus = (isAr
-                            ? c.Status is not (ClaimStatus.Draft or ClaimStatus.Receivable or ClaimStatus.Approved or ClaimStatus.Rejected)
-                            : c.Status is not (ClaimStatus.Draft or ClaimStatus.Unpaid or ClaimStatus.Approved or ClaimStatus.Rejected)) && c.Status != orig.Status;
+                            ? c.Status is not (ClaimStatus.Pending_Approval or ClaimStatus.Receivable or ClaimStatus.Approved or ClaimStatus.Rejected)
+                            : c.Status is not (ClaimStatus.Pending_Approval or ClaimStatus.Unpaid or ClaimStatus.Approved or ClaimStatus.Rejected)) && c.Status != orig.Status;
                         var diffs = DiffApInvoiceLockedFields(orig, c, badStatus);
                         if (diffs.Count > 0)
                         {
@@ -797,7 +850,7 @@ _lastSaveOutcome = new SaveOutcome(null, touched, false);
             Amount = ServerSyncHelper.Dec(ServerSyncHelper.Col(row, "amount")),
             TaxCode = ServerSyncHelper.ColumnText(row, "tax_code"),
             TaxAmount = ServerSyncHelper.Dec(ServerSyncHelper.Col(row, "tax_amount")),
-            Status = Enum.TryParse<ClaimStatus>(statusText, ignoreCase: true, out var st) ? st : ClaimStatus.Draft,
+            Status = Enum.TryParse<ClaimStatus>(statusText, ignoreCase: true, out var st) ? st : ClaimStatus.Pending_Approval,
             PvNo = ServerSyncHelper.ColumnText(row, "pv_no"),
             PayoutDate = ServerSyncHelper.ValidDate(ServerSyncHelper.Col(row, "payout_date")),
             Remarks = ServerSyncHelper.ColumnText(row, "remarks"),
@@ -984,7 +1037,7 @@ _lastSaveOutcome = new SaveOutcome(null, touched, false);
             DataList.SyncValues("ClaimFlowTypeList", ClaimFlowTypes.All.Where(c => c.Length > 0).ToList());
             DataList.SyncValues("ClaimStatusList", new List<string>
             {
-                nameof(ClaimStatus.Draft), nameof(ClaimStatus.Unpaid), nameof(ClaimStatus.Approved), nameof(ClaimStatus.Paid),
+                nameof(ClaimStatus.Draft), nameof(ClaimStatus.Pending_Approval), nameof(ClaimStatus.Unpaid), nameof(ClaimStatus.Approved), nameof(ClaimStatus.Paid),
                 nameof(ClaimStatus.Rejected), nameof(ClaimStatus.Receivable)
             });
             // Per-sheet lists: "Claims Out" (ClaimsOutTable) / "Claims In" (ClaimsInTable).
@@ -992,11 +1045,11 @@ _lastSaveOutcome = new SaveOutcome(null, touched, false);
             DataList.SyncValues("ClaimInFlowTypeList", ClaimFlowTypes.InTypes.ToList());
             DataList.SyncValues("ClaimOutStatusList", new List<string>
             {
-                nameof(ClaimStatus.Draft), nameof(ClaimStatus.Unpaid), nameof(ClaimStatus.Paid), nameof(ClaimStatus.Rejected)
+                nameof(ClaimStatus.Draft), nameof(ClaimStatus.Pending_Approval), nameof(ClaimStatus.Unpaid), nameof(ClaimStatus.Paid), nameof(ClaimStatus.Rejected)
             });
             DataList.SyncValues("ClaimInStatusList", new List<string>
             {
-                nameof(ClaimStatus.Draft), nameof(ClaimStatus.Receivable), nameof(ClaimStatus.Paid),
+                nameof(ClaimStatus.Draft), nameof(ClaimStatus.Pending_Approval), nameof(ClaimStatus.Receivable), nameof(ClaimStatus.Paid),
                 nameof(ClaimStatus.Settled), nameof(ClaimStatus.Rejected)
             });
         }
@@ -1023,6 +1076,7 @@ _lastSaveOutcome = new SaveOutcome(null, touched, false);
         var projectMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var projectPlateMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var projectNameMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var statusMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var projectTypeMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var projectStartMap = new Dictionary<string, DateOnly?>(StringComparer.OrdinalIgnoreCase);
         var matcherCandidates = new List<ServerDispatcher.ClaimProjectCandidate>();
@@ -1057,6 +1111,7 @@ _lastSaveOutcome = new SaveOutcome(null, touched, false);
                 projectStartMap[key] = pstart;
                 projectMap[key] = sql.Trim();
                 projectNameMap[key] = pname.Trim();
+                statusMap[key] = pstatus.Trim();
                 projectTypeMap[key] = ptype.Trim();
                 string p = plate.Trim().ToUpperInvariant();
                 if (p.Length > 0) projectPlateMap[key] = p;
@@ -1080,6 +1135,7 @@ _lastSaveOutcome = new SaveOutcome(null, touched, false);
             _sortedProjectCodes = sortedCodes;
             _projectMatcher = new ServerDispatcher.ClaimProjectMatcher(matcherCandidates);
             _projectSqlMap = projectMap;
+            _projectStatusMap = statusMap;
             _projectVehiclePlateMap = projectPlateMap;
             _claimTypes = types;
             _vehicleGlAccounts = vehicles;

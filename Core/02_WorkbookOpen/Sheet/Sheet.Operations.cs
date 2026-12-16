@@ -484,7 +484,11 @@ public static class SheetOperations
                     continue;
                 }
 
-                bool isBoard = sheetName.Equals("Daily Schedule", StringComparison.OrdinalIgnoreCase) ||
+                bool isBoard = sheetName.Equals("Project Schedule", StringComparison.OrdinalIgnoreCase) ||
+                               sheetName.Equals("Project_Schedule", StringComparison.OrdinalIgnoreCase) ||
+                               sheetName.Equals("Duty Schedule", StringComparison.OrdinalIgnoreCase) ||
+                               sheetName.Equals("Duty_Schedule", StringComparison.OrdinalIgnoreCase) ||
+                               sheetName.Equals("Daily Schedule", StringComparison.OrdinalIgnoreCase) ||
                                sheetName.Equals("Daily_Schedule", StringComparison.OrdinalIgnoreCase) ||
                                sheetName.Equals("Schedule", StringComparison.OrdinalIgnoreCase);
                 if (isBoard)

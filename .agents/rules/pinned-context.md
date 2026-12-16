@@ -8,12 +8,16 @@ description: >-
 
 # SKSB_App Pinned & Active Context Index
 
-*Last synced: 2026-12-14 (auto-maintained by the Global Weekday Conversation Cleanup automation).*
+*Last synced: 2026-12-15 (auto-maintained by the Global Weekday Conversation Cleanup automation).*
 
 ## Pinned Conversations
+- **[Fixing Project Code Claims](conversation://d88d9157-d7e1-4cd5-9640-7fcac35633e5)** (`project-manager`, `vehicle-manager`)
+- **[Importing Daily Attendance Files](conversation://c5e8c47b-9def-4dfb-8ba3-4ac14ab7cf94)** (`attendance`)
+- **[Claim Manager Completeness Investigation](conversation://30b69bb6-2fc7-457d-b61f-df881131b34f)** (`roadmap-erp`)
 - **[WhatsApp SKSB App Development Plan](conversation://99391b48-dbfa-4d1c-97b9-8b486571e3cc)** (`roadmap-erp`)
 
 ## Active Ongoing Planning & Architecture
+- **[Improving Upload Workflow Clarity](conversation://3699cf27-2094-4deb-aa62-a2b8eaee362c)** (`core-ui`)
 - **[Claim Manager Review And Improvements](conversation://84b9da31-9b65-4ea8-a50c-ff5ff39b1b3d)** (`roadmap-erp`)
 - **[Optimizing iJob Scheduling Workflow](conversation://e8ab9bff-83bc-45b7-aafe-9c861da3fa15)** (`schedule-manager`, `roadmap-erp`)
 - **[Redesigning iJob Staging Architecture](conversation://d6685221-a34e-48a4-9cd4-23733016464c)** (`project-manager`, `roadmap-erp`)

@@ -15,7 +15,7 @@ public enum VehicleType
 
 public enum VehicleStatus
 {
-    Draft, Active, Service_Needed, In_Shop, Expired, Reserved, Decommissioned, Suspended, None
+    Draft, Pending_Document, Active, Service_Needed, In_Shop, Expired, Reserved, Decommissioned, Suspended, None
 }
 
 public enum ServiceType
@@ -42,7 +42,9 @@ public enum MaintenanceStatus
 public enum VehiclePermitType
 {
     None, APAD_Carrier_A, APAD_Carrier_C, APAD_Carrier_KA, APAD_Decontrolled,
-    SPAN_Permit, Bomba_Compliance, JKR_JPJ_Special, Other
+    SPAN_Permit, Bomba_Compliance, JKR_JPJ_Special,
+    DBKL_Permit, Local_Council_Permit, PMA_Permit, PMT_Permit,
+    CIDB_Permit, Airport_Port_Pass, PETRONAS_Permit, Other
 }
 
 public enum VehiclePermitStatus
@@ -97,11 +99,11 @@ public record VehicleRecord
 
     [ExcelColumn("Status")]
     [ColumnRule("VehicleStatusList", IsWarningOnly = true)]
-    [ColumnDefault(DefaultKind.Literal, literalValue: "Draft")]
+    [ColumnDefault(DefaultKind.Literal, literalValue: "Pending_Document")]
     [ColumnStateGuard(1, StateConditionKind.ColumnNotEmpty, "Decommissioned", "Active", "Sold Date", DisallowForcedValueWhenFalse = true)]
-    [ColumnStateGuard(2, StateConditionKind.DateExpired, "Expired", "Active", "Road Tax Expiry", "Inspection Expiry", "Insurance Expiry", "Permit Expiry", SkipIfCurrentEquals = "Draft")]
-    [ColumnStateGuard(3, StateConditionKind.DateExpiredOrNumberReached, "Service_Needed", "Active", "Next Service Date", "Current Odometer", "Next Service Odometer", SkipIfCurrentEquals = "Draft,In_Shop,Reserved,Suspended", DisallowForcedValueWhenFalse = true)]
-    public VehicleStatus VehicleStatus { get; set; } = VehicleStatus.Draft;
+    [ColumnStateGuard(2, StateConditionKind.DateExpired, "Expired", "Active", "Road Tax Expiry", "Inspection Expiry", "Insurance Expiry", "Permit Expiry", SkipIfCurrentEquals = "Draft,Pending_Document")]
+    [ColumnStateGuard(3, StateConditionKind.DateExpiredOrNumberReached, "Service_Needed", "Active", "Next Service Date", "Current Odometer", "Next Service Odometer", SkipIfCurrentEquals = "Draft,Pending_Document,In_Shop,Reserved,Suspended", DisallowForcedValueWhenFalse = true)]
+    public VehicleStatus VehicleStatus { get; set; } = VehicleStatus.Pending_Document;
 
     public List<Maintenance> Maintenances { get; set; } = new();
     public List<VehicleService> Services { get; set; } = new();

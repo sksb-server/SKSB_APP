@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Text.Json;
 using Timer = System.Threading.Timer;
 using SKSB_App.Core.Bootstrap.Storage;
+using SKSB_App.Core.Integration.Auth;
 
 /// <summary>
 /// Central UI string lookup for SKSB_App.
@@ -75,7 +76,7 @@ public static class Loc
     // =========================================================================
     // 2. LANGUAGE SWITCHING
     // =========================================================================
-    public static void SetLanguage(AppLanguage language, bool persist = true)
+    public static void SetLanguage(AppLanguage language, bool persist = true, bool syncToDb = true)
     {
         bool changed;
         lock (_gate)
@@ -105,6 +106,12 @@ public static class Loc
                 prefs.Language = code;
                 UserPreferences.Save(prefs);
             }
+        }
+
+        if (persist && syncToDb && AuthContext.CurrentSession is { UserId: > 0, IsOfflineSession: false } sess)
+        {
+            string syncCode = AppLanguageInfo.ToCode(language);
+            _ = Task.Run(() => AuthRepository.TrySyncPreferredLanguageToDb(sess.UserId, sess.StaffId, syncCode));
         }
 
         if (changed) RaiseLanguageChanged();
@@ -334,6 +341,41 @@ public static class Loc
         }
         value = string.Empty;
         return false;
+    }
+
+    /// <summary>
+    /// Fresh read-only snapshot of every resolved entry for <paramref name="dictType"/> ("ui" or "tooltips"):
+    /// English fallback overlaid with the active language. For tooltips, approved custom Collective Dictionary tips
+    /// (any cached language) are included. Thread-safe and Excel-free.
+    /// </summary>
+    public static IReadOnlyDictionary<string, string> GetAllResolvedEntries(string dictType)
+    {
+        bool isTip = string.Equals(dictType, CollectiveDictionaryRepository.DictTypeTooltips, StringComparison.OrdinalIgnoreCase);
+        var fallback = isTip ? _tipFallback : _fallback;
+        var active = isTip ? _tipActive : _active;
+
+        var result = new Dictionary<string, string>(fallback.Count + 16, StringComparer.Ordinal);
+        foreach (var kv in fallback)
+            if (kv.Value != null) result[kv.Key] = kv.Value;
+        foreach (var kv in active)
+            if (kv.Value != null) result[kv.Key] = kv.Value;
+
+        if (isTip)
+        {
+            foreach (string key in CollectiveDictionaryRepository.GetAllCachedTooltipKeysByPrefix(
+                CollectiveDictionaryRepository.CustomTipKeyPrefix))
+            {
+                if (TryTip(key, out string val)) result[key] = val;
+            }
+        }
+        return result;
+    }
+
+    /// <summary>Snapshot of the English fallback entries for <paramref name="dictType"/> ("ui" or "tooltips"), for cross-language matching.</summary>
+    public static IReadOnlyDictionary<string, string> GetEnglishFallbackEntries(string dictType)
+    {
+        bool isTip = string.Equals(dictType, CollectiveDictionaryRepository.DictTypeTooltips, StringComparison.OrdinalIgnoreCase);
+        return new Dictionary<string, string>(isTip ? _tipFallback : _fallback, StringComparer.Ordinal);
     }
 
     /// <summary>

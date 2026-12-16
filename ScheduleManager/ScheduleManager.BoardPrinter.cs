@@ -20,10 +20,22 @@ internal static class BoardPrinter
         {
             dynamic xlApp = ExcelDnaUtil.Application;
             object? wbObj = xlApp.ActiveWorkbook;
-            object? wsObj = wbObj == null ? null : (object?)SheetMapperHelper.ResolveSheetSafely(wbObj, ScheduleBoardMapper.SheetAliases, ScheduleBoardMapper.DefaultSheetName);
+            // Print the Duty Schedule when it is the active sheet; otherwise the Daily Schedule.
+            bool isDuty = false;
+            object? wsObj = null;
+            if (wbObj != null)
+            {
+                try
+                {
+                    object? active = ((dynamic)wbObj).ActiveSheet;
+                    if (active != null && ScheduleBoardMapper.IsDutyBoardSheet(active)) { wsObj = active; isDuty = true; }
+                }
+                catch { }
+                wsObj ??= (object?)SheetMapperHelper.ResolveSheetSafely(wbObj, ScheduleBoardMapper.SheetAliases, ScheduleBoardMapper.DefaultSheetName);
+            }
             if (wbObj == null || wsObj == null)
             {
-                MessageBox.Show("The 'Daily Schedule' sheet was not found in the active workbook.", "Print Schedule", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show("The 'Project Schedule' sheet was not found in the active workbook.", "Print Schedule", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
             dynamic wb = wbObj;
@@ -40,7 +52,7 @@ internal static class BoardPrinter
             bool hideDayRows = !dayHasData && nightHasData;
 
             Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "SKSB_Print"));
-            pdfPath = Path.Combine(Path.GetTempPath(), "SKSB_Print", $"Daily_Schedule_{date:yyyy-MM-dd}_{DateTime.Now:HHmmss}.pdf");
+            pdfPath = Path.Combine(Path.GetTempPath(), "SKSB_Print", $"{(isDuty ? "Duty" : "Project")}_Schedule_{date:yyyy-MM-dd}_{DateTime.Now:HHmmss}.pdf");
 
             Arrow.HideAll();
 
@@ -169,7 +181,9 @@ internal static class BoardPrinter
 
             Process.Start(new ProcessStartInfo(pdfPath) { UseShellExecute = true });
             AppLogger.Info($"[BoardPrinter] Exported schedule PDF: {pdfPath}");
-            SheetOperations.ShowStatusConfirmation($"Schedule PDF opened ({date:dd MMM yyyy}).");
+            SheetOperations.ShowStatusConfirmation(isDuty
+                ? $"Duty Schedule PDF opened ({date:dd MMM yyyy})."
+                : $"Project Schedule PDF opened ({date:dd MMM yyyy}).");
         }
         catch (Exception ex)
         {

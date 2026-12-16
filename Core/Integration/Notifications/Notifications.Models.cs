@@ -18,6 +18,7 @@ public static class NotificationCategories
 {
     public const string CommentNew = "comment_new";
     public const string CommentReply = "comment_reply";
+    public const string CommentMention = "comment_mention";
     public const string CommentResolved = "comment_resolved";
     public const string ManagerEdited = "manager_edited";
     public const string AppUpdate = "app_update";

@@ -28,8 +28,13 @@ internal static class ScheduleBoardMapper
     // =========================================================================
     // 1. LAYOUT
     // =========================================================================
-    internal static readonly string[] SheetAliases = { "Daily Schedule", "Daily_Schedule", "Schedule" };
-    internal const string DefaultSheetName = "Daily Schedule";
+    internal static readonly string[] SheetAliases = { "Project Schedule", "Project_Schedule", "Daily Schedule", "Daily_Schedule", "Schedule" };
+    internal const string DefaultSheetName = "Project Schedule";
+    internal static readonly string[] DutySheetAliases = { "Duty Schedule", "Duty_Schedule" };
+    internal const string DutyDefaultSheetName = "Duty Schedule";
+
+    /// <summary>Which dispatch slots a board sheet shows: everything (legacy single board), projects only, or Duty slots only.</summary>
+    internal enum BoardMode { All, ProjectsOnly, DutiesOnly }
     internal const string DateCell = "A2";
     internal const string DayCell = "B2";
 
@@ -44,10 +49,21 @@ internal static class ScheduleBoardMapper
     private static readonly HashSet<string> PlaceholderTexts = new(StringComparer.OrdinalIgnoreCase) { "Staff Name", "Vehicle Plate" };
 
     /// <summary>Slots currently drawn across the board (refreshed by <see cref="Read"/> / <see cref="Render"/>).</summary>
-    private static int _slotCount = 1;
+    private static readonly Dictionary<string, int> _slotCounts = new(StringComparer.OrdinalIgnoreCase);
+
+    private static string SheetKey(object wsObj)
+    {
+        try { return (((dynamic)wsObj).Name?.ToString() as string) ?? string.Empty; }
+        catch { return string.Empty; }
+    }
+
+    private static int GetSlotCount(object wsObj) => _slotCounts.TryGetValue(SheetKey(wsObj), out int n) ? n : 1;
+    private static void SetSlotCount(object wsObj, int count) => _slotCounts[SheetKey(wsObj)] = Math.Max(1, count);
+    private static int LastBoardColumnFor(object wsObj) => FirstSlotColumn + (GetSlotCount(wsObj) * SlotWidth) - 1;
+
     internal static void ResetSlotCount()
     {
-        _slotCount = 1;
+        _slotCounts.Clear();
         ClearManualTimes();
     }
 
@@ -89,6 +105,10 @@ internal static class ScheduleBoardMapper
     private const string RemoveSlotToken = "__REMOVE_SLOT__";
     private const string RemoveSlotDisplay = "✕ Remove Slot";
 
+    /// <summary>Raw value of the "+ Add Spillover Slot" Project Header option (blank "(k/n)" continuation slot).</summary>
+    private const string AddSpilloverToken = "__ADD_SPILLOVER__";
+    private const string AddSpilloverDisplay = "+ Add Spillover Slot";
+
     /// <summary>
     /// Auto-scheduled projects removed from the shown date's board ("✕ Remove Slot"). Persisted per date as
     /// <see cref="ScheduleRecord.DismissedProjects"/> so a date load never auto-populates them again.
@@ -102,7 +122,6 @@ internal static class ScheduleBoardMapper
 
     internal static List<string> GetDismissedProjects() =>
         _dismissedProjects.OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToList();
-    private static int LastBoardColumn => FirstSlotColumn + (_slotCount * SlotWidth) - 1;
 
     private sealed record Band(Shifts Shift, string Label, int HeaderRow, int FirstWorkerRow, int FirstVehicleRow)
     {
@@ -127,10 +146,10 @@ internal static class ScheduleBoardMapper
     internal enum CellKind { None, Header, Premix, Worker, WorkerSkill, Vehicle, VehicleType, ProjectStart, ProjectEnd }
     internal readonly record struct CellLocation(CellKind Kind, Shifts Shift, int Slot, int Row);
 
-    internal static CellLocation Locate(int row, int column)
+    internal static CellLocation Locate(object wsObj, int row, int column)
     {
         var none = new CellLocation(CellKind.None, Shifts.None, 0, row);
-        if (column < FirstSlotColumn || column > LastBoardColumn) return none;
+        if (column < FirstSlotColumn || column > LastBoardColumnFor(wsObj)) return none;
         int slot = (column - FirstSlotColumn) / SlotWidth;
         int within = (column - FirstSlotColumn) % SlotWidth;
 
@@ -185,16 +204,74 @@ internal static class ScheduleBoardMapper
         return best;
     }
 
-    internal static bool IsBoardSheet(object sheetObj)
+    private static bool NameIn(object sheetObj, string[] aliases)
     {
         try
         {
             dynamic sheet = sheetObj;
             string name = sheet.Name?.ToString() ?? string.Empty;
-            return SheetAliases.Any(a => a.Equals(name, StringComparison.OrdinalIgnoreCase));
+            return aliases.Any(a => a.Equals(name, StringComparison.OrdinalIgnoreCase));
         }
         catch { return false; }
     }
+
+    internal static bool IsProjectBoardSheet(object sheetObj) => NameIn(sheetObj, SheetAliases);
+    internal static bool IsDutyBoardSheet(object sheetObj) => NameIn(sheetObj, DutySheetAliases);
+    internal static bool IsBoardSheet(object sheetObj) => IsProjectBoardSheet(sheetObj) || IsDutyBoardSheet(sheetObj);
+
+    /// <summary>Duty board -> DutiesOnly; any other board -> ProjectsOnly when the workbook also has a Duty board, else All (legacy template).</summary>
+    internal static BoardMode ResolveBoardMode(object wsObj)
+    {
+        if (IsDutyBoardSheet(wsObj)) return BoardMode.DutiesOnly;
+        try
+        {
+            object wb = ((dynamic)wsObj).Parent;
+            return SheetMapperHelper.ResolveSheetSafely(wb, DutySheetAliases, DutyDefaultSheetName) != null
+                ? BoardMode.ProjectsOnly : BoardMode.All;
+        }
+        catch { return BoardMode.All; }
+    }
+
+    internal static bool IsDutyOrInternalProjectId(string? projectId) =>
+        Roster.IsDutyPlaceholder(projectId) || Roster.FindProject(projectId)?.Category == ProjectCategory.Internal;
+    internal static bool IsDutySlot(DailyProjectSchedule slot) => IsDutyOrInternalProjectId(slot.ProjectID);
+
+    /// <summary>Sibling board (Daily &lt;-&gt; Duty) of the same workbook, or null.</summary>
+    private static object? SiblingBoard(object wsObj)
+    {
+        try
+        {
+            object wb = ((dynamic)wsObj).Parent;
+            bool isDuty = IsDutyBoardSheet(wsObj);
+            if (!isDuty && !IsProjectBoardSheet(wsObj)) return null;
+            dynamic? sib = isDuty
+                ? SheetMapperHelper.ResolveSheetSafely(wb, SheetAliases, DefaultSheetName)
+                : SheetMapperHelper.ResolveSheetSafely(wb, DutySheetAliases, DutyDefaultSheetName);
+            return sib == null ? null : (object)sib;
+        }
+        catch { return null; }
+    }
+
+    /// <summary>Merges both boards' slots; SlotIndex is renumbered 0..n per shift (project slots first) so the (date, shift, slot_index) PK never collides.</summary>
+    internal static List<DailyProjectSchedule> MergeBoardSlots(IReadOnlyList<DailyProjectSchedule> projectSlots, IReadOnlyList<DailyProjectSchedule> dutySlots)
+    {
+        var result = new List<DailyProjectSchedule>();
+        foreach (var shift in projectSlots.Concat(dutySlots).Select(s => s.Shift).Distinct().OrderBy(s => s))
+        {
+            int idx = 0;
+            foreach (var s in projectSlots.Where(x => x.Shift == shift).OrderBy(x => x.SlotIndex)
+                         .Concat(dutySlots.Where(x => x.Shift == shift).OrderBy(x => x.SlotIndex)))
+            {
+                var clone = CloneSlot(s);
+                clone.SlotIndex = idx++;
+                result.Add(clone);
+            }
+        }
+        return result;
+    }
+
+    private static DailyProjectSchedule CloneSlot(DailyProjectSchedule s) =>
+        s with { Workers = new List<string>(s.Workers), Vehicles = new List<string>(s.Vehicles) };
 
     // =========================================================================
     // 2. DATE CELL
@@ -288,16 +365,55 @@ internal static class ScheduleBoardMapper
     private static object[,] ReadGrid(object wsObj)
     {
         dynamic ws = wsObj;
-        dynamic range = ws.Range[ws.Cells[FirstBoardRow, FirstSlotColumn], ws.Cells[LastBoardRow, LastBoardColumn]];
-        return TableMapper.GetRange2DValues(range, LastBoardRow - FirstBoardRow + 1, LastBoardColumn - FirstSlotColumn + 1);
+        int lastColumn = LastBoardColumnFor(wsObj);
+        dynamic range = ws.Range[ws.Cells[FirstBoardRow, FirstSlotColumn], ws.Cells[LastBoardRow, lastColumn]];
+        return TableMapper.GetRange2DValues(range, LastBoardRow - FirstBoardRow + 1, lastColumn - FirstSlotColumn + 1);
     }
 
     private static string Text(object[,] grid, int row, int col) =>
         grid[row - FirstBoardRow + 1, col - FirstSlotColumn + 1]?.ToString()?.Trim() ?? string.Empty;
 
+    // ---- Multi-slot spillover ("STOR PJ (1/3)", "STOR PJ (2/3)", ...) ---------------------------------
+    /// <summary>Trailing " (k/n)" chunk suffix of a spillover slot header.</summary>
+    private static readonly Regex SpilloverSuffix = new(@"\s*\((\d+)/(\d+)\)\s*$", RegexOptions.Compiled);
+
+    /// <summary>Strips a trailing " (k/n)" suffix; chunkIndex / chunkTotal are 0 when absent.</summary>
+    private static string StripSpilloverSuffix(string raw, out int chunkIndex, out int chunkTotal)
+    {
+        chunkIndex = 0; chunkTotal = 0;
+        if (string.IsNullOrEmpty(raw)) return raw ?? string.Empty;
+        var m = SpilloverSuffix.Match(raw);
+        if (!m.Success) return raw;
+        if (!int.TryParse(m.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int k) ||
+            !int.TryParse(m.Groups[2].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int n) ||
+            k < 1 || n < 1)
+            return raw;
+        chunkIndex = k; chunkTotal = n;
+        return raw[..m.Index];
+    }
+
+    /// <summary>Project code of a header cell plus its spillover chunk (k/n); chunkIndex / chunkTotal are 0 for a plain header.</summary>
+    internal static string ParseHeaderWithSpillover(string raw, out int chunkIndex, out int chunkTotal)
+    {
+        string stripped = StripSpilloverSuffix(raw ?? string.Empty, out chunkIndex, out chunkTotal);
+        return ParseProjectCode(stripped);
+    }
+
+    /// <summary>"<paramref name="baseHeader"/> (k/n)" when the project spans more than one slot, else the base header.</summary>
+    internal static string FormatSpilloverHeader(string baseHeader, int chunkIndex, int chunkTotal) =>
+        chunkTotal <= 1 ? baseHeader : $"{baseHeader} ({chunkIndex}/{chunkTotal})";
+
+    /// <summary>
+    /// Spillover chunk columns seen by the last <see cref="Read"/> per (sheet, shift, project), so a live refresh keeps a
+    /// blank continuation slot added with "+ Add Spillover Slot".
+    /// </summary>
+    private static readonly Dictionary<(string Sheet, Shifts Shift, string ProjectId), int> _drawnSpilloverChunks = new();
+
     internal static string ParseProjectCode(string headerText)
     {
         if (string.IsNullOrWhiteSpace(headerText) || headerText.StartsWith("Project Code", StringComparison.OrdinalIgnoreCase)) return string.Empty;
+        headerText = StripSpilloverSuffix(headerText, out _, out _);
+        if (string.IsNullOrWhiteSpace(headerText)) return string.Empty;
 
         // Daily Dispatch placeholders: raw "DISPATCH:<Company>" or the rendered "iJob — <Company>" header.
         string trimmed = headerText.Trim().TrimEnd('⚠').Trim();
@@ -315,7 +431,7 @@ internal static class ScheduleBoardMapper
 
     // ---- Daily Dispatch placeholders ("DISPATCH:<COMPANY>" <-> "iJob — <Company>") --------------------
     private static readonly Regex DispatchHeader = new(
-        @"^\s*(?:\+\s*New\s+)?(iJob|MWO|PVT|Other)\s+—\s+(.+?)\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        @"^\s*(?:\+\s*New\s+)?(Duty|iJob|MWO|PVT|Other)\s+—\s+(.+?)\s*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     /// <summary>Grey font for unstaffed Daily Dispatch placeholder headers.</summary>
     private const int MutedHeaderColor = 0x808080;
@@ -332,7 +448,7 @@ internal static class ScheduleBoardMapper
         DispatchRuleFor(projectId)?.CompanyName.Trim() is { Length: > 0 } n ? n : DailyDispatchTokens.ExtractCompanyName(projectId);
 
     private static string DispatchCategoryLabel(string projectId) =>
-        (DispatchRuleFor(projectId)?.Category is { } c && c != GeneralProjectCategory.None ? c : GeneralProjectCategory.iJob).ToString();
+        (DispatchRuleFor(projectId)?.Category is { } c && c != DailyDispatchCategory.None ? c : DailyDispatchCategory.iJob).ToString();
 
     /// <summary>Readable header for a placeholder ("iJob — SKSB A"); real project codes are returned unchanged.</summary>
     private static string HeaderValueFor(string projectId) =>
@@ -343,16 +459,24 @@ internal static class ScheduleBoardMapper
     /// <summary>Reads every non-empty slot of the rendered width. Rank prefixes ("[95%] ") pasted into a cell are stripped.</summary>
     internal static List<DailyProjectSchedule> Read(object wsObj, DateOnly date)
     {
-        _slotCount = DetectSlotCount(wsObj);
+        int slotCountNow = DetectSlotCount(wsObj);
+        SetSlotCount(wsObj, slotCountNow);
         object[,] grid = ReadGrid(wsObj);
         var result = new List<DailyProjectSchedule>();
 
+        string sheetKey = SheetKey(wsObj);
+        foreach (var k in _drawnSpilloverChunks.Keys.Where(k => k.Sheet.Equals(sheetKey, StringComparison.OrdinalIgnoreCase)).ToList())
+            _drawnSpilloverChunks.Remove(k);
+
         foreach (var band in Bands)
         {
-            for (int slot = 0; slot < _slotCount; slot++)
+            // Spillover chunks of one project merge into the first chunk found in the band (the primary).
+            var primaries = new Dictionary<string, (DailyProjectSchedule Record, int Chunk)>(StringComparer.OrdinalIgnoreCase);
+
+            for (int slot = 0; slot < slotCountNow; slot++)
             {
                 int col = SlotColumn(slot);
-                string projectId = ParseProjectCode(Text(grid, band.HeaderRow, col));
+                string projectId = ParseHeaderWithSpillover(Text(grid, band.HeaderRow, col), out int chunkIndex, out int chunkTotal);
                 var record = new DailyProjectSchedule
                 {
                     DailyScheduleDate = date,
@@ -380,13 +504,108 @@ internal static class ScheduleBoardMapper
                     if (plate.Length > 0 && !PlaceholderTexts.Contains(plate)) record.Vehicles.Add(plate);
                 }
 
-                // Row 1 = Team Leader (primary Telegram contact).
-                record.TeamLeaderStaffID = record.Workers.Count > 0 && Roster.FindAttendanceStaff(record.Workers[0]) is { } leader
-                    ? leader.Id : null;
+                if (chunkTotal > 1 && projectId.Length > 0)
+                {
+                    var drawnKey = (sheetKey, band.Shift, projectId.Trim().ToUpperInvariant());
+                    _drawnSpilloverChunks[drawnKey] = _drawnSpilloverChunks.GetValueOrDefault(drawnKey) + 1;
+
+                    if (primaries.TryGetValue(projectId, out var primary))
+                    {
+                        MergeSpilloverChunk(primary.Record, record, prepend: chunkIndex == 1 && primary.Chunk != 1);
+                        if (chunkIndex == 1 && primary.Chunk != 1)
+                            primaries[projectId] = (primary.Record, 1);
+                        continue;
+                    }
+                    primaries[projectId] = (record, chunkIndex);
+                }
 
                 if (record.ProjectID.Length > 0 || record.Workers.Count > 0 || record.Vehicles.Count > 0 || record.PremixHoles > 0
                     || record.ActualStartTime.HasValue || record.ActualEndTime.HasValue)
                     result.Add(record);
+            }
+        }
+
+        // Row 1 = Team Leader (primary Telegram contact), resolved after spillover chunks are merged.
+        foreach (var record in result)
+            record.TeamLeaderStaffID = record.Workers.Count > 0 && Roster.FindAttendanceStaff(record.Workers[0]) is { } leader
+                ? leader.Id : null;
+        return result;
+    }
+
+    /// <summary>
+    /// Folds a spillover chunk into its primary slot: workers / vehicles de-duplicated within the merged project. With
+    /// <paramref name="prepend"/> (chunk 1 found right of a later chunk) chunk 1's rows go first and its premix wins.
+    /// Times are per project (<see cref="_manualTimes"/>), so they are identical on every chunk.
+    /// </summary>
+    private static void MergeSpilloverChunk(DailyProjectSchedule primary, DailyProjectSchedule chunk, bool prepend)
+    {
+        static List<string> Union(IEnumerable<string> first, IEnumerable<string> second) =>
+            first.Concat(second).Where(s => !string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+        if (prepend)
+        {
+            primary.Workers = Union(chunk.Workers, primary.Workers);
+            primary.Vehicles = Union(chunk.Vehicles, primary.Vehicles);
+            if (chunk.PremixHoles > 0) primary.PremixHoles = chunk.PremixHoles;
+        }
+        else
+        {
+            primary.Workers = Union(primary.Workers, chunk.Workers);
+            primary.Vehicles = Union(primary.Vehicles, chunk.Vehicles);
+        }
+        primary.ActualStartTime ??= chunk.ActualStartTime;
+        primary.ActualEndTime ??= chunk.ActualEndTime;
+    }
+
+    /// <summary>Visual slots one logical slot occupies (&gt;10 workers or &gt;4 vehicles spill into continuation slots).</summary>
+    private static int ChunksNeeded(DailyProjectSchedule s) =>
+        Math.Max(1, Math.Max((s.Workers.Count + WorkerRowsPerBand - 1) / WorkerRowsPerBand,
+                             (s.Vehicles.Count + VehicleRowsPerBand - 1) / VehicleRowsPerBand));
+
+    /// <summary>Skills / vehicle types of every worker / vehicle of a logical slot (header requirement check across all chunks).</summary>
+    private static (List<string> Skills, List<VehicleType> VehicleTypes) RequirementInputs(DailyProjectSchedule s)
+    {
+        var skills = new List<string>();
+        foreach (var name in s.Workers)
+        {
+            var staff = Roster.FindStaff(name);
+            skills.AddRange(SkillsFor(staff, staff != null ? BoardContext.PreferenceFor(staff.Id) : null));
+        }
+        var types = s.Vehicles.Select(p => Roster.FindVehicle(p)).Where(v => v != null).Select(v => v!.Type).ToList();
+        return (skills, types);
+    }
+
+    /// <summary>One drawn slot column: a chunk (1-based <paramref name="Chunk"/> of <paramref name="Total"/>) of logical slot <paramref name="Logical"/>.</summary>
+    private sealed record VisualSlot(DailyProjectSchedule Data, DailyProjectSchedule Source, int Logical, int Chunk, int Total);
+
+    /// <summary>
+    /// Expands logical slots into visual chunks. A live refresh keeps (at most) one blank trailing continuation chunk that
+    /// is already drawn on the sheet ("+ Add Spillover Slot"); <paramref name="collapseSpillover"/> drops it.
+    /// </summary>
+    private static List<VisualSlot> ExpandSpillover(object wsObj, Shifts shift, List<DailyProjectSchedule> layout, bool keepDrawnChunks)
+    {
+        string sheetKey = SheetKey(wsObj);
+        var result = new List<VisualSlot>();
+        for (int li = 0; li < layout.Count; li++)
+        {
+            var s = layout[li];
+            int needed = ChunksNeeded(s);
+            int total = needed;
+            if (keepDrawnChunks && s.ProjectID.Length > 0 &&
+                _drawnSpilloverChunks.TryGetValue((sheetKey, shift, s.ProjectID.Trim().ToUpperInvariant()), out int drawn))
+                total = Math.Max(needed, Math.Min(drawn, needed + 1));
+
+            for (int k = 1; k <= total; k++)
+            {
+                var chunk = s with
+                {
+                    Workers = s.Workers.Skip((k - 1) * WorkerRowsPerBand).Take(WorkerRowsPerBand).ToList(),
+                    Vehicles = s.Vehicles.Skip((k - 1) * VehicleRowsPerBand).Take(VehicleRowsPerBand).ToList(),
+                    PremixHoles = k == 1 ? s.PremixHoles : 0,
+                    ActualStartTime = k == 1 ? s.ActualStartTime : null,
+                    ActualEndTime = k == 1 ? s.ActualEndTime : null
+                };
+                result.Add(new VisualSlot(chunk, s, li, k, total));
             }
         }
         return result;
@@ -479,7 +698,7 @@ internal static class ScheduleBoardMapper
         {
             string label = Bands.First(b => b.Shift == c.Shift).Label;
             string where = string.Join(", ", c.Slots.Select(s => $"slot {s + 1}"));
-            messages.Add($"  [Daily Schedule - {label}]: Worker '{c.Worker}' is assigned more than once ({where}).");
+            messages.Add($"  [Project Schedule - {label}]: Worker '{c.Worker}' is assigned more than once ({where}).");
         }
         return messages;
     }
@@ -507,7 +726,7 @@ internal static class ScheduleBoardMapper
             foreach (var g in dups)
             {
                 string where = string.Join(", ", g.Select(x => $"slot {x.SlotIndex + 1}"));
-                messages.Add($"  [Daily Schedule - {band.Label}]: Project '{g.Key}' appears more than once ({where}).");
+                messages.Add($"  [Project Schedule - {band.Label}]: Project '{g.Key}' appears more than once ({where}).");
             }
         }
         return messages;
@@ -580,19 +799,37 @@ internal static class ScheduleBoardMapper
     /// follow. Auto-scheduled projects the user removed for this date (<see cref="_dismissedProjects"/>) are skipped.
     /// Without it (a live refresh) the slots the user currently has are kept in place.
     /// </summary>
-    private static List<DailyProjectSchedule> LayoutSlots(Shifts shift, DateOnly date, IReadOnlyList<DailyProjectSchedule> slots, bool autoPopulate)
+    private static List<DailyProjectSchedule> LayoutSlots(Shifts shift, DateOnly date, IReadOnlyList<DailyProjectSchedule> slots, bool autoPopulate, BoardMode mode)
     {
         var saved = slots.Where(s => s.Shift == shift).OrderBy(s => s.SlotIndex).ToList();
         if (!autoPopulate) return saved;
 
         var result = new List<DailyProjectSchedule>();
         var used = new HashSet<int>();
-        var activeProjects = Roster.ActiveProjectsOn(date);
+
+        if (mode == BoardMode.DutiesOnly)
+        {
+            saved = saved.Where(IsDutySlot).ToList();
+            foreach (var rule in Roster.ActiveDailyDispatchRules(shift).Where(r => r.IsDuty))
+            {
+                string placeholder = DailyDispatchTokens.MakePlaceholder(rule.CompanyName);
+                int idx = saved.FindIndex(s => s.ProjectID.Trim().Equals(placeholder, StringComparison.OrdinalIgnoreCase));
+                if (idx >= 0 && !used.Contains(idx)) { used.Add(idx); result.Add(saved[idx]); continue; }
+                if (_dismissedProjects.Contains(placeholder)) continue;
+                result.Add(new DailyProjectSchedule { DailyScheduleDate = date, Shift = shift, ProjectID = placeholder });
+            }
+            for (int i = 0; i < saved.Count; i++)
+                if (!used.Contains(i)) result.Add(saved[i]);
+            return result;
+        }
+
+        if (mode == BoardMode.ProjectsOnly) saved = saved.Where(s => !IsDutySlot(s)).ToList();
+        var activeProjects = Roster.AutoScheduledProjectsOn(date);
 
         // a. Daily Dispatch slots first (LEFT of the board): saved slots for the rule's company / category (placeholder or
         //    real project, Draft included) keep their place; otherwise an unstaffed DISPATCH:<Company> placeholder is shown
         //    unless the company already has an Active matching project or the placeholder was dismissed for this date.
-        foreach (var rule in Roster.ActiveDailyDispatchRules(shift))
+        foreach (var rule in Roster.ActiveDailyDispatchRules(shift).Where(r => mode != BoardMode.ProjectsOnly || !r.IsDuty))
         {
             string placeholder = DailyDispatchTokens.MakePlaceholder(rule.CompanyName);
             bool found = false;
@@ -613,12 +850,12 @@ internal static class ScheduleBoardMapper
             result.Add(new DailyProjectSchedule { DailyScheduleDate = date, Shift = shift, ProjectID = placeholder });
         }
 
-        // b. Saved Draft projects (unconfirmed iJobs) stay on the left too, in their saved order.
+        // b. Saved unconfirmed iJobs (Pending_Proof / Draft) stay on the left too, in their saved order.
         for (int i = 0; i < saved.Count; i++)
         {
             if (used.Contains(i)) continue;
             if (DailyDispatchTokens.IsPlaceholder(saved[i].ProjectID) ||
-                Roster.FindProject(saved[i].ProjectID)?.Status == ProjectStatus.Draft)
+                IsUnconfirmedStatus(Roster.FindProject(saved[i].ProjectID)?.Status))
             {
                 used.Add(i);
                 result.Add(saved[i]);
@@ -641,71 +878,91 @@ internal static class ScheduleBoardMapper
         return result;
     }
 
-    internal static void Render(object wsObj, DateOnly date, IReadOnlyList<DailyProjectSchedule> slots, IReadOnlyList<AttendanceEntry> entries, bool autoPopulate = false)
+    /// <summary>Re-seeds the in-memory manual project times from saved rows (a date load).</summary>
+    internal static void SeedManualTimes(IReadOnlyList<DailyProjectSchedule> slots)
+    {
+        ClearManualTimes();
+        foreach (var s in slots.Where(s => !string.IsNullOrWhiteSpace(s.ProjectID)))
+        {
+            if (s.ActualStartTime.HasValue) SetManualTime(s.Shift, s.ProjectID, isStart: true, s.ActualStartTime);
+            if (s.ActualEndTime.HasValue) SetManualTime(s.Shift, s.ProjectID, isStart: false, s.ActualEndTime);
+        }
+    }
+
+    /// <summary>Other-board slots get an index offset so they never collide with the current board's slot positions.</summary>
+    private const int OtherBoardSlotOffset = 1000;
+
+    private static List<DailyProjectSchedule> WithOtherBoard(List<DailyProjectSchedule> board, IReadOnlyList<DailyProjectSchedule>? other) =>
+        other == null || other.Count == 0
+            ? board
+            : board.Concat(other.Select(s => s with { SlotIndex = OtherBoardSlotOffset + s.SlotIndex })).ToList();
+
+    internal static void Render(object wsObj, DateOnly date, IReadOnlyList<DailyProjectSchedule> slots, IReadOnlyList<AttendanceEntry> entries,
+        bool autoPopulate = false, BoardMode? modeOverride = null, IReadOnlyList<DailyProjectSchedule>? otherBoardSlots = null, bool seedManualTimes = true)
     {
         dynamic ws = wsObj;
 
         // A date load re-seeds the manual project times from the saved rows (live refreshes keep the in-memory edits).
-        if (autoPopulate)
-        {
-            ClearManualTimes();
-            foreach (var s in slots.Where(s => !string.IsNullOrWhiteSpace(s.ProjectID)))
-            {
-                if (s.ActualStartTime.HasValue) SetManualTime(s.Shift, s.ProjectID, isStart: true, s.ActualStartTime);
-                if (s.ActualEndTime.HasValue) SetManualTime(s.Shift, s.ProjectID, isStart: false, s.ActualEndTime);
-            }
-        }
+        if (autoPopulate && seedManualTimes) SeedManualTimes(slots);
 
-        var layouts = Bands.ToDictionary(b => b.Shift, b => LayoutSlots(b.Shift, date, slots, autoPopulate));
+        BoardMode mode = modeOverride ?? ResolveBoardMode(wsObj);
+        var layouts = Bands.ToDictionary(b => b.Shift, b => LayoutSlots(b.Shift, date, slots, autoPopulate, mode));
+
+        // Logical slots expand into visual chunks (>10 workers or >4 vehicles spill into "(k/n)" continuation slots).
+        var visuals = Bands.ToDictionary(b => b.Shift, b => ExpandSpillover(wsObj, b.Shift, layouts[b.Shift], keepDrawnChunks: !autoPopulate));
 
         // Always keep one blank slot on the right so a new project can be picked without widening the board by hand.
         // Only the board's rightmost column counts (a shorter band already has blank slots on its right).
-        int maxCount = layouts.Values.Max(l => l.Count);
-        bool lastOccupied = layouts.Values.Any(l => l.Count > 0 && l.Count == maxCount &&
-            (!string.IsNullOrWhiteSpace(l[^1].ProjectID) || l[^1].Workers.Count > 0 || l[^1].Vehicles.Count > 0));
+        int maxCount = visuals.Values.Max(l => l.Count);
+        bool lastOccupied = visuals.Values.Any(l => l.Count > 0 && l.Count == maxCount &&
+            (!string.IsNullOrWhiteSpace(l[^1].Data.ProjectID) || l[^1].Data.Workers.Count > 0 || l[^1].Data.Vehicles.Count > 0));
         int slotCount = Math.Max(1, lastOccupied ? maxCount + 1 : maxCount);
 
-        // Laid-out board (position = slot): feeds per-worker match breakdowns and the conflict checks below.
+        // Laid-out board (position = visual slot): feeds per-worker match breakdowns and the conflict checks below.
         var board = new List<DailyProjectSchedule>();
+        var continuationSlots = new HashSet<(Shifts Shift, int Slot)>();
         foreach (var band in Bands)
         {
-            var layout = layouts[band.Shift];
-            for (int i = 0; i < layout.Count; i++)
+            var visual = visuals[band.Shift];
+            for (int i = 0; i < visual.Count; i++)
             {
-                var manual = ManualTimesFor(band.Shift, layout[i].ProjectID);
+                var v = visual[i];
+                var manual = ManualTimesFor(band.Shift, v.Data.ProjectID);
+                if (v.Chunk > 1) continuationSlots.Add((band.Shift, i));
                 board.Add(new DailyProjectSchedule
                 {
-                    DailyScheduleDate = date, Shift = band.Shift, SlotIndex = i, ProjectID = layout[i].ProjectID,
-                    Workers = layout[i].Workers, Vehicles = layout[i].Vehicles,
-                    ActualStartTime = manual.Start ?? layout[i].ActualStartTime,
-                    ActualEndTime = manual.End ?? layout[i].ActualEndTime
+                    DailyScheduleDate = date, Shift = band.Shift, SlotIndex = i, ProjectID = v.Data.ProjectID,
+                    Workers = v.Data.Workers, Vehicles = v.Data.Vehicles,
+                    ActualStartTime = manual.Start ?? v.Source.ActualStartTime,
+                    ActualEndTime = manual.End ?? v.Source.ActualEndTime
                 });
             }
         }
 
         // Blank-project (thumbprint-only) punches are attributed in memory to the worker's on-board planned project.
-        var spans = AttendanceRollupService.BuildSpans(entries, date, BoardContext.DayStartTime, BoardContext.NextDayStartTime, board, BoardContext.OTStartTime);
+        var spans = AttendanceRollupService.BuildSpans(entries, date, BoardContext.DayStartTime, BoardContext.NextDayStartTime,
+            WithOtherBoard(board, otherBoardSlots), BoardContext.OTStartTime);
 
         int drawn = DetectSlotCount(wsObj);
-        int previous = Math.Max(drawn, _slotCount);
+        int previous = Math.Max(drawn, GetSlotCount(wsObj));
 
         // Live refresh: snapshot the current board (old bounds, before PrepareColumns widens it) so a pending
         // Staff Skills filter on an empty worker row survives the rewrite.
         object[,]? existingGrid = null;
-        int existingLastColumn = LastBoardColumn;
+        int existingLastColumn = LastBoardColumnFor(wsObj);
         if (!autoPopulate)
         {
             try { existingGrid = ReadGrid(wsObj); }
             catch (Exception ex) { AppLogger.Warn($"[ScheduleBoard] reading pending skill filters failed: {ex.Message}"); }
         }
 
-        _slotCount = slotCount;
+        SetSlotCount(wsObj, slotCount);
         PrepareColumns(ws, slotCount, drawn, previous);
 
         int cols = slotCount * SlotWidth;
         foreach (var band in Bands)
         {
-            var layout = layouts[band.Shift];
+            var visual = visuals[band.Shift];
             var header = new object?[1, cols];
             var workers = new object?[WorkerRowsPerBand, cols];
             var vehicles = new object?[VehicleRowsPerBand, cols];
@@ -728,16 +985,20 @@ internal static class ScheduleBoardMapper
 
             for (int slot = 0; slot < slotCount; slot++)
             {
-                var data = slot < layout.Count ? layout[slot] : new DailyProjectSchedule { DailyScheduleDate = date, Shift = band.Shift };
+                var vis = slot < visual.Count ? visual[slot] : null;
+                var data = vis?.Data ?? new DailyProjectSchedule { DailyScheduleDate = date, Shift = band.Shift };
+                var src = vis?.Source ?? data;
+                int chunk = vis?.Chunk ?? 1;
+                int chunkTotal = vis?.Total ?? 1;
                 int c0 = slot * SlotWidth;
 
                 // Same manual-time resolution as the laid-out board above (in-memory edits win over the loaded row).
                 var manual = ManualTimesFor(band.Shift, data.ProjectID);
                 ProjectWindow? window = data.ProjectID.Length > 0
-                    ? AttendanceRollupService.WindowFor(data.ProjectID, spans, manual.Start ?? data.ActualStartTime, manual.End ?? data.ActualEndTime, BoardContext.DayStartTime)
+                    ? AttendanceRollupService.WindowFor(data.ProjectID, spans, manual.Start ?? src.ActualStartTime, manual.End ?? src.ActualEndTime, BoardContext.DayStartTime)
                     : null;
                 SlotContext? slotContext = data.Workers.Count > 0
-                    ? ReadSlotContext(board, date, new CellLocation(CellKind.Worker, band.Shift, slot, 0))
+                    ? ReadSlotContext(board, otherBoardSlots, date, new CellLocation(CellKind.Worker, band.Shift, slot, 0))
                     : null;
 
                 var assignedSkills = new List<string>();
@@ -774,8 +1035,8 @@ internal static class ScheduleBoardMapper
                     }
                 }
 
-                // Row 1 = Team Leader (primary Telegram contact): bold name + note on top of the match breakdown.
-                if (data.Workers.Count > 0 && !string.IsNullOrWhiteSpace(data.Workers[0]))
+                // Row 1 = Team Leader (primary Telegram contact): bold name + note on top of the match breakdown (chunk 1 only).
+                if (chunk == 1 && data.Workers.Count > 0 && !string.IsNullOrWhiteSpace(data.Workers[0]))
                 {
                     leaderBold[slot] = true;
                     workerComments[0, slot] = string.IsNullOrEmpty(workerComments[0, slot])
@@ -829,11 +1090,19 @@ internal static class ScheduleBoardMapper
                     }
                 }
 
-                var h = BuildHeader(data, date, assignedSkills, vehicleTypes);
-                header[0, c0] = h.Text;
+                // Requirements are judged on the whole logical slot (every chunk), not only this chunk's rows.
+                var (reqSkills, reqTypes) = chunkTotal > 1 ? RequirementInputs(src) : (assignedSkills, vehicleTypes);
+                var h = BuildHeader(data, date, reqSkills, reqTypes);
+                header[0, c0] = data.ProjectID.Length > 0 ? FormatSpilloverHeader(h.Text, chunk, chunkTotal) : h.Text;
+                headerStyles[slot] = h.Style;
+                if (chunk > 1)
+                {
+                    // Continuation chunk: blank Premix / Start / End; the project's details live on chunk 1.
+                    headerComments[slot] = $"Spillover slot {chunk}/{chunkTotal} of {HeaderValueFor(data.ProjectID)} — continues the workers / vehicles of slot 1/{chunkTotal}.";
+                    continue;
+                }
                 header[0, c0 + 1] = FormatPremixCell(data);
                 headerComments[slot] = h.Comment;
-                headerStyles[slot] = h.Style;
                 typeComments[slot] = BuildProjectTypeComment(data);
                 if (window != null)
                 {
@@ -940,7 +1209,8 @@ internal static class ScheduleBoardMapper
             foreach (var (slot, index) in c.Cells)
                 if (index < WorkerRowsPerBand) workerCells.Add((band.FirstWorkerRow + index, SlotColumn(slot)));
         }
-        var headerCells = new HashSet<(int Row, int Col)>(DuplicateProjectSlots(board)
+        // Spillover chunks of one project ("STOR PJ (1/3)", "STOR PJ (2/3)") are never duplicate projects.
+        var headerCells = new HashSet<(int Row, int Col)>(DuplicateProjectSlots(board.Where(b => !continuationSlots.Contains((b.Shift, b.SlotIndex))))
             .Select(d => (Bands.First(b => b.Shift == d.Shift).HeaderRow, SlotColumn(d.Slot))));
 
         EnsureConditionalFormats(ws, slotCount, workerCells, headerCells);
@@ -1011,7 +1281,7 @@ internal static class ScheduleBoardMapper
 
     private static void WriteBlock(dynamic ws, int firstRow, int lastRow, object?[,] values)
     {
-        dynamic range = ws.Range[ws.Cells[firstRow, FirstSlotColumn], ws.Cells[lastRow, LastBoardColumn]];
+        dynamic range = ws.Range[ws.Cells[firstRow, FirstSlotColumn], ws.Cells[lastRow, LastBoardColumnFor((object)ws)]];
         range.Value2 = values;
     }
 
@@ -1104,18 +1374,22 @@ internal static class ScheduleBoardMapper
         {
             string company = DispatchCompanyLabel(data.ProjectID);
             return (HeaderValueFor(data.ProjectID),
-                $"Daily Dispatch slot ({company}) — assign staff to create a Draft iJob on Save.",
+                $"Daily Dispatch slot ({company}) — assign staff to create an iJob on Save.",
                 HeaderStyle.Placeholder);
         }
 
         var (text, comment) = BuildProjectHeader(data, assignedSkills, assignedVehicleTypes);
-        if (Roster.FindProject(data.ProjectID)?.Status != ProjectStatus.Draft) return (text, comment, HeaderStyle.Normal);
+        if (!IsUnconfirmedStatus(Roster.FindProject(data.ProjectID)?.Status)) return (text, comment, HeaderStyle.Normal);
 
-        var draft = new StringBuilder("Status: Draft (Unconfirmed — excluded from payroll bonuses until Pending_Claim / Completed)");
+        var draft = new StringBuilder("Status: Pending Proof (Unconfirmed — excluded from payroll bonuses until Pending_Claim / Completed)");
         if (date < DateOnly.FromDateTime(DateTime.Today).AddDays(-3)) draft.Append("\n⚠ Overdue Confirmation (>3 days)");
         if (!string.IsNullOrEmpty(comment)) draft.Append("\n\n").Append(comment);
         return (text, draft.ToString(), HeaderStyle.Draft);
     }
+
+    /// <summary>Unconfirmed iJob statuses rendered with the amber badge.</summary>
+    private static bool IsUnconfirmedStatus(ProjectStatus? status) =>
+        status is ProjectStatus.Pending_Proof or ProjectStatus.Pending_Schedule or ProjectStatus.Draft;
 
     private static (string Text, string? Comment) BuildProjectHeader(
         DailyProjectSchedule data, List<string> assignedSkills, List<VehicleType> assignedVehicleTypes)
@@ -1252,17 +1526,18 @@ internal static class ScheduleBoardMapper
 
         int row = (int)cell.Row, col = (int)cell.Column;
         // The board width is dynamic: re-detect when the cell lies right of what we last saw.
-        if (col > LastBoardColumn && IsBoardArea(row, col)) _slotCount = Math.Max(_slotCount, DetectSlotCount((object)cell.Worksheet));
+        object wsCell = cell.Worksheet;
+        if (col > LastBoardColumnFor(wsCell) && IsBoardArea(row, col)) SetSlotCount(wsCell, Math.Max(GetSlotCount(wsCell), DetectSlotCount(wsCell)));
 
-        var loc = Locate(row, col);
+        var loc = Locate(wsCell, row, col);
         return loc.Kind is CellKind.Header or CellKind.Worker or CellKind.WorkerSkill or CellKind.Vehicle or CellKind.VehicleType
             or CellKind.ProjectStart or CellKind.ProjectEnd;
     }
 
     private static CustomDropdownResult? BuildDropdown(dynamic cell)
     {
-        var loc = Locate((int)cell.Row, (int)cell.Column);
         object ws = cell.Worksheet;
+        var loc = Locate(ws, (int)cell.Row, (int)cell.Column);
         DateOnly date = ReadDate(ws) ?? DateOnly.FromDateTime(DateTime.Today);
 
         if (IsDateCell(cell)) return BuildDateDropdown(date);
@@ -1387,8 +1662,8 @@ internal static class ScheduleBoardMapper
     /// <summary>True when (row, col) is a project-header Start / End cell (re-detects the board width when needed).</summary>
     internal static bool IsProjectTimeCell(object wsObj, int row, int col, out CellLocation loc)
     {
-        if (col > LastBoardColumn && IsBoardArea(row, col)) _slotCount = Math.Max(_slotCount, DetectSlotCount(wsObj));
-        loc = Locate(row, col);
+        if (col > LastBoardColumnFor(wsObj) && IsBoardArea(row, col)) SetSlotCount(wsObj, Math.Max(GetSlotCount(wsObj), DetectSlotCount(wsObj)));
+        loc = Locate(wsObj, row, col);
         return loc.Kind is CellKind.ProjectStart or CellKind.ProjectEnd;
     }
 
@@ -1432,14 +1707,92 @@ internal static class ScheduleBoardMapper
         }
     }
 
-    private static string SlotProjectId(object wsObj, Band band, int slot)
+    private static string SlotProjectId(object wsObj, Band band, int slot) => ParseProjectCode(SlotHeaderText(wsObj, band, slot));
+
+    private static string SlotHeaderText(object wsObj, Band band, int slot)
     {
         try
         {
             dynamic ws = wsObj;
-            return ParseProjectCode((ws.Cells[band.HeaderRow, SlotColumn(slot)].Value2 as object)?.ToString() ?? string.Empty);
+            return (ws.Cells[band.HeaderRow, SlotColumn(slot)].Value2 as object)?.ToString() ?? string.Empty;
         }
         catch { return string.Empty; }
+    }
+
+    // ---- Store staging: one-way auto-pull (Store -> Project only) --------------------------------
+    /// <summary>True when (row, col) lies in a slot whose header is a Store staging slot (STOR PJ / STOR KLANG).</summary>
+    internal static bool IsStoreCell(object wsObj, int row, int col)
+    {
+        try
+        {
+            if (col > LastBoardColumnFor(wsObj) && IsBoardArea(row, col)) SetSlotCount(wsObj, Math.Max(GetSlotCount(wsObj), DetectSlotCount(wsObj)));
+            var loc = Locate(wsObj, row, col);
+            if (loc.Kind == CellKind.None) return false;
+            var band = Bands.FirstOrDefault(b => b.Shift == loc.Shift);
+            return band != null && StoreStaging.IsStoreStagingSlot(SlotProjectId(wsObj, band, loc.Slot));
+        }
+        catch { return false; }
+    }
+
+    /// <summary>
+    /// Removes <paramref name="assignedWorkerNames"/> from the Store staging slots (STOR PJ / STOR KLANG) of
+    /// <paramref name="shift"/> on the Duty Schedule (Daily Schedule on a legacy single-board workbook) and re-renders that
+    /// board, which compacts the remaining Store workers and collapses emptied spillover columns. Returns true when any
+    /// worker was pulled. Macro thread; runs inside its own Excel freeze.
+    /// </summary>
+    internal static bool PullWorkersFromStoreStaging(object wbObj, Shifts shift, IReadOnlyCollection<string> assignedWorkerNames)
+    {
+        try
+        {
+            if (assignedWorkerNames == null || assignedWorkerNames.Count == 0) return false;
+            dynamic? dutySheet = SheetMapperHelper.ResolveSheetSafely(wbObj, DutySheetAliases, DutyDefaultSheetName);
+            dynamic? target = dutySheet ?? SheetMapperHelper.ResolveSheetSafely(wbObj, SheetAliases, DefaultSheetName);
+            if (target == null) return false;
+            object wsObj = target!;
+            DateOnly? date = ReadDate(wsObj);
+            if (date == null) return false;
+
+            var ids = new HashSet<long>();
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var n in assignedWorkerNames)
+            {
+                string name = ScheduleMatchEngine.StripPercent((n ?? string.Empty).Trim());
+                if (name.Length == 0 || PlaceholderTexts.Contains(name)) continue;
+                names.Add(name);
+                if (Roster.FindStaff(name) is { } st) ids.Add(st.Id);
+            }
+            if (names.Count == 0) return false;
+
+            bool changed = false;
+            SheetOperations.RunFrozen(() =>
+            {
+                var slots = Read(wsObj, date.Value);
+                var pulledStores = new List<string>();
+                foreach (var slot in slots.Where(s => s.Shift == shift && StoreStaging.IsStoreStagingSlot(s.ProjectID)))
+                {
+                    int removed = slot.Workers.RemoveAll(w =>
+                        names.Contains(w.Trim()) || (Roster.FindStaff(w) is { } st && ids.Contains(st.Id)));
+                    if (removed == 0) continue;
+                    changed = true;
+                    pulledStores.Add(slot.ProjectID.Trim().ToUpperInvariant());
+                }
+                if (!changed) return;
+
+                // Collapse emptied spillover columns of the pulled Store slots (no blank continuation chunk is kept).
+                string sheetKey = SheetKey(wsObj);
+                foreach (var key in pulledStores)
+                    _drawnSpilloverChunks.Remove((sheetKey, shift, key));
+
+                var sibling = SiblingBoard(wsObj) is { } sib ? Read(sib, date.Value) : null;
+                Render(wsObj, date.Value, slots, ReadEntries(wsObj), otherBoardSlots: sibling);
+            });
+            return changed;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ScheduleBoard] pulling workers from Store staging failed: {ex.Message}");
+            return false;
+        }
     }
 
     private static List<AttendanceEntry> ReadEntries(object wsObj)
@@ -1501,12 +1854,22 @@ internal static class ScheduleBoardMapper
         string currentCode = string.Empty;
         try { currentCode = ParseProjectCode((cell.Value2 as object)?.ToString() ?? string.Empty); } catch { }
         if (currentCode.Length > 0)
+        {
             options.Add(new DropdownOption { Display = RemoveSlotDisplay, Raw = RemoveSlotToken, Section = rank++, IsValid = true });
+            options.Add(new DropdownOption { Display = AddSpilloverDisplay, Raw = AddSpilloverToken, Section = rank++, IsValid = true });
+        }
+
+        BoardMode mode = ResolveBoardMode((object)cell.Worksheet);
 
         // "New Daily Dispatch (Draft)": one "+ New iJob — <Company>" placeholder per active rule of this band.
-        foreach (var rule in Roster.ActiveDailyDispatchRules(loc.Shift))
+        foreach (var rule in Roster.ActiveDailyDispatchRules(loc.Shift).Where(r => mode switch
+                 {
+                     BoardMode.DutiesOnly => r.IsDuty,
+                     BoardMode.ProjectsOnly => !r.IsDuty,
+                     _ => true
+                 }))
         {
-            string cat = (rule.Category == GeneralProjectCategory.None ? GeneralProjectCategory.iJob : rule.Category).ToString();
+            string cat = (rule.Category == DailyDispatchCategory.None ? DailyDispatchCategory.iJob : rule.Category).ToString();
             options.Add(new DropdownOption
             {
                 Display = $"+ New {cat} — {rule.CompanyName.Trim()}",
@@ -1517,18 +1880,30 @@ internal static class ScheduleBoardMapper
         }
 
         var listed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        void AddProjects(IEnumerable<ProjectInfo> projects, bool isValid)
+        void AddProjects(IEnumerable<ProjectInfo> projects, bool isValid, Func<ProjectInfo, string>? format = null)
         {
             foreach (var p in projects)
                 if (listed.Add(p.Id))
-                    options.Add(new DropdownOption { Display = FormatProjectDisplay(p), Raw = p.Id, Section = rank++, IsValid = isValid });
+                    options.Add(new DropdownOption { Display = (format ?? FormatProjectDisplay)(p), Raw = p.Id, Section = rank++, IsValid = isValid });
         }
 
-        AddProjects(Roster.ActiveProjectsOn(date), isValid: true);
-        AddProjects(Roster.ActiveManualProjectsOn(date), isValid: true);
-        AddProjects(Roster.Projects, isValid: false);
+        if (mode != BoardMode.DutiesOnly)
+        {
+            AddProjects(Roster.SchedulableReadyProjectsOn(date), isValid: true,
+                p => p.ScheduleMode == ProjectScheduleMode.Ready ? $"{FormatProjectDisplay(p)} [Ready]" : FormatProjectDisplay(p));
+            if (mode == BoardMode.All) AddProjects(Roster.ActiveManualProjectsOn(date), isValid: true);
+            AddProjects(Roster.SchedulableOffProjectsOn(date), isValid: false, p => $"{FormatProjectDisplay(p)} (Off)");
+            AddProjects(Roster.ExceptionProjectsOn(date).Where(p => mode == BoardMode.All || p.Category != ProjectCategory.Internal), isValid: false,
+                p => $"{FormatProjectDisplay(p)} [⚠ {p.Status.ToString().Replace('_', ' ')}]");
+        }
+        else
+        {
+            AddProjects(Roster.ActiveManualProjectsOn(date), isValid: true);
+            AddProjects(Roster.ExceptionProjectsOn(date).Where(p => p.Category == ProjectCategory.Internal), isValid: false,
+                p => $"{FormatProjectDisplay(p)} [⚠ {p.Status.ToString().Replace('_', ' ')}]");
+        }
 
-        return new CustomDropdownResult(options, (c, opt) => ApplyHeaderPick(c, loc, opt.Raw));
+        return new CustomDropdownResult(options, (c, opt) => ApplyHeaderPick(c, loc, opt.Raw, currentCode));
     }
 
     /// <summary>
@@ -1538,7 +1913,7 @@ internal static class ScheduleBoardMapper
     /// has no workers yet, the workers whose Planned Projects still list it (removed earlier) are restored.
     /// Runs inside the dropdown commit (events suppressed; observers are notified afterwards).
     /// </summary>
-    private static void ApplyHeaderPick(dynamic cell, CellLocation loc, string pickedProjectId)
+    private static void ApplyHeaderPick(dynamic cell, CellLocation loc, string pickedProjectId, string currentCode = "")
     {
         object wsObj = cell.Worksheet;
         dynamic ws = wsObj;
@@ -1550,6 +1925,12 @@ internal static class ScheduleBoardMapper
             return;
         }
 
+        if (pickedProjectId == AddSpilloverToken)
+        {
+            if (band != null && currentCode.Length > 0) AddSpilloverSlot(ws, band, loc, currentCode);
+            return;
+        }
+
         pickedProjectId = pickedProjectId.Trim();
         _dismissedProjects.Remove(pickedProjectId);
         if (band == null) { cell.Value2 = HeaderValueFor(pickedProjectId); return; }
@@ -1557,11 +1938,12 @@ internal static class ScheduleBoardMapper
         int otherSlot = -1;
         try
         {
-            _slotCount = Math.Max(_slotCount, DetectSlotCount(wsObj));
-            int cols = _slotCount * SlotWidth;
+            SetSlotCount(wsObj, Math.Max(GetSlotCount(wsObj), DetectSlotCount(wsObj)));
+            int slotCountNow = GetSlotCount(wsObj);
+            int cols = slotCountNow * SlotWidth;
             dynamic headerRange = ws.Range[ws.Cells[band.HeaderRow, FirstSlotColumn], ws.Cells[band.HeaderRow, FirstSlotColumn + cols - 1]];
             object[,] headers = TableMapper.GetRange2DValues(headerRange, 1, cols);
-            for (int s = 0; s < _slotCount && otherSlot < 0; s++)
+            for (int s = 0; s < slotCountNow && otherSlot < 0; s++)
             {
                 if (s == loc.Slot) continue;
                 string code = ParseProjectCode(headers[1, (s * SlotWidth) + 1]?.ToString() ?? string.Empty);
@@ -1605,8 +1987,8 @@ internal static class ScheduleBoardMapper
     {
         try
         {
-            _slotCount = Math.Max(_slotCount, DetectSlotCount((object)ws));
-            int slots = Math.Max(1, _slotCount - loc.Slot);
+            SetSlotCount((object)ws, Math.Max(GetSlotCount((object)ws), DetectSlotCount((object)ws)));
+            int slots = Math.Max(1, GetSlotCount((object)ws) - loc.Slot);
             int rows = band.LastVehicleRow - band.HeaderRow + 1;
             int cols = slots * SlotWidth;
             dynamic range = ws.Range[ws.Cells[band.HeaderRow, SlotColumn(loc.Slot)], ws.Cells[band.LastVehicleRow, SlotColumn(loc.Slot) + cols - 1]];
@@ -1622,7 +2004,11 @@ internal static class ScheduleBoardMapper
 
             if ((workerCount > 0 || vehicleCount > 0) && !ConfirmRemoveSlot(currentCode, band, workerCount, vehicleCount)) return;
 
-            if (currentCode.Length > 0) _dismissedProjects.Add(currentCode);
+            // A spillover chunk whose project keeps other chunks in this band: remove only this chunk (never dismissed).
+            ParseHeaderWithSpillover(Cell(band.HeaderRow, 1), out _, out int removedChunkTotal);
+            bool spilloverChunkOnly = currentCode.Length > 0 && removedChunkTotal > 0 &&
+                SpilloverChunkSlots((object)ws, band, currentCode).Any(s => s != loc.Slot);
+            if (currentCode.Length > 0 && !spilloverChunkOnly) _dismissedProjects.Add(currentCode);
 
             var shifted = new object?[rows, cols];
             for (int r = 0; r < rows; r++)
@@ -1632,6 +2018,13 @@ internal static class ScheduleBoardMapper
             try { range.ClearComments(); } catch { }   // comments are re-derived by the refresh that follows the commit
             range.Value2 = shifted;
 
+            if (spilloverChunkOnly)
+            {
+                RenumberSpilloverHeaders((object)ws, band, currentCode);
+                SheetOperations.ShowStatusConfirmation($"Removed a spillover slot of {currentCode} from {band.Label}.");
+                return;
+            }
+
             SheetOperations.ShowStatusConfirmation(currentCode.Length > 0
                 ? $"Removed {currentCode} from {band.Label} for this date."
                 : $"Removed {band.Label} slot {loc.Slot + 1}.");
@@ -1639,6 +2032,96 @@ internal static class ScheduleBoardMapper
         catch (Exception ex)
         {
             AppLogger.Warn($"[ScheduleBoard] remove slot failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>Slot indexes of the band whose header is a "(k/n)" spillover chunk of <paramref name="projectId"/>, left to right.</summary>
+    private static List<int> SpilloverChunkSlots(object wsObj, Band band, string projectId)
+    {
+        var result = new List<int>();
+        try
+        {
+            dynamic ws = wsObj;
+            int slotCountNow = Math.Max(GetSlotCount(wsObj), DetectSlotCount(wsObj));
+            int cols = slotCountNow * SlotWidth;
+            dynamic headerRange = ws.Range[ws.Cells[band.HeaderRow, FirstSlotColumn], ws.Cells[band.HeaderRow, FirstSlotColumn + cols - 1]];
+            object[,] headers = TableMapper.GetRange2DValues(headerRange, 1, cols);
+            for (int s = 0; s < slotCountNow; s++)
+            {
+                string code = ParseHeaderWithSpillover(headers[1, (s * SlotWidth) + 1]?.ToString() ?? string.Empty, out _, out int total);
+                if (total > 0 && code.Equals(projectId.Trim(), StringComparison.OrdinalIgnoreCase)) result.Add(s);
+            }
+        }
+        catch (Exception ex) { AppLogger.Warn($"[ScheduleBoard] spillover chunk lookup failed: {ex.Message}"); }
+        return result;
+    }
+
+    /// <summary>Rewrites the "(k/n)" suffixes of every spillover chunk of <paramref name="projectId"/> in the band (a single chunk loses its suffix).</summary>
+    private static void RenumberSpilloverHeaders(object wsObj, Band band, string projectId)
+    {
+        dynamic ws = wsObj;
+        var chunkSlots = SpilloverChunkSlots(wsObj, band, projectId);
+        for (int k = 0; k < chunkSlots.Count; k++)
+        {
+            try
+            {
+                dynamic hc = ws.Cells[band.HeaderRow, SlotColumn(chunkSlots[k])];
+                string baseHeader = StripSpilloverSuffix((hc.Value2 as object)?.ToString() ?? string.Empty, out _, out _).TrimEnd();
+                if (baseHeader.Length == 0) baseHeader = HeaderValueFor(projectId);
+                hc.Value2 = FormatSpilloverHeader(baseHeader, k + 1, chunkSlots.Count);
+            }
+            catch (Exception ex) { AppLogger.Warn($"[ScheduleBoard] renumbering spillover headers failed: {ex.Message}"); }
+        }
+    }
+
+    /// <summary>
+    /// "+ Add Spillover Slot": inserts a blank continuation chunk right after the last chunk of <paramref name="currentCode"/>
+    /// in this band (slots to its right shift one slot right with a single bulk 2D read / write; the board widens by one
+    /// slot), then renumbers the "(1/N)..(N/N)" headers. Runs inside the dropdown commit.
+    /// </summary>
+    private static void AddSpilloverSlot(dynamic ws, Band band, CellLocation loc, string currentCode)
+    {
+        try
+        {
+            object wsObj = ws;
+            int slotCountNow = Math.Max(GetSlotCount(wsObj), DetectSlotCount(wsObj));
+            SetSlotCount(wsObj, slotCountNow);
+
+            // A plain header becomes chunk 1 so it is counted with the new chunk.
+            dynamic mineHeader = ws.Cells[band.HeaderRow, SlotColumn(loc.Slot)];
+            string rawMine = (mineHeader.Value2 as object)?.ToString() ?? string.Empty;
+            string baseHeader = StripSpilloverSuffix(rawMine, out _, out int mineTotal).TrimEnd();
+            if (baseHeader.Length == 0) baseHeader = HeaderValueFor(currentCode);
+            if (mineTotal == 0) mineHeader.Value2 = FormatSpilloverHeader(baseHeader, 1, 2);
+
+            var chunkSlots = SpilloverChunkSlots(wsObj, band, currentCode);
+            int lastSlot = chunkSlots.Count > 0 ? chunkSlots.Max() : loc.Slot;
+            int insertAt = lastSlot + 1;
+
+            // Widen by one slot (prototype formatting cloned into the new rightmost slot).
+            int newCount = slotCountNow + 1;
+            PrepareColumns(ws, newCount, slotCountNow, slotCountNow);
+            SetSlotCount(wsObj, newCount);
+
+            int rows = band.LastVehicleRow - band.HeaderRow + 1;
+            int moveSlots = newCount - insertAt;
+            int cols = moveSlots * SlotWidth;
+            dynamic range = ws.Range[ws.Cells[band.HeaderRow, SlotColumn(insertAt)], ws.Cells[band.LastVehicleRow, SlotColumn(insertAt) + cols - 1]];
+            object[,] values = TableMapper.GetRange2DValues(range, rows, cols);
+            var shifted = new object?[rows, cols];
+            for (int r = 0; r < rows; r++)
+                for (int c = SlotWidth; c < cols; c++)
+                    shifted[r, c] = values[r + 1, c - SlotWidth + 1];
+            shifted[0, 0] = FormatSpilloverHeader(baseHeader, chunkSlots.Count + 1, chunkSlots.Count + 1);
+            try { range.ClearComments(); } catch { }   // comments are re-derived by the refresh that follows the commit
+            range.Value2 = shifted;
+
+            RenumberSpilloverHeaders(wsObj, band, currentCode);
+            SheetOperations.ShowStatusConfirmation($"Added a spillover slot for {currentCode} in {band.Label}.");
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ScheduleBoard] add spillover slot failed: {ex.Message}");
         }
     }
 
@@ -1976,8 +2459,8 @@ internal static class ScheduleBoardMapper
     /// <summary>True when (row, col) is a project-header Premix cell on the board.</summary>
     internal static bool IsPremixCell(object wsObj, int row, int col)
     {
-        if (col > LastBoardColumn && IsBoardArea(row, col)) _slotCount = Math.Max(_slotCount, DetectSlotCount(wsObj));
-        return Locate(row, col).Kind == CellKind.Premix;
+        if (col > LastBoardColumnFor(wsObj) && IsBoardArea(row, col)) SetSlotCount(wsObj, Math.Max(GetSlotCount(wsObj), DetectSlotCount(wsObj)));
+        return Locate(wsObj, row, col).Kind == CellKind.Premix;
     }
 
     /// <summary>Notice text when a positive premix value was typed on a project that is not Road_Reinstatement; otherwise null.</summary>
@@ -2010,7 +2493,7 @@ internal static class ScheduleBoardMapper
         {
             if (Convert.ToInt64((object)target.CountLarge) != 1) return false;
             row = (int)target.Row; col = (int)target.Column;
-            if (Locate(row, col).Kind is not (CellKind.WorkerSkill or CellKind.VehicleType)) return false;
+            if (Locate((object)target.Worksheet, row, col).Kind is not (CellKind.WorkerSkill or CellKind.VehicleType)) return false;
             if (_suppressNextHelperClear)
             {
                 _suppressNextHelperClear = false;
@@ -2028,10 +2511,24 @@ internal static class ScheduleBoardMapper
         ws.Cells[row, helperColumn - 1].ClearContents();
     }
 
-    private static SlotContext ReadSlotContext(object wsObj, DateOnly date, CellLocation loc) =>
-        ReadSlotContext(Read(wsObj, date), date, loc);
+    private static SlotContext ReadSlotContext(object wsObj, DateOnly date, CellLocation loc)
+    {
+        var current = Read(wsObj, date);
+        // A spillover continuation column belongs to its merged primary slot (same project, same band).
+        var band = Bands.FirstOrDefault(b => b.Shift == loc.Shift);
+        if (band != null && !current.Any(s => s.Shift == loc.Shift && s.SlotIndex == loc.Slot))
+        {
+            string pid = ParseHeaderWithSpillover(SlotHeaderText(wsObj, band, loc.Slot), out _, out int total);
+            if (total > 1 && pid.Length > 0 &&
+                current.FirstOrDefault(s => s.Shift == loc.Shift && s.ProjectID.Equals(pid, StringComparison.OrdinalIgnoreCase)) is { } primary)
+                loc = loc with { Slot = primary.SlotIndex };
+        }
+        // Workers / vehicles already assigned on the sibling board (Daily <-> Duty) count as assigned here too.
+        var sibling = SiblingBoard(wsObj) is { } sib ? Read(sib, date) : null;
+        return ReadSlotContext(current, sibling, date, loc);
+    }
 
-    private static SlotContext ReadSlotContext(List<DailyProjectSchedule> slots, DateOnly date, CellLocation loc)
+    private static SlotContext ReadSlotContext(List<DailyProjectSchedule> slots, IReadOnlyList<DailyProjectSchedule>? siblingSlots, DateOnly date, CellLocation loc)
     {
         var mine = slots.FirstOrDefault(s => s.Shift == loc.Shift && s.SlotIndex == loc.Slot) ?? new DailyProjectSchedule { Shift = loc.Shift, SlotIndex = loc.Slot };
 
@@ -2040,9 +2537,16 @@ internal static class ScheduleBoardMapper
 
         var sameShiftCounts = new Dictionary<long, int>();
         var otherShiftCounts = new Dictionary<long, int>();
-        foreach (var other in slots)
+        var currentCount = slots.Count;
+        foreach (var other in slots.Concat(siblingSlots ?? Array.Empty<DailyProjectSchedule>()).Select((s, i) => (Slot: s, IsSibling: i >= currentCount)))
         {
-            if (other.Shift == loc.Shift && other.SlotIndex == loc.Slot) continue;
+            var o = other.Slot;
+            if (!other.IsSibling && o.Shift == loc.Shift && o.SlotIndex == loc.Slot) continue;   // mine (current board only)
+            ScanOther(o);
+        }
+
+        void ScanOther(DailyProjectSchedule other)
+        {
             var target = other.Shift == loc.Shift ? sameShiftCounts : otherShiftCounts;
             var seenInSlot = new HashSet<long>();
             foreach (var w in other.Workers)

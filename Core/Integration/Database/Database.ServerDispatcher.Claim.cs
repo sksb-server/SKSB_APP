@@ -57,7 +57,7 @@ CREATE TABLE IF NOT EXISTS claims_master (
     amount           NUMERIC(14,2) NOT NULL DEFAULT 0,
     tax_code         VARCHAR(16)   DEFAULT '',
     tax_amount       NUMERIC(14,2) NOT NULL DEFAULT 0,
-    status           VARCHAR(16)   NOT NULL DEFAULT 'Draft',
+    status           VARCHAR(32)   NOT NULL DEFAULT 'Pending_Approval',
     pv_no            VARCHAR(80)   DEFAULT '',
     payout_date      DATE          NULL,
     remarks          TEXT          DEFAULT '',
@@ -96,11 +96,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_claims_master_erp_dtlkey
     ON claims_master (erp_dtlkey) WHERE erp_dtlkey IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS ux_claims_master_erp_doc
     ON claims_master (erp_source_table, erp_dockey) WHERE erp_source_table IN ('AP_PI', 'AR_IV') AND erp_dockey IS NOT NULL;
-UPDATE claims_master SET status = 'Unpaid' WHERE erp_source_table = 'AP_PI' AND status = 'Draft';
+ALTER TABLE claims_master ALTER COLUMN status TYPE VARCHAR(32);
+ALTER TABLE claims_master ALTER COLUMN status SET DEFAULT 'Pending_Approval';
+UPDATE claims_master SET status = 'Unpaid' WHERE erp_source_table = 'AP_PI' AND status IN ('Draft', 'Pending_Approval');
+UPDATE claims_master SET status = 'Pending_Approval' WHERE status = 'Draft';
 ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS is_approved BOOLEAN NOT NULL DEFAULT FALSE;
 UPDATE claims_master SET is_approved = TRUE WHERE is_approved = FALSE AND (status = 'Approved' OR COALESCE(TRIM(approved_by), '') <> '');
 UPDATE claims_master SET is_approved = TRUE WHERE is_approved = FALSE AND submitted_via = 'SQL Accounting' AND status <> 'Rejected';
-UPDATE claims_master SET status = CASE WHEN erp_source_table = 'AP_PI' THEN 'Unpaid' ELSE 'Draft' END WHERE status = 'Approved';
+UPDATE claims_master SET status = CASE WHEN erp_source_table = 'AP_PI' THEN 'Unpaid' ELSE 'Pending_Approval' END WHERE status = 'Approved';
 CREATE INDEX IF NOT EXISTS ix_claims_master_direction_flow ON claims_master (direction, flow_type);
 CREATE INDEX IF NOT EXISTS ix_claims_master_project_id   ON claims_master (project_id);
 CREATE INDEX IF NOT EXISTS ix_claims_master_staff_id     ON claims_master (staff_id);
@@ -427,7 +430,7 @@ LEFT JOIN lookup_sql_claim_types t ON t.gl_code = c.claim_type_code";
         Db.ExecuteInTransaction((conn, trans) =>
         {
             EnsureClaimSchemaAndSequences(conn, trans);
-            list = conn.Query(SqlClaimSelect + " WHERE c.status <> 'Settled' ORDER BY (CASE WHEN c.receipt_date IS NULL THEN 0 WHEN c.submitted_via = 'SKSB App' AND c.status = 'Draft' THEN 1 ELSE 2 END), c.receipt_date DESC NULLS FIRST, c.claim_id DESC;", transaction: trans)
+            list = conn.Query(SqlClaimSelect + " WHERE c.status <> 'Settled' ORDER BY (CASE WHEN c.receipt_date IS NULL THEN 0 WHEN c.submitted_via = 'SKSB App' AND c.status = 'Pending_Approval' THEN 1 ELSE 2 END), c.receipt_date DESC NULLS FIRST, c.claim_id DESC;", transaction: trans)
                 .Select(r => MapClaimRow((object)r, vehicleGl))
                 .ToList();
             AttachFileLinks(conn, trans, list, (long[]?)null);
@@ -565,7 +568,7 @@ ORDER BY c.receipt_date DESC, c.claim_id DESC;", transaction: trans)
             Amount = ServerSyncHelper.Dec(ServerSyncHelper.Col(row, "amount")),
             TaxCode = ServerSyncHelper.ColumnText(row, "tax_code"),
             TaxAmount = ServerSyncHelper.Dec(ServerSyncHelper.Col(row, "tax_amount")),
-            Status = Enum.TryParse<ClaimStatus>(statusText, ignoreCase: true, out var st) ? st : ClaimStatus.Draft,
+            Status = Enum.TryParse<ClaimStatus>(statusText, ignoreCase: true, out var st) ? st : ClaimStatus.Pending_Approval,
             PvNo = ServerSyncHelper.ColumnText(row, "pv_no"),
             PayoutDate = ServerSyncHelper.ValidDate(ServerSyncHelper.Col(row, "payout_date")),
             Remarks = ServerSyncHelper.ColumnText(row, "remarks"),
@@ -748,7 +751,7 @@ WHERE claim_id = @ClaimId
         RowDelta.Norm(c.StaffId),
         RowDelta.Norm(c.OtherStaffs),
         (!string.IsNullOrWhiteSpace(c.ResolvedGlCode) ? c.ResolvedGlCode : ClaimTypeRecord.ExtractGlCode(c.ClaimType)).Trim().ToUpperInvariant(),
-        NormalizePlate(c.VehiclePlate),
+        VehicleGlAccountRecord.NormalizePlateKey(c.VehiclePlate),
         RowDelta.Norm(c.Description),
         RowDelta.Norm(c.VendorName),
         RowDelta.Norm(c.ReceiptNo),
@@ -970,7 +973,8 @@ WHERE claim_id = @ClaimId
         Add("Staff ID", RowDelta.Norm(server.StaffId), RowDelta.Norm(local.StaffId), server.StaffId);
         Add("Other Staffs", RowDelta.Norm(server.OtherStaffs), RowDelta.Norm(local.OtherStaffs), Text(RowDelta.Norm(server.OtherStaffs)));
         Add("GL Code", server.ResolvedGlCode.Trim().ToUpperInvariant(), local.ResolvedGlCode.Trim().ToUpperInvariant(), Text(server.ResolvedGlCode));
-        Add("Vehicle Plate", server.VehiclePlate, NormalizePlate(local.VehiclePlate), Text(server.VehiclePlate));
+        if (!string.Equals(VehicleGlAccountRecord.NormalizePlateKey(server.VehiclePlate), VehicleGlAccountRecord.NormalizePlateKey(local.VehiclePlate), StringComparison.Ordinal))
+            diffs.Add(new FieldConflict("Vehicle Plate", server.VehiclePlate, NormalizePlate(local.VehiclePlate), Text(server.VehiclePlate)));
         Add("Description", RowDelta.Norm(server.Description), RowDelta.Norm(local.Description), Text(RowDelta.Norm(server.Description)));
         Add("Vendor / Merchant", RowDelta.Norm(server.VendorName), RowDelta.Norm(local.VendorName), Text(RowDelta.Norm(server.VendorName)));
         Add("Receipt / Inv No", RowDelta.Norm(server.ReceiptNo), RowDelta.Norm(local.ReceiptNo), Text(RowDelta.Norm(server.ReceiptNo)));
@@ -1414,6 +1418,40 @@ WHERE claims_master.receipt_date     IS DISTINCT FROM EXCLUDED.receipt_date
             }
             VehicleProjectsByPlate = veh;
             KnownVehiclePlates = veh.Keys.OrderByDescending(k => k.Length).ThenBy(k => k, StringComparer.Ordinal).ToList();
+
+            var ij = new Dictionary<string, List<IJobDateEntry>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var c in list)
+            {
+                if (!c.ProjectId.Trim().StartsWith("IJOB-", StringComparison.OrdinalIgnoreCase)) continue;
+                if ((c.Status ?? string.Empty).Equals("Cancelled", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!c.StartDate.HasValue) continue;
+                string sk = (c.SqlAccountProjectCode ?? string.Empty).Trim().ToUpperInvariant();
+                if (sk.Length == 0 || sk == "----") continue;
+                var sd = c.StartDate.Value;
+                var ed = c.TargetEndDate.HasValue && c.TargetEndDate.Value >= sd ? c.TargetEndDate.Value : sd;
+                if (!ij.TryGetValue(sk, out var il)) ij[sk] = il = new List<IJobDateEntry>();
+                il.Add(new IJobDateEntry(c.ProjectId.Trim().ToUpperInvariant(), sd, ed));
+            }
+            _ijobsBySqlCode = ij;
+        }
+
+        private sealed record IJobDateEntry(string ProjectId, DateOnly StartDate, DateOnly EndDate);
+
+        private readonly IReadOnlyDictionary<string, List<IJobDateEntry>> _ijobsBySqlCode;
+
+        private static readonly System.Text.RegularExpressions.Regex ExplicitDescDateRegex =
+            new(@"\b(\d{2})[./](\d{2})[./](20\d{2})\b", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+        private static DateOnly? TryParseDateFromDescription(string? description)
+        {
+            if (string.IsNullOrWhiteSpace(description)) return null;
+            foreach (System.Text.RegularExpressions.Match m in ExplicitDescDateRegex.Matches(description))
+            {
+                int d = int.Parse(m.Groups[1].Value), mo = int.Parse(m.Groups[2].Value), y = int.Parse(m.Groups[3].Value);
+                if (mo is < 1 or > 12 || d < 1 || d > DateTime.DaysInMonth(y, mo)) continue;
+                return new DateOnly(y, mo, d);
+            }
+            return null;
         }
 
         private static string DeriveKind(string projectIdUpper, string? projectType)
@@ -1465,11 +1503,13 @@ WHERE claims_master.receipt_date     IS DISTINCT FROM EXCLUDED.receipt_date
         }
 
         public (string ProjectId, string MatchedVehiclePlate) Match(string? description, string? receiptNo = null,
-            string? erpProjectCode = null, string? vehiclePlate = null, string? claimTypeCode = null, DateOnly? receiptDate = null)
+            string? erpProjectCode = null, string? vehiclePlate = null, string? claimTypeCode = null, DateOnly? receiptDate = null,
+            string? docRef1 = null)
         {
             // 1. Direct project code token.
             string hit = TryMatchProject(description, SortedProjectsUpper);
             if (hit.Length == 0) hit = TryMatchProject(receiptNo, SortedProjectsUpper);
+            if (hit.Length == 0) hit = TryMatchProject(docRef1, SortedProjectsUpper);
             if (hit.Length > 0) return (hit, string.Empty);
 
             // 2. IJOB prefix fallback.
@@ -1485,6 +1525,12 @@ WHERE claims_master.receipt_date     IS DISTINCT FROM EXCLUDED.receipt_date
                     hit = TryMatchProject("IJOB-" + docNo.TrimStart('0') + " IJOB-" + docNo, SortedProjectsUpper);
                     if (hit.Length > 0) return (hit, string.Empty);
                 }
+                string ref1 = (docRef1 ?? string.Empty).Trim();
+                if (ref1.Any(char.IsDigit))
+                {
+                    hit = TryMatchProject("IJOB-" + ref1.TrimStart('0') + " IJOB-" + ref1, SortedProjectsUpper);
+                    if (hit.Length > 0) return (hit, string.Empty);
+                }
                 foreach (System.Text.RegularExpressions.Match m in DocTokenRegex.Matches(desc))
                 {
                     foreach (string tok in new[] { m.Value, m.Value.TrimStart('0') }.Where(t => t.Length > 0).Distinct())
@@ -1496,7 +1542,7 @@ WHERE claims_master.receipt_date     IS DISTINCT FROM EXCLUDED.receipt_date
             }
 
             // 3. Reference number.
-            foreach (string? text in new[] { description, receiptNo })
+            foreach (string? text in new[] { description, receiptNo, docRef1 })
             {
                 if (string.IsNullOrWhiteSpace(text)) continue;
                 foreach (var (refNorm, pid) in ReferenceNoEntries)
@@ -1539,6 +1585,27 @@ WHERE claims_master.receipt_date     IS DISTINCT FROM EXCLUDED.receipt_date
                 {
                     hit = TryMatchProject(code, SortedProjectsUpper);
                     if (hit.Length > 0) return (hit, string.Empty);
+                }
+            }
+
+            // 6. iJob-by-date targeting: closest IJOB-* project under the same SQL Account project code (<= 3 days).
+            if (!string.IsNullOrWhiteSpace(erpProjectCode))
+            {
+                string sqlKey = erpProjectCode.Trim().ToUpperInvariant();
+                if (sqlKey.Contains("IJOB", StringComparison.Ordinal) && _ijobsBySqlCode.TryGetValue(sqlKey, out var ijobs))
+                {
+                    DateOnly? targetDate = TryParseDateFromDescription(description) ?? receiptDate;
+                    if (targetDate.HasValue)
+                    {
+                        var bestIjob = ijobs
+                            .Select(c => (C: c, Diff: DiffDays(targetDate.Value, c.StartDate, c.EndDate)))
+                            .Where(x => x.Diff <= 3)
+                            .OrderBy(x => x.Diff)
+                            .ThenByDescending(x => x.C.StartDate == targetDate.Value)
+                            .ThenBy(x => x.C.ProjectId, StringComparer.Ordinal)
+                            .Select(x => x.C).FirstOrDefault();
+                        if (bestIjob != null) return (bestIjob.ProjectId, string.Empty);
+                    }
                 }
             }
             return (string.Empty, string.Empty);
@@ -2084,7 +2151,7 @@ WHERE c.submitted_via <> @ErpSource
                     }
                     string docNo = (i.DocNo ?? string.Empty).Trim();
                     string projectCode = i.ProjectCode ?? string.Empty;
-                    var (matchedProj, matchedPlate) = projectMatcher.Match(i.Description, docNo, projectCode, vehiclePlate, claimTypeCode, i.DocDate);
+                    var (matchedProj, matchedPlate) = projectMatcher.Match(i.Description, docNo, projectCode, vehiclePlate, claimTypeCode, i.DocDate, docRef1: i.DocRef1);
                     if (vehiclePlate.Length == 0 && matchedPlate.Length > 0) vehiclePlate = matchedPlate;
                     invClaimTypeCodes[r] = claimTypeCode;
                     invVehiclePlates[r] = vehiclePlate;
@@ -2193,39 +2260,49 @@ WHERE erp_source_table = 'GL_CBDTL'
             }
 
             // ---- Backfill: claims still without a project (any source) get a second matching pass.
-            var blanks = conn.Query(@"
-SELECT claim_id, COALESCE(description, '') AS description, COALESCE(receipt_no, '') AS receipt_no,
-       COALESCE(erp_project_code, '') AS erp_project_code, COALESCE(vehicle_plate, '') AS vehicle_plate,
-       COALESCE(claim_type_code, '') AS claim_type_code, receipt_date
-FROM claims_master
-WHERE COALESCE(TRIM(project_id), '') = '' AND status <> 'Rejected';", transaction: trans).ToList();
-            var bfIds = new List<long>(); var bfProjects = new List<string>(); var bfPlates = new List<string>();
-            foreach (var b in blanks)
-            {
-                DateOnly? rd = ServerSyncHelper.ValidDate((object?)b.receipt_date);
-                var (bp, bpl) = projectMatcher.Match((string)b.description, (string)b.receipt_no, (string)b.erp_project_code,
-                    (string)b.vehicle_plate, (string)b.claim_type_code, rd);
-                if (bp.Length == 0) continue;
-                bfIds.Add((long)b.claim_id); bfProjects.Add(bp); bfPlates.Add(bpl);
-            }
-            if (bfIds.Count > 0)
-            {
-                conn.Execute(@"
-UPDATE claims_master c
-SET project_id = u.project_id,
-    vehicle_plate = CASE WHEN COALESCE(TRIM(c.vehicle_plate), '') = '' AND u.vehicle_plate <> '' THEN u.vehicle_plate ELSE c.vehicle_plate END,
-    updated_at = GREATEST(CURRENT_TIMESTAMP, c.updated_at + INTERVAL '1 millisecond')
-FROM UNNEST(@Ids::bigint[], @ProjectIds::text[], @Plates::text[]) AS u(claim_id, project_id, vehicle_plate)
-WHERE c.claim_id = u.claim_id AND COALESCE(TRIM(c.project_id), '') = '';",
-                    new { Ids = bfIds.ToArray(), ProjectIds = bfProjects.ToArray(), Plates = bfPlates.ToArray() }, trans);
-            }
-            AppLogger.Info($"[ServerDispatcher] Claim project backfill: {bfIds.Count} blank claim(s) matched of {blanks.Count}.");
+            BackfillBlankClaimProjectIds(conn, trans, projectMatcher);
 
             LinkStoredPaymentVouchers(conn, trans);
         });
 
         AppLogger.Info($"[ServerDispatcher] SQL Accounting money flow sync: {upserted} upserted, {autoPaid} app claim(s) auto-marked Paid, {settled} invoice(s) settled.");
         return (upserted, autoPaid, settled);
+    }
+
+    /// <summary>Second matching pass for claims still without a project. Safe before ClaimManager has created the table.</summary>
+    private static int BackfillBlankClaimProjectIds(IDbConnection conn, IDbTransaction trans, ClaimProjectMatcher? matcher = null)
+    {
+        if (!TableExists(conn, trans, ClaimsTableName)) return 0;
+        matcher ??= LoadClaimProjectMatcher(conn, trans);
+
+        var blanks = conn.Query(@"
+SELECT claim_id, COALESCE(description, '') AS description, COALESCE(receipt_no, '') AS receipt_no,
+       COALESCE(erp_project_code, '') AS erp_project_code, COALESCE(vehicle_plate, '') AS vehicle_plate,
+       COALESCE(claim_type_code, '') AS claim_type_code, receipt_date
+FROM claims_master
+WHERE COALESCE(TRIM(project_id), '') = '' AND status <> 'Rejected';", transaction: trans).ToList();
+        var bfIds = new List<long>(); var bfProjects = new List<string>(); var bfPlates = new List<string>();
+        foreach (var b in blanks)
+        {
+            DateOnly? rd = ServerSyncHelper.ValidDate((object?)b.receipt_date);
+            var (bp, bpl) = matcher.Match((string)b.description, (string)b.receipt_no, (string)b.erp_project_code,
+                (string)b.vehicle_plate, (string)b.claim_type_code, rd);
+            if (bp.Length == 0) continue;
+            bfIds.Add((long)b.claim_id); bfProjects.Add(bp); bfPlates.Add(bpl);
+        }
+        if (bfIds.Count > 0)
+        {
+            conn.Execute(@"
+UPDATE claims_master c
+SET project_id = u.project_id,
+    vehicle_plate = CASE WHEN COALESCE(TRIM(c.vehicle_plate), '') = '' AND u.vehicle_plate <> '' THEN u.vehicle_plate ELSE c.vehicle_plate END,
+    updated_at = GREATEST(CURRENT_TIMESTAMP, c.updated_at + INTERVAL '1 millisecond')
+FROM UNNEST(@Ids::bigint[], @ProjectIds::text[], @Plates::text[]) AS u(claim_id, project_id, vehicle_plate)
+WHERE c.claim_id = u.claim_id AND COALESCE(TRIM(c.project_id), '') = '';",
+                new { Ids = bfIds.ToArray(), ProjectIds = bfProjects.ToArray(), Plates = bfPlates.ToArray() }, trans);
+        }
+        AppLogger.Info($"[ServerDispatcher] Claim project backfill: {bfIds.Count} blank claim(s) matched of {blanks.Count}.");
+        return bfIds.Count;
     }
 
     /// <summary>Approved + Paid claim totals (amount + tax) per project id (case-insensitive keys).</summary>
@@ -2272,7 +2349,7 @@ GROUP BY UPPER(TRIM(project_id));", transaction: trans))
         return totals;
     }
 
-    /// <summary>Per project + claim type totals split by status (Rejected claims excluded; Draft = pending).</summary>
+    /// <summary>Per project + claim type totals split by status (Rejected claims excluded; Pending_Approval = pending).</summary>
     public static List<ProjectClaimBreakdownRow> FetchProjectClaimBreakdown()
     {
         var list = new List<ProjectClaimBreakdownRow>();
@@ -2286,7 +2363,7 @@ SELECT UPPER(TRIM(c.project_id))                                                
        COALESCE(MAX(t.description), '')                                         AS claim_type_description,
        COALESCE(SUM(CASE WHEN c.status NOT IN ('Paid', 'Rejected', 'Settled') AND (c.is_approved = TRUE OR c.status = 'Approved') THEN c.amount + c.tax_amount END), 0) AS approved_total,
        COALESCE(SUM(CASE WHEN c.status = 'Paid'     THEN c.amount + c.tax_amount END), 0) AS paid_total,
-       COALESCE(SUM(CASE WHEN c.status = 'Draft' AND c.is_approved = FALSE THEN c.amount + c.tax_amount END), 0) AS pending_total,
+       COALESCE(SUM(CASE WHEN c.status = 'Pending_Approval' AND c.is_approved = FALSE THEN c.amount + c.tax_amount END), 0) AS pending_total,
        COALESCE(SUM(c.amount + c.tax_amount), 0)                                AS total_amount,
        COUNT(*)::int                                                            AS claim_count
 FROM claims_master c

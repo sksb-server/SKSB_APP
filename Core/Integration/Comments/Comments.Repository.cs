@@ -19,6 +19,7 @@ public static class CommentsRepository
     private const string Schema = "app";
 #endif
     private const int MaxBodyLength = 2000;
+    private static readonly System.Text.RegularExpressions.Regex MentionRegex = new(@"@([A-Za-z0-9_.\-]+)", System.Text.RegularExpressions.RegexOptions.Compiled);
     private static readonly object _schemaLock = new();
     private static bool _schemaEnsured;
     private static readonly ConcurrentDictionary<string, CommentCounts> _counts = new();
@@ -185,7 +186,7 @@ public static class CommentsRepository
     // =========================================================================
     // 4. WRITES
     // =========================================================================
-    public static ManagerComment PostComment(string managerKey, CommentAnchor anchor, int authorUserId, string body, long? parentCommentId = null)
+    public static ManagerComment PostComment(string managerKey, CommentAnchor anchor, int authorUserId, string body, long? parentCommentId = null, IReadOnlyList<int>? explicitMentionedUserIds = null)
     {
         string k = NormKey(managerKey);
         if (!AuthContext.CanComment(k)) throw new UnauthorizedAccessException("You do not have permission to comment on this manager.");
@@ -212,12 +213,25 @@ public static class CommentsRepository
             rlabel = p.RecordLabel; col = p.ColumnHeader; cell = p.CellAddress;
         }
 
+        var names = MentionRegex.Matches(text).Select(m => m.Groups[1].Value.ToLowerInvariant()).Distinct().ToArray();
+        var ids = (explicitMentionedUserIds ?? Array.Empty<int>()).Where(i => i > 0).Distinct().ToArray();
+        int[] mentioned = Array.Empty<int>();
+        if (names.Length > 0 || ids.Length > 0)
+        {
+            mentioned = conn.Query<int>(
+                @"SELECT user_id FROM app.users
+                  WHERE is_active AND user_id <> @authorUserId
+                    AND (LOWER(username) = ANY(@names) OR user_id = ANY(@ids))
+                  ORDER BY user_id",
+                new { authorUserId, names, ids }).ToArray();
+        }
+
         long id = conn.ExecuteScalar<long>($@"INSERT INTO {Schema}.manager_comments
             (manager_key, scope_type, sheet_name, table_name, record_key, record_label, column_header, cell_address,
-             parent_comment_id, author_user_id, body)
-            VALUES (@k, @scope, @sheet, @table, @rkey, @rlabel, @col, @cell, @parent, @author, @text)
+             parent_comment_id, author_user_id, body, mentioned_user_ids)
+            VALUES (@k, @scope, @sheet, @table, @rkey, @rlabel, @col, @cell, @parent, @author, @text, @mentioned)
             RETURNING comment_id",
-            new { k, scope, sheet, table, rkey, rlabel, col, cell, parent = parentCommentId, author = authorUserId, text });
+            new { k, scope, sheet, table, rkey, rlabel, col, cell, parent = parentCommentId, author = authorUserId, text, mentioned });
 
         var created = conn.QuerySingle<ManagerComment>(SelectSql + " WHERE c.comment_id = @id", new { id });
         string actorName = !string.IsNullOrWhiteSpace(created.AuthorDisplayName) ? created.AuthorDisplayName! : (!string.IsNullOrWhiteSpace(created.AuthorUsername) ? created.AuthorUsername! : "Someone");

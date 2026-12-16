@@ -5,10 +5,12 @@ using System.Drawing.Text;
 using System.Reflection;
 using System.Text.Json;
 using SKSB_App.Core.Bootstrap.Storage;
+using SKSB_App.Core.Integration.Ai;
 using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Integration.Notifications;
 using SKSB_App.Core.Localization;
+using SKSB_App.Core.RuntimeUI.AiSearch;
 using SKSB_App.Core.RuntimeUI.Auth;
 using SKSB_App.Core.RuntimeUI.BugReport;
 using SKSB_App.Core.RuntimeUI.Dictionary;
@@ -29,6 +31,13 @@ public class PortalForm : Form
     private TableLayoutPanel _layout = null!;
     private Label _lblHeader = null!;
     private Label _lblSubheader = null!;
+    private PortalSearchBar _searchBar = null!;
+    private PortalSearchDropdown? _searchDropdown;
+    private PortalSearchWindow? _searchWindow;
+    private System.Windows.Forms.Timer? _searchDebounceTimer;
+    private CancellationTokenSource? _searchCts;
+    private int _searchVersion;
+    private List<DeterministicSearchHit> _localSearchHits = new();
     private Label _lblLanguage = null!;
     private ComboBox _cmbLanguage = null!;
     private Button _btnReportBug = null!;
@@ -306,6 +315,8 @@ public class PortalForm : Form
     {
         if (!Visible || WindowState == FormWindowState.Minimized) return false;
         if (ContainsFocus) return true;
+        if (_searchWindow != null && !_searchWindow.IsDisposed && _searchWindow.ContainsFocus) return true;
+        if (_searchDropdown != null && !_searchDropdown.IsDisposed && _searchDropdown.Visible) return true;
         if (_notificationFlyout != null && !_notificationFlyout.IsDisposed && _notificationFlyout.Visible && _notificationFlyout.ContainsFocus)
             return true;
         return false;
@@ -381,6 +392,7 @@ public class PortalForm : Form
         _notificationPollTimer?.Stop();
         DisposeNotificationListener();
         try { _notificationFlyout?.Close(); } catch { }
+        DisposeSearchUi();
 #if DEBUG
         try { _officeManagerDialog?.Close(); } catch { }
 #endif
@@ -452,6 +464,7 @@ public class PortalForm : Form
     private void MinimizeToTray(bool showFirstTimeTip)
     {
         try { _notificationFlyout?.Close(); } catch { }
+        HideSearchDropdown();
         Hide();
         ShowInTaskbar = false;
         if (!showFirstTimeTip) return;
@@ -493,8 +506,24 @@ public class PortalForm : Form
             RefreshNotificationsInBackground();
     }
 
+    protected override void OnDeactivate(EventArgs e)
+    {
+        base.OnDeactivate(e);
+        // Dropdown is a non-activating owned window; hide only when focus left Portal and the dropdown.
+        if (_searchDropdown is { Visible: true } && !ContainsFocus && !_searchDropdown.ContainsFocus
+            && !(_searchWindow != null && !_searchWindow.IsDisposed && _searchWindow.ContainsFocus))
+            HideSearchDropdown();
+    }
+
+    protected override void OnMove(EventArgs e)
+    {
+        base.OnMove(e);
+        HideSearchDropdown();
+    }
+
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
+        DisposeSearchUi();
         WindowsToastService.Shutdown();
         _openManagersTimer?.Stop();
         _openManagersTimer?.Dispose();
@@ -874,6 +903,10 @@ public class PortalForm : Form
 
         layout.Controls.Add(headerRow);
         layout.Controls.Add(_lblSubheader);
+
+        _searchBar = new PortalSearchBar { Margin = new Padding(0, 0, 0, 12) };
+        WireSearchBar();
+        layout.Controls.Add(_searchBar);
         layout.Controls.Add(_pnlNoAccess);
         layout.Controls.Add(btnScheduler);
         layout.Controls.Add(btnProject);
@@ -981,6 +1014,8 @@ public class PortalForm : Form
             _btnReportBug.Tag = "ui::portal.reportBug";
             _btnDictionary.Text = Loc.T("portal.dictionary");
             _btnDictionary.Tag = "ui::portal.dictionary";
+            _searchBar?.ApplyLanguage();
+            if (_searchDropdown is { Visible: true } && _searchBar != null) RefreshSearchDropdownLanguage();
 #if DEBUG
             UpdateBugInboxText();
 #else
@@ -1040,6 +1075,7 @@ public class PortalForm : Form
             {
                 if (card.Button.Width != required) card.Button.Width = required;
             }
+            if (_searchBar != null && _searchBar.Width != required) _searchBar.Width = required;
         }
         catch { }
     }
@@ -2208,6 +2244,217 @@ public class PortalForm : Form
     // =========================================================================
     // ACTIONS
     // =========================================================================
+    // =========================================================================
+    // AI SEARCH (read-only): Tier 1 deterministic hits + Tier 2 AI answer + "Open in Manager" handoff
+    // =========================================================================
+    private bool TryLaunchManagerByKey(string? managerKey)
+    {
+        (TemplateAddInPair Pair, string Key)? target = (managerKey ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "schedule" => (ModuleRegistry.ScheduleManager, ManagerKeys.Schedule),
+            "project" => (ModuleRegistry.ProjectManager, ManagerKeys.Project),
+            "staff" => (ModuleRegistry.StaffManager, ManagerKeys.Staff),
+            "vehicle" => (ModuleRegistry.VehicleManager, ManagerKeys.Vehicle),
+            "claim" => (ModuleRegistry.ClaimManager, ManagerKeys.Claim),
+            _ => null
+        };
+        if (target == null) return false;
+        if (AuthContext.GetAccess(target.Value.Key) == ManagerAccessLevel.None) return false;
+        LaunchModule(target.Value.Pair, target.Value.Key);
+        return true;
+    }
+
+    // =========================================================================
+    // PORTAL SEARCH BAR (live dropdown + AI window)
+    // =========================================================================
+    private void WireSearchBar()
+    {
+        _searchDebounceTimer = new System.Windows.Forms.Timer { Interval = 220 };
+        _searchDebounceTimer.Tick += async (s, e) =>
+        {
+            _searchDebounceTimer?.Stop();
+            await RunDataSearchAsync();
+        };
+
+        _searchBar.HasSelectedResult = () => _searchDropdown is { Visible: true, SelectedHit: not null };
+        _searchBar.QueryChanged += (s, e) => OnSearchQueryChanged();
+        _searchBar.NavigateResultsRequested += delta =>
+        {
+            if (_searchDropdown is { Visible: true }) _searchDropdown.MoveSelection(delta);
+        };
+        _searchBar.ActivateSelectedResultRequested += (s, e) =>
+        {
+            var hit = _searchDropdown?.SelectedHit;
+            HideSearchDropdown();
+            if (hit != null) ActivateSearchHit(hit);
+        };
+        _searchBar.DismissRequested += (s, e) => HideSearchDropdown();
+        _searchBar.AskAiRequested += q =>
+        {
+            HideSearchDropdown();
+            EnsureSearchWindow().StartAiSearch(q);
+        };
+        _searchBar.FilesUploadRequested += files =>
+        {
+            if (files.Length == 0) return;
+            HideSearchDropdown();
+            EnsureSearchWindow().StartFileUpload(files[0]);
+        };
+    }
+
+    private void OnSearchQueryChanged()
+    {
+        CancelPendingSearch();
+        string query = _searchBar.QueryText;
+        if (query.Length == 0)
+        {
+            HideSearchDropdown();
+            return;
+        }
+
+        _localSearchHits = BuildLocalSearchHits(query);
+        bool searching = (AuthContext.CurrentSession?.UserId ?? 0) > 0 && ServerEnvironment.IsOnline;
+        ShowSearchDropdown(_localSearchHits, searching);
+        if (searching) _searchDebounceTimer?.Start();
+    }
+
+    private void CancelPendingSearch()
+    {
+        _searchDebounceTimer?.Stop();
+        try { _searchCts?.Cancel(); _searchCts?.Dispose(); } catch { }
+        _searchCts = null;
+        _searchVersion++;
+    }
+
+    private async Task RunDataSearchAsync()
+    {
+        string query = _searchBar.QueryText;
+        int userId = AuthContext.CurrentSession?.UserId ?? 0;
+        if (query.Length == 0 || userId <= 0 || IsDisposed) return;
+
+        int version = ++_searchVersion;
+        var cts = new CancellationTokenSource();
+        try { _searchCts?.Dispose(); } catch { }
+        _searchCts = cts;
+        try
+        {
+            var data = await DeterministicIndex.SearchDataAsync(userId, query, 10, cts.Token);
+            if (IsDisposed || version != _searchVersion || cts.IsCancellationRequested) return;
+            var combined = new List<DeterministicSearchHit>(_localSearchHits);
+            combined.AddRange(data);
+            ShowSearchDropdown(combined, searching: false);
+        }
+        catch (OperationCanceledException) { }
+        catch
+        {
+            if (!IsDisposed && version == _searchVersion) ShowSearchDropdown(_localSearchHits, searching: false);
+        }
+    }
+
+    private List<DeterministicSearchHit> BuildLocalSearchHits(string query)
+    {
+        var hits = new List<DeterministicSearchHit>();
+
+        // Tier 1a: accessible module cards.
+        foreach (var c in _moduleCards)
+        {
+            if (AuthContext.GetAccess(c.ManagerKey) == ManagerAccessLevel.None) continue;
+            string title = c.GetTitle(), sub = c.GetSubtitle();
+            if (!title.Contains(query, StringComparison.OrdinalIgnoreCase)
+                && !sub.Contains(query, StringComparison.OrdinalIgnoreCase)
+                && !c.ManagerKey.Contains(query, StringComparison.OrdinalIgnoreCase)) continue;
+            string key = c.ManagerKey;
+            hits.Add(new DeterministicSearchHit(SearchHitKind.Button, "portal:" + key, title, sub,
+                ManagerKey: key, Invoke: () => TryLaunchManagerByKey(key)));
+        }
+
+        // Tier 1a: Portal utility actions.
+        var actions = new List<DeterministicSearchHit>
+        {
+            new(SearchHitKind.Button, "action:reportBug", Loc.T("portal.reportBug"), string.Empty, Invoke: OpenBugReportDialog),
+            new(SearchHitKind.Button, "action:dictionary", Loc.T("portal.dictionary"), string.Empty, Invoke: OpenCollectiveDictionaryDialog),
+            new(SearchHitKind.Button, "action:editTemplate", Loc.T("portal.editTemplate"), string.Empty,
+                Invoke: () => { _editTemplateMode = !_editTemplateMode; UpdateEditTemplateVisuals(); }),
+            new(SearchHitKind.Button, "action:upload", Loc.T("aiSearch.uploadToManager"), Loc.T("aiSearch.uploadTooltip"),
+                Invoke: () => _searchBar.ShowFilePicker()),
+        };
+#if DEBUG
+        actions.Add(new(SearchHitKind.Button, "action:bugInbox", "Bug Inbox", string.Empty,
+            Invoke: () => _btnBugInbox?.PerformClick()));
+        actions.Add(new(SearchHitKind.Button, "action:officeManager", "Office Manager", string.Empty,
+            Invoke: ShowOfficeManagerDialog));
+#endif
+        hits.AddRange(DeterministicIndex.SearchButtons(query, actions, max: 6));
+        return hits;
+    }
+
+    private void ShowSearchDropdown(IReadOnlyList<DeterministicSearchHit> hits, bool searching)
+    {
+        if (IsDisposed || !Visible || _searchBar == null) return;
+        if (_searchDropdown == null || _searchDropdown.IsDisposed)
+        {
+            _searchDropdown = new PortalSearchDropdown();
+            _searchDropdown.ItemActivated += (s, hit) => ActivateSearchHit(hit);
+        }
+        _searchDropdown.SetResults(hits, searching);
+        _searchDropdown.ShowBelow(_searchBar, this);
+    }
+
+    private void RefreshSearchDropdownLanguage()
+    {
+        if (_searchBar.QueryText.Length == 0) return;
+        _localSearchHits = BuildLocalSearchHits(_searchBar.QueryText);
+        ShowSearchDropdown(_localSearchHits, searching: false);
+    }
+
+    private void HideSearchDropdown()
+    {
+        try { if (_searchDropdown != null && !_searchDropdown.IsDisposed) _searchDropdown.Hide(); } catch { }
+    }
+
+    private void ActivateSearchHit(DeterministicSearchHit hit)
+    {
+        HideSearchDropdown();
+        if (hit.Kind == SearchHitKind.Button)
+        {
+            hit.Invoke?.Invoke();
+        }
+        else if (hit.Kind == SearchHitKind.Data && !string.IsNullOrWhiteSpace(hit.ManagerKey))
+        {
+            if (AuthContext.GetAccess(hit.ManagerKey!) == ManagerAccessLevel.None) return;
+            var ids = string.IsNullOrWhiteSpace(hit.Id) ? new List<string>() : new List<string> { hit.Id };
+            try { AiManagerDisplayDispatcher.WritePendingIntent(new AiDisplayAction(hit.ManagerKey!, ids, hit.TargetDate, hit.Id)); } catch { }
+            TryLaunchManagerByKey(hit.ManagerKey);
+        }
+    }
+
+    private PortalSearchWindow EnsureSearchWindow()
+    {
+        if (_searchWindow != null && !_searchWindow.IsDisposed)
+        {
+            if (_searchWindow.WindowState == FormWindowState.Minimized) _searchWindow.WindowState = FormWindowState.Normal;
+            _searchWindow.Activate();
+            _searchWindow.BringToFront();
+            return _searchWindow;
+        }
+        var win = new PortalSearchWindow(AuthContext.CurrentSession?.UserId ?? 0, key => TryLaunchManagerByKey(key), Icon, AuthContext.CurrentSession?.Username);
+        win.FormClosed += (s, e) => { if (ReferenceEquals(_searchWindow, win)) _searchWindow = null; };
+        _searchWindow = win;
+        win.Show(this);
+        return win;
+    }
+
+    private void DisposeSearchUi()
+    {
+        CancelPendingSearch();
+        _searchDebounceTimer?.Dispose();
+        _searchDebounceTimer = null;
+        try { _searchDropdown?.Close(); _searchDropdown?.Dispose(); } catch { }
+        _searchDropdown = null;
+        try { _searchWindow?.Close(); _searchWindow?.Dispose(); } catch { }
+        _searchWindow = null;
+    }
+
     private void LaunchModule(TemplateAddInPair pair, string managerKey)
     {
         var card = _moduleCards.Find(c => string.Equals(c.ManagerKey, managerKey, StringComparison.OrdinalIgnoreCase));

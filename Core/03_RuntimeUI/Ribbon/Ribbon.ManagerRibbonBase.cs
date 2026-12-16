@@ -16,10 +16,12 @@ using SKSB_App.Core.RuntimeUI.Comments;
 using SKSB_App.Core.RuntimeUI.Dictionary;
 using SKSB_App.Core.RuntimeUI.DropDown;
 using SKSB_App.Core.RuntimeUI.FileTree;
+using SKSB_App.Core.RuntimeUI.AiSearch;
 using SKSB_App.Core.RuntimeUI.Guide;
 using SKSB_App.Core.RuntimeUI.Progress;
 using SKSB_App.Core.RuntimeUI.RuleEngine;
 using SKSB_App.Core.RuntimeUI.TableRowManager;
+using SKSB_App.Core.RuntimeUI.TableSort;
 using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookOpen.Sync;
 using SKSB_App.Core.WorkbookSave.Entry;
@@ -93,6 +95,7 @@ public abstract class ManagerRibbonBase : ExcelRibbon
               <tab id='{TabId}' getLabel='GetTabLabel'>
                 {PersistenceGroupXml}
                 {GetCustomGroupsXml()}
+                {BuildSortGroupXml()}
                 {(WorkflowGuide != null ? BuildWorkflowGuideGroupXml() : string.Empty)}
                 {BuildCommentsGroupXml()}
               </tab>
@@ -278,6 +281,12 @@ public abstract class ManagerRibbonBase : ExcelRibbon
                                 getSupertip='GetLocalizedSupertip'
                                 getPressed='GetGuidePanelPressed'
                                 onAction='OnToggleGuidePanelClicked' />
+                  <toggleButton id='btnAiSearch'
+                                getLabel='GetAiSearchLabel'
+                                size='large'
+                                imageMso='FindDialog'
+                                getPressed='GetAiSearchPressed'
+                                onAction='OnToggleAiSearchPanelClicked' />
                   <button id='btnCollectiveDictionary'
                           getLabel='GetLocalizedLabel'
                           size='large'
@@ -315,6 +324,10 @@ public abstract class ManagerRibbonBase : ExcelRibbon
         ["btnCollectiveDictionary"] = "ribbon.support.dictionary",
         ["grpWorkflowHelp"] = "ribbon.workflowGuide.group",
         ["btnWorkflowGuide"] = "ribbon.workflowGuide",
+        ["grpTableSort"] = "ribbon.sort.group",
+        ["btnTableSort"] = "ribbon.sort",
+        ["btnClearTableSort"] = "ribbon.sort.clear",
+        ["btnShowAllRows"] = "ribbon.sort.showAll",
     };
 
     /// <summary>English text supplied by derived controllers through <see cref="BuildPersistenceGroupXml"/>.</summary>
@@ -465,10 +478,12 @@ public abstract class ManagerRibbonBase : ExcelRibbon
     public string GetLocalizedScreentip(IRibbonControl control) => ResolveSharedControlText(control, "screentip");
     public string GetLocalizedSupertip(IRibbonControl control) => ResolveSharedControlText(control, "supertip");
 
-    protected string ResolveCustomControlText(IRibbonControl control, string kind)
+    protected virtual string ResolveCustomControlText(IRibbonControl control, string kind)
     {
         string id = control?.Id ?? string.Empty;
         if (string.IsNullOrEmpty(id)) return string.Empty;
+        if (!string.IsNullOrEmpty(FileTreeManagerKey) && Loc.TryT($"ribbon.custom.{FileTreeManagerKey}.{id}.{kind}", out string scoped))
+            return scoped;
         return Loc.T($"ribbon.custom.{id}.{kind}");
     }
 
@@ -580,6 +595,25 @@ public abstract class ManagerRibbonBase : ExcelRibbon
         ExcelAsyncUtil.QueueAsMacro(() => GuideTaskPaneManager.SetVisible(moduleName, isPressed));
     }
 
+    public string GetAiSearchLabel(IRibbonControl control) => Loc.T("aiSearch.ribbonLabel");
+
+    public bool GetAiSearchPressed(IRibbonControl control)
+    {
+        try { return AiSearchTaskPaneManager.IsVisibleForActiveWorkbook(); }
+        catch { return false; }
+    }
+
+    public void OnToggleAiSearchPanelClicked(IRibbonControl control, bool isPressed)
+    {
+        string moduleName = Contract.ModuleName;
+        ExcelAsyncUtil.QueueAsMacro(() => AiSearchTaskPaneManager.SetVisible(moduleName, isPressed));
+    }
+
+    public static void InvalidateAiSearchToggleControl()
+    {
+        try { RibbonUi?.InvalidateControl("btnAiSearch"); } catch { }
+    }
+
     /// <summary>Refreshes the Help Guide toggle (pane shown / closed with its X button / window switch).</summary>
     public static void InvalidateGuideToggleControl()
     {
@@ -662,7 +696,7 @@ public abstract class ManagerRibbonBase : ExcelRibbon
     }
 
     /// <summary>Opens the Server Files pane (if needed) and focuses the folder for <paramref name="entityId"/>.</summary>
-    public static void FocusFileTreeEntity(string entityId, string? subfolderHint = null, bool focusTree = false)
+    public static void FocusFileTreeEntity(string entityId, string? subfolderHint = null, bool focusTree = false, bool refreshIfVisible = false)
     {
         var ribbon = _activeRibbon;
         if (ribbon == null || string.IsNullOrWhiteSpace(ribbon.FileTreeManagerKey)) return;
@@ -673,7 +707,16 @@ public abstract class ManagerRibbonBase : ExcelRibbon
             subfolderHint,
             ribbon.OnFileTreeNavigateToEntity,
             () => ribbon.OnLoadClicked(null!),
-            focusTree);
+            focusTree,
+            refreshIfVisible);
+    }
+
+    /// <summary>Navigates the active manager to <paramref name="entityId"/> (no-op when blank or no active ribbon).</summary>
+    public static void NavigateToEntity(string entityId)
+    {
+        if (string.IsNullOrWhiteSpace(entityId)) return;
+        try { _activeRibbon?.OnFileTreeNavigateToEntity(entityId); }
+        catch (Exception ex) { AppLogger.Warn($"[ManagerRibbon] NavigateToEntity failed: {ex.Message}"); }
     }
 
     public void OnToggleFileTreePanelClicked(IRibbonControl control, bool isPressed)
@@ -715,9 +758,16 @@ public abstract class ManagerRibbonBase : ExcelRibbon
 #endif
 
     public string GetServerPendingLabel(IRibbonControl control)
-        => AuthContext.IsCurrentWorkbookReadOnly ? "Access: READ-ONLY"
-         : Contract.HasLocalDraft ? Loc.T("ribbon.status.localDraft")
-         : Contract.HasPendingUpload ? Loc.T("ribbon.status.pendingYes") : Loc.T("ribbon.status.pendingNone");
+    {
+        if (AuthContext.IsCurrentWorkbookReadOnly) return "Access: READ-ONLY";
+        bool hasLocalDraft = Contract.HasLocalDraft;
+        int draftCount = 0;
+        try { draftCount = Contract.UnsavedDraftCount; } catch { }
+        if (hasLocalDraft)
+            return draftCount > 0 ? Loc.T("ribbon.status.localDraftCount", draftCount) : Loc.T("ribbon.status.localDraft");
+        if (draftCount > 0) return Loc.T("ribbon.status.draftCount", draftCount);
+        return Contract.HasPendingUpload ? Loc.T("ribbon.status.pendingYes") : Loc.T("ribbon.status.pendingNone");
+    }
 
     public static void InvalidateAll()
     {
@@ -839,6 +889,13 @@ public abstract class ManagerRibbonBase : ExcelRibbon
 
     public virtual void OnLoadClicked(IRibbonControl control)
     {
+        if (Contract.HasDraftReconciliation)
+        {
+            // Draft-aware modules never prompt / auto-discard upfront: the module compares drafts with the server copy.
+            ExcelAsyncUtil.QueueAsMacro(RunReconciledLoad);
+            return;
+        }
+
         try
         {
             if (Contract.HasLocalDraft)
@@ -894,6 +951,7 @@ public abstract class ManagerRibbonBase : ExcelRibbon
 
                             LoadingOverlay.Report(Loc.T("ribbon.load.populating"));
                             populate();
+                            TableSortEngine.ReapplySavedSortsForWorkbook();
                         }
                     }
                     Contract.UpdateWindowCaption();
@@ -922,6 +980,65 @@ public abstract class ManagerRibbonBase : ExcelRibbon
         }
     }
 
+    /// <summary>Macro thread: draft-reconciled "Load from System" (fetch + compare + optional dialog, then populate).</summary>
+    private void RunReconciledLoad()
+    {
+        string loadOperationKey = $"{Contract.ModuleName} — Loading from System";
+        try
+        {
+            ReconciledLoadResult result;
+            using (LoadingOverlay.BeginScope(Loc.T("ribbon.load.overlayTitle", ModuleDisplayName), Loc.T("ribbon.load.fetching"), operationKey: loadOperationKey))
+            {
+                result = Contract.FetchForReconciledLoad();
+            }
+
+            // Cancelled: leave every draft, sheet and local file exactly as it was.
+            if (result.Cancelled) return;
+
+            if (result.Populate == null || (result.IsEmpty && !PopulateWhenEmpty))
+            {
+                Contract.SyncLookups?.Invoke(false);
+                if (ShowEmptyLoadDialog)
+                    MessageBox.Show(EmptyLoadMessage, Loc.T("ribbon.load.emptyTitle", ModuleDisplayName), MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            using (LoadingOverlay.BeginScope(Loc.T("ribbon.load.overlayTitle", ModuleDisplayName), Loc.T("ribbon.load.syncLookups"), operationKey: loadOperationKey))
+            using (SyncHelper.BeginSynchronousScope())
+            {
+                using (SheetOperations.Freeze())
+                {
+                    LoadingOverlay.Report(Loc.T("ribbon.load.syncLookups"));
+                    Contract.SyncLookups?.Invoke(false);
+
+                    LoadingOverlay.Report(Loc.T("ribbon.load.populating"));
+                    result.Populate();
+                    TableSortEngine.ReapplySavedSortsForWorkbook();
+                }
+            }
+            Contract.UpdateWindowCaption();
+            SheetOperations.ShowStatusConfirmation(!string.IsNullOrWhiteSpace(result.PostLoadStatusMessage)
+                ? result.PostLoadStatusMessage!
+                : ServerEnvironment.IsOffline
+                    ? Loc.T("ribbon.load.doneOffline", ModuleDisplayName)
+                    : Loc.T("ribbon.load.doneOnline", ModuleDisplayName));
+            RibbonUi?.Invalidate();
+            try { _ = CommentsTaskPaneManager.RefreshBadgeCountsAsync(ResolveManagerKey()); } catch { }
+
+            ExcelAsyncUtil.QueueAsMacro(() =>
+            {
+                try { Contract.NotifyAfterLoad(); }
+                catch (Exception hookEx) { AppLogger.Warn($"[{Contract.ModuleName}] OnAfterLoad hook failed: {hookEx.Message}"); }
+            });
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error($"[{Contract.ModuleName}] Reconciled load failed", ex);
+            SheetOperations.UnfreezeForModal();
+            MessageBox.Show(Loc.T("ribbon.load.errorBody", ModuleDisplayName, ex.Message), Loc.T("ribbon.load.errorTitle"), MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
     public virtual void OnSaveClicked(IRibbonControl control)
     {
         ExcelAsyncUtil.QueueAsMacro(() => Contract.Save());
@@ -945,6 +1062,246 @@ public abstract class ManagerRibbonBase : ExcelRibbon
         try { RibbonUi?.InvalidateControl("btnToggleTotalRow"); } catch { }
         try { RibbonUi?.InvalidateControl("btnToggleGuidePanel"); } catch { }
         try { RibbonUi?.InvalidateControl("btnToggleCommentsPanel"); } catch { }
+        try { AiSearchTaskPaneManager.RefreshActiveWorkbookContext(); } catch { }
+        InvalidateSortControls();
+    }
+
+    // =========================================================================
+    // 4a. TABLE SORT (available in Read-Only mode: sorting is a view operation)
+    // =========================================================================
+    public static void InvalidateSortControls()
+    {
+        foreach (string id in new[] { "btnTableSort", "lblSortTable", "lblSortStatus", "btnClearTableSort", "btnShowAllRows" })
+        {
+            try { RibbonUi?.InvalidateControl(id); } catch { }
+        }
+    }
+
+    protected static string BuildSortGroupXml() => @"
+                <group id='grpTableSort' getLabel='GetLocalizedLabel'>
+                  <button id='btnTableSort'
+                          size='large'
+                          imageMso='SortDialog'
+                          getLabel='GetLocalizedLabel'
+                          getEnabled='GetTableSortEnabled'
+                          getScreentip='GetLocalizedScreentip'
+                          getSupertip='GetTableSortSupertip'
+                          onAction='OnTableSortClicked' />
+                  <box id='boxSortStatus' boxStyle='vertical'>
+                    <labelControl id='lblSortTable' getLabel='GetSortTableLabel' />
+                    <labelControl id='lblSortStatus' getLabel='GetSortStatusLabel' />
+                    <box id='boxSortActions' boxStyle='horizontal'>
+                      <button id='btnClearTableSort'
+                              imageMso='SortClear'
+                              getLabel='GetLocalizedLabel'
+                              getEnabled='GetClearTableSortEnabled'
+                              getScreentip='GetLocalizedScreentip'
+                              getSupertip='GetLocalizedSupertip'
+                              onAction='OnClearTableSortClicked' />
+                      <button id='btnShowAllRows'
+                              imageMso='FilterClearAllFilters'
+                              getLabel='GetLocalizedLabel'
+                              getEnabled='GetShowAllRowsEnabled'
+                              getScreentip='GetLocalizedScreentip'
+                              getSupertip='GetLocalizedSupertip'
+                              onAction='OnShowAllRowsClicked' />
+                    </box>
+                  </box>
+                </group>";
+
+    public bool GetTableSortEnabled(IRibbonControl control)
+    {
+        try { return ExcelDnaUtil.Application != null; } catch { return false; }
+    }
+
+    public string GetTableSortSupertip(IRibbonControl control)
+    {
+        var state = TableSortEngine.GetActiveTableSortState();
+        string baseTip = Loc.T("ribbon.sort.supertip");
+        return state.HasTable && state.Criteria.Count > 0
+            ? $"{baseTip}\n{Loc.T("ribbon.sort.statusLabel", TableSortEngine.FormatSortSummary(state.Criteria, 5))}"
+            : baseTip;
+    }
+
+    public string GetSortTableLabel(IRibbonControl control)
+    {
+        var state = TableSortEngine.GetActiveTableSortState();
+        return state.HasTable ? Loc.T("ribbon.sort.tableLabel", state.TableName ?? string.Empty) : Loc.T("ribbon.sort.noTable");
+    }
+
+    public string GetSortStatusLabel(IRibbonControl control)
+    {
+        var state = TableSortEngine.GetActiveTableSortState();
+        if (!state.HasTable) return Loc.T("ribbon.sort.statusDefault");
+        bool filtered = TableSortEngine.IsTableFiltered(TableSortEngine.ResolveActiveTable());
+        if (state.Criteria.Count == 0)
+        {
+            if (!filtered) return Loc.T("ribbon.sort.statusDefault");
+            return TableSortEngine.HasDefaultFilter(state.TableName)
+                ? Loc.T("ribbon.sort.focusActive")
+                : Loc.T("ribbon.sort.filterActive", FilterSummaryOrDots(state.TableName));
+        }
+        string sortText = TableSortEngine.FormatSortSummary(state.Criteria);
+        return filtered ? $"{sortText} • {Loc.T("ribbon.sort.filterActive", FilterSummaryOrDots(state.TableName))}" : sortText;
+    }
+
+    private static string FilterSummaryOrDots(string? tableName)
+    {
+        try
+        {
+            TableFilterSpec? f = TableSortEngine.GetActiveFilter(TableSortEngine.ResolveActiveTable());
+            string s = TableSortEngine.FormatFilterSummary(f, 30);
+            return s.Length > 0 ? s : "…";
+        }
+        catch { return "…"; }
+    }
+
+    public bool GetClearTableSortEnabled(IRibbonControl control)
+    {
+        var state = TableSortEngine.GetActiveTableSortState();
+        if (!state.HasTable) return false;
+        if (state.Criteria.Count > 0 || (!string.IsNullOrWhiteSpace(state.TableName) && TableSortPreferences.HasSavedView(state.TableName)))
+            return true;
+        // Default Project Focus not currently applied (user showed all) => Reset can restore it.
+        return TableSortEngine.HasDefaultFilter(state.TableName)
+            && !TableSortEngine.IsTableFiltered(TableSortEngine.ResolveActiveTable());
+    }
+
+    public bool GetShowAllRowsEnabled(IRibbonControl control)
+    {
+        try
+        {
+            dynamic? table = TableSortEngine.ResolveActiveTable();
+            return table != null && TableSortEngine.IsTableFiltered(table);
+        }
+        catch { return false; }
+    }
+
+    public void OnShowAllRowsClicked(IRibbonControl control)
+    {
+        ExcelAsyncUtil.QueueAsMacro(() =>
+        {
+            try
+            {
+                dynamic? table = TableSortEngine.ResolveActiveTable();
+                if (table == null) return;
+                string name = Convert.ToString(table.Name) ?? string.Empty;
+                TableSortEngine.ClearFilter(table, persist: true);
+                SheetOperations.ShowStatusConfirmation(Loc.T("ribbon.sort.showAllDone", name));
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn($"[{Contract.ModuleName}] Show all rows failed: {ex.Message}");
+            }
+        });
+    }
+
+    public void OnTableSortClicked(IRibbonControl control)
+    {
+        ExcelAsyncUtil.QueueAsMacro(() =>
+        {
+            try
+            {
+                var tables = TableSortEngine.GetSheetTables();
+                if (tables.Count == 0)
+                {
+                    SheetOperations.ShowStatusConfirmation(Loc.T("ribbon.sort.noTable"));
+                    return;
+                }
+
+                var active = TableSortEngine.GetActiveTableSortState();
+                using (AutoBugReporter.SuppressPopupWatcher())
+                using (var dlg = new TableSortDialog(tables, active.TableName, name =>
+                {
+                    try { return TableSortEngine.GetCurrentSort(FindTableOnActiveSheet(name)); }
+                    catch { return new List<TableSortCriterion>(); }
+                }, name =>
+                {
+                    try
+                    {
+                        dynamic? t = FindTableOnActiveSheet(name);
+                        if (t == null) return null;
+                        TableFilterSpec? activeFilter = TableSortEngine.GetActiveFilter(t);
+                        if (activeFilter is { IsEmpty: false }) return activeFilter;
+                        if (TableSortEngine.IsTableFiltered(t)) return null;
+                        var view = TableSortPreferences.GetSavedView(name);
+                        return view?.FilterOverridden == true ? view.Filter : TableSortEngine.GetDefaultFilter(name);
+                    }
+                    catch { return null; }
+                }, name => TableSortEngine.IsTableFiltered(FindTableOnActiveSheet(name)),
+                name =>
+                {
+                    try { return TableSortEngine.GetColumnDistinctValues(FindTableOnActiveSheet(name)); }
+                    catch { return new Dictionary<string, List<string>>(); }
+                }))
+                {
+                    var owner = ExcelOwnerWindow.TryCreate();
+                    DialogResult dr = owner != null ? dlg.ShowDialog(owner) : dlg.ShowDialog();
+                    if (dr != DialogResult.OK) return;
+
+                    if (dlg.IsShowAllRequested)
+                    {
+                        dynamic? target = dlg.SelectedTableName != null ? FindTableOnActiveSheet(dlg.SelectedTableName) : null;
+                        if (target != null) TableSortEngine.ClearFilter(target, persist: true);
+                        SheetOperations.ShowStatusConfirmation(Loc.T("ribbon.sort.showAllDone", dlg.SelectedTableName ?? string.Empty));
+                        return;
+                    }
+
+                    if (dlg.IsResetRequested)
+                    {
+                        dynamic? target = dlg.SelectedTableName != null ? FindTableOnActiveSheet(dlg.SelectedTableName) : null;
+                        if (target != null) TableSortEngine.ResetToDefault(target);
+                        SheetOperations.ShowStatusConfirmation(Loc.T("ribbon.sort.resetDone", dlg.SelectedTableName ?? string.Empty));
+                        return;
+                    }
+
+                    dynamic? viewTarget = dlg.SelectedTableName != null ? FindTableOnActiveSheet(dlg.SelectedTableName) : null;
+                    if (viewTarget == null)
+                    {
+                        SheetOperations.ShowStatusConfirmation(Loc.T("ribbon.sort.noTable"));
+                        return;
+                    }
+                    TableSortResult result = TableSortEngine.ApplyView(viewTarget, dlg.SelectedCriteria, dlg.SelectedFilter, persist: true);
+                    SheetOperations.ShowStatusConfirmation(result.Success
+                        ? Loc.T("ribbon.sort.viewApplied", result.TableName ?? string.Empty, TableSortEngine.FormatSortSummary(result.AppliedCriteria, 5))
+                        : (result.ErrorMessage ?? Loc.T("ribbon.sort.noColumns")));
+                }
+                InvalidateSortControls();
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn($"[{Contract.ModuleName}] Table sort failed: {ex.Message}");
+            }
+        });
+    }
+
+    private static dynamic? FindTableOnActiveSheet(string tableName)
+    {
+        try
+        {
+            dynamic app = ExcelDnaUtil.Application;
+            return app.ActiveWorkbook.ActiveSheet.ListObjects[tableName];
+        }
+        catch { return null; }
+    }
+
+    public void OnClearTableSortClicked(IRibbonControl control)
+    {
+        ExcelAsyncUtil.QueueAsMacro(() =>
+        {
+            try
+            {
+                dynamic? table = TableSortEngine.ResolveActiveTable();
+                if (table == null) return;
+                string name = Convert.ToString(table.Name) ?? string.Empty;
+                TableSortEngine.ResetToDefault(table);
+                SheetOperations.ShowStatusConfirmation(Loc.T("ribbon.sort.resetDone", name));
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn($"[{Contract.ModuleName}] Clear table sort failed: {ex.Message}");
+            }
+        });
     }
 
     public void OnToggleInsertAtTopClicked(IRibbonControl control, bool isPressed)

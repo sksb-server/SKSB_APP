@@ -1,0 +1,357 @@
+namespace SKSB_App.Core.Integration.Ai;
+
+using System.Net.Http;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Database;
+using SKSB_App.Core.RuntimeUI.TableSort;
+
+/// <summary>
+/// HTTP client for the shared <c>ai_service</c> (<c>POST /internal/ai/ask</c>, <c>/internal/ai/feedback</c>).
+/// Never throws (except on caller cancellation); returns <c>null</c>/<c>false</c> on any failure so callers can fall back to the local path.
+/// </summary>
+public static class AiServiceClient
+{
+    private static readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(45) };
+
+    private static readonly JsonSerializerOptions _json = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.Never
+    };
+
+    // =========================================================================
+    // DTOs (snake_case, matches DMZ_Bots/shared/contracts.py)
+    // =========================================================================
+    private sealed class HistoryDto
+    {
+        [JsonPropertyName("role")] public string Role { get; set; } = "user";
+        [JsonPropertyName("text")] public string Text { get; set; } = string.Empty;
+    }
+
+    private sealed class AskRequestDto
+    {
+        [JsonPropertyName("question")] public string Question { get; set; } = string.Empty;
+        [JsonPropertyName("surface")] public string Surface { get; set; } = "portal";
+        [JsonPropertyName("history")] public List<HistoryDto> History { get; set; } = new();
+        [JsonPropertyName("active_workbook_context")] public string? ActiveWorkbookContext { get; set; }
+        [JsonPropertyName("session_id")] public string? SessionId { get; set; }
+        [JsonPropertyName("turn_index")] public int TurnIndex { get; set; }
+        [JsonPropertyName("help_context")] public string? HelpContext { get; set; }
+    }
+
+    private sealed class SortByDto
+    {
+        [JsonPropertyName("column")] public string? Column { get; set; }
+        [JsonPropertyName("dir")] public string? Dir { get; set; }
+    }
+
+    private sealed class SortDto
+    {
+        [JsonPropertyName("sheet")] public string? Sheet { get; set; }
+        [JsonPropertyName("table")] public string? Table { get; set; }
+        [JsonPropertyName("by")] public List<SortByDto>? By { get; set; }
+    }
+
+    private sealed class DisplayActionDto
+    {
+        [JsonPropertyName("manager")] public string? Manager { get; set; }
+        [JsonPropertyName("project_ids")] public List<string>? ProjectIds { get; set; }
+        [JsonPropertyName("target_date")] public string? TargetDate { get; set; }
+        [JsonPropertyName("sort")] public SortDto? Sort { get; set; }
+    }
+
+    private sealed class AskResponseDto
+    {
+        [JsonPropertyName("answer_text")] public string? AnswerText { get; set; }
+        [JsonPropertyName("display_action")] public DisplayActionDto? DisplayAction { get; set; }
+        [JsonPropertyName("tools_used")] public List<string>? ToolsUsed { get; set; }
+        [JsonPropertyName("log_id")] public long? LogId { get; set; }
+        [JsonPropertyName("used_ai")] public bool UsedAi { get; set; }
+        [JsonPropertyName("error_message")] public string? ErrorMessage { get; set; }
+        [JsonPropertyName("pending_action")] public PendingActionDto? PendingAction { get; set; }
+    }
+
+    private sealed class PendingActionDto
+    {
+        [JsonPropertyName("action_type")] public string? ActionType { get; set; }
+        [JsonPropertyName("manager_key")] public string? ManagerKey { get; set; }
+        [JsonPropertyName("record_key")] public string? RecordKey { get; set; }
+        [JsonPropertyName("mentioned_user_ids")] public List<int>? MentionedUserIds { get; set; }
+        [JsonPropertyName("mentioned_names")] public List<string>? MentionedNames { get; set; }
+        [JsonPropertyName("body")] public string? Body { get; set; }
+        [JsonPropertyName("priority")] public string? Priority { get; set; }
+    }
+
+    private sealed class PostCommentRequestDto
+    {
+        [JsonPropertyName("manager_key")] public string ManagerKey { get; set; } = string.Empty;
+        [JsonPropertyName("body")] public string Body { get; set; } = string.Empty;
+        [JsonPropertyName("record_key")] public string RecordKey { get; set; } = string.Empty;
+        [JsonPropertyName("mentioned_user_ids")] public List<int> MentionedUserIds { get; set; } = new();
+        [JsonPropertyName("priority")] public string Priority { get; set; } = "normal";
+    }
+
+    private sealed class PostCommentResponseDto
+    {
+        [JsonPropertyName("ok")] public bool Ok { get; set; } = true;
+        [JsonPropertyName("notified_desktop_count")] public int NotifiedDesktop { get; set; }
+        [JsonPropertyName("notified_telegram_count")] public int NotifiedTelegram { get; set; }
+        [JsonPropertyName("error_message")] public string? ErrorMessage { get; set; }
+        [JsonPropertyName("detail")] public string? Detail { get; set; }
+    }
+
+    private sealed class FeedbackDto
+    {
+        [JsonPropertyName("log_id")] public long LogId { get; set; }
+        [JsonPropertyName("helpful")] public bool Helpful { get; set; }
+    }
+
+    // =========================================================================
+    // Public API
+    // =========================================================================
+    public static async Task<AiSearchResult?> AskAsync(
+        int userId, string question, string surface, IReadOnlyList<AiChatTurn>? history,
+        string? activeWorkbookContext, Guid sessionId, int turnIndex, string? helpContext,
+        CancellationToken ct = default)
+    {
+        try
+        {
+            if (ServerEnvironment.IsOffline) return null;
+            var (baseUrl, token) = AiSettingsRepository.GetAiServiceConfig();
+            if (string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(token)) return null;
+
+            var dto = new AskRequestDto
+            {
+                Question = question,
+                Surface = surface,
+                ActiveWorkbookContext = activeWorkbookContext,
+                SessionId = sessionId.ToString(),
+                TurnIndex = turnIndex,
+                HelpContext = helpContext
+            };
+            if (history != null)
+                foreach (var t in history)
+                    dto.History.Add(new HistoryDto
+                    {
+                        Role = string.Equals(t.Role, "assistant", StringComparison.OrdinalIgnoreCase) ? "assistant" : "user",
+                        Text = t.Text ?? string.Empty
+                    });
+
+            using var req = BuildRequest(baseUrl + "/internal/ai/ask", token, userId, dto);
+            using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+            {
+                AppLogger.Warn($"[AiService] ask returned HTTP {(int)resp.StatusCode}; falling back to local AI.");
+                return null;
+            }
+
+            string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            var r = JsonSerializer.Deserialize<AskResponseDto>(body, _json);
+            return r == null ? null : Map(r);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[AiService] ask failed ({ex.GetType().Name}: {ex.Message}); falling back to local AI.");
+            return null;
+        }
+    }
+
+    public static async Task<bool> SendFeedbackAsync(int userId, long logId, bool helpful, CancellationToken ct = default)
+    {
+        try
+        {
+            if (ServerEnvironment.IsOffline) return false;
+            var (baseUrl, token) = AiSettingsRepository.GetAiServiceConfig();
+            if (string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(token)) return false;
+
+            using var req = BuildRequest(baseUrl + "/internal/ai/feedback", token, userId, new FeedbackDto { LogId = logId, Helpful = helpful });
+            using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+            {
+                AppLogger.Warn($"[AiService] feedback returned HTTP {(int)resp.StatusCode}.");
+                return false;
+            }
+            return true;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[AiService] feedback failed ({ex.GetType().Name}: {ex.Message})");
+            return false;
+        }
+    }
+
+    public static async Task<(bool Ok, string Message)> PostCommentAsync(int userId, AiPendingAction action, CancellationToken ct = default)
+    {
+        try
+        {
+            if (ServerEnvironment.IsOffline) return (false, "Offline.");
+            var (baseUrl, token) = AiSettingsRepository.GetAiServiceConfig();
+            if (string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(token)) return (false, "AI service is not configured.");
+
+            var dto = new PostCommentRequestDto
+            {
+                ManagerKey = action.ManagerKey,
+                Body = action.Body,
+                RecordKey = action.RecordKey,
+                MentionedUserIds = action.MentionedUserIds ?? new List<int>(),
+                Priority = action.Priority
+            };
+            using var req = BuildRequest(baseUrl + "/internal/ai/post-comment", token, userId, dto);
+            using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+            string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            PostCommentResponseDto? r = null;
+            try { r = JsonSerializer.Deserialize<PostCommentResponseDto>(body, _json); } catch { }
+            if (!resp.IsSuccessStatusCode || r is { Ok: false })
+            {
+                string err = r?.ErrorMessage ?? r?.Detail ?? $"HTTP {(int)resp.StatusCode}";
+                AppLogger.Warn($"[AiService] post-comment failed: {err}");
+                return (false, err);
+            }
+            return (true, $"Comment posted ({r?.NotifiedDesktop ?? 0} desktop, {r?.NotifiedTelegram ?? 0} Telegram notified).");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[AiService] post-comment failed ({ex.GetType().Name}: {ex.Message})");
+            return (false, ex.Message);
+        }
+    }
+
+    /// <summary>Posts via ai_service; if unavailable/failed and online, falls back to a direct <c>CommentsRepository.PostComment</c>.</summary>
+    public static async Task<(bool Ok, string Message)> PostCommentWithFallbackAsync(int userId, AiPendingAction action)
+    {
+        var (ok, msg) = await PostCommentAsync(userId, action).ConfigureAwait(false);
+        if (ok) return (true, msg);
+        if (ServerEnvironment.IsOffline) return (false, msg);
+        try
+        {
+            var anchor = new SKSB_App.Core.Integration.Comments.CommentAnchor();
+            if (!string.IsNullOrWhiteSpace(action.RecordKey))
+            {
+                anchor.ScopeType = SKSB_App.Core.Integration.Comments.CommentScopes.Record;
+                anchor.RecordKey = action.RecordKey;
+                anchor.RecordLabel = action.RecordKey;
+            }
+            await Task.Run(() => SKSB_App.Core.Integration.Comments.CommentsRepository.PostComment(
+                action.ManagerKey, anchor, userId, action.Body, null, action.MentionedUserIds)).ConfigureAwait(false);
+            return (true, "Comment posted.");
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[AiService] fallback post-comment failed: {ex.Message}");
+            return (false, ex.Message);
+        }
+    }
+
+    private sealed class ClassifyResponseDto
+    {
+        [JsonPropertyName("manager_key")] public string? ManagerKey { get; set; }
+        [JsonPropertyName("target_folder")] public string? TargetFolder { get; set; }
+        [JsonPropertyName("entity_id")] public string? EntityId { get; set; }
+        [JsonPropertyName("target_date")] public string? TargetDate { get; set; }
+        [JsonPropertyName("summary")] public string? Summary { get; set; }
+        [JsonPropertyName("used_ai")] public bool UsedAi { get; set; }
+    }
+
+    public static async Task<FileUploadClassification?> ClassifyFileAsync(int userId, string localFilePath, CancellationToken ct = default)
+    {
+        try
+        {
+            if (ServerEnvironment.IsOffline) return null;
+            if (string.IsNullOrWhiteSpace(localFilePath) || !File.Exists(localFilePath)) return null;
+            if (new FileInfo(localFilePath).Length > 20L * 1024 * 1024) return null;
+            var (baseUrl, token) = AiSettingsRepository.GetAiServiceConfig();
+            if (string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(token)) return null;
+
+            byte[] bytes = await File.ReadAllBytesAsync(localFilePath, ct).ConfigureAwait(false);
+            using var form = new MultipartFormDataContent();
+            var fileContent = new ByteArrayContent(bytes);
+            fileContent.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+            form.Add(fileContent, "file", Path.GetFileName(localFilePath));
+
+            using var req = new HttpRequestMessage(HttpMethod.Post, baseUrl + "/internal/ai/classify-file") { Content = form };
+            req.Headers.TryAddWithoutValidation("X-Service-Token", token);
+            req.Headers.TryAddWithoutValidation("X-App-User-Id", userId.ToString());
+
+            using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+            {
+                AppLogger.Warn($"[AiService] classify-file returned HTTP {(int)resp.StatusCode}; falling back to local classification.");
+                return null;
+            }
+
+            string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            var r = JsonSerializer.Deserialize<ClassifyResponseDto>(body, _json);
+            if (r == null || string.IsNullOrWhiteSpace(r.ManagerKey)) return null;
+
+            string? entityId = string.IsNullOrWhiteSpace(r.EntityId) ? null : r.EntityId.Trim();
+            string? date = string.IsNullOrWhiteSpace(r.TargetDate) ? null : r.TargetDate.Trim();
+            return new FileUploadClassification(r.ManagerKey.Trim().ToLowerInvariant(), r.TargetFolder?.Trim() ?? string.Empty,
+                entityId, date, r.Summary ?? string.Empty, r.UsedAi);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[AiService] classify-file failed ({ex.GetType().Name}: {ex.Message}); falling back to local classification.");
+            return null;
+        }
+    }
+
+    // =========================================================================
+    // Helpers
+    // =========================================================================
+    private static HttpRequestMessage BuildRequest(string url, string token, int userId, object payload)
+    {
+        var req = new HttpRequestMessage(HttpMethod.Post, url)
+        {
+            Content = new StringContent(JsonSerializer.Serialize(payload, payload.GetType(), _json), Encoding.UTF8, "application/json")
+        };
+        req.Headers.TryAddWithoutValidation("X-Service-Token", token);
+        req.Headers.TryAddWithoutValidation("X-App-User-Id", userId.ToString());
+        return req;
+    }
+
+    private static AiSearchResult Map(AskResponseDto r)
+    {
+        AiDisplayAction? action = null;
+        var d = r.DisplayAction;
+        if (d != null && !string.IsNullOrWhiteSpace(d.Manager))
+        {
+            AiSortSpec? sort = null;
+            if (d.Sort?.By is { Count: > 0 } by)
+            {
+                var criteria = new List<TableSortCriterion>();
+                foreach (var b in by)
+                {
+                    string col = (b.Column ?? string.Empty).Trim();
+                    if (col.Length == 0) continue;
+                    bool desc = string.Equals((b.Dir ?? "asc").Trim(), "desc", StringComparison.OrdinalIgnoreCase);
+                    criteria.Add(new TableSortCriterion(col, desc ? SortDirection.Descending : SortDirection.Ascending));
+                }
+                if (criteria.Count > 0)
+                {
+                    string? sheet = d.Sort.Sheet?.Trim();
+                    string? table = d.Sort.Table?.Trim();
+                    sort = new AiSortSpec(string.IsNullOrEmpty(sheet) ? null : sheet, string.IsNullOrEmpty(table) ? null : table, criteria);
+                }
+            }
+            string? date = string.IsNullOrWhiteSpace(d.TargetDate) ? null : d.TargetDate.Trim();
+            action = new AiDisplayAction(d.Manager.Trim().ToLowerInvariant(), d.ProjectIds ?? new List<string>(), date, null, sort);
+        }
+
+        AiPendingAction? pending = null;
+        var p = r.PendingAction;
+        if (p != null && !string.IsNullOrWhiteSpace(p.ActionType))
+            pending = new AiPendingAction(p.ActionType.Trim(), (p.ManagerKey ?? string.Empty).Trim().ToLowerInvariant(),
+                p.RecordKey ?? string.Empty, p.MentionedUserIds ?? new List<int>(), p.MentionedNames ?? new List<string>(),
+                p.Body ?? string.Empty, string.IsNullOrWhiteSpace(p.Priority) ? "normal" : p.Priority!);
+
+        return new AiSearchResult(r.AnswerText ?? string.Empty, action, new List<GatekeeperQuickSearchHit>(),
+            r.UsedAi, string.IsNullOrEmpty(r.ErrorMessage) ? null : r.ErrorMessage, r.LogId, pending);
+    }
+}

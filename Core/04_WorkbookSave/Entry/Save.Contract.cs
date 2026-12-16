@@ -7,6 +7,13 @@ using SKSB_App.Core.WorkbookSave.Storage;
 using SKSB_App.Core.WorkbookSave.Validation;
 
 /// <summary>
+/// Result of a draft-aware "Load from System" (<see cref="ISaveContract.FetchForReconciledLoad"/>).
+/// <paramref name="Cancelled"/> aborts the load with the workbook left intact; otherwise <paramref name="Populate"/>
+/// writes the (merged) dataset and <paramref name="PostLoadStatusMessage"/> replaces the standard status-bar confirmation.
+/// </summary>
+public sealed record ReconciledLoadResult(bool Cancelled, bool IsEmpty, Action? Populate, string? PostLoadStatusMessage = null);
+
+/// <summary>
 /// Non-generic view of a <see cref="SaveContract{T}"/>. Lets COM-facing classes (Ribbon controllers)
 /// drive a module without carrying a generic type argument: the CLR does not expose a COM class
 /// interface for any type with a generic class in its inheritance chain, which would make every
@@ -42,6 +49,15 @@ public interface ISaveContract
 
     /// <summary>Deletes the local draft (never uploaded to the server).</summary>
     void ClearLocalDraft();
+
+    /// <summary>Number of unsaved draft entries (0 when the module does not count drafts). Must never throw.</summary>
+    int UnsavedDraftCount { get; }
+
+    /// <summary>True when "Load from System" reconciles drafts against the server instead of discarding the local draft.</summary>
+    bool HasDraftReconciliation { get; }
+
+    /// <summary>Draft-aware fetch (macro thread): compares drafts to the server copy and returns a merged populate action.</summary>
+    ReconciledLoadResult FetchForReconciledLoad();
 
     /// <summary>Applies the module window caption, with an <c>[OFFLINE MODE]</c> / <c>[LOCAL DRAFT]</c> suffix when applicable.</summary>
     void UpdateWindowCaption();
@@ -127,6 +143,9 @@ public class SaveContract<T> : ISaveContract
     /// </summary>
     public Func<T, bool>? ConfirmBeforeSave { get; set; }
 
+    /// <summary>Optional pre-commit hook that runs only when the user chose "Proceed with Save" after reviewing warnings.</summary>
+    public Action<T>? OnProceedWithWarnings { get; set; }
+
     /// <summary>
     /// Optional post-commit close check (runs only after validation passed and data committed to the server).
     /// Return <c>true</c> to proceed with closing, or <c>false</c> to cancel close and keep the workbook open.
@@ -140,6 +159,33 @@ public class SaveContract<T> : ISaveContract
     public Action? OnAfterLoad { get; set; }
 
     public void NotifyAfterLoad() => OnAfterLoad?.Invoke();
+
+    /// <summary>Optional unsaved-draft counter shown on the Ribbon status label. Must be cheap and never throw.</summary>
+    public Func<int>? CountUnsavedDrafts { get; set; }
+
+    /// <summary>
+    /// Optional draft-aware "Load from System": when set, the Ribbon never prompts to discard the local draft upfront;
+    /// the module compares drafts with the server copy and decides (keep / discard conflicting / cancel).
+    /// </summary>
+    public Func<ReconciledLoadResult>? FetchWithDraftReconciliation { get; set; }
+
+    public int UnsavedDraftCount
+    {
+        get
+        {
+            try { return CountUnsavedDrafts?.Invoke() ?? 0; }
+            catch { return 0; }
+        }
+    }
+
+    public bool HasDraftReconciliation => FetchWithDraftReconciliation != null;
+
+    public ReconciledLoadResult FetchForReconciledLoad()
+    {
+        if (FetchWithDraftReconciliation != null) return FetchWithDraftReconciliation();
+        var (isEmpty, populate) = ((ISaveContract)this).FetchForPopulate();
+        return new ReconciledLoadResult(false, isEmpty, populate);
+    }
 
     // =========================================================================
     // 3. NON-GENERIC COMMAND SURFACE (ISaveContract)

@@ -93,7 +93,7 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
     private string? _pendingFocusSubfolderHint;
     private bool _pendingFocusStealFocus;
 
-    private static readonly string[] Filters = { "All", "New / Evaluating", "Drafts Waiting", "Pre-existing", "Failed" };
+    private static readonly string[] Filters = { "All", "New / Evaluating", "Drafts (Waiting for File)", "Pre-existing", "Failed" };
 
     public FileTreeTaskPaneControl()
     {
@@ -128,6 +128,7 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         _managerKey = managerKey ?? string.Empty;
         _onNavigateToEntity = onNavigateToEntity;
         _onReloadRequested = onReloadRequested;
+        UpdateChevron();
         ApplyReadOnlyState();
     }
 
@@ -225,7 +226,7 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         helpButton.FlatAppearance.BorderSize = 0;
         helpButton.FlatAppearance.MouseOverBackColor = AccentSoft;
         helpButton.FlatAppearance.MouseDownBackColor = AccentSoft;
-        new ToolTip().SetToolTip(helpButton, "How to add projects & upload files");
+        new ToolTip().SetToolTip(helpButton, "How new entries & uploads work");
         helpButton.Click += (_, _) => ShowHelp();
         _uploadHeader.Controls.Add(helpButton);
         helpButton.BringToFront();
@@ -233,7 +234,7 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         helpButton.SendToBack();
 
         _uploadBody.Dock = DockStyle.Top;
-        _uploadBody.Height = Px(166);
+        _uploadBody.Height = Px(190);
         _uploadBody.BackColor = CardBack;
         _uploadBody.Padding = new Padding(Px(8));
 
@@ -250,12 +251,11 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
 
         _targetLabel.Text = UploadTargetHint;
         _targetLabel.Dock = DockStyle.Bottom;
-        _targetLabel.Height = Px(22);
-        _targetLabel.Padding = new Padding(0, Px(4), 0, 0);
-        _targetLabel.ForeColor = TextMuted;
-        _targetLabel.BackColor = CardBack;
+        _targetLabel.Height = Px(36);
+        _targetLabel.Padding = new Padding(Px(6), Px(3), Px(6), Px(3));
         _targetLabel.TextAlign = ContentAlignment.MiddleLeft;
-        _targetLabel.AutoEllipsis = true;
+        _targetLabel.AutoEllipsis = false;
+        ApplyRuleStripStyle(false);
 
         _dropZone.Dock = DockStyle.Fill;
         _dropZone.BackColor = PaneBack;
@@ -298,7 +298,7 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
     }
 
     private void UpdateUploadCardHeight() =>
-        _uploadCard.Height = Px(32) + (_uploadExpanded ? Px(166) : 0) + 2;
+        _uploadCard.Height = Px(32) + (_uploadExpanded ? Px(190) : 0) + 2;
 
     private void BuildToolbar()
     {
@@ -564,8 +564,37 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         UpdateChevron();
     }
 
-    private void UpdateChevron() =>
-        _chevronButton.Text = (_uploadExpanded ? "▾  " : "▸  ") + "Upload Files / Folder";
+    private void UpdateChevron()
+    {
+        string header = (_managerKey ?? string.Empty).ToLowerInvariant() switch
+        {
+            "project" => "+ Add New Project (Upload First)",
+            "claim" => "+ Add New Claim (Upload Receipt)",
+            "vehicle" => "+ Add Fuel / Compliance (Upload)",
+            "schedule" => "+ Upload Schedule Sheet / Proof",
+            _ => "+ Add New Entry (Upload First)"
+        };
+        _chevronButton.Text = (_uploadExpanded ? "▾  " : "▸  ") + header;
+    }
+
+    private void ApplyRuleStripStyle(bool readOnly)
+    {
+        _targetLabel.BackColor = readOnly ? CardBack : Color.FromArgb(254, 247, 224);
+        _targetLabel.ForeColor = readOnly ? TextMuted : WarnFore;
+    }
+
+    private void UpdateDropLabel()
+    {
+        if (IsReadOnly()) { _dropLabel.Text = "Read-Only Mode (Browse Only)"; return; }
+        _dropLabel.Text = (_managerKey ?? string.Empty).ToLowerInvariant() switch
+        {
+            "project" => "Drop PO / LOA / Project Folder (.zip) here\nto create a new project",
+            "claim" => "Drop Receipt / Invoice here to create a new claim\n(or drop onto a project folder below → 05_Claims)",
+            "vehicle" => "Drop Fuel Statement / Compliance PDF here\nto add new odometer or compliance entries",
+            "schedule" => "Drop Manual Schedule Sheet or Proof Photo here\nto upload to the server",
+            _ => "Drop files, folders, or .zip here\nto create a new entry"
+        };
+    }
 
     private void SetDropHighlight(bool on)
     {
@@ -612,14 +641,17 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         _dropZone.AllowDrop = !ro;
         _dropLabel.AllowDrop = !ro;
         _tree.AllowDrop = !ro;
+        bool showEval = !ro && !IsScheduleMode();
         _evaluateButton.Enabled = !ro;
-        _dropLabel.Text = ro ? "Read-Only Mode (Browse Only)" : DropText;
+        _searchBox.PlaceholderText = IsScheduleMode() ? "Search date, staff ID or file…" : "Search project or file…";
+        UpdateDropLabel();
+        UpdateChevron();
         _uploadCard.Visible = !ro;
-        _evaluateButton.Visible = !ro;
+        _evaluateButton.Visible = showEval;
         if (_toolbarRow1 != null)
         {
             var styles = _toolbarRow1.ColumnStyles;
-            if (ro)
+            if (!showEval)
             {
                 styles[0] = new ColumnStyle(SizeType.Percent, 50);
                 styles[1] = new ColumnStyle(SizeType.Percent, 50);
@@ -667,13 +699,16 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
 
     private void UpdateTargetLabel()
     {
+        ApplyRuleStripStyle(IsReadOnly());
         if (IsReadOnly()) { _targetLabel.Text = "Read-Only Mode (Browse Only)"; return; }
         if (string.Equals(_managerKey, "vehicle", StringComparison.OrdinalIgnoreCase))
-        {
-            _targetLabel.Text = "Uploads go to Pending Evaluation (auto-parsed & sorted)";
-            return;
-        }
-        _targetLabel.Text = IsClaimMode() ? "Drop onto a project → 05_Claims | Top box → Inbox" : UploadTargetHint;
+            _targetLabel.Text = "Rule: Upload comes first — statements & certs are auto-parsed and filed by AI.";
+        else if (IsClaimMode())
+            _targetLabel.Text = "Rule: Upload comes first. Rows typed without a receipt stay Draft (uncommitted).";
+        else if (IsScheduleMode())
+            _targetLabel.Text = "Browse Attendance Proofs & Schedule Sheets (or drop onto a date folder).";
+        else
+            _targetLabel.Text = "Rule: Upload comes first. Rows typed without a file stay Draft (uncommitted).";
     }
 
     // =========================================================================
@@ -714,6 +749,44 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
     };
 
     private bool IsClaimMode() => string.Equals(_managerKey, "claim", StringComparison.OrdinalIgnoreCase);
+
+    private bool IsScheduleMode() => string.Equals(_managerKey, "schedule", StringComparison.OrdinalIgnoreCase);
+
+    private static string NormalizeRelPath(string? path) =>
+        (path ?? string.Empty).Trim().Replace('\\', '/').Trim('/');
+
+    /// <summary>AttendanceProofs / ScheduleSheets root folders (their subtrees are sorted newest date first).</summary>
+    private static bool IsDatedScheduleRoot(FileTreeNodeDto dto)
+    {
+        if (!dto.IsFolder) return false;
+        string rel = NormalizeRelPath(dto.RelativePath);
+        return rel.Equals("AttendanceProofs", StringComparison.OrdinalIgnoreCase)
+            || rel.Equals("ScheduleSheets", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsUnderDatedScheduleRoot(FileTreeNodeDto dto)
+    {
+        string rel = NormalizeRelPath(dto.RelativePath);
+        return rel.StartsWith("AttendanceProofs/", StringComparison.OrdinalIgnoreCase)
+            || rel.StartsWith("ScheduleSheets/", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static readonly string[] DatedFolderFormats = { "yyyy-MM-dd", "yyyy-MM", "yyyy", "dd-MM-yyyy" };
+
+    private static DateTime? ParseFolderDate(string? name)
+    {
+        string n = (name ?? string.Empty).Trim();
+        if (n.Length == 0) return null;
+        return DateTime.TryParseExact(n, DatedFolderFormats, System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.None, out var d) ? d : null;
+    }
+
+    /// <summary>Date-descending (parsed folder name), then ModifiedAt descending, then Name ascending.</summary>
+    private static IEnumerable<FileTreeNodeDto> SortDateDescending(IEnumerable<FileTreeNodeDto> children) =>
+        children
+            .OrderByDescending(c => ParseFolderDate(c.Name) ?? DateTime.MinValue)
+            .ThenByDescending(c => c.ModifiedAt ?? DateTime.MinValue)
+            .ThenBy(c => c.Name ?? string.Empty, StringComparer.OrdinalIgnoreCase);
 
     private static bool IsYearGroup(FileTreeNodeDto dto) =>
         string.Equals(dto.TrackingState, "YearGroup", StringComparison.OrdinalIgnoreCase) ||
@@ -804,6 +877,20 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         if (_lastTree != null) TryApplyPendingFocus();
     }
 
+    /// <summary>
+    /// Queues the focus and reloads the tree. Unlike <see cref="FocusEntity"/> it does not apply the focus to the
+    /// stale <c>_lastTree</c>; <c>RebuildTree()</c> applies it once the fresh tree (with the new upload) arrives.
+    /// </summary>
+    public void QueueFocusAndRefresh(string entityId, string? subfolderHint = null, bool focusTree = false)
+    {
+        entityId = (entityId ?? string.Empty).Trim();
+        if (entityId.Length == 0) return;
+        _pendingFocusEntityId = entityId;
+        _pendingFocusSubfolderHint = subfolderHint;
+        _pendingFocusStealFocus = focusTree;
+        _ = LoadTreeAsync(refresh: true);
+    }
+
     private static bool IsFolderNode(TreeNode n) => n.Tag is FileTreeNodeDto { IsFolder: true };
 
     private static IEnumerable<TreeNode> Descendants(TreeNodeCollection nodes)
@@ -839,7 +926,28 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
 
         var any = all.FirstOrDefault(n => n.Tag is FileTreeNodeDto d &&
             string.Equals(d.LinkedEntityId, id, StringComparison.OrdinalIgnoreCase));
-        return any == null ? null : FolderOf(any.Tag is FileTreeNodeDto { IsFolder: true } ? any : any.Parent ?? any);
+        if (any != null) return FolderOf(any.Tag is FileTreeNodeDto { IsFolder: true } ? any : any.Parent ?? any);
+
+        // Relative path (e.g. "AttendanceProofs/2026-12-15/12" or a file path).
+        string wantPath = NormalizeRelPath(id);
+        if (wantPath.Length == 0) return null;
+        hit = all.FirstOrDefault(n => n.Tag is FileTreeNodeDto d &&
+            string.Equals(NormalizeRelPath(d.RelativePath), wantPath, StringComparison.OrdinalIgnoreCase));
+        if (hit != null) return hit;
+
+        // Schedule: worker subfolder not uploaded yet -> fall back to its parent date folder.
+        if (IsScheduleMode())
+        {
+            int slash = wantPath.LastIndexOf('/');
+            if (slash > 0)
+            {
+                string parentPath = wantPath[..slash];
+                hit = all.FirstOrDefault(n => n.Tag is FileTreeNodeDto { IsFolder: true } d &&
+                    string.Equals(NormalizeRelPath(d.RelativePath), parentPath, StringComparison.OrdinalIgnoreCase));
+                if (hit != null) return hit;
+            }
+        }
+        return null;
     }
 
     private void TryApplyPendingFocus()
@@ -897,6 +1005,8 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         string rel = (dto.RelativePath ?? string.Empty).Trim().Replace('\\', '/');
         string name = (dto.Name ?? string.Empty).Trim();
         return rel.Equals("_Inbox/Projects", StringComparison.OrdinalIgnoreCase)
+            || rel.Trim('/').Equals("AttendanceProofs", StringComparison.OrdinalIgnoreCase)
+            || rel.Trim('/').Equals("ScheduleSheets", StringComparison.OrdinalIgnoreCase)
             || rel.Equals("_Inbox/Claims", StringComparison.OrdinalIgnoreCase)
             || rel.Equals("_Inbox/Vehicles", StringComparison.OrdinalIgnoreCase)
             || name.StartsWith("Pending", StringComparison.OrdinalIgnoreCase)
@@ -921,10 +1031,24 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
 
     private void ShowHelp()
     {
+        if (IsScheduleMode())
+        {
+            MessageBox.Show(this,
+                "1. ATTENDANCE PROOFS\n" +
+                "   Telegram / WhatsApp check-in photos and manually attached proofs are filed under AttendanceProofs / <date> / <Staff ID>/. Newest dates are listed first.\n\n" +
+                "2. VIEW OR ATTACH PROOF FROM EXCEL\n" +
+                "   Double-click (or use the ▾ dropdown on) a 'Proof' cell in Daily Attendances or a 'Photo / Proof' cell in Attendance Entries to view the photo, AI verification and GPS pin, approve the entry, or attach a missing proof. Selecting the cell highlights its folder here.\n\n" +
+                "3. MANUAL SCHEDULE SHEETS\n" +
+                "   Drop hand-written or printed schedule sheets (PDF / images) into the dropzone above or onto a ScheduleSheets date folder to archive them on the server.\n\n" +
+                "4. BROWSING FILES\n" +
+                "   Double-click any file to open it read-only, or right-click → 'Jump to Row in Excel' to switch the board to that date and select the worker's row.",
+                "How to Use Server Files — Schedule Manager", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
         if (string.Equals(_managerKey, "vehicle", StringComparison.OrdinalIgnoreCase))
         {
             MessageBox.Show(this,
-                "1. DROP FUEL STATEMENTS\n" +
+                "1. NEW ENTRIES START WITH AN UPLOAD (FUEL & COMPLIANCE)\n" +
                 "   Drag & drop fuel statements (PETRONAS SmartPay / Shell Fleet Hub PDFs, CSV/Excel, or .zip) into the dropzone above. Statements are automatically parsed, deduplicated, reconciled (hour-meters, cross-card matching, Odometer Before), and filed under Fuel Statements / <Year>/. Unknown formats fall back to AI.\n\n" +
                 "2. REFRESH EXCEL\n" +
                 "   Click the green reload banner once processing finishes to refresh OdometersTable.\n\n" +
@@ -932,26 +1056,21 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
                 "   If a file shows [Eval Failed], hover over it for details, then right-click → 'Re-evaluate File with AI' or click '✦ Evaluate Pending'.\n\n" +
                 "4. BROWSING FILES\n" +
                 "   Double-click any file to open it read-only, or right-click → 'Jump to Row in Excel'.",
-                "How to Use Server Files — Vehicle Manager", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                "How to Use New Entry & Files — Vehicle Manager", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
         bool project = !string.Equals(_managerKey, "claim", StringComparison.OrdinalIgnoreCase);
-        string title = project ? "How to Use Server Files — Project Manager" : "How to Use Server Files — Claim Manager";
+        string title = project ? "How to Use New Entry & Files — Project Manager" : "How to Use New Entry & Files — Claim Manager";
         string body = project
-            ? "1. FASTEST WAY — UPLOAD PO, FOLDER, OR .ZIP\n" +
-              "   Drag & drop a PO/LOA PDF, a project folder (even with CLAIM & GAMBAR photos), or a OneDrive .zip into the dropzone above. AI reads the PO automatically, creates the project, and files all sibling documents and photos into the right subfolders.\n\n" +
-              "2. MANUAL ENTRY (NO FILE YET)\n" +
-              "   Type the project in Excel and Save (Ctrl+S). Without a file, Status is automatically set to Draft and an empty [Draft] folder is created in this tree. Later, drag the PO/letter onto that Draft folder (or right-click → Upload File(s) Here) to confirm it and unlock Active status.\n\n" +
+            ? "1. NEW ENTRIES START WITH AN UPLOAD (REQUIRED)\n   To create a new project, drag & drop its PO/LOA PDF, project folder (with CLAIM & GAMBAR photos), or OneDrive .zip into the dropzone above. AI reads the document, creates the project row automatically, and files all sibling documents and photos into the right subfolders.\n\n" +
+              "2. NO UPLOAD = DRAFT (UNCOMMITTED)\n   Typing a project directly in Excel without a file only saves a local Draft on your PC (not committed to the server). Upload the PO/LOA via the dropzone or right-click → 'Upload File(s) Here' to commit it and unlock Active status.\n\n" +
               "3. FIXING AI DETAILS OR FAILED FILES\n" +
               "   • Click the green reload banner once AI finishes, then edit any cell directly in Excel and Save.\n" +
               "   • If a file shows [Eval Failed], hover over it for details, then right-click → 'Re-evaluate File with AI' (retries in Vision mode) or click '✦ Evaluate Pending'.\n\n" +
               "4. BROWSING FILES\n" +
               "   Double-click any file to open a read-only copy, or right-click → 'Jump to Row in Excel'. Files are read-only and upload-only so nothing can be accidentally deleted."
-            : "1. DROP ONTO A PROJECT (RECOMMENDED)\n" +
-              "   Drag & drop receipts/invoices directly onto any Project folder (grouped by Year; use the Search box to filter by project code, name or file). They are filed into that project's 05_Claims folder and AI creates the claim with the Project ID pre-filled.\n\n" +
-              "   Or drop into the top dropzone to send them to the Inbox (auto-sorted by AI).\n\n" +
-              "2. MANUAL ENTRY (NO FILE YET)\n" +
-              "   Type the claim in Excel and Save (Ctrl+S); it is kept as Draft with an empty [Draft] folder here. Drag the receipt onto that Draft folder (or right-click → Upload File(s) Here) to confirm it.\n\n" +
+            : "1. NEW CLAIMS START WITH AN UPLOAD (REQUIRED)\n   Drag & drop receipts/invoices directly onto a Project folder below (filed into 05_Claims with Project ID pre-filled), or drop into the top dropzone to send to Inbox (auto-sorted by AI). AI creates the claim row automatically.\n\n" +
+              "2. NO UPLOAD = DRAFT (UNCOMMITTED)\n   Typing a claim directly in Excel without a receipt only keeps it as an uncommitted Draft. Upload the receipt onto the left pane (or its Draft folder) to commit it.\n\n" +
               "3. FAILED FILES\n" +
               "   If a file shows [Eval Failed], hover over it for details, then right-click → 'Re-evaluate File with AI' (Vision mode) or click '✦ Evaluate Pending'.\n\n" +
               "4. BROWSING FILES\n" +
@@ -1012,7 +1131,7 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
             node.ToolTipText =
                 "AI evaluation failed. How to proceed:\n" +
                 "1. Right-click this file → 'Re-evaluate File with AI' (retries in high-detail Vision mode), or click '✦ Evaluate Pending'.\n" +
-                "2. If it still fails (e.g. blurry scan or server spike), key the project/claim manually in Excel (it saves as Draft), then drag this file into its [Draft] folder to confirm it.\n\n" +
+                "2. If it still fails (e.g. blurry scan or server spike), key the project/claim manually in Excel (it saves as Pending), then drag this file into its [Pending] folder to confirm it.\n\n" +
                 "Technical details (Gemini):\n" + rawErr;
         }
         else if (!dto.IsFolder)
@@ -1033,7 +1152,11 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
             string.Equals(dto.Name, "UNASSIGNED", StringComparison.OrdinalIgnoreCase))
             node.ToolTipText = "Documents where AI could not detect a printed vehicle plate on the page.\nHover over individual files to see the reason and source PDF.";
 
-        foreach (var child in dto.Children.Where(c => HasVisibleNode(c, terms, selfSearch)))
+        IEnumerable<FileTreeNodeDto> children = dto.Children.Where(c => HasVisibleNode(c, terms, selfSearch));
+        // AttendanceProofs / ScheduleSheets: newest date folder first (whole subtree in Schedule Manager).
+        if (dto.IsFolder && (IsDatedScheduleRoot(dto) || (IsScheduleMode() && IsUnderDatedScheduleRoot(dto))))
+            children = SortDateDescending(children);
+        foreach (var child in children)
             node.Nodes.Add(CreateNode(child, terms, selfSearch));
         return node;
     }
@@ -1065,6 +1188,29 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         bool ro = IsReadOnly();
         var menu = new ContextMenuStrip();
         menu.Closed += (_, _) => BeginInvoke(new Action(menu.Dispose));
+
+        if (!dto.IsFolder && IsScheduleMode())
+        {
+            // Schedule files are proofs / archived sheets: no project/vehicle assignment, AI re-evaluation or Report Generator.
+            menu.Items.Add("Open (Read-Only)", null, async (_, _) => await OpenReadOnlyAsync(dto));
+            if (CanOpenInOneDrive(dto))
+                menu.Items.Add("Open in OneDrive", null, async (_, _) => await OpenNodeInOneDriveAsync(dto));
+            menu.Items.Add("Download / Save As...", null, async (_, _) => await DownloadSaveAsAsync(dto));
+            string rel = NormalizeRelPath(dto.RelativePath);
+            bool datedPath = rel.StartsWith("AttendanceProofs/", StringComparison.OrdinalIgnoreCase)
+                || rel.StartsWith("ScheduleSheets/", StringComparison.OrdinalIgnoreCase);
+            if (!string.IsNullOrWhiteSpace(dto.LinkedEntityId) || datedPath)
+            {
+                string navId = !string.IsNullOrWhiteSpace(dto.LinkedEntityId) ? dto.LinkedEntityId!.Trim() : rel;
+                menu.Items.Add(new ToolStripSeparator());
+                menu.Items.Add("Jump to Row in Excel", null, (_, _) =>
+                {
+                    try { _onNavigateToEntity?.Invoke(navId); }
+                    catch (Exception ex) { AppLogger.Warn($"[FileTree] Navigate failed: {ex.Message}"); }
+                });
+            }
+            return menu;
+        }
 
         if (!dto.IsFolder)
         {

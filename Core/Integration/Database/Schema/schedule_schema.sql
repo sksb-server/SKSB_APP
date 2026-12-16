@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS attendance_entries (
     CONSTRAINT uq_attendance_entries_natural UNIQUE (entry_date, entry_time, staff_id, entry_type, source)
 );
 CREATE INDEX IF NOT EXISTS ix_attendance_entries_date ON attendance_entries (entry_date);
+ALTER TABLE attendance_entries ADD COLUMN IF NOT EXISTS proof_metadata JSONB;
 
 CREATE TABLE IF NOT EXISTS daily_attendances (
     schedule_date         DATE          NOT NULL,

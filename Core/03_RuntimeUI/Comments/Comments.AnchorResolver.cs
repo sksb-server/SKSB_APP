@@ -26,7 +26,7 @@ public static class CommentAnchorResolver
     // =========================================================================
     private const string BoardTable = "DailyScheduleBoard";
     private static readonly string[] None = Array.Empty<string>();
-    private static readonly string[] BoardSheets = { "Daily Schedule", "Daily_Schedule", "Schedule" };
+    private static readonly string[] BoardSheets = { "Project Schedule", "Project_Schedule", "Duty Schedule", "Duty_Schedule", "Daily Schedule", "Daily_Schedule", "Schedule" };
 
     private static TableAnchorSpec P(string[] key, string[] labels, string prefix = "") => new(key, None, labels, prefix);
     private static TableAnchorSpec F(string[] primary, string[] composite, string[] labels, string prefix = "") => new(primary, composite, labels, prefix);
@@ -366,7 +366,7 @@ public static class CommentAnchorResolver
                     SheetName = sheetName,
                     TableName = BoardTable,
                     RecordKey = dateStr,
-                    RecordLabel = $"Daily Schedule — {dateStr}",
+                    RecordLabel = $"Project Schedule —{dateStr}",
                     CellAddress = cellAddress
                 };
         }
@@ -530,7 +530,7 @@ public static class CommentAnchorResolver
 
         if (commentDate.Length > 0 && !string.Equals(loaded, commentDate, StringComparison.OrdinalIgnoreCase))
         {
-            statusMessage = $"Daily Schedule is currently showing {(loaded.Length > 0 ? loaded : "another date")}, comment is for {commentDate}.";
+            statusMessage = $"Project Schedule is currently showing {(loaded.Length > 0 ? loaded : "another date")}, comment is for {commentDate}.";
             return true;
         }
 

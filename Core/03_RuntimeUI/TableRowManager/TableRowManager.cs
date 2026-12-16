@@ -420,20 +420,6 @@ public static partial class TableRowManager
                 return;
             }
 
-            // GUARD: History-preserving master tables (server rows are never hard-deleted)
-            if (NoHardDeleteMasterTables.Contains(tableName))
-            {
-                MessageBox.Show(
-                    $"Row deletion is disabled for '{tableName}' {NoHardDeleteGuidance(tableName)} " +
-                    "(To remove an unsaved blank/draft row, simply clear its cells.)",
-                    "Deletion Blocked (History Preserved)",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Warning
-                );
-                SheetOperations.ShowStatusConfirmation($"Deletion blocked: '{tableName}' preserves historical records.");
-                return;
-            }
-
             dynamic worksheet = table.Parent;
             dynamic dataBody = table.DataBodyRange;
             if (dataBody == null) return;
@@ -454,13 +440,42 @@ public static partial class TableRowManager
 
             if (rowIndicesToDelete.Count == 0) return;
 
-            var confirmResult = MessageBox.Show(
-                $"Are you sure you want to delete {rowIndicesToDelete.Count} selected row(s) from '{tableName}'?\n\n" +
-                "This change will be permanently committed to the database upon save.",
-                "Confirm Delete Row",
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Question
-            );
+            DialogResult confirmResult;
+
+            // GUARD: History-preserving master tables (server rows are never hard-deleted; local Draft/blank rows may be)
+            if (NoHardDeleteMasterTables.Contains(tableName))
+            {
+                if (!AreAllSelectedRowsDraftOrEmpty(table, rowIndicesToDelete, tableName))
+                {
+                    MessageBox.Show(
+                        $"Row deletion is disabled for '{tableName}' {NoHardDeleteGuidance(tableName)} " +
+                        "(Only uncommitted 'Draft' or blank rows can be deleted with Ctrl+Shift+D.)",
+                        "Deletion Blocked (History Preserved)",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning
+                    );
+                    SheetOperations.ShowStatusConfirmation($"Deletion blocked: '{tableName}' preserves historical records.");
+                    return;
+                }
+
+                confirmResult = MessageBox.Show(
+                    $"Delete {rowIndicesToDelete.Count} selected draft row(s) from '{tableName}'?\n\n" +
+                    "Draft rows are local-only and will be removed from this sheet.",
+                    "Confirm Delete Draft Row",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Question
+                );
+            }
+            else
+            {
+                confirmResult = MessageBox.Show(
+                    $"Are you sure you want to delete {rowIndicesToDelete.Count} selected row(s) from '{tableName}'?\n\n" +
+                    "This change will be permanently committed to the database upon save.",
+                    "Confirm Delete Row",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Question
+                );
+            }
             if (confirmResult != DialogResult.Yes) return;
 
             WithUnfilteredTable((object)table, () =>
@@ -498,6 +513,70 @@ public static partial class TableRowManager
         catch (Exception ex)
         {
             AppLogger.Error("DeleteSelectedRowCommand failed", ex);
+        }
+    }
+
+    /// <summary>
+    /// True when every selected ListRow is either blank (all non-formula cells empty) or an uncommitted
+    /// 'Draft' row (Claims tables additionally require an empty / non-positive 'Claim ID').
+    /// </summary>
+    private static bool AreAllSelectedRowsDraftOrEmpty(dynamic table, HashSet<int> rowIndices, string tableName)
+    {
+        try
+        {
+            int colCount = (int)table.ListColumns.Count;
+            int statusCol = -1;
+            int claimIdCol = -1;
+
+            object? headerRaw = table.HeaderRowRange.Value2;
+            for (int c = 1; c <= colCount; c++)
+            {
+                object? h = headerRaw is object[,] ha ? ha[1, c] : headerRaw;
+                string header = (Convert.ToString(h, CultureInfo.InvariantCulture) ?? string.Empty).Trim();
+                if (statusCol < 0 && header.Equals("Status", StringComparison.OrdinalIgnoreCase)) statusCol = c;
+                else if (claimIdCol < 0 && header.Equals("Claim ID", StringComparison.OrdinalIgnoreCase)) claimIdCol = c;
+            }
+
+            bool isClaimsTable = tableName.IndexOf("Claim", StringComparison.OrdinalIgnoreCase) >= 0;
+
+            foreach (int idx in rowIndices)
+            {
+                dynamic rowRange = table.ListRows[idx].Range;
+                object? valuesRaw = rowRange.Value2;
+                object? formulasRaw = rowRange.Formula;
+
+                object? ValueAt(int c) => valuesRaw is object[,] va ? va[1, c] : valuesRaw;
+                string FormulaAt(int c) =>
+                    Convert.ToString(formulasRaw is object[,] fa ? fa[1, c] : formulasRaw, CultureInfo.InvariantCulture) ?? string.Empty;
+                string TextAt(int c) =>
+                    (Convert.ToString(ValueAt(c), CultureInfo.InvariantCulture) ?? string.Empty).Trim();
+
+                bool isBlank = true;
+                for (int c = 1; c <= colCount; c++)
+                {
+                    if (FormulaAt(c).StartsWith("=")) continue;
+                    if (!string.IsNullOrWhiteSpace(TextAt(c))) { isBlank = false; break; }
+                }
+                if (isBlank) continue;
+
+                if (statusCol < 0 || !TextAt(statusCol).Equals("Draft", StringComparison.OrdinalIgnoreCase))
+                    return false;
+
+                if (isClaimsTable && claimIdCol > 0)
+                {
+                    string claimIdText = TextAt(claimIdCol);
+                    if (!string.IsNullOrWhiteSpace(claimIdText) &&
+                        !(double.TryParse(claimIdText, NumberStyles.Any, CultureInfo.InvariantCulture, out double claimId) && claimId <= 0))
+                        return false;
+                }
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"AreAllSelectedRowsDraftOrEmpty failed for '{tableName}': {ex.Message}");
+            return false;
         }
     }
 

@@ -262,7 +262,7 @@ internal sealed class ClaimSplitDialog : Form
                 c = new ClaimRecord
                 {
                     ClaimId = 0,
-                    Status = ClaimStatus.Draft,
+                    Status = ClaimStatus.Pending_Approval,
                     IsApproved = false,
                     ApprovedBy = string.Empty,
                     ApprovedDate = null,

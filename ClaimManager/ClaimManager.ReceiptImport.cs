@@ -67,7 +67,7 @@ internal sealed class ClaimReceiptBatchItem
 
 /// <summary>
 /// AI receipt import: (A) read workbook / lookup context on the STA macro thread, (B) call Gemini on a background
-/// thread, (C) review each receipt in <see cref="ClaimReceiptImportDialog"/> and insert confirmed claims as Draft
+/// thread, (C) review each receipt in <see cref="ClaimReceiptImportDialog"/> and insert confirmed claims as Pending Approval
 /// rows with the receipt queued for upload on 'Save to System'.
 /// </summary>
 internal static class ClaimReceiptImporter
@@ -173,7 +173,7 @@ internal static class ClaimReceiptImporter
             int filesQueued = 0;
             foreach (var r in accepted)
             {
-                r.Record.Status = ClaimStatus.Draft;
+                r.Record.Status = ClaimStatus.Pending_Approval;
                 r.Record.SubmittedVia = ClaimSources.SksbApp;
                 foreach (var f in r.Files)
                 {
@@ -215,7 +215,7 @@ internal static class ClaimReceiptImporter
         var sb = new StringBuilder();
         if (inserted > 0)
         {
-            sb.AppendLine($"{inserted} claim{(inserted == 1 ? string.Empty : "s")} added to '{SheetMapper.MasterSheetName}' as Draft.");
+            sb.AppendLine($"{inserted} claim{(inserted == 1 ? string.Empty : "s")} added to '{SheetMapper.MasterSheetName}' as Pending Approval.");
             sb.AppendLine();
             sb.AppendLine("Review or edit any cell if needed, then click 'Save to System' to commit.");
             sb.AppendLine($"{filesQueued} file{(filesQueued == 1 ? string.Empty : "s")} queued; they will be uploaded automatically when you click 'Save to System'.");
@@ -549,7 +549,7 @@ internal static class ClaimReceiptImporter
 
         var c = new ClaimRecord
         {
-            Status = ClaimStatus.Draft,
+            Status = ClaimStatus.Pending_Approval,
             SubmittedVia = ClaimSources.SksbApp,
             VendorName = GeminiClient.SanitizeExcelText(Str(root, "vendor_name"), 120),
             ReceiptNo = GeminiClient.SanitizeExcelText(Str(root, "receipt_no"), 60),

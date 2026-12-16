@@ -18,6 +18,7 @@
 	  <EmbeddedResource Include="Integration\Database\Schema\collective_dictionary_schema.sql" LogicalName="collective_dictionary_schema.sql" />
 	  <EmbeddedResource Include="Integration\Database\Schema\app_settings_schema.sql" LogicalName="app_settings_schema.sql" />
 	  <EmbeddedResource Include="Integration\Database\Schema\ai_learning_schema.sql" LogicalName="ai_learning_schema.sql" />
+	  <EmbeddedResource Include="Integration\Database\Schema\ai_search_logs_schema.sql" LogicalName="ai_search_logs_schema.sql" />
 	  <EmbeddedResource Include="Integration\Database\Schema\auth_schema.sql" LogicalName="auth_schema.sql" />
 	  <EmbeddedResource Include="Integration\Database\Schema\comments_schema.sql" LogicalName="comments_schema.sql" />
 	  <EmbeddedResource Include="Integration\Database\Schema\notifications_schema.sql" LogicalName="notifications_schema.sql" />
@@ -38,6 +39,7 @@
 		<PackageReference Include="Npgsql" Version="8.0.3" />
 		<PackageReference Include="Dapper" Version="2.1.35" />
 		<PackageReference Include="PDFsharp" Version="6.1.1" />
+		<PackageReference Include="QRCoder" Version="1.6.0" />
 		<PackageReference Include="FirebirdSql.Data.FirebirdClient" Version="10.3.1" />
 	</ItemGroup>
 

@@ -1,4 +1,4 @@
-namespace SKSB_App.Core.RuntimeUI.Auth;
+﻿namespace SKSB_App.Core.RuntimeUI.Auth;
 
 #if DEBUG
 using SKSB_App.Core.Integration.Auth;
@@ -15,31 +15,22 @@ public sealed class UsersAdminPanel : UserControl
     private static readonly Color Emerald600 = Color.FromArgb(5, 150, 105);
 
     private static readonly string[] NotifyModes = { "instant", "daily_digest", "in_app_only" };
-    private static readonly string[] LevelLabels =
+    private static readonly string[] LevelLabels = { "None", "Read-Only", "Edit" };
+    private static readonly string[] LangCodes = { "", "en", "id", "ms", "ms-en", "zh" };
+    private static readonly string[] LangLabels = { "(Default)", "en", "id", "ms", "ms-en", "zh" };
+
+    private static int ToMatrixIndex(ManagerAccessLevel level) => level switch
     {
-        "None",
-        "Fallback Access",
-        "Read-Only",
-        "Read-Only + Fallback Access",
-        "Edit"
+        ManagerAccessLevel.Edit => 2,
+        ManagerAccessLevel.ReadOnly => 1,
+        _ => 0
     };
 
-    /// <summary>Maps a stored level + fallback flag to a matrix dropdown index. Edit ignores fallback.</summary>
-    private static int ToMatrixIndex(ManagerAccessLevel level, bool isFallback) => level switch
+    private static ManagerAccessLevel FromMatrixIndex(int index) => index switch
     {
-        ManagerAccessLevel.Edit => 4,
-        ManagerAccessLevel.ReadOnly => isFallback ? 3 : 2,
-        _ => isFallback ? 1 : 0
-    };
-
-    /// <summary>Decodes a matrix dropdown index into access level + fallback flag.</summary>
-    private static (ManagerAccessLevel Level, bool IsFallback) FromMatrixIndex(int index) => index switch
-    {
-        1 => (ManagerAccessLevel.None, true),
-        2 => (ManagerAccessLevel.ReadOnly, false),
-        3 => (ManagerAccessLevel.ReadOnly, true),
-        4 => (ManagerAccessLevel.Edit, false),
-        _ => (ManagerAccessLevel.None, false)
+        2 => ManagerAccessLevel.Edit,
+        1 => ManagerAccessLevel.ReadOnly,
+        _ => ManagerAccessLevel.None
     };
 
     private DataGridView _grid = null!;
@@ -56,6 +47,18 @@ public sealed class UsersAdminPanel : UserControl
     private DataGridView _delegGrid = null!;
     private CheckBox _chkAllDeleg = null!;
     private Label _lblAutoFallback = null!;
+    private TextBox _txtRole = null!;
+    private readonly Dictionary<string, CheckBox> _fallback = new(StringComparer.OrdinalIgnoreCase);
+    private ComboBox _cboLang = null!, _cboDefMode = null!, _cboDefLang = null!;
+    private DataGridView _botGrid = null!, _upGrid = null!;
+    private Button _btnResetBot = null!, _btnUpRefresh = null!, _btnCancelRule = null!, _btnSaveDefaults = null!, _btnApplyDefaults = null!;
+    private TextBox _txtDefSchedule = null!, _txtDefCheckin = null!;
+    private NumericUpDown _numDefEsc = null!;
+    private LinkLabel _lnkTgStaff = null!;
+    private List<UpcomingNotifRow> _upcoming = new();
+
+    /// <summary>Raised with the StaffId when the admin clicks "Open in Telegram Staff".</summary>
+    public event Action<long>? OpenTelegramStaffRequested;
     private readonly ToolTip _tip = new();
     private List<DeviceBinding> _userPcs = new();
     private List<DeviceBinding> _bindings = new();
@@ -66,6 +69,31 @@ public sealed class UsersAdminPanel : UserControl
     private bool _updatingSelfSetup;
     private Dictionary<long, (string ShortName, string Email)> _staffLookup = new();
     private bool _loading;
+    private GroupBox _focusGroup = null!;
+    private TreeView _tvFocus = null!;
+    private Button _btnClearFocus = null!;
+    private bool _updatingFocusTree;
+    private Dictionary<string, List<string>> _projectCategoryCompanies = new(StringComparer.OrdinalIgnoreCase);
+
+    private Dictionary<long, StaffTelegramLink> _telegramLinks = new();
+    private PictureBox _picRef = null!;
+    private Label _lblPhotoStatus = null!, _lblTgStatus = null!;
+    private Button _btnPhotoRefresh = null!, _btnPhotoView = null!, _btnPhotoApprove = null!, _btnPhotoReject = null!;
+    private CancellationTokenSource? _photoCts;
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            try { _photoCts?.Cancel(); } catch { }
+            _photoCts?.Dispose();
+            _photoCts = null;
+            var img = _picRef?.Image;
+            if (_picRef != null) _picRef.Image = null;
+            img?.Dispose();
+        }
+        base.Dispose(disposing);
+    }
 
     public UsersAdminPanel()
     {
@@ -136,24 +164,18 @@ public sealed class UsersAdminPanel : UserControl
         split.Panel1.Padding = new Padding(0, 0, 6, 0);
         split.Panel1.Controls.Add(left);
 
-        // --- Right: editor (scrollable) ---
-        var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Slate50 };
-        var editor = new TableLayoutPanel
-        {
-            Dock = DockStyle.Top,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            ColumnCount = 2,
-            Padding = new Padding(6, 0, 6, 6)
-        };
-        editor.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        editor.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        // --- Right: 5 tabs + shared Save bar ---
+        var rightHost = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
+        rightHost.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+        rightHost.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        var tabs = new TabControl { Dock = DockStyle.Fill };
+
+        // ===== Tab 1: Role & Access =====
+        var tabRole = NewEditorTab("Role & Access", out var scroll, out var editor);
 
         _txtUsername = MakeText();
         _txtDisplay = MakeText();
         _txtEmail = MakeText();
-        _cboNotify = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
-        _cboNotify.Items.AddRange(NotifyModes);
         _txtStaffId = MakeText();
         _txtStaffId.TextChanged += (s, e) => ApplyStaffDerivedFields();
         _txtErp = MakeText();
@@ -162,13 +184,14 @@ public sealed class UsersAdminPanel : UserControl
         var adminNote = new Label { Text = "Full Edit access to all managers — requires password", AutoSize = true, ForeColor = Slate500 };
         var adminRow = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = false };
         adminRow.Controls.AddRange(new Control[] { _chkAdmin, adminNote });
+        _txtRole = new TextBox { Dock = DockStyle.Fill, Multiline = true, Height = 56, MinimumSize = new Size(220, 56), ScrollBars = ScrollBars.Vertical };
 
         AddRow(editor, "Username", _txtUsername);
         AddRow(editor, "Display Name", _txtDisplay);
         AddRow(editor, "Email", _txtEmail);
-        AddRow(editor, "Notification Mode", _cboNotify);
         AddRow(editor, "Staff ID (optional)", _txtStaffId);
         AddRow(editor, "ERP Username (on hold until SQL migration)", _txtErp);
+        AddRow(editor, "Role Description (AI context)", _txtRole);
         AddRow(editor, "", _chkActive);
         AddRow(editor, "", adminRow);
 
@@ -190,7 +213,7 @@ public sealed class UsersAdminPanel : UserControl
         pwdGroup.Controls.Add(pwdTbl);
         AddSpan(editor, pwdGroup);
 
-        // Matrix group
+        // Matrix group (None / Read-Only / Edit)
         var matrixGroup = MakeGroup("Manager Access Matrix");
         var matrixTbl = NewInnerTable();
         foreach (string key in ManagerKeys.All)
@@ -212,7 +235,125 @@ public sealed class UsersAdminPanel : UserControl
         matrixGroup.Controls.Add(matrixTbl);
         AddSpan(editor, matrixGroup);
 
-        // PC binding group
+        // Fallback managers (checkboxes)
+        var fbGroup = MakeGroup("Fallback Managers");
+        var fbFlow = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = true, MaximumSize = new Size(460, 0) };
+        var fbHint = new Label
+        {
+            Text = "Checked managers are covered automatically when their primary holders are on leave.",
+            AutoSize = true, MaximumSize = new Size(440, 0), ForeColor = Slate500, Margin = new Padding(0, 0, 0, 4)
+        };
+        var fbTbl = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1 };
+        foreach (string key in ManagerKeys.All)
+        {
+            var chk = new CheckBox { Text = ManagerKeys.DisplayName(key), AutoSize = true, Margin = new Padding(0, 0, 12, 2) };
+            _fallback[key] = chk;
+            fbFlow.Controls.Add(chk);
+        }
+        fbTbl.Controls.Add(fbHint);
+        fbTbl.Controls.Add(fbFlow);
+        fbGroup.Controls.Add(fbTbl);
+        AddSpan(editor, fbGroup);
+        tabs.TabPages.Add(tabRole);
+
+        // ===== Tab 2: Focus & Delegations =====
+        var tabFocus = NewEditorTab("Focus & Delegations", out _, out var focusEditor);
+        _focusGroup = MakeGroup("Project Manager Focus");
+        var focusTbl = NewInnerTable();
+        var focusHint = new Label
+        {
+            Text = "Leave unchecked for All Projects. Checked items auto-filter Project Manager on open & Reset to Default.",
+            AutoSize = true, MaximumSize = new Size(440, 0), ForeColor = Slate500, Margin = new Padding(0, 0, 0, 4)
+        };
+        AddSpan(focusTbl, focusHint);
+        _tvFocus = new TreeView
+        {
+            CheckBoxes = true, Height = 165, Dock = DockStyle.Fill, BorderStyle = BorderStyle.FixedSingle,
+            ShowLines = true, ShowPlusMinus = true, ShowRootLines = true
+        };
+        _tvFocus.AfterCheck += OnFocusAfterCheck;
+        AddSpan(focusTbl, _tvFocus);
+        _btnClearFocus = MakeButton("Clear All (All Projects)", false);
+        _btnClearFocus.Click += (s, e) =>
+        {
+            _updatingFocusTree = true;
+            try { foreach (TreeNode n in _tvFocus.Nodes) { n.Checked = false; foreach (TreeNode c in n.Nodes) c.Checked = false; } }
+            finally { _updatingFocusTree = false; }
+        };
+        AddSpan(focusTbl, _btnClearFocus);
+        _focusGroup.Controls.Add(focusTbl);
+        AddSpan(focusEditor, _focusGroup);
+        _chkAdmin.CheckedChanged += (s, e) => UpdateProjectFocusEnabled();
+        _matrix[ManagerKeys.Project].SelectedIndexChanged += (s, e) => UpdateProjectFocusEnabled();
+
+        var delGroup = MakeGroup("Leave Delegations");
+        var delTbl = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1 };
+        _chkAllDeleg = new CheckBox { Text = "Show all delegations", AutoSize = true };
+        _chkAllDeleg.CheckedChanged += (s, e) => RenderDelegations();
+        _delegGrid = NewGrid(150);
+        _btnAddDeleg = MakeButton("Add Leave Delegation", true);
+        _btnRevokeDeleg = MakeButton("Revoke Selected", false);
+        _btnAddDeleg.Click += (s, e) => AddDelegation();
+        _btnRevokeDeleg.Click += (s, e) => RevokeDelegation();
+        var delBar = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
+        delBar.Controls.AddRange(new Control[] { _btnAddDeleg, _btnRevokeDeleg, _chkAllDeleg });
+        _lblAutoFallback = new Label { AutoSize = true, ForeColor = Slate500, MaximumSize = new Size(520, 0), Margin = new Padding(0, 4, 0, 0) };
+        delTbl.Controls.Add(delBar);
+        delTbl.Controls.Add(_delegGrid);
+        delTbl.Controls.Add(_lblAutoFallback);
+        delGroup.Controls.Add(delTbl);
+        AddSpan(focusEditor, delGroup);
+        tabs.TabPages.Add(tabFocus);
+
+        // ===== Tab 3: Notifications =====
+        var tabNotif = NewEditorTab("Notifications", out _, out var notifEditor);
+        _cboNotify = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
+        _cboNotify.Items.AddRange(NotifyModes);
+        _cboLang = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
+        _cboLang.Items.AddRange(LangLabels);
+        AddRow(notifEditor, "Email Notification Mode", _cboNotify);
+        AddRow(notifEditor, "Preferred Language", _cboLang);
+
+        var botGroup = MakeGroup("Telegram Bot Notification Preferences");
+        var botTbl = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1 };
+        _botGrid = NewGrid(170);
+        _botGrid.ReadOnly = false;
+        _botGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Category", HeaderText = "Category", ReadOnly = true });
+        _botGrid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "Enabled", HeaderText = "Enabled" });
+        _botGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Time", HeaderText = "Custom Time (HH:mm)" });
+        _botGrid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Delay", HeaderText = "Delay (min)" });
+        _btnResetBot = MakeButton("Reset to Defaults", false);
+        _btnResetBot.Click += (s, e) => ResetBotPrefs();
+        var botHint = new Label
+        {
+            Text = "Saved together with the user (Save User & Permissions). Requires a linked Staff ID.",
+            AutoSize = true, MaximumSize = new Size(440, 0), ForeColor = Slate500, Margin = new Padding(0, 4, 0, 0)
+        };
+        botTbl.Controls.Add(_botGrid);
+        botTbl.Controls.Add(_btnResetBot);
+        botTbl.Controls.Add(botHint);
+        botGroup.Controls.Add(botTbl);
+        AddSpan(notifEditor, botGroup);
+
+        var upGroup = MakeGroup("Upcoming Notifications & Rules");
+        var upTbl = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1 };
+        _upGrid = NewGrid(150);
+        foreach (string h in new[] { "Source", "Category", "Title", "Priority", "When" })
+            _upGrid.Columns.Add(h, h);
+        _btnUpRefresh = MakeButton("Refresh", false);
+        _btnCancelRule = MakeButton("Cancel Selected Rule", false);
+        _btnUpRefresh.Click += (s, e) => RenderUpcoming();
+        _btnCancelRule.Click += (s, e) => CancelSelectedRule();
+        var upBar = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
+        upBar.Controls.AddRange(new Control[] { _btnUpRefresh, _btnCancelRule });
+        upTbl.Controls.Add(upBar);
+        upTbl.Controls.Add(_upGrid);
+        upGroup.Controls.Add(upTbl);
+        AddSpan(notifEditor, upGroup);
+        tabs.TabPages.Add(tabNotif);
+
+        // ===== Tab 4: PC & Login =====
+        var tabPc = NewEditorTab("PC & Login", out _, out var pcEditor);
         var pcGroup = MakeGroup("PC Device Binding");
         var pcTbl = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1 };
         _lstPcs = new ListBox { Dock = DockStyle.Fill, Height = 64, IntegralHeight = false };
@@ -230,52 +371,82 @@ public sealed class UsersAdminPanel : UserControl
         pcTbl.Controls.Add(_lstPcs);
         pcTbl.Controls.Add(pcBar);
         pcGroup.Controls.Add(pcTbl);
-        AddSpan(editor, pcGroup);
+        AddSpan(pcEditor, pcGroup);
 
-        // Leave delegation group
-        var delGroup = MakeGroup("Leave Delegations");
-        var delTbl = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1 };
-        _chkAllDeleg = new CheckBox { Text = "Show all delegations", AutoSize = true };
-        _chkAllDeleg.CheckedChanged += (s, e) => RenderDelegations();
-        _delegGrid = new DataGridView
+        var tgGroup = MakeGroup("Telegram");
+        var tgRow = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false };
+        _lblTgStatus = new Label { AutoSize = true, Margin = new Padding(0, 3, 12, 0) };
+        _lnkTgStaff = new LinkLabel { Text = "Open in Telegram Staff", AutoSize = true, Margin = new Padding(0, 3, 0, 0) };
+        _lnkTgStaff.LinkClicked += (s, e) =>
         {
-            Dock = DockStyle.Fill,
-            Height = 150,
-            ReadOnly = true,
-            AllowUserToAddRows = false,
-            AllowUserToDeleteRows = false,
-            AllowUserToResizeRows = false,
-            RowHeadersVisible = false,
-            SelectionMode = DataGridViewSelectionMode.FullRowSelect,
-            MultiSelect = false,
-            AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.AllCells,
-            BackgroundColor = Color.White,
-            BorderStyle = BorderStyle.FixedSingle,
-            EnableHeadersVisualStyles = false
+            if (_current is { StaffId: > 0 } c) OpenTelegramStaffRequested?.Invoke(c.StaffId!.Value);
         };
-        _delegGrid.ColumnHeadersDefaultCellStyle.BackColor = Slate800;
-        _delegGrid.ColumnHeadersDefaultCellStyle.ForeColor = Color.White;
-        _delegGrid.ColumnHeadersDefaultCellStyle.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
-        _btnAddDeleg = MakeButton("Add Leave Delegation", true);
-        _btnRevokeDeleg = MakeButton("Revoke Selected", false);
-        _btnAddDeleg.Click += (s, e) => AddDelegation();
-        _btnRevokeDeleg.Click += (s, e) => RevokeDelegation();
-        var delBar = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
-        delBar.Controls.AddRange(new Control[] { _btnAddDeleg, _btnRevokeDeleg, _chkAllDeleg });
-        _lblAutoFallback = new Label { AutoSize = true, ForeColor = Slate500, MaximumSize = new Size(520, 0), Margin = new Padding(0, 4, 0, 0) };
-        delTbl.Controls.Add(delBar);
-        delTbl.Controls.Add(_delegGrid);
-        delTbl.Controls.Add(_lblAutoFallback);
-        delGroup.Controls.Add(delTbl);
-        AddSpan(editor, delGroup);
+        tgRow.Controls.AddRange(new Control[] { _lblTgStatus, _lnkTgStaff });
+        tgGroup.Controls.Add(tgRow);
+        AddSpan(pcEditor, tgGroup);
+
+        var photoGroup = MakeGroup("Reference Profile Picture");
+        var photoRow = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = false };
+        _picRef = new PictureBox
+        {
+            Size = new Size(96, 96), SizeMode = PictureBoxSizeMode.Zoom, BorderStyle = BorderStyle.FixedSingle,
+            BackColor = Slate200, Margin = new Padding(0, 0, 10, 0)
+        };
+        _lblPhotoStatus = new Label { AutoSize = true, MaximumSize = new Size(360, 0), ForeColor = Slate500, Margin = new Padding(0, 0, 0, 6) };
+        _btnPhotoRefresh = MakeButton("Refresh", false);
+        _btnPhotoView = MakeButton("View Full", false);
+        _btnPhotoApprove = MakeButton("Approve", true);
+        _btnPhotoReject = MakeButton("Reject", false);
+        _btnPhotoRefresh.Click += (s, e) => { _ = LoadReferencePhotoAsync(); RenderPhotoState(); };
+        _btnPhotoView.Click += async (s, e) => await ViewFullPhotoAsync();
+        _btnPhotoApprove.Click += (s, e) => ApprovePhoto();
+        _btnPhotoReject.Click += (s, e) => RejectPhoto();
+        var photoBtns = new FlowLayoutPanel { AutoSize = true, WrapContents = true, MaximumSize = new Size(360, 0), Margin = new Padding(0) };
+        photoBtns.Controls.AddRange(new Control[] { _btnPhotoRefresh, _btnPhotoView, _btnPhotoApprove, _btnPhotoReject });
+        var photoRight = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Margin = new Padding(0) };
+        photoRight.Controls.AddRange(new Control[] { _lblPhotoStatus, photoBtns });
+        photoRow.Controls.AddRange(new Control[] { _picRef, photoRight });
+        photoGroup.Controls.Add(photoRow);
+        AddSpan(pcEditor, photoGroup);
+        tabs.TabPages.Add(tabPc);
+
+        // ===== Tab 5: Defaults (All Users) =====
+        var tabDef = NewEditorTab("Defaults (All Users)", out _, out var defEditor);
+        _cboDefMode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
+        _cboDefMode.Items.AddRange(NotifyModes);
+        _cboDefLang = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
+        _cboDefLang.Items.AddRange(LangLabels);
+        _txtDefSchedule = MakeText();
+        _txtDefCheckin = MakeText();
+        _numDefEsc = new NumericUpDown { Minimum = 0, Maximum = 1440, Dock = DockStyle.Fill };
+        AddRow(defEditor, "Default Email Notification Mode", _cboDefMode);
+        AddRow(defEditor, "Default Language", _cboDefLang);
+        AddRow(defEditor, "Schedule Push Time (HH:mm)", _txtDefSchedule);
+        AddRow(defEditor, "Check-in Reminder Time (HH:mm)", _txtDefCheckin);
+        AddRow(defEditor, "Escalation Delay (min)", _numDefEsc);
+        _btnSaveDefaults = MakeButton("Save Defaults", true);
+        _btnApplyDefaults = MakeButton("Apply to All Active Users", false);
+        _btnSaveDefaults.Click += (s, e) => SaveDefaults();
+        _btnApplyDefaults.Click += (s, e) => ApplyDefaultsToAll();
+        var defBar = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true };
+        defBar.Controls.AddRange(new Control[] { _btnSaveDefaults, _btnApplyDefaults });
+        AddSpan(defEditor, defBar);
+        var defNote = new Label
+        {
+            Text = "Defaults apply to new users. 'Apply to All Active Users' overwrites every active user's email notification mode.",
+            AutoSize = true, MaximumSize = new Size(460, 0), ForeColor = Slate500
+        };
+        AddSpan(defEditor, defNote);
+        tabs.TabPages.Add(tabDef);
 
         _btnSave = MakeButton("Save User & Permissions", true);
         _btnSave.Click += (s, e) => SaveUser();
-        AddSpan(editor, _btnSave);
+        _btnSave.Margin = new Padding(6, 6, 0, 0);
 
-        scroll.Controls.Add(editor);
+        rightHost.Controls.Add(tabs, 0, 0);
+        rightHost.Controls.Add(_btnSave, 0, 1);
         split.Panel2.Padding = new Padding(6, 0, 0, 0);
-        split.Panel2.Controls.Add(scroll);
+        split.Panel2.Controls.Add(rightHost);
 
         Controls.Add(split);
         Padding = new Padding(2);
@@ -301,6 +472,49 @@ public sealed class UsersAdminPanel : UserControl
         };
         b.FlatAppearance.BorderColor = primary ? Indigo600 : Slate200;
         return b;
+    }
+
+    private TabPage NewEditorTab(string title, out Panel scroll, out TableLayoutPanel editor)
+    {
+        var page = new TabPage(title) { BackColor = Slate50 };
+        scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Slate50 };
+        editor = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 2,
+            Padding = new Padding(6, 0, 6, 6)
+        };
+        editor.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        editor.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        scroll.Controls.Add(editor);
+        page.Controls.Add(scroll);
+        return page;
+    }
+
+    private DataGridView NewGrid(int height)
+    {
+        var g = new DataGridView
+        {
+            Dock = DockStyle.Fill,
+            Height = height,
+            ReadOnly = true,
+            AllowUserToAddRows = false,
+            AllowUserToDeleteRows = false,
+            AllowUserToResizeRows = false,
+            RowHeadersVisible = false,
+            SelectionMode = DataGridViewSelectionMode.FullRowSelect,
+            MultiSelect = false,
+            AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.AllCells,
+            BackgroundColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle,
+            EnableHeadersVisualStyles = false
+        };
+        g.ColumnHeadersDefaultCellStyle.BackColor = Slate800;
+        g.ColumnHeadersDefaultCellStyle.ForeColor = Color.White;
+        g.ColumnHeadersDefaultCellStyle.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
+        return g;
     }
 
     private static TextBox MakeText() => new() { Dock = DockStyle.Fill, MinimumSize = new Size(220, 0) };
@@ -332,6 +546,125 @@ public sealed class UsersAdminPanel : UserControl
         t.Controls.Add(c, 1, row);
     }
 
+    // =========================================================================
+    // PROJECT MANAGER FOCUS
+    // =========================================================================
+    private static readonly string[] FocusCategories = { "iJob", "MWO", "PVT", "Other" };
+    private static readonly (string Key, string Text)[] FocusInternalGroups =
+    {
+        ("Vehicle", "Vehicle"), ("Office", "Office / Admin / IT"), ("Other", "Other")
+    };
+
+    private void UpdateProjectFocusEnabled()
+    {
+        if (_focusGroup == null || _chkAdmin == null) return;
+        _focusGroup.Enabled = _current != null && (_chkAdmin.Checked || _matrix[ManagerKeys.Project].SelectedIndex > 0);
+    }
+
+    private void OnFocusAfterCheck(object? sender, TreeViewEventArgs e)
+    {
+        if (_updatingFocusTree) return;
+        _updatingFocusTree = true;
+        try
+        {
+            var node = e.Node!;
+            if (node.Parent == null)
+            {
+                foreach (TreeNode c in node.Nodes) c.Checked = node.Checked;
+            }
+            else
+            {
+                var parent = node.Parent;
+                if (!node.Checked) parent.Checked = false;
+                else if (parent.Nodes.Count > 0 && parent.Nodes.Cast<TreeNode>().All(c => c.Checked)) parent.Checked = true;
+            }
+        }
+        finally { _updatingFocusTree = false; }
+    }
+
+    private void RebuildProjectFocusTree(ProjectFocusConfig? saved)
+    {
+        _updatingFocusTree = true;
+        _tvFocus.BeginUpdate();
+        try
+        {
+            _tvFocus.Nodes.Clear();
+            var general = saved?.General ?? new List<string>();
+            foreach (string cat in FocusCategories)
+            {
+                var companies = new List<string>();
+                if (_projectCategoryCompanies.TryGetValue(cat, out var assigned)) companies.AddRange(assigned);
+                foreach (string entry in general)
+                {
+                    string t = entry?.Trim() ?? string.Empty;
+                    int i = t.IndexOf(':');
+                    if (i <= 0 || !t[..i].Equals(cat, StringComparison.OrdinalIgnoreCase)) continue;
+                    string comp = t[(i + 1)..].Trim();
+                    if (comp.Length > 0 && comp != "*" && !companies.Contains(comp, StringComparer.OrdinalIgnoreCase)) companies.Add(comp);
+                }
+                companies = companies.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(c => c, StringComparer.OrdinalIgnoreCase).ToList();
+
+                var parent = new TreeNode($"{cat} (All)") { Tag = $"G:{cat}:*" };
+                bool allChecked = general.Any(g => string.Equals(g?.Trim(), $"{cat}:*", StringComparison.OrdinalIgnoreCase));
+                bool anyChild = false;
+                foreach (string comp in companies)
+                {
+                    bool on = allChecked || general.Any(g => string.Equals(g?.Trim(), $"{cat}:{comp}", StringComparison.OrdinalIgnoreCase));
+                    parent.Nodes.Add(new TreeNode(comp) { Tag = $"G:{cat}:{comp}", Checked = on });
+                    anyChild |= on;
+                }
+                parent.Checked = allChecked;
+                _tvFocus.Nodes.Add(parent);
+                if (anyChild) parent.Expand();
+            }
+
+            var inner = saved?.Internal ?? new List<string>();
+            var iParent = new TreeNode("Internal Projects (All)") { Tag = "I:*" };
+            bool iAll = inner.Any(x => x?.Trim() == "*")
+                || FocusInternalGroups.All(g => inner.Any(x => string.Equals(x?.Trim(), g.Key, StringComparison.OrdinalIgnoreCase)));
+            bool iAny = false;
+            foreach (var (key, text) in FocusInternalGroups)
+            {
+                bool on = iAll || inner.Any(x => string.Equals(x?.Trim(), key, StringComparison.OrdinalIgnoreCase));
+                iParent.Nodes.Add(new TreeNode(text) { Tag = $"I:{key}", Checked = on });
+                iAny |= on;
+            }
+            iParent.Checked = iAll;
+            _tvFocus.Nodes.Add(iParent);
+            if (iAny) iParent.Expand();
+        }
+        finally
+        {
+            _tvFocus.EndUpdate();
+            _updatingFocusTree = false;
+        }
+    }
+
+    private string? ReadProjectFocusFromTree()
+    {
+        var cfg = new ProjectFocusConfig();
+        foreach (TreeNode parent in _tvFocus.Nodes)
+        {
+            string tag = parent.Tag as string ?? string.Empty;
+            if (tag.StartsWith("G:", StringComparison.Ordinal))
+            {
+                string cat = tag.Split(':')[1];
+                if (parent.Checked) cfg.General.Add($"{cat}:*");
+                else
+                    foreach (TreeNode c in parent.Nodes)
+                        if (c.Checked && c.Tag is string ct) cfg.General.Add(ct[2..]);
+            }
+            else if (tag.StartsWith("I:", StringComparison.Ordinal))
+            {
+                if (parent.Checked || (parent.Nodes.Count > 0 && parent.Nodes.Cast<TreeNode>().All(c => c.Checked))) cfg.Internal.Add("*");
+                else
+                    foreach (TreeNode c in parent.Nodes)
+                        if (c.Checked && c.Tag is string ct) cfg.Internal.Add(ct[2..]);
+            }
+        }
+        return ProjectFocusConfig.ToJson(cfg);
+    }
+
     private static void AddSpan(TableLayoutPanel t, Control c)
     {
         int row = t.RowCount++;
@@ -352,6 +685,11 @@ public sealed class UsersAdminPanel : UserControl
             Cursor = Cursors.WaitCursor;
             _users = AuthRepository.GetAllUsers();
             _staffLookup = AuthRepository.GetStaffProfileLookup();
+            try { _telegramLinks = AuthRepository.GetAllTelegramLinks(); }
+            catch { _telegramLinks = new(); }
+            try { _projectCategoryCompanies = AuthRepository.GetAssignedProjectCategoryCompanies(); }
+            catch { _projectCategoryCompanies = new(StringComparer.OrdinalIgnoreCase); }
+            LoadDefaults();
             try
             {
                 _bindings = AuthRepository.GetAllDeviceBindings();
@@ -371,14 +709,14 @@ public sealed class UsersAdminPanel : UserControl
             _loading = true;
             _grid.Rows.Clear();
             _grid.Columns.Clear();
-            foreach (string h in new[] { "Username", "Display Name", "Bound PC", "Email", "Staff ID", "ERP User", "Admin", "Active", "Password Set?", "Last Login" })
+            foreach (string h in new[] { "Username", "Display Name", "Bound PC", "Email", "Staff ID", "ERP User", "Admin", "Active", "Password Set?", "Telegram", "Last Login" })
                 _grid.Columns.Add(h, h);
             foreach (var u in _users)
             {
                 string pcs = string.Join(", ", _bindings.Where(b => b.DefaultUserId == u.UserId).Select(b => b.MachineName));
                 int i = _grid.Rows.Add(u.Username, u.DisplayName, pcs, u.Email ?? "", u.StaffId?.ToString() ?? "", u.ErpUsername ?? "",
                     u.IsAdmin ? "Yes" : "", u.IsActive ? "Yes" : "No", string.IsNullOrEmpty(u.PasswordHash) ? "No" : "Yes",
-                    u.LastLoginAt?.ToString("yyyy-MM-dd HH:mm") ?? "");
+                    TelegramStatusText(u), u.LastLoginAt?.ToString("yyyy-MM-dd HH:mm") ?? "");
                 _grid.Rows[i].Tag = u;
             }
             _grid.ClearSelection();
@@ -411,10 +749,11 @@ public sealed class UsersAdminPanel : UserControl
     {
         _current = u;
         bool has = u != null;
-        foreach (Control c in new Control[] { _txtUsername, _txtDisplay, _txtEmail, _cboNotify, _txtStaffId, _txtErp,
-                     _chkActive, _chkAdmin, _btnSave })
+        foreach (Control c in new Control[] { _txtUsername, _txtDisplay, _txtEmail, _cboNotify, _cboLang, _txtStaffId, _txtErp,
+                     _txtRole, _chkActive, _chkAdmin, _btnSave })
             c.Enabled = has;
         foreach (var cbo in _matrix.Values) cbo.Enabled = has;
+        foreach (var chk in _fallback.Values) chk.Enabled = has;
         bool saved = has && u!.UserId > 0;
         _btnSetPwd.Enabled = saved;
         _txtNewPwd.Enabled = _txtConfirmPwd.Enabled = _chkMustChange.Enabled = saved;
@@ -455,12 +794,16 @@ public sealed class UsersAdminPanel : UserControl
         _txtEmail.Text = u?.Email ?? string.Empty;
         int mi = Array.IndexOf(NotifyModes, u?.EmailNotifyMode ?? "daily_digest");
         _cboNotify.SelectedIndex = mi >= 0 ? mi : 1;
+        int li = Array.IndexOf(LangCodes, u?.PreferredLanguage ?? "");
+        _cboLang.SelectedIndex = li >= 0 ? li : 0;
+        _txtRole.Text = saved ? UserSettingsHelper.LoadRoleDescription(u!.Username) : string.Empty;
         _txtStaffId.Text = u?.StaffId?.ToString() ?? string.Empty;
         _txtErp.Text = u?.ErpUsername ?? string.Empty;
         _chkActive.Checked = u?.IsActive ?? true;
         _chkAdmin.Checked = u?.IsAdmin ?? false;
 
         foreach (var cbo in _matrix.Values) cbo.SelectedIndex = 0;
+        foreach (var chk in _fallback.Values) chk.Checked = false;
         if (saved)
         {
             try
@@ -470,14 +813,155 @@ public sealed class UsersAdminPanel : UserControl
                 foreach (string key in ManagerKeys.All)
                 {
                     perms.TryGetValue(key, out var level);
-                    _matrix[key].SelectedIndex = ToMatrixIndex(level, fallbacks.Contains(key));
+                    _matrix[key].SelectedIndex = ToMatrixIndex(level);
+                    _fallback[key].Checked = fallbacks.Contains(key);
                 }
             }
             catch (Exception ex) { SetStatus("Permissions load failed: " + ex.Message, true); }
         }
+        RebuildProjectFocusTree(u == null ? null : ProjectFocusConfig.ParseJson(u.ProjectFocusJson));
+        UpdateProjectFocusEnabled();
         RenderPcs();
         RenderDelegations();
         ApplyStaffDerivedFields();
+        RenderTelegram();
+        RenderPhotoState();
+        RenderNotifications();
+        _ = LoadReferencePhotoAsync();
+    }
+
+    // =========================================================================
+    // TELEGRAM ENROLLMENT & REFERENCE PHOTO
+    // =========================================================================
+    private StaffTelegramLink? CurrentLink =>
+        _current is { UserId: > 0, StaffId: > 0 } c && _telegramLinks.TryGetValue(c.StaffId!.Value, out var l) ? l : null;
+
+    private bool CanEnroll => _current is { UserId: > 0, StaffId: > 0 };
+
+    private string TelegramStatusText(UserAccount u)
+    {
+        if (u.StaffId is not > 0) return "—";
+        if (!_telegramLinks.TryGetValue(u.StaffId.Value, out var link)) return "Not Linked";
+        if (link.ProfilePhotoStatus == "PendingApproval") return "Photo Pending";
+        if (link.IsLinked) return "Linked";
+        return link.HasActiveLinkCode ? "Code Ready" : "Not Linked";
+    }
+
+    private static string NormalizeProfilePath(string key) =>
+        key.StartsWith("StaffProfiles/", StringComparison.OrdinalIgnoreCase) ? key : "StaffProfiles/" + key;
+
+    private void RenderTelegram()
+    {
+        var link = CurrentLink;
+        bool ok = CanEnroll;
+        _lblTgStatus.Text = !ok ? "Telegram: link a Staff ID and save the user first."
+            : link is { IsLinked: true } ? $"Telegram: Linked (ID {link.TelegramUserId})"
+            : link?.HasActiveLinkCode == true ? "Telegram: Code ready (not yet linked)"
+            : "Telegram: Not linked";
+        _lblTgStatus.ForeColor = link is { IsLinked: true } ? Emerald600 : Slate500;
+        _lnkTgStaff.Enabled = ok;
+    }
+
+    private void RenderPhotoState()
+    {
+        var link = CurrentLink;
+        bool ok = CanEnroll;
+        if (!ok)
+        {
+            _lblPhotoStatus.Text = "Link a Staff ID and save the user first.";
+            _lblPhotoStatus.ForeColor = Slate500;
+        }
+        else
+        {
+            string st = link?.ProfilePhotoStatus ?? "Unset";
+            string label = st == "PendingApproval" ? "Pending Approval" : st;
+            string upd = link?.ProfilePhotoUpdatedAt is { } t ? t.ToLocalTime().ToString("yyyy-MM-dd HH:mm") : "—";
+            _lblPhotoStatus.Text = $"{label}\nUpdated: {upd}";
+            _lblPhotoStatus.ForeColor = st == "PendingApproval" ? Color.FromArgb(217, 119, 6) : st == "Active" ? Emerald600 : Slate500;
+        }
+        bool has = ok && link?.HasReferencePhoto == true;
+        _btnPhotoRefresh.Enabled = ok;
+        _btnPhotoView.Enabled = has;
+        _btnPhotoApprove.Enabled = has && link!.ProfilePhotoStatus != "Active";
+        _btnPhotoReject.Enabled = has;
+    }
+
+    private void SetPhotoImage(Image? img)
+    {
+        var old = _picRef.Image;
+        _picRef.Image = img;
+        old?.Dispose();
+    }
+
+    private async Task LoadReferencePhotoAsync()
+    {
+        try { _photoCts?.Cancel(); } catch { }
+        _photoCts?.Dispose();
+        var cts = _photoCts = new CancellationTokenSource();
+        SetPhotoImage(null);
+        var link = CurrentLink;
+        if (link is not { HasReferencePhoto: true }) return;
+        int userId = _current!.UserId;
+        try
+        {
+            byte[] bytes = await SKSB_App.Core.Integration.Files.FileTreeClient.DownloadBytesAsync(
+                NormalizeProfilePath(link.ReferencePhotoKey), cts.Token);
+            if (cts.IsCancellationRequested || IsDisposed || _current?.UserId != userId) return;
+            using var ms = new MemoryStream(bytes);
+            using var src = Image.FromStream(ms);
+            SetPhotoImage(new Bitmap(src));
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            if (!cts.IsCancellationRequested && !IsDisposed) SetStatus("Photo load failed: " + ex.Message, true);
+        }
+    }
+
+    private async Task ViewFullPhotoAsync()
+    {
+        var link = CurrentLink;
+        if (link is not { HasReferencePhoto: true }) return;
+        try
+        {
+            string path = await SKSB_App.Core.Integration.Files.FileTreeClient.DownloadToTempReadOnlyAsync(
+                NormalizeProfilePath(link.ReferencePhotoKey));
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(path) { UseShellExecute = true });
+        }
+        catch (Exception ex) { SetStatus("View failed: " + ex.Message, true); }
+    }
+
+    private void ReloadLinksAndRender()
+    {
+        _telegramLinks = AuthRepository.GetAllTelegramLinks();
+        RenderTelegram();
+        RenderPhotoState();
+        if (_current != null)
+            foreach (DataGridViewRow r in _grid.Rows)
+                if (r.Tag is UserAccount ru && ru.UserId == _current.UserId && _grid.Columns.Contains("Telegram"))
+                { r.Cells["Telegram"].Value = TelegramStatusText(ru); break; }
+    }
+
+    private void ApprovePhoto()
+    {
+        if (_current is not { StaffId: > 0 } c) return;
+        try { AuthRepository.ApproveProfilePhoto(c.StaffId!.Value); ReloadLinksAndRender(); SetStatus("Profile picture approved.", false); }
+        catch (Exception ex) { SetStatus("Approve failed: " + ex.Message, true); }
+    }
+
+    private void RejectPhoto()
+    {
+        if (_current is not { StaffId: > 0 } c) return;
+        if (MessageBox.Show(this, "Reject and reset this profile picture to Unset?\n\nThe worker must re-upload via /profile.",
+                "Reject Photo", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+        try
+        {
+            AuthRepository.RejectProfilePhoto(c.StaffId!.Value);
+            ReloadLinksAndRender();
+            _ = LoadReferencePhotoAsync();
+            SetStatus("Profile picture rejected.", false);
+        }
+        catch (Exception ex) { SetStatus("Reject failed: " + ex.Message, true); }
     }
 
     /// <summary>When a Staff ID is present, Display Name (Staff Short Name) and Email (SQL Payroll) are derived and read-only.</summary>
@@ -737,9 +1221,8 @@ public sealed class UsersAdminPanel : UserControl
             var fallbackKeys = new List<string>();
             foreach (string key in ManagerKeys.All)
             {
-                var (level, isFallback) = FromMatrixIndex(_matrix[key].SelectedIndex);
-                perms[key] = level;
-                if (isFallback) fallbackKeys.Add(key);
+                perms[key] = FromMatrixIndex(_matrix[key].SelectedIndex);
+                if (_fallback[key].Checked) fallbackKeys.Add(key);
             }
             var u = new UserAccount
             {
@@ -753,21 +1236,145 @@ public sealed class UsersAdminPanel : UserControl
                 IsAdmin = _chkAdmin.Checked,
                 IsActive = _chkActive.Checked,
                 ErpUsername = erp.Length == 0 ? null : erp,
-                MustChangePassword = _current.MustChangePassword
+                MustChangePassword = _current.MustChangePassword,
+                ProjectFocusJson = ReadProjectFocusFromTree()
             };
             int id = AuthRepository.UpsertUser(u);
             AuthRepository.SetUserPermissions(id, perms, AuthContext.ResolvedUsername);
+            string? warn = null;
+            try
+            {
+                UserSettingsHelper.SaveUserPreferences(id, u.EmailNotifyMode, LangCodes[Math.Max(0, _cboLang.SelectedIndex)]);
+                UserSettingsHelper.SaveRoleDescription(username, _txtRole.Text);
+                if (staffId is > 0) UserSettingsHelper.SaveBotNotificationPrefs(staffId.Value, ReadBotPrefs());
+            }
+            catch (Exception ex) { warn = ex.Message; }
 
             _current = new UserAccount { UserId = id };
             RefreshData();
             foreach (DataGridViewRow r in _grid.Rows)
                 if (r.Tag is UserAccount ru && ru.UserId == id) { r.Selected = true; break; }
-            SetStatus($"Saved '{username}'.", false);
+            if (warn != null) SetStatus($"Saved '{username}', but settings failed: {warn}", true);
+            else SetStatus($"Saved '{username}'.", false);
         }
         catch (Exception ex)
         {
             SetStatus("Save failed: " + ex.Message, true);
         }
+    }
+
+    // =========================================================================
+    // NOTIFICATIONS TAB
+    // =========================================================================
+    private void RenderNotifications()
+    {
+        _botGrid.Rows.Clear();
+        long? sid = _current is { UserId: > 0, StaffId: > 0 } c ? c.StaffId : null;
+        _botGrid.Enabled = _btnResetBot.Enabled = sid.HasValue;
+        if (sid.HasValue)
+            foreach (var r in UserSettingsHelper.LoadBotNotificationPrefs(sid.Value))
+                _botGrid.Rows.Add(r.Category, r.Enabled, r.CustomTime, r.DelayMinutes?.ToString() ?? "");
+        RenderUpcoming();
+    }
+
+    private List<BotNotifPrefRow> ReadBotPrefs()
+    {
+        _botGrid.EndEdit();
+        var list = new List<BotNotifPrefRow>();
+        foreach (DataGridViewRow r in _botGrid.Rows)
+        {
+            string time = (r.Cells["Time"].Value as string)?.Trim() ?? "";
+            int? delay = int.TryParse((r.Cells["Delay"].Value as string)?.Trim(), out int d) ? d : null;
+            list.Add(new BotNotifPrefRow
+            {
+                Category = (string)r.Cells["Category"].Value!,
+                Enabled = r.Cells["Enabled"].Value is bool b && b,
+                CustomTime = time,
+                DelayMinutes = delay
+            });
+        }
+        return list;
+    }
+
+    private void ResetBotPrefs()
+    {
+        if (_current is not { StaffId: > 0 } c) return;
+        try { UserSettingsHelper.ResetBotNotificationPrefs(c.StaffId!.Value); RenderNotifications(); SetStatus("Bot preferences reset to defaults.", false); }
+        catch (Exception ex) { SetStatus("Reset failed: " + ex.Message, true); }
+    }
+
+    private void RenderUpcoming()
+    {
+        _upGrid.Rows.Clear();
+        _upcoming = _current is { UserId: > 0 } c ? UserSettingsHelper.LoadUpcoming(c.UserId, c.StaffId) : new();
+        foreach (var n in _upcoming)
+        {
+            int i = _upGrid.Rows.Add(n.Source, n.Category, n.Title, n.Priority, n.WhenText);
+            _upGrid.Rows[i].Tag = n;
+        }
+        _upGrid.ClearSelection();
+        _btnUpRefresh.Enabled = _btnCancelRule.Enabled = _current is { UserId: > 0 };
+    }
+
+    private void CancelSelectedRule()
+    {
+        if (_upGrid.CurrentRow?.Tag is not UpcomingNotifRow { RuleId: { } id }) { SetStatus("Select a Telegram rule first.", true); return; }
+        try { UserSettingsHelper.CancelBotRule(id); RenderUpcoming(); SetStatus("Rule cancelled.", false); }
+        catch (Exception ex) { SetStatus("Cancel failed: " + ex.Message, true); }
+    }
+
+    // =========================================================================
+    // DEFAULTS TAB
+    // =========================================================================
+    private void LoadDefaults()
+    {
+        var d = UserSettingsHelper.LoadGlobalDefaults();
+        int mi = Array.IndexOf(NotifyModes, d.DefaultEmailNotifyMode);
+        _cboDefMode.SelectedIndex = mi >= 0 ? mi : 1;
+        int li = Array.IndexOf(LangCodes, d.DefaultLanguage ?? "");
+        _cboDefLang.SelectedIndex = li >= 0 ? li : 0;
+        _txtDefSchedule.Text = d.SchedulePushTime;
+        _txtDefCheckin.Text = d.CheckinReminderTime;
+        _numDefEsc.Value = Math.Clamp(d.EscalationDelayMinutes, (int)_numDefEsc.Minimum, (int)_numDefEsc.Maximum);
+    }
+
+    private bool TrySaveDefaults()
+    {
+        if (!TimeSpan.TryParse(_txtDefSchedule.Text.Trim(), out _) || !TimeSpan.TryParse(_txtDefCheckin.Text.Trim(), out _))
+        { SetStatus("Times must be HH:mm.", true); return false; }
+        try
+        {
+            UserSettingsHelper.SaveGlobalDefaults(new GlobalUserDefaults
+            {
+                DefaultEmailNotifyMode = NotifyModes[Math.Max(0, _cboDefMode.SelectedIndex)],
+                DefaultLanguage = LangCodes[Math.Max(0, _cboDefLang.SelectedIndex)],
+                SchedulePushTime = _txtDefSchedule.Text.Trim(),
+                CheckinReminderTime = _txtDefCheckin.Text.Trim(),
+                EscalationDelayMinutes = (int)_numDefEsc.Value
+            });
+            return true;
+        }
+        catch (Exception ex) { SetStatus("Save defaults failed: " + ex.Message, true); return false; }
+    }
+
+    private void SaveDefaults()
+    {
+        if (TrySaveDefaults()) SetStatus("Defaults saved.", false);
+    }
+
+    private void ApplyDefaultsToAll()
+    {
+        string mode = NotifyModes[Math.Max(0, _cboDefMode.SelectedIndex)];
+        if (MessageBox.Show(this, $"Set email notification mode to '{mode}' for ALL active users?", "Apply to All Active Users",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+        if (!TrySaveDefaults()) return;
+        try
+        {
+            int n = UserSettingsHelper.ApplyEmailModeToAllActiveUsers(mode);
+            RefreshData();
+            SetStatus($"Applied '{mode}' to {n} active user(s).", false);
+        }
+        catch (Exception ex) { SetStatus("Apply failed: " + ex.Message, true); }
     }
 
     private void SetPassword()

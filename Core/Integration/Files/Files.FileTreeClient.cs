@@ -223,6 +223,15 @@ public static class FileTreeClient
         return dest;
     }
 
+    public static async Task<byte[]> DownloadBytesAsync(string relativePath, CancellationToken ct = default)
+    {
+        ServerEnvironment.GuardConnection();
+        using var req = NewRequest(HttpMethod.Get, $"{BaseUrl}/download?relativePath={Uri.EscapeDataString(relativePath)}");
+        using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+        await EnsureSuccessAsync(resp, "download").ConfigureAwait(false);
+        return await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+    }
+
     public static async Task DownloadToPathAsync(string relativePath, string destinationPath, long? fileId = null,
         bool makeReadOnly = false, CancellationToken ct = default)
     {

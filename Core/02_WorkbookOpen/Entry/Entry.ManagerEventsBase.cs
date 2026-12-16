@@ -2,6 +2,7 @@ namespace SKSB_App.Core.WorkbookOpen.Entry;
 
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Ai;
 using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Notifications;
 using SKSB_App.Core.Localization;
@@ -12,6 +13,7 @@ using SKSB_App.Core.RuntimeUI.FileTree;
 using SKSB_App.Core.RuntimeUI.Guide;
 using SKSB_App.Core.RuntimeUI.Progress;
 using SKSB_App.Core.RuntimeUI.Ribbon;
+using SKSB_App.Core.RuntimeUI.TableSort;
 using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookOpen.Sync;
 using SKSB_App.Core.WorkbookSave.Entry;
@@ -20,6 +22,7 @@ using SKSB_App.Core.WorkbookSave.Entry;
 // delegate types themselves stay non-generic for late-bound COM event subscription.
 public delegate void WorkbookBeforeCloseDelegate(dynamic wb, ref bool cancel);
 public delegate void WorkbookBeforeSaveDelegate(dynamic wb, bool saveAsUi, ref bool cancel);
+public delegate void AppWindowActivateDelegate(dynamic wb, dynamic wn);
 
 /// <summary>
 /// Shared add-in lifecycle for every Manager module: Core event chaining, pinned COM event hooks,
@@ -42,6 +45,7 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
     // Pinned so the GC can never collect a delegate Excel still holds.
     private static WorkbookBeforeCloseDelegate? _beforeCloseHandler;
     private static WorkbookBeforeSaveDelegate? _beforeSaveHandler;
+    private static AppWindowActivateDelegate? _windowActivateHandler;
 
     // Updater save-and-close handshake (per-PID named events, see UpdateSaveCoordinator).
     private static IDisposable? _updateSaveRegistration;
@@ -157,6 +161,9 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
             _beforeSaveHandler = new WorkbookBeforeSaveDelegate(OnWorkbookBeforeSave);
             _xlAppRoot.WorkbookBeforeSave += _beforeSaveHandler;
 
+            _windowActivateHandler = new AppWindowActivateDelegate(OnWindowActivate);
+            _xlAppRoot.WindowActivate += _windowActivateHandler;
+
             if (_updateSaveRegistration == null)
                 _updateSaveRegistration = UpdateSaveCoordinator.RegisterManager(OnUpdateSaveRequested);
         }
@@ -175,12 +182,53 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
             {
                 if (_beforeCloseHandler != null) _xlAppRoot.WorkbookBeforeClose -= _beforeCloseHandler;
                 if (_beforeSaveHandler != null) _xlAppRoot.WorkbookBeforeSave -= _beforeSaveHandler;
+                if (_windowActivateHandler != null) _xlAppRoot.WindowActivate -= _windowActivateHandler;
                 _beforeCloseHandler = null;
                 _beforeSaveHandler = null;
+                _windowActivateHandler = null;
                 _xlAppRoot = null;
             }
         }
         catch { }
+    }
+
+    /// <summary>Applies a pending Portal display intent when an already-open manager workbook is re-activated.</summary>
+    private static void OnWindowActivate(dynamic wb, dynamic wn)
+    {
+        try
+        {
+            var contract = _instance?.Contract;
+            if (contract == null || !_delayedAutoLoadRan || _isExiting) return;
+            if (!SheetOperations.IsModuleWorkbook((object?)wb, contract)) return;
+            string key = ManagerKeys.FromModuleName(contract.ModuleName);
+            ExcelAsyncUtil.QueueAsMacro(() => ConsumeAndApplyPendingDisplayIntent(key));
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ManagerEventsBase] WindowActivate failed: {ex.Message}");
+        }
+    }
+
+    private static void ConsumeAndApplyPendingDisplayIntent(string managerKey)
+    {
+        try
+        {
+            var intent = AiManagerDisplayDispatcher.TryConsumePendingIntent(managerKey);
+            if (intent == null) return;
+
+            AiManagerDisplayDispatcher.ApplyDisplayActionInExcel(intent);
+
+            string? treeTarget = !string.IsNullOrWhiteSpace(intent.SearchTerm) ? intent.SearchTerm : intent.ProjectIds.FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(treeTarget))
+            {
+                // Reloads an already-visible pane and focuses the new file once the fresh tree arrives.
+                ManagerRibbonBase.FocusFileTreeEntity(treeTarget, subfolderHint: null, focusTree: false, refreshIfVisible: true);
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ManagerEventsBase] Pending display intent failed: {ex.Message}");
+        }
     }
 
     private static void DisposeUpdateSaveRegistration()
@@ -435,6 +483,7 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
                 EventsAutoOpen.DelayedTemplateCheckMacro();
 
                 SheetOperations.SetAuxiliarySheetsVisibility(visible: false, synchronous: true);
+                TableSortEngine.ReapplySavedSortsForWorkbook(wbObj);
             }
         }
 
@@ -517,6 +566,7 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
                         }
                     }
                     if (runHook) OfflineSave.RunAfterLoadHook(contract);
+                    ConsumeAndApplyPendingDisplayIntent(managerKey);
                     try
                     {
                         ManagerRibbonBase.ShowWorkflowGuideIfFirstTime(managerKey);

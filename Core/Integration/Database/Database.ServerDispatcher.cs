@@ -2346,6 +2346,10 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
         public decimal? ProfitMargin { get; init; }
         public int PremixHoles { get; init; }
         public bool StatusManualOverride { get; init; }
+        public string ScheduleMode { get; init; } = nameof(ProjectScheduleMode.Off);
+        public string? CreatedBy { get; init; }
+        public string? ApprovedBy { get; init; }
+        public DateTime? ApprovedAt { get; init; }
         public DateTime? ExpectedUpdatedAt { get; init; }
     }
 
@@ -2361,8 +2365,25 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
     private static ProjectRow ToProjectRow(ProjectRecord p, DateTime? expectedUpdatedAt = null)
     {
         var d = p.ProjectDetails ?? new ProjectDetails();
+        string? createdBy = string.IsNullOrWhiteSpace(d.CreatedBy) ? null : d.CreatedBy;
+        string? approvedBy = string.IsNullOrWhiteSpace(d.ApprovedBy) ? null : d.ApprovedBy;
+        DateTime? approvedAt = d.ApprovedAt;
+        string code = NormalizeProjectCode(p.ProjectCode);
+        if (p.Category == ProjectCategory.Internal
+            && !code.StartsWith("VEH-", StringComparison.Ordinal) && !code.StartsWith("DUTY-", StringComparison.Ordinal))
+        {
+            var session = SKSB_App.Core.Integration.Auth.AuthContext.CurrentSession;
+            string actor = session?.DisplayName ?? session?.Username ?? "";
+            bool isAdmin = session?.IsAdmin == true;
+            createdBy = string.IsNullOrWhiteSpace(d.CreatedBy) ? actor : d.CreatedBy;
+            approvedBy = !string.IsNullOrWhiteSpace(d.ApprovedBy) ? d.ApprovedBy : (isAdmin ? actor : null);
+            approvedAt = d.ApprovedAt ?? (isAdmin && !string.IsNullOrWhiteSpace(approvedBy) ? DateTime.UtcNow : (DateTime?)null);
+        }
         return new ProjectRow
         {
+            CreatedBy = createdBy,
+            ApprovedBy = approvedBy,
+            ApprovedAt = approvedAt,
             ProjectId = NormalizeProjectCode(p.ProjectCode),
             Category = p.Category.ToString(),
             ProjectName = d.ProjectName?.Trim() ?? string.Empty,
@@ -2397,6 +2418,7 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
             ProfitMargin = d.ProfitMargin,
             PremixHoles = Math.Max(0, d.PremixHoles ?? 0),
             StatusManualOverride = d.Status == ProjectStatus.Cancelled,
+            ScheduleMode = ProjectStatusRules.ShouldResetScheduleMode(d.Status) ? nameof(ProjectScheduleMode.Off) : d.ScheduleMode.ToString(),
             ExpectedUpdatedAt = ToConcurrencyToken(expectedUpdatedAt)
         };
     }
@@ -2428,12 +2450,12 @@ INSERT INTO project_master (
     project_id, category, reference_no, project_type, priority, status, company_id, company_name, staff_id, pic,
     district, address, start_date, target_end_date, actual_end_date, estimated_cost, promised_return, actual_return,
     remarks, days_worked, total_hours, total_overtime_hours, total_odometer, fuel_cost, labour_cost, claim_cost,
-    actual_project_cost, profit_margin, sql_account_project_code, project_name, vehicle_plate, project_specification, premix_holes, status_manual_override, updated_at
+    actual_project_cost, profit_margin, sql_account_project_code, project_name, vehicle_plate, project_specification, premix_holes, status_manual_override, schedule_mode, created_by, approved_by, approved_at, updated_at
 ) VALUES (
     @ProjectId, @Category, @ReferenceNo, @ProjectType, @Priority, @Status, @CompanyId, @CompanyName, @StaffId, @Pic,
     @District, @Address, @StartDate, @TargetEndDate, @ActualEndDate, @EstimatedCost, @PromisedReturn, @ActualReturn,
     @Remarks, @DaysWorked, @TotalHours, @TotalOvertimeHours, @TotalOdometer, @FuelCost, @LabourCost, @ClaimCost,
-    @ActualProjectCost, @ProfitMargin, @SqlAccountProjectCode, @ProjectName, @VehiclePlate, @ProjectSpecification, @PremixHoles, @StatusManualOverride, clock_timestamp()
+    @ActualProjectCost, @ProfitMargin, @SqlAccountProjectCode, @ProjectName, @VehiclePlate, @ProjectSpecification, @PremixHoles, @StatusManualOverride, @ScheduleMode, @CreatedBy, @ApprovedBy, @ApprovedAt, clock_timestamp()
 )";
 
     private const string SqlProjectUpsert = SqlProjectInsert + @"
@@ -2471,7 +2493,11 @@ ON CONFLICT (project_id) DO UPDATE SET
     project_specification = EXCLUDED.project_specification,
     premix_holes        = EXCLUDED.premix_holes,
     status_manual_override = EXCLUDED.status_manual_override,
-    updated_at         = GREATEST(clock_timestamp(), project_master.updated_at + INTERVAL '1 millisecond');";
+    schedule_mode       = EXCLUDED.schedule_mode,
+    created_by          = COALESCE(NULLIF(project_master.created_by, ''), EXCLUDED.created_by),
+    approved_by         = COALESCE(NULLIF(project_master.approved_by, ''), EXCLUDED.approved_by),
+    approved_at         = COALESCE(project_master.approved_at, EXCLUDED.approved_at),
+    updated_at        = GREATEST(clock_timestamp(), project_master.updated_at + INTERVAL '1 millisecond');";
 
     private const string SqlProjectInsertIfAbsent = SqlProjectInsert + @"
 ON CONFLICT (project_id) DO NOTHING;";
@@ -2511,6 +2537,7 @@ UPDATE project_master SET
     project_specification = @ProjectSpecification,
     premix_holes        = @PremixHoles,
     status_manual_override = @StatusManualOverride,
+    schedule_mode       = @ScheduleMode,
     updated_at         = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond')
 WHERE project_id = @ProjectId
   AND ABS(EXTRACT(EPOCH FROM (updated_at - @ExpectedUpdatedAt))) < 0.001;";
@@ -2552,6 +2579,7 @@ UPDATE project_master SET
     project_specification = @ProjectSpecification,
     premix_holes        = @PremixHoles,
     status_manual_override = @StatusManualOverride,
+    schedule_mode       = @ScheduleMode,
     updated_at         = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond')
 WHERE UPPER(project_id) = @OldProjectId";
 
@@ -2801,6 +2829,22 @@ WHERE EXISTS (SELECT 1 FROM unnest(dismissed_projects) AS x WHERE UPPER(TRIM(x))
                     conn.Execute(SqlProjectUpsert, ToProjectRow(p), trans);
                 }
                 crewSyncTargets.Add(p);
+            }
+
+            // b0. Newly saved projects immediately backfill existing blank claims (never blocks the project save).
+            if (conflicts.Count == 0 && crewSyncTargets.Count > 0)
+            {
+                try
+                {
+                    conn.Execute("SAVEPOINT sp_pm_claim_backfill;", transaction: trans);
+                    BackfillBlankClaimProjectIds(conn, trans);
+                    conn.Execute("RELEASE SAVEPOINT sp_pm_claim_backfill;", transaction: trans);
+                }
+                catch (Exception ex)
+                {
+                    try { conn.Execute("ROLLBACK TO SAVEPOINT sp_pm_claim_backfill;", transaction: trans); } catch { }
+                    AppLogger.Warn($"[ServerDispatcher] Claim project backfill after project save skipped: {ex.Message}");
+                }
             }
 
             // b1. Single-day General projects: pass PM Workers / Vehicles edits through to daily_project_schedules.
@@ -3089,6 +3133,22 @@ ALTER TABLE project_master ADD COLUMN IF NOT EXISTS premix_holes        INT     
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS status_manual_override BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS status_reason       TEXT          NOT NULL DEFAULT '';
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS status_updated_at   TIMESTAMPTZ;
+ALTER TABLE project_master ADD COLUMN IF NOT EXISTS created_by TEXT;
+ALTER TABLE project_master ADD COLUMN IF NOT EXISTS approved_by TEXT;
+ALTER TABLE project_master ADD COLUMN IF NOT EXISTS approved_at TIMESTAMPTZ;
+ALTER TABLE project_master ADD COLUMN IF NOT EXISTS schedule_mode      VARCHAR(16)    NOT NULL DEFAULT 'Off';
+CREATE OR REPLACE FUNCTION reset_project_schedule_mode_on_post_work() RETURNS trigger AS $fn$
+BEGIN
+    IF NEW.status IN ('Work_Done', 'Pending_Claim', 'Claimed', 'Completed', 'Cancelled') THEN
+        NEW.schedule_mode = 'Off';
+    END IF;
+    RETURN NEW;
+END;
+$fn$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS trg_project_master_reset_schedule_mode ON project_master;
+CREATE TRIGGER trg_project_master_reset_schedule_mode
+    BEFORE INSERT OR UPDATE OF status, schedule_mode ON project_master
+    FOR EACH ROW EXECUTE FUNCTION reset_project_schedule_mode_on_post_work();
 ALTER TABLE project_master ALTER COLUMN company_id DROP NOT NULL;", transaction: trans);
     }
 

@@ -39,8 +39,37 @@ internal static class ServerSyncCommands
     /// <summary>Offline save: snapshots the projects AND the companies table, and queues the pending upload.</summary>
     internal static void SaveProjectsOffline(List<ProjectRecord> projects)
     {
+        projects ??= new List<ProjectRecord>();
+        foreach (var p in projects) p.ProjectCode = RowDelta.NormUpperKey(p.ProjectCode);
+        var (localDrafts, serverProjects) = PartitionPersonalDrafts(projects, null);
+        PersonalDraftStore.Save(localDrafts);
         OfflineSnapshot.Save(ExtractCompaniesFromWorkbook(), writeToDatabase: false);
-        OfflineSnapshot.SaveOfflineSnapshot(projects);
+        OfflineSnapshot.SaveOfflineSnapshot(serverProjects);
+    }
+
+    /// <summary>
+    /// Splits sheet rows into personal local Drafts (never uploaded) and server rows. A Draft that has a queued
+    /// upload is promoted to Pending_Proof so the server evaluates its real status.
+    /// </summary>
+    private static (List<ProjectRecord> LocalDrafts, List<ProjectRecord> ServerProjects) PartitionPersonalDrafts(
+        List<ProjectRecord> projects, ISet<string>? excludeCodes)
+    {
+        var local = new List<ProjectRecord>();
+        var server = new List<ProjectRecord>();
+        foreach (var p in projects)
+        {
+            bool isDraft = p.ProjectDetails.Status == ProjectStatus.Draft;
+            bool pending = p.ProjectCode.Length > 0 && ProjectFilesCoordinator.HasAnyPendingUpload(p.ProjectCode);
+            if (isDraft && pending) p.ProjectDetails.Status = ProjectStatus.Pending_Proof;
+
+            if (isDraft && !pending && p.ProjectCode.Length > 0
+                && !IsSavedProjectCode(p.ProjectCode)
+                && (excludeCodes == null || !excludeCodes.Contains(p.ProjectCode)))
+                local.Add(p);
+            else
+                server.Add(p);
+        }
+        return (local, server);
     }
 
     /// <summary>
@@ -48,14 +77,14 @@ internal static class ServerSyncCommands
     /// baseline every row is upserted; with a baseline only changed rows are written, overwriting the server.
     /// </summary>
     internal static bool SaveProjectsSilent(List<ProjectRecord> projects, out string errorMessage) =>
-        SaveProjectsWithDelta(projects, forceOverwrite: true, out errorMessage, out _);
+        SaveProjectsWithDelta(projects, forceOverwrite: true, out errorMessage, out _, allowClearDrafts: false);
 
     /// <summary>
     /// Delta save: only companies / projects that differ from the last server load are written (no hard deletes).
     /// Modified rows are checked against their server <c>updated_at</c>; on conflict nothing is saved and
     /// <paramref name="conflicts"/> lists the affected rows.
     /// </summary>
-    internal static bool SaveProjectsWithDelta(List<ProjectRecord> projects, bool forceOverwrite, out string errorMessage, out IReadOnlyList<ConcurrencyConflict>? conflicts)
+    internal static bool SaveProjectsWithDelta(List<ProjectRecord> projects, bool forceOverwrite, out string errorMessage, out IReadOnlyList<ConcurrencyConflict>? conflicts, bool allowClearDrafts = true)
     {
         errorMessage = string.Empty;
         conflicts = null;
@@ -80,6 +109,11 @@ internal static class ServerSyncCommands
             // 1a. Inline Project Code renames (old saved code -> new code); renamed rows bypass the Added diff.
             var codeRenames = ResolveCodeRenames(projects);
             var renamedNewCodes = codeRenames.ToDictionary(r => r.NewProjectCode, r => r.OldProjectCode, StringComparer.OrdinalIgnoreCase);
+
+            // 1a-2. Personal local Drafts never reach PostgreSQL / OfflineSnapshot; only server rows continue below.
+            var (localDrafts, serverProjects) = PartitionPersonalDrafts(projects, renamedNewCodes.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase));
+            if (localDrafts.Count > 0 || allowClearDrafts) PersonalDraftStore.Save(localDrafts);
+            projects = serverProjects;
             var projectsForDiff = projects.Where(p => p.ProjectCode.Length > 0 && !renamedNewCodes.ContainsKey(p.ProjectCode));
 
             var payload = new ProjectDeltaPayload
@@ -159,35 +193,12 @@ internal static class ServerSyncCommands
             SheetMapper.ClearPendingCodeRenames();
 
             // 2b. Relocate stored files / folders whose path changed (best-effort; the DB save is already committed).
-            //     Runs before 2-pre so a moved Draft folder is relocated rather than duplicated.
             foreach (var t in relocateTargets)
             {
                 var reloc = Task.Run(() => ProjectFileClient.RelocateProjectFilesAsync(
                     t.NewCode, t.OldCode, t.OldCategory.ToString(), t.OldStartDate, t.OldProjectName)).GetAwaiter().GetResult();
                 if (reloc != null && (reloc.MovedCount > 0 || reloc.FolderMoved))
                     AppLogger.Info($"[ProjectFiles] Relocated '{t.OldCode}' -> '{reloc.ProjectId}': {reloc.MovedCount} file(s), folderMoved={reloc.FolderMoved} -> {reloc.NewCloudPath}");
-            }
-
-            // 2-pre. Draft projects without files get their server folder created (best-effort; never fails Save).
-            if (!ServerEnvironment.IsOffline)
-            {
-                foreach (var p in payload.Projects.Added.Concat(payload.Projects.Modified.Select(m => m.Record)))
-                {
-                    if (p.ProjectDetails.Status != ProjectStatus.Draft || ProjectFilesCoordinator.GetTotalCount(p.ProjectCode) != 0) continue;
-                    try
-                    {
-                        var req = new FileTreeEnsureFolderRequest
-                        {
-                            Manager = "project",
-                            EntityId = p.ProjectCode,
-                            Category = p.Category.ToString(),
-                            StartDate = p.ProjectDetails.StartDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-                            ProjectName = p.ProjectDetails.ProjectName
-                        };
-                        Task.Run(() => FileTreeClient.EnsureFolderAsync(req)).GetAwaiter().GetResult();
-                    }
-                    catch (Exception ex) { AppLogger.Warn($"[ProjectManager] Draft folder creation skipped for '{p.ProjectCode}': {ex.Message}"); }
-                }
             }
 
             // 2-eval. Server-side status evaluation (best-effort; never breaks Save). RefreshAfterSave fetches the result.
@@ -367,6 +378,7 @@ internal static class ServerSyncCommands
             string.Join(",", (d.ProjectType ?? new List<ProjectType>()).Where(t => t != ProjectType.None).Distinct().Select(t => t.ToString())),
             d.Priority.ToString(),
             d.Status.ToString(),
+            d.ScheduleMode.ToString(),
             RowDelta.Norm(d.CompanyID),
             RowDelta.Norm(d.CompanyName),
             RowDelta.Norm(d.SqlAccountProjectCode),
@@ -720,7 +732,11 @@ internal static class ServerSyncCommands
                         ? decimal.Round(total, 2, MidpointRounding.AwayFromZero)
                         : null;
                 if (ProjectStatusRules.IsPostWork(d.Status) && maxScheduleDate.TryGetValue(code, out var maxDate))
-                    d.ActualEndDate = maxDate;
+                {
+                    // StartDate is non-nullable DateOnly; clamp so ActualEndDate is never before a valid StartDate.
+                    bool hasStart = d.StartDate != default;
+                    d.ActualEndDate = hasStart && maxDate < d.StartDate ? d.StartDate : maxDate;
+                }
                 int days = daysByProject.TryGetValue(code, out var ds) ? ds.Count : 0;
                 d.DaysWorked = days > 0 ? days : null;
                 d.TotalHours = hoursByProject.TryGetValue(code, out decimal th) && th > 0m ? th : null;
@@ -883,6 +899,7 @@ internal static class ServerSyncCommands
             .ToList();
         Enum.TryParse<ProjectPriority>(Str(p.priority), true, out var priority);
         Enum.TryParse<ProjectStatus>(Str(p.status), true, out var status);
+        var scheduleMode = Enum.TryParse<ProjectScheduleMode>(Str(Col((object)p, "schedule_mode")), true, out var sm) ? sm : ProjectScheduleMode.Off;
 
         object? staffId = p.staff_id;
         object? companyId = p.company_id;
@@ -905,8 +922,12 @@ internal static class ServerSyncCommands
                 ProjectType = types,
                 Priority = priority,
                 Status = status,
+                ScheduleMode = ProjectStatusRules.ShouldResetScheduleMode(status) ? ProjectScheduleMode.Off : scheduleMode,
                 StatusManualOverride = Col((object)p, "status_manual_override") is bool smo && smo,
                 StatusReason = Str(Col((object)p, "status_reason")),
+                CreatedBy = Str(Col((object)p, "created_by")),
+                ApprovedBy = Str(Col((object)p, "approved_by")),
+                ApprovedAt = Col((object)p, "approved_at") is DateTime approvedAt ? approvedAt : null,
                 CompanyID = companyId != null ? Convert.ToInt64(companyId) : 0,
                 CompanyName = Str(p.company_name),
                 SqlAccountProjectCode = Str(Col((object)p, "sql_account_project_code")),

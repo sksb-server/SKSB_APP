@@ -249,6 +249,9 @@ public static class SaveEntry
                     return true; // Nothing to save
                 }
 
+                if (bypassWarnings && validationWarnings.Count > 0)
+                    contract.OnProceedWithWarnings?.Invoke(data);
+
                 bool confirmed;
                 using (LoadingOverlay.Suspend())
                 {
@@ -422,6 +425,11 @@ public static class SaveEntry
                     string successMsg = routineUpdateVersion != null
                         ? Loc.T("save.update.routineNotice", routineUpdateVersion)
                         : Loc.T("save.msg.success");
+                    int personalDraftCount = PersonalDraftStore.CountForContract<T>();
+                    if (personalDraftCount > 0)
+                        successMsg += "\n\n" + (Loc.TryT("save.msg.personalDraftsNote", out string noteTpl)
+                            ? string.Format(noteTpl, personalDraftCount)
+                            : $"{personalDraftCount} row(s) without a file were kept as local Draft (uncommitted). Upload a file in the left pane to commit them.");
                     if (showSuccessNotification)
                         SaveNotificationDialog.ShowSuccess(contract.ModuleName, successMsg);
                     if (routineUpdateVersion != null)

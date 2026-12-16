@@ -14,6 +14,12 @@ using SKSB_App.Core.Integration.Database;
 public static class AiSettingsRepository
 {
     public const string DefaultGeminiModel = "gemini-4-hydrogen";
+    public const string DefaultGatekeeperUrl = "http://192.168.30.20:5001";
+    public const string DefaultAiServiceUrl = "http://192.168.30.20:5002";
+    private const string KeyAiServiceUrl = "ai_service_url";
+    private const string KeyAiServiceToken = "ai_service_token";
+    private const string KeyGatekeeperUrl = "gatekeeper_url";
+    private const string KeyGatekeeperToken = "gatekeeper_service_token";
     private const string KeyApiKey = "gemini_api_key";
     private const string KeyModel = "gemini_model";
 
@@ -21,6 +27,8 @@ public static class AiSettingsRepository
     private static readonly object _cacheLock = new();
     private static bool _schemaEnsured;
     private static (string ApiKey, string Model)? _cachedGemini;
+    private static (string BaseUrl, string ServiceToken)? _cachedGatekeeper;
+    private static (string BaseUrl, string ServiceToken)? _cachedAiService;
 
     // =========================================================================
     // 1. CONNECTION & SCHEMA
@@ -120,8 +128,110 @@ public static class AiSettingsRepository
         return result;
     }
 
+    // =========================================================================
+    // 3. GATEKEEPER CONFIG (session-cached)
+    // =========================================================================
+    /// <summary>Returns the db_gatekeeper base URL and service token; DB first, then <c>GATEKEEPER_URL</c> / <c>GATEKEEPER_SERVICE_TOKEN</c>.</summary>
+    public static (string BaseUrl, string ServiceToken) GetGatekeeperConfig()
+    {
+        lock (_cacheLock)
+        {
+            if (_cachedGatekeeper.HasValue) return _cachedGatekeeper.Value;
+        }
+
+        string url = string.Empty;
+        string token = string.Empty;
+        bool fromDb = false;
+
+        try
+        {
+            EnsureSchema();
+            using var conn = OpenConnection();
+            var rows = conn.Query<(string SettingKey, string SettingValue)>(
+                "SELECT setting_key, setting_value FROM app.settings WHERE setting_key IN (@K1, @K2);",
+                new { K1 = KeyGatekeeperUrl, K2 = KeyGatekeeperToken });
+
+            foreach (var (key, value) in rows)
+            {
+                if (string.Equals(key, KeyGatekeeperUrl, StringComparison.OrdinalIgnoreCase)) url = (value ?? string.Empty).Trim();
+                else if (string.Equals(key, KeyGatekeeperToken, StringComparison.OrdinalIgnoreCase)) token = (value ?? string.Empty).Trim();
+            }
+            fromDb = true;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[AiSettings] Could not read gatekeeper settings ({ex.GetType().Name}: {ex.Message}); falling back to environment variables.");
+        }
+
+        if (url.Length == 0)
+            url = (Environment.GetEnvironmentVariable("GATEKEEPER_URL") ?? string.Empty).Trim();
+        if (url.Length == 0)
+            url = DefaultGatekeeperUrl;
+        if (token.Length == 0)
+            token = (Environment.GetEnvironmentVariable("GATEKEEPER_SERVICE_TOKEN") ?? string.Empty).Trim();
+
+        var result = (url.TrimEnd('/'), token);
+        if (fromDb || token.Length > 0)
+        {
+            lock (_cacheLock) _cachedGatekeeper = result;
+        }
+        return result;
+    }
+
+    // =========================================================================
+    // 4. AI SERVICE CONFIG (session-cached)
+    // =========================================================================
+    /// <summary>Returns the ai_service base URL and token; DB first, then <c>AI_SERVICE_URL</c> / <c>AI_SERVICE_TOKEN</c> (token finally falls back to the gatekeeper token).</summary>
+    public static (string BaseUrl, string ServiceToken) GetAiServiceConfig()
+    {
+        lock (_cacheLock)
+        {
+            if (_cachedAiService.HasValue) return _cachedAiService.Value;
+        }
+
+        string url = string.Empty;
+        string token = string.Empty;
+        bool fromDb = false;
+
+        try
+        {
+            EnsureSchema();
+            using var conn = OpenConnection();
+            var rows = conn.Query<(string SettingKey, string SettingValue)>(
+                "SELECT setting_key, setting_value FROM app.settings WHERE setting_key IN (@K1, @K2);",
+                new { K1 = KeyAiServiceUrl, K2 = KeyAiServiceToken });
+
+            foreach (var (key, value) in rows)
+            {
+                if (string.Equals(key, KeyAiServiceUrl, StringComparison.OrdinalIgnoreCase)) url = (value ?? string.Empty).Trim();
+                else if (string.Equals(key, KeyAiServiceToken, StringComparison.OrdinalIgnoreCase)) token = (value ?? string.Empty).Trim();
+            }
+            fromDb = true;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[AiSettings] Could not read ai_service settings ({ex.GetType().Name}: {ex.Message}); falling back to environment variables.");
+        }
+
+        if (url.Length == 0)
+            url = (Environment.GetEnvironmentVariable("AI_SERVICE_URL") ?? string.Empty).Trim();
+        if (url.Length == 0)
+            url = DefaultAiServiceUrl;
+        if (token.Length == 0)
+            token = (Environment.GetEnvironmentVariable("AI_SERVICE_TOKEN") ?? string.Empty).Trim();
+        if (token.Length == 0)
+            token = GetGatekeeperConfig().ServiceToken;
+
+        var result = (url.TrimEnd('/'), token);
+        if (fromDb || token.Length > 0)
+        {
+            lock (_cacheLock) _cachedAiService = result;
+        }
+        return result;
+    }
+
     public static void ClearCache()
     {
-        lock (_cacheLock) _cachedGemini = null;
+        lock (_cacheLock) { _cachedGemini = null; _cachedGatekeeper = null; _cachedAiService = null; }
     }
 }

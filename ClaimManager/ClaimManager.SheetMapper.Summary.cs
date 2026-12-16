@@ -42,7 +42,7 @@ internal static partial class SheetMapper
     private const string StatusAllActive = "All (excl. Rejected)";
     private const string StatusUnpaid = "Unpaid (Draft + Approved)";
     private static readonly string[] StatusOptions =
-        { StatusAllActive, StatusUnpaid, nameof(ClaimStatus.Draft), nameof(ClaimStatus.Unpaid), nameof(ClaimStatus.Approved), nameof(ClaimStatus.Paid), nameof(ClaimStatus.Rejected), nameof(ClaimStatus.Receivable) };
+        { StatusAllActive, StatusUnpaid, nameof(ClaimStatus.Draft), nameof(ClaimStatus.Pending_Approval), nameof(ClaimStatus.Unpaid), nameof(ClaimStatus.Approved), nameof(ClaimStatus.Paid), nameof(ClaimStatus.Rejected), nameof(ClaimStatus.Receivable) };
 
     private static readonly string[] DirectionOptions = { RangeAll, ClaimDirections.Out, ClaimDirections.In };
 
@@ -710,7 +710,7 @@ internal static partial class SheetMapper
         decimal Sum(IEnumerable<ClaimRecord> list) => list.Sum(c => c.Amount + c.TaxAmount);
         try { ws.Range[KpiTotalCountCell].Value2 = (double)filtered.Count; } catch { }
         try { ws.Range[KpiTotalClaimedCell].Value2 = (double)Sum(filtered); } catch { }
-        try { ws.Range[KpiDraftTotalCell].Value2 = (double)Sum(scoped.Where(c => c.Status == ClaimStatus.Draft && !c.IsApproved)); } catch { }
+        try { ws.Range[KpiDraftTotalCell].Value2 = (double)Sum(scoped.Where(c => c.Status == ClaimStatus.Pending_Approval && !c.IsApproved)); } catch { }
         try { ws.Range[KpiApprovedTotalCell].Value2 = (double)Sum(scoped.Where(c => c.IsApproved && c.Status != ClaimStatus.Paid && c.Status != ClaimStatus.Rejected)); } catch { }
         try { ws.Range[KpiPaidTotalCell].Value2 = (double)Sum(scoped.Where(c => c.Status == ClaimStatus.Paid)); } catch { }
 
@@ -724,7 +724,7 @@ internal static partial class SheetMapper
         if (statusFilter.Length == 0 || string.Equals(statusFilter, StatusAllActive, StringComparison.OrdinalIgnoreCase))
             return c.Status != ClaimStatus.Rejected;
         if (string.Equals(statusFilter, StatusUnpaid, StringComparison.OrdinalIgnoreCase))
-            return c.Status is ClaimStatus.Draft or ClaimStatus.Unpaid or ClaimStatus.Approved;
+            return c.Status is ClaimStatus.Draft or ClaimStatus.Pending_Approval or ClaimStatus.Unpaid or ClaimStatus.Approved;
         if (string.Equals(statusFilter, nameof(ClaimStatus.Approved), StringComparison.OrdinalIgnoreCase))
             return (c.IsApproved || c.Status == ClaimStatus.Approved) && c.Status is not (ClaimStatus.Paid or ClaimStatus.Rejected);
         return Enum.TryParse<ClaimStatus>(statusFilter, ignoreCase: true, out var s) ? c.Status == s : c.Status != ClaimStatus.Rejected;

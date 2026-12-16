@@ -55,7 +55,32 @@ internal static class ServerSyncCommands
     {
         var (workshops, insuranceCompanies, fuelCards, fuelCompanies) = ExtractAuxiliaryTables();
         SaveAuxiliarySnapshots(workshops, insuranceCompanies, fuelCards, fuelCompanies);
-        OfflineSnapshot.SaveOfflineSnapshot(vehicleList);
+        var (localDrafts, serverVehicles) = PartitionPersonalDrafts(vehicleList ?? new List<VehicleRecord>());
+        PersonalDraftStore.Save(localDrafts);
+        OfflineSnapshot.SaveOfflineSnapshot(serverVehicles);
+    }
+
+    /// <summary>
+    /// Splits sheet rows into personal local Drafts (never uploaded) and server rows. A Draft that already exists on
+    /// the server baseline is a server row; a Draft with a queued VOC upload is promoted to Pending_Document.
+    /// </summary>
+    private static (List<VehicleRecord> LocalDrafts, List<VehicleRecord> ServerVehicles) PartitionPersonalDrafts(List<VehicleRecord> vehicles)
+    {
+        var local = new List<VehicleRecord>();
+        var server = new List<VehicleRecord>();
+        foreach (var v in vehicles)
+        {
+            string key = RowDelta.NormUpperKey(v.VehiclePlate);
+            bool isDraft = v.VehicleStatus == VehicleStatus.Draft && key.Length > 0;
+            bool pending = isDraft && ComplianceFilesCoordinator.HasPendingMaster(v.VehiclePlate);
+            if (pending) v.VehicleStatus = VehicleStatus.Pending_Document;
+
+            if (isDraft && !pending && !VehicleBaseline.TryGetUpdatedAt(key, out _))
+                local.Add(v);
+            else
+                server.Add(v);
+        }
+        return (local, server);
     }
 
     // =========================================================================
@@ -178,7 +203,7 @@ internal static class ServerSyncCommands
     /// baseline every row is upserted; with a baseline only changed rows are written, overwriting the server.
     /// </summary>
     internal static bool SaveVehiclesSilent(List<VehicleRecord> vehicleList, out string errorMessage) =>
-        SaveVehiclesWithDelta(vehicleList, forceOverwrite: true, out errorMessage, out _);
+        SaveVehiclesWithDelta(vehicleList, forceOverwrite: true, out errorMessage, out _, allowClearDrafts: false);
 
     /// <summary>
     /// Delta save: only rows that differ from the last server load are written (no hard deletes) across
@@ -186,13 +211,18 @@ internal static class ServerSyncCommands
     /// checked against their server <c>updated_at</c>; on conflict nothing is saved and <paramref name="conflicts"/>
     /// lists the affected rows.
     /// </summary>
-    internal static bool SaveVehiclesWithDelta(List<VehicleRecord> vehicleList, bool forceOverwrite, out string errorMessage, out IReadOnlyList<ConcurrencyConflict>? conflicts)
+    internal static bool SaveVehiclesWithDelta(List<VehicleRecord> vehicleList, bool forceOverwrite, out string errorMessage, out IReadOnlyList<ConcurrencyConflict>? conflicts, bool allowClearDrafts = true)
     {
         errorMessage = string.Empty;
         conflicts = null;
         vehicleList ??= new List<VehicleRecord>();
         try
         {
+            // 0. Personal local Drafts never reach PostgreSQL / OfflineSnapshot; only server rows continue below.
+            var (localDrafts, serverVehicles) = PartitionPersonalDrafts(vehicleList);
+            if (localDrafts.Count > 0 || allowClearDrafts) PersonalDraftStore.Save(localDrafts);
+            vehicleList = serverVehicles;
+
             // 1. Auxiliary tables from the active workbook. Startup pending-upload commit runs before
             //    PopulateWorksheet: empty sheets must not hide the auxiliary rows saved offline.
             var (workshops, insuranceCompanies, fuelCards, fuelCompanies) = ExtractAuxiliaryTables();
@@ -823,8 +853,8 @@ internal static class ServerSyncCommands
             || Lapsed(vehicle.Inspections.Select(i => (i.ScheduleDateIn, i.ExpiryDate)), date))
             return VehicleStatus.Expired;
 
-        if (vehicle.VehicleStatus == VehicleStatus.Draft && date >= today)
-            return VehicleStatus.Draft;
+        if (vehicle.VehicleStatus == VehicleStatus.Pending_Document && date >= today)
+            return VehicleStatus.Pending_Document;
 
         if (vehicle.VehicleStatus == VehicleStatus.Suspended && date >= today)
             return VehicleStatus.Suspended;

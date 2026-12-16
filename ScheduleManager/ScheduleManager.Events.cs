@@ -32,7 +32,8 @@ public class Events : ManagerEventsBase<ScheduleRecord>
             typeof(AttendanceSource),
             typeof(Days),
             typeof(VehicleType),
-            typeof(ProjectType)
+            typeof(ProjectType),
+            typeof(DailyDispatchCategory)
         },
         ExtractAndValidate = () => SheetMapper.ExtractScheduleRecordWithDiagnostics(),
         IsDatasetEmpty = IsEmpty,
@@ -60,12 +61,19 @@ public class Events : ManagerEventsBase<ScheduleRecord>
         PopulateWorksheet = schedule => SheetMapper.PopulateWorksheet(schedule),
         // Post-save: board + daily attendance only; never rewrites the 10k+ row AttendanceEntriesTable.
         RefreshAfterSave = schedule => SheetMapper.RefreshAfterSave(schedule),
-        // Startup / "Load from System": also refreshes the SQL Payroll public holiday calendar for the session.
+        // Startup / "Load from System": bundled best-effort thumbprint terminal sync (online + editable only), then the
+        // schedule; also refreshes the SQL Payroll public holiday calendar for the session.
         FetchFromServer = () => ServerSyncCommands.FetchSchedule(CurrentDate(), refreshPayrollCalendar: true),
+        // Ribbon status label: unsaved board slots / dismissals / entries + local draft & pending-upload extras (cached).
+        CountUnsavedDrafts = SheetMapper.CountUnsavedDrafts,
+        // "Load from System" keeps drafts and only offers to discard the ones that conflict with the server copy.
+        FetchWithDraftReconciliation = SheetMapper.FetchWithDraftReconciliation,
         // One-time advisory when SQL Payroll has no public holidays for the current year.
         OnAfterLoad = ServerSyncCommands.ShowPendingHolidayAdvisory,
         ValidateOfflinePayload = schedule => schedule != null && schedule.DailyScheduleDate.Year > 2000,
         ConfirmBeforeSave = ConfirmPastSave,
+        // "Proceed with Save": unaccounted active workers default into STOR PJ / STOR KLANG.
+        OnProceedWithWarnings = SheetMapper.AutoStageUnaccountedWorkers,
         FormatConflictSummary = (local, server) =>
             $"  Local Offline : {local.DailyScheduleDate:yyyy-MM-dd} - {local.Projects.Count} slot(s), {local.WorkerAttendance.Count} attendance row(s), {local.AttendanceEntries.Count} punch(es)\n" +
             $"  Server Copy   : {server.DailyScheduleDate:yyyy-MM-dd} - {server.Projects.Count} slot(s), {server.WorkerAttendance.Count} attendance row(s), {server.AttendanceEntries.Count} punch(es)"
@@ -98,6 +106,14 @@ public class Events : ManagerEventsBase<ScheduleRecord>
             dynamic? wb = xlApp.ActiveWorkbook;
             if (wb != null)
             {
+                try
+                {
+                    object? active = wb.ActiveSheet;
+                    if (active != null && ScheduleBoardMapper.IsBoardSheet(active) && ScheduleBoardMapper.ReadDate(active) is { } activeDate)
+                        return activeDate;
+                }
+                catch { }
+
                 dynamic? board = SheetMapperHelper.ResolveSheetSafely((object)wb, ScheduleBoardMapper.SheetAliases, ScheduleBoardMapper.DefaultSheetName);
                 if (board != null)
                 {
@@ -123,6 +139,8 @@ public class Events : ManagerEventsBase<ScheduleRecord>
         if (_boardHooked) return;
         ScheduleBoardMapper.RegisterDropdowns();
         SheetMapper.RegisterPreferenceDropdowns();
+        ScheduleFilesCoordinator.RegisterProofDropdown();
+        ScheduleFileActionOverlay.Register();
         RuleEvaluator.RegisterTodayDefaultProvider(SheetMapper.EntriesTableName, () => SheetMapper.LoadedDate ?? CurrentDate());
         ParameterCells.RegisterChangeObserver(SheetObserver);
         _boardHooked = true;
@@ -131,6 +149,7 @@ public class Events : ManagerEventsBase<ScheduleRecord>
     public override void AutoClose()
     {
         ParameterCells.UnregisterChangeObserver(SheetObserver);
+        ScheduleFileActionOverlay.Unregister();
         RuleEvaluator.UnregisterTodayDefaultProvider(SheetMapper.EntriesTableName);
         CustomDropdowns.Clear();
         PastRecordGuard.ResetEditSession(SheetMapper.GuardSession);

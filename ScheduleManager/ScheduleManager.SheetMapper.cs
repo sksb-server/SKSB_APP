@@ -117,7 +117,15 @@ internal static partial class SheetMapper
         {
             _persistedEntryFingerprints = new HashSet<string>(list.Select(EntryFingerprint), StringComparer.Ordinal);
             _hasPersistedBaseline = true;
+            _serverBaselineEntryFps = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var e in list.Where(e => e.StaffID > 0))
+                _serverBaselineEntryFps[ScheduleFilesCoordinator.EntryKey(e)] = EntryFingerprint(e);
+            _hasEntryBaseline = true;
         }
+
+        // Saved entries are no longer drafts; RefreshAfterSave re-baselines the board.
+        _cachedEntryDraftCount = 0;
+        RibbonController.RefreshDraftStatus();
     }
 
     private static void ClearTableFilter(dynamic sheet, string tableName)
@@ -209,7 +217,7 @@ internal static partial class SheetMapper
             dynamic? prefSheet = SheetMapperHelper.ResolveSheetSafely(wbObj, PreferenceAliases, "Preference");
             if (board == null || attendanceSheet == null || entriesSheet == null || prefSheet == null)
             {
-                errors.Add(GeneralError("The workbook is missing one of: 'Daily Schedule', 'Daily Attendances', 'Attendance Entries', 'Preference'."));
+                errors.Add(GeneralError("The workbook is missing one of: 'Project Schedule', 'Daily Attendances', 'Attendance Entries', 'Preference'."));
                 return (null, errors, warnings);
             }
 
@@ -249,6 +257,7 @@ internal static partial class SheetMapper
                 try
                 {
                     record.AttendanceEntries = TableMapper.ExtractFromTable<AttendanceEntry>((object)entriesSheet!, EntriesTableName);
+                    ScheduleFilesCoordinator.RestoreProofMetadata(record.AttendanceEntries);
                 }
                 finally
                 {
@@ -259,7 +268,10 @@ internal static partial class SheetMapper
                 record.WorkerAttendance = existing;
             });
             LoadingOverlay.Report("Reading daily schedule board...");
-            record.Projects = ScheduleBoardMapper.Read((object)board!, date.Value);
+            dynamic? dutyBoard = ResolveDutyBoard(wbObj);
+            var projectSlots = ScheduleBoardMapper.Read((object)board!, date.Value);
+            var dutySlots = dutyBoard != null ? ScheduleBoardMapper.Read((object)dutyBoard, date.Value) : new List<DailyProjectSchedule>();
+            record.Projects = ScheduleBoardMapper.MergeBoardSlots(projectSlots, dutySlots);
             foreach (var slot in record.Projects)
                 if (slot.TeamLeaderStaffID is not > 0 && slot.Workers.Count > 0)
                     slot.TeamLeaderStaffID = Roster.FindAttendanceStaff(slot.Workers[0])?.Id;
@@ -300,6 +312,14 @@ internal static partial class SheetMapper
             LoadingOverlay.Report("Validating schedule & worker availability...");
             var scheduleErrors = new List<string>();
             var scheduleWarnings = new List<string>();
+            if (dutyBoard != null)
+            {
+                static string SlotLabel(DailyProjectSchedule s) => $"{(s.Shift == Shifts.Night ? "Night" : "Day")} Work slot {s.SlotIndex + 1}";
+                foreach (var s in projectSlots.Where(s => !string.IsNullOrWhiteSpace(s.ProjectID) && ScheduleBoardMapper.IsDutySlot(s)))
+                    scheduleErrors.Add($"  [Project Schedule - {SlotLabel(s)}]: '{s.ProjectID}' is a Duty or Internal project and must be scheduled on 'Duty Schedule'.");
+                foreach (var s in dutySlots.Where(s => !string.IsNullOrWhiteSpace(s.ProjectID) && !ScheduleBoardMapper.IsDutySlot(s)))
+                    scheduleErrors.Add($"  [Duty Schedule - {SlotLabel(s)}]: '{s.ProjectID}' is a General project and must be scheduled on 'Project Schedule'.");
+            }
             ValidateSchedule(record, scheduleErrors, scheduleWarnings);
             string boardSheetName = ScheduleBoardMapper.DefaultSheetName;
             try { boardSheetName = Convert.ToString(board!.Name) ?? boardSheetName; } catch { }
@@ -353,12 +373,12 @@ internal static partial class SheetMapper
         {
             string label = $"{(slot.Shift == Shifts.Night ? "Night" : "Day")} Work slot {slot.SlotIndex + 1}";
             if (slot.Workers.Count > 0 && slot.ProjectID.Length == 0)
-                warnings.Add($"  [Daily Schedule - {label}]: workers are assigned but no project code is set.");
+                warnings.Add($"  [Project Schedule - {label}]: workers are assigned but no project code is set.");
             if (slot.ProjectID.Length > 0 && !DailyDispatchTokens.IsPlaceholder(slot.ProjectID) && Roster.FindProject(slot.ProjectID) == null)
-                warnings.Add($"  [Daily Schedule - {label}]: project '{slot.ProjectID}' was not found in project master.");
+                warnings.Add($"  [Project Schedule - {label}]: project '{slot.ProjectID}' was not found in project master.");
 
             if (slot.PremixHoles > 0 && !Roster.SupportsPremixHoles(slot.ProjectID))
-                errors.Add($"  [Daily Schedule - {label}]: Premix Holes is only allowed for Road Reinstatement projects.");
+                errors.Add($"  [Project Schedule - {label}]: Premix Holes is only allowed for Road Reinstatement projects.");
 
             // Resolution is against ALL attendance staff (a worker who resigned after this date, or who is already on a
             // historical row, resolves cleanly). Office / Admin staff resolve but cannot be scheduled; only field
@@ -367,23 +387,23 @@ internal static partial class SheetMapper
             {
                 var staff = Roster.FindAttendanceStaff(worker);
                 if (staff == null)
-                    errors.Add($"  [Daily Schedule - {label}]: '{worker}' is not a known field worker (a team name must be expanded first).");
+                    errors.Add($"  [Project Schedule - {label}]: '{worker}' is not a known field worker (a team name must be expanded first).");
                 else if (!Roster.IsFieldDepartment(staff.Department))
-                    errors.Add($"  [Daily Schedule - {label}]: '{worker}' is {staff.Department} staff and cannot be assigned to Daily Schedule (only field workers can be scheduled).");
+                    errors.Add($"  [Project Schedule - {label}]: '{worker}' is {staff.Department} staff and cannot be assigned to Project Schedule (only field workers can be scheduled).");
                 else if (!Roster.IsActiveOn(staff, scheduleDate))
-                    errors.Add($"  [Daily Schedule - {label}]: '{worker}' was not employed on {scheduleDate:yyyy-MM-dd} ({Roster.DescribeInactive(staff, scheduleDate)}).");
+                    errors.Add($"  [Project Schedule - {label}]: '{worker}' was not employed on {scheduleDate:yyyy-MM-dd} ({Roster.DescribeInactive(staff, scheduleDate)}).");
             }
             foreach (var plate in slot.Vehicles.Distinct(StringComparer.OrdinalIgnoreCase))
             {
                 var vehicle = Roster.FindVehicle(plate);
                 if (vehicle == null)
                 {
-                    warnings.Add($"  [Daily Schedule - {label}]: vehicle '{plate}' was not found in vehicle master.");
+                    warnings.Add($"  [Project Schedule - {label}]: vehicle '{plate}' was not found in vehicle master.");
                     continue;
                 }
                 var eval = Roster.EvaluateVehicleOn(vehicle, scheduleDate);
                 if (!eval.IsValid)
-                    warnings.Add($"  [Daily Schedule - {label}]: vehicle '{plate}' is invalid on {scheduleDate:dd/MM/yyyy} ({eval.ShortNote}).");
+                    warnings.Add($"  [Project Schedule - {label}]: vehicle '{plate}' is invalid on {scheduleDate:dd/MM/yyyy} ({eval.ShortNote}).");
             }
         }
 
@@ -462,6 +482,7 @@ internal static partial class SheetMapper
 
         // 100% active field-worker accountability: every worker is planned, on approved leave, or has a Project/Duty check-in.
         var activeWorkers = Roster.ActiveOn(scheduleDate);
+        var prefsById = PreferencesById(record.Preferences);
         var leaveStaffIds = (LeavesFor(scheduleDate)?.Keys ?? Enumerable.Empty<long>()).ToHashSet();
         var plannedStaffIds = record.Projects
             .SelectMany(p => p.Workers)
@@ -478,17 +499,167 @@ internal static partial class SheetMapper
             if (clockedInStaffIds.Contains(staff.Id) && !checkedInWithProjectStaffIds.Contains(staff.Id))
                 warnings.Add($"  [Daily Attendance]: {staff.ShortName} (#{staff.Id}) clocked in on {scheduleDate:dd/MM/yyyy} with no Project/Duty check-in.");
             if (!plannedStaffIds.Contains(staff.Id) && !leaveStaffIds.Contains(staff.Id))
-                warnings.Add($"  [Daily Schedule]: {staff.ShortName} (#{staff.Id}) is active on {scheduleDate:dd/MM/yyyy} with no Project/Duty assignment and no approved leave.");
+            {
+                string targetStore = StoreStaging.ResolveStagingStore(staff.Id, scheduleDate, dayEntries, prefsById);
+                warnings.Add($"  [Project Schedule]: {staff.ShortName} (#{staff.Id}) is active on {scheduleDate:dd/MM/yyyy} with no Project/Duty assignment and no approved leave — will default to {StoreStaging.FormatStoreLabel(targetStore)} on Proceed with Save.");
+            }
+        }
+    }
+
+    // =========================================================================
+    // 2a. STORE STAGING (STOR PJ / STOR KLANG)
+    // =========================================================================
+    private static Dictionary<long, WorkerPreference> PreferencesById(IEnumerable<WorkerPreference>? prefs) =>
+        (prefs ?? Enumerable.Empty<WorkerPreference>()).Where(p => p.StaffID > 0)
+            .GroupBy(p => p.StaffID).ToDictionary(g => g.Key, g => g.First());
+
+    /// <summary>
+    /// Places every active field worker of <paramref name="date"/> who is not on approved leave and not assigned in any slot
+    /// of <paramref name="slots"/> (or <paramref name="alsoAssigned"/>) into the Day Work STOR PJ / STOR KLANG slot resolved by
+    /// <see cref="StoreStaging.ResolveStagingStore"/>, creating that slot when missing. Returns the number of workers staged.
+    /// </summary>
+    internal static int StageUnassignedWorkersIntoSlots(DateOnly date, List<DailyProjectSchedule> slots, IReadOnlyList<AttendanceEntry> entries,
+        IReadOnlyList<WorkerPreference> prefs, IEnumerable<DailyProjectSchedule>? alsoAssigned = null)
+    {
+        var leaveStaffIds = (LeavesFor(date)?.Keys ?? Enumerable.Empty<long>()).ToHashSet();
+        var assignedIds = slots.Concat(alsoAssigned ?? Enumerable.Empty<DailyProjectSchedule>())
+            .SelectMany(s => s.Workers)
+            .Select(w => Roster.FindStaff(w)?.Id ?? 0)
+            .Where(id => id > 0)
+            .ToHashSet();
+
+        var prefsById = PreferencesById(prefs);
+        var dayEntries = (entries ?? Array.Empty<AttendanceEntry>())
+            .Where(e => DeviceSyncManager.IsInWorkingDay(e.Date, e.Time, date, BoardContext.DayStartTime, BoardContext.NextDayStartTime))
+            .ToList();
+
+        int staged = 0;
+        foreach (var staff in Roster.ActiveOn(date).OrderBy(s => s.ShortName, StringComparer.OrdinalIgnoreCase))
+        {
+            if (assignedIds.Contains(staff.Id) || leaveStaffIds.Contains(staff.Id)) continue;
+            if (string.IsNullOrWhiteSpace(staff.ShortName)) continue;
+
+            string targetStore = StoreStaging.ResolveStagingStore(staff.Id, date, dayEntries, prefsById);
+            var slot = slots.FirstOrDefault(s => s.Shift == Shifts.Morning &&
+                s.ProjectID.Trim().Equals(targetStore, StringComparison.OrdinalIgnoreCase));
+            if (slot == null)
+            {
+                int nextIndex = slots.Where(s => s.Shift == Shifts.Morning).Select(s => s.SlotIndex + 1).DefaultIfEmpty(0).Max();
+                slot = new DailyProjectSchedule { DailyScheduleDate = date, Shift = Shifts.Morning, SlotIndex = nextIndex, ProjectID = targetStore };
+                slots.Add(slot);
+            }
+            if (slot.Workers.Contains(staff.ShortName, StringComparer.OrdinalIgnoreCase)) continue;
+            slot.Workers.Add(staff.ShortName);
+            assignedIds.Add(staff.Id);
+            staged++;
+        }
+        return staged;
+    }
+
+    /// <summary>
+    /// "Proceed with Save": stages every unaccounted active worker into STOR PJ / STOR KLANG, renumbers SlotIndex per shift
+    /// (project slots first, then Duty slots) and re-runs the attendance rollup exactly as the extraction did.
+    /// </summary>
+    internal static void AutoStageUnaccountedWorkers(ScheduleRecord record)
+    {
+        try
+        {
+            DateOnly date = record.DailyScheduleDate;
+            int staged = StageUnassignedWorkersIntoSlots(date, record.Projects, record.AttendanceEntries, record.Preferences);
+            if (staged == 0) return;
+
+            record.Projects = ScheduleBoardMapper.MergeBoardSlots(
+                record.Projects.Where(s => !ScheduleBoardMapper.IsDutySlot(s)).ToList(),
+                record.Projects.Where(ScheduleBoardMapper.IsDutySlot).ToList());
+
+            var punchesForDate = record.AttendanceEntries
+                .Where(e => DeviceSyncManager.IsInWorkingDay(e.Date, e.Time, date, record.DayStartTime, record.NextDayStartTime)).ToList();
+            record.WorkerAttendance = AttendanceRollupService.Run(date, punchesForDate, record.Projects, record.WorkerAttendance, record.DayStartTime, record.LateCutOffTime, record.OTStartTime, record.NextDayStartTime,
+                LeavesFor(date));
+            AppLogger.Info($"[ScheduleManager] Proceed with Save: staged {staged} unaccounted worker(s) into Store staging slots.");
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ScheduleManager] auto-staging unaccounted workers failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>Ribbon "Auto-Assign to Store": stages every unassigned active, non-leave worker on the current boards. Macro thread.</summary>
+    internal static void StageUnassignedWorkersOnBoard()
+    {
+        try
+        {
+            dynamic xlApp = ExcelDnaUtil.Application;
+            dynamic? wb = xlApp.ActiveWorkbook;
+            if (wb == null) return;
+            object wbObj = wb!;
+
+            dynamic? board = SheetMapperHelper.ResolveSheetSafely(wbObj, ScheduleBoardMapper.SheetAliases, ScheduleBoardMapper.DefaultSheetName);
+            dynamic? entriesSheet = SheetMapperHelper.ResolveSheetSafely(wbObj, EntriesAliases, "Attendance Entries");
+            if (board == null) return;
+            dynamic? dutyBoard = ResolveDutyBoard(wbObj);
+            DateOnly? date = ScheduleBoardMapper.ReadDate((object)board!);
+            if (date == null) { SheetOperations.ShowStatusConfirmation("Enter a valid date first."); return; }
+
+            int staged = 0;
+            SheetOperations.RunFrozen(() =>
+            {
+                var projectSlots = ScheduleBoardMapper.Read((object)board!, date.Value);
+                var dutySlots = dutyBoard != null ? ScheduleBoardMapper.Read((object)dutyBoard!, date.Value) : new List<DailyProjectSchedule>();
+                var entries = entriesSheet != null
+                    ? TableMapper.ExtractFromTable<AttendanceEntry>((object)entriesSheet!, EntriesTableName)
+                    : new List<AttendanceEntry>();
+                var prefs = BoardContext.Preferences.ToList();
+
+                if (dutyBoard != null)
+                {
+                    staged = StageUnassignedWorkersIntoSlots(date.Value, dutySlots, entries, prefs, alsoAssigned: projectSlots);
+                    if (staged > 0) ScheduleBoardMapper.Render((object)dutyBoard!, date.Value, dutySlots, entries, otherBoardSlots: projectSlots);
+                }
+                else
+                {
+                    staged = StageUnassignedWorkersIntoSlots(date.Value, projectSlots, entries, prefs);
+                    if (staged > 0) ScheduleBoardMapper.Render((object)board!, date.Value, projectSlots, entries);
+                }
+            });
+
+            if (staged == 0)
+            {
+                SheetOperations.ShowStatusConfirmation("Every active worker is already assigned or on approved leave.");
+                return;
+            }
+            RefreshDerived(reloadContext: false, rollup: true);
+            RegisterRecordEdit();
+            SheetOperations.ShowStatusConfirmation($"Staged {staged} unassigned worker(s) into STOR PJ / STOR KLANG.");
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("[ScheduleManager] Staging unassigned workers failed", ex);
         }
     }
 
     // =========================================================================
     // 2b. PRIMARY SKILL DROPDOWN (per-row: Licensed Skills + Other Skills)
     // =========================================================================
-    internal static void RegisterPreferenceDropdowns() =>
+    internal static void RegisterPreferenceDropdowns()
+    {
         CustomDropdowns.Register(IsPrimarySkillCell, BuildPrimarySkillDropdown);
+        CustomDropdowns.Register(IsHomeStoreCell, BuildHomeStoreDropdown);
+    }
 
-    private static bool IsPrimarySkillCell(dynamic cell)
+    private static bool IsHomeStoreCell(dynamic cell) => IsWorkerPreferenceColumn(cell, "Home Store");
+
+    private static CustomDropdownResult? BuildHomeStoreDropdown(dynamic cell)
+    {
+        var options = StoreStaging.HomeStoreOptions
+            .Select((s, i) => new DropdownOption { Display = s, Raw = s, Section = i, IsValid = true })
+            .ToList();
+        return new CustomDropdownResult(options, (c, opt) => c.Value2 = opt.Raw);
+    }
+
+    private static bool IsPrimarySkillCell(dynamic cell) => IsWorkerPreferenceColumn(cell, "Primary Skill");
+
+    private static bool IsWorkerPreferenceColumn(dynamic cell, string columnName)
     {
         try
         {
@@ -508,7 +679,7 @@ internal static partial class SheetMapper
 
             int colIndex = (int)cell.Column - (int)table.Range.Column + 1;
             string header = ((string?)table.ListColumns[colIndex].Name ?? string.Empty).Trim();
-            return header.Equals("Primary Skill", StringComparison.OrdinalIgnoreCase);
+            return header.Equals(columnName, StringComparison.OrdinalIgnoreCase);
         }
         catch { return false; }
     }
@@ -589,7 +760,8 @@ internal static partial class SheetMapper
 
                 if ((current == null || string.IsNullOrWhiteSpace(current.ToString())) && rowHasData && source.Length > 0)
                 {
-                    column[r - 1, 0] = !source.Equals(nameof(AttendanceSource.WhatsApp), StringComparison.OrdinalIgnoreCase);
+                    column[r - 1, 0] = !(source.Equals(nameof(AttendanceSource.WhatsApp), StringComparison.OrdinalIgnoreCase) ||
+                                         source.Equals(nameof(AttendanceSource.Telegram), StringComparison.OrdinalIgnoreCase));
                     dirty = true;
                 }
                 else
@@ -653,10 +825,48 @@ internal static partial class SheetMapper
     }
 
     /// <summary>Writes the holiday flag on 'Daily Schedule' and 'Daily Attendances'. Call inside RunFrozen.</summary>
-    private static void WriteHolidayCells(object? board, object? attendanceSheet)
+    private static void WriteHolidayCells(object? board, object? dutyBoard, object? attendanceSheet)
     {
         if (board != null) ScheduleBoardMapper.WriteIsHolidayCell(board, _calendarIsHoliday, _calendarHolidayDescription);
+        if (dutyBoard != null) ScheduleBoardMapper.WriteIsHolidayCell(dutyBoard, _calendarIsHoliday, _calendarHolidayDescription);
         if (attendanceSheet != null) ScheduleBoardMapper.WriteIsHolidayCell(attendanceSheet, _calendarIsHoliday, _calendarHolidayDescription);
+    }
+
+    /// <summary>The optional 'Duty Schedule' sheet (null for older templates without it).</summary>
+    private static dynamic? ResolveDutyBoard(object wbObj) =>
+        SheetMapperHelper.ResolveSheetSafely(wbObj, ScheduleBoardMapper.DutySheetAliases, ScheduleBoardMapper.DutyDefaultSheetName);
+
+    /// <summary>Writes the date + day name to 'Daily Schedule' and (if present) 'Duty Schedule'. Call inside RunFrozen.</summary>
+    private static void WriteDateOnBoards(object wbObj, DateOnly date)
+    {
+        dynamic? board = SheetMapperHelper.ResolveSheetSafely(wbObj, ScheduleBoardMapper.SheetAliases, ScheduleBoardMapper.DefaultSheetName);
+        dynamic? dutyBoard = ResolveDutyBoard(wbObj);
+        if (board != null) ScheduleBoardMapper.WriteDate((object)board!, date);
+        if (dutyBoard != null) ScheduleBoardMapper.WriteDate((object)dutyBoard!, date);
+    }
+
+    /// <summary>
+    /// Renders 'Daily Schedule' (+ 'Duty Schedule' when present) from a full merged record. Seeds the manual times once.
+    /// Without a Duty sheet the single board shows everything (legacy template).
+    /// </summary>
+    private static void RenderBoards(object? board, object? dutyBoard, DateOnly date, List<DailyProjectSchedule> projects, IReadOnlyList<AttendanceEntry> dayEntries)
+    {
+        ScheduleBoardMapper.SeedManualTimes(projects);
+        if (dutyBoard != null)
+        {
+            if (board != null)
+                ScheduleBoardMapper.Render(board, date, projects, dayEntries, autoPopulate: true,
+                    modeOverride: ScheduleBoardMapper.BoardMode.ProjectsOnly,
+                    otherBoardSlots: projects.Where(ScheduleBoardMapper.IsDutySlot).ToList(), seedManualTimes: false);
+            ScheduleBoardMapper.Render(dutyBoard, date, projects, dayEntries, autoPopulate: true,
+                modeOverride: ScheduleBoardMapper.BoardMode.DutiesOnly,
+                otherBoardSlots: projects.Where(s => !ScheduleBoardMapper.IsDutySlot(s)).ToList(), seedManualTimes: false);
+        }
+        else if (board != null)
+        {
+            ScheduleBoardMapper.Render(board, date, projects, dayEntries, autoPopulate: true,
+                modeOverride: ScheduleBoardMapper.BoardMode.All, seedManualTimes: false);
+        }
     }
 
     // =========================================================================
@@ -676,15 +886,16 @@ internal static partial class SheetMapper
             dynamic? attendanceSheet = SheetMapperHelper.ResolveSheetSafely(wbObj, MasterSheetAliases, "Daily Attendances");
             dynamic? entriesSheet = SheetMapperHelper.ResolveSheetSafely(wbObj, EntriesAliases, "Attendance Entries");
             dynamic? prefSheet = SheetMapperHelper.ResolveSheetSafely(wbObj, PreferenceAliases, "Preference");
-            if (board == null) { AppLogger.Warn("[ScheduleManager] Populate skipped: 'Daily Schedule' sheet not found."); return; }
+            if (board == null) { AppLogger.Warn("[ScheduleManager] Populate skipped: 'Project Schedule' sheet not found."); return; }
+            dynamic? dutyBoard = ResolveDutyBoard(wbObj);
 
             SheetOperations.RunFrozen(() =>
             {
                 Roster.Invalidate();
                 DateOnly date = record.DailyScheduleDate;
-                ScheduleBoardMapper.WriteDate((object)board!, date);
+                WriteDateOnBoards(wbObj, date);
                 CachePayrollCalendar(record);
-                WriteHolidayCells((object)board!, (object?)attendanceSheet);
+                WriteHolidayCells((object)board!, (object?)dutyBoard, (object?)attendanceSheet);
                 if (_loadedDate != date) PastRecordGuard.ResetEditSession(GuardSession);   // edit approvals are per date
                 _loadedDate = date;
                 _hasUnsavedRecordEdits = false;
@@ -727,11 +938,17 @@ internal static partial class SheetMapper
                 BoardContext.SetNextDayStartTime(record.NextDayStartTime);
                 BoardContext.SetPreferences(record.Preferences, record.Teams);
 
+                // Draft baselines: pure server slots / entries (a merged draft load passes the server copy separately so
+                // preserved drafts stay counted as unsaved until saved). Captured BEFORE auto-staging / Admin auto entries.
+                var baselineOverride = _pendingBaselineOverride;
+                var serverEntries = baselineOverride?.ServerEntries ?? record.AttendanceEntries;
+                CaptureServerBaseline(date, baselineOverride?.ServerProjects ?? record.Projects, serverEntries);
+
                 // Server baseline for the delta upsert: captured BEFORE Admin auto entries, so they still count as
                 // changes on the next save. Offline / pending-upload data is never a server baseline.
                 if (ServerEnvironment.IsOnline && !OfflineSnapshot.HasPendingSnapshot<ScheduleRecord>())
                 {
-                    _persistedEntryFingerprints = new HashSet<string>(record.AttendanceEntries.Select(EntryFingerprint), StringComparer.Ordinal);
+                    _persistedEntryFingerprints = new HashSet<string>(serverEntries.Select(EntryFingerprint), StringComparer.Ordinal);
                     _hasPersistedBaseline = true;
                 }
                 else
@@ -752,18 +969,30 @@ internal static partial class SheetMapper
                 var dayEntries = entries
                     .Where(e => DeviceSyncManager.IsInWorkingDay(e.Date, e.Time, date, BoardContext.DayStartTime, BoardContext.NextDayStartTime)).ToList();
                 foreach (var e in entries) e.StaffName = Roster.NameOf(e.StaffID, e.StaffName);
-                _loadedEntryFingerprints = new HashSet<string>(entries.Select(EntryFingerprint), StringComparer.Ordinal);
+                _loadedEntryFingerprints = baselineOverride == null
+                    ? new HashSet<string>(entries.Select(EntryFingerprint), StringComparer.Ordinal)
+                    : new HashSet<string>(baselineOverride.ServerEntries.Concat(adminAutoEntries).Select(EntryFingerprint), StringComparer.Ordinal);
                 LoadingOverlay.Report("Populating attendance entries...");
                 if (entriesSheet != null)
                 {
+                    ScheduleFilesCoordinator.RememberServerEntries(entries);
                     ClearTableFilter(entriesSheet, EntriesTableName);
                     TableMapper.PopulateTableSafe<AttendanceEntry>((object)entriesSheet!, EntriesTableName, entries);
                     ApplyDateFilter(entriesSheet, EntriesTableName, date);
+                    ScheduleFilesCoordinator.StyleProofColumn(entriesSheet);
                 }
 
                 LoadingOverlay.Report("Rendering daily schedule board...");
                 ScheduleBoardMapper.SetDismissedProjects(record.DismissedProjects);
-                ScheduleBoardMapper.Render((object)board!, date, record.Projects, dayEntries, autoPopulate: true);
+                // Fresh unscheduled date: every unassigned active, non-leave worker starts in STOR PJ / STOR KLANG.
+                var autoStagedKeys = new List<string>();
+                if (record.Projects.Count == 0)
+                {
+                    StageUnassignedWorkersIntoSlots(date, record.Projects, record.AttendanceEntries, record.Preferences);
+                    autoStagedKeys.AddRange(record.Projects.Select(SlotKey));
+                }
+                RenderBoards((object)board!, (object?)dutyBoard, date, record.Projects, dayEntries);
+                var rendered = CaptureRenderedBaseline((object)board!, (object?)dutyBoard, date, autoStagedKeys, baselineOverride);
 
                 if (attendanceSheet != null)
                 {
@@ -772,8 +1001,10 @@ internal static partial class SheetMapper
                         dayEntries,
                         record.Projects, record.WorkerAttendance, BoardContext.DayStartTime, BoardContext.LateCutOff, BoardContext.OTStartTime, BoardContext.NextDayStartTime,
                         LeavesFor(date));
-                    WriteAttendanceRows(attendanceSheet, rows, record.Projects);
+                    WriteAttendanceRows(attendanceSheet, rows, record.Projects, date, dayEntries);
                 }
+
+                RecomputeDraftCount(date, rendered, entries);
             });
             RibbonController.RefreshWorkingDayDisplay();
         }
@@ -799,6 +1030,7 @@ internal static partial class SheetMapper
 
             dynamic? board = SheetMapperHelper.ResolveSheetSafely(wbObj, ScheduleBoardMapper.SheetAliases, ScheduleBoardMapper.DefaultSheetName);
             dynamic? attendanceSheet = SheetMapperHelper.ResolveSheetSafely(wbObj, MasterSheetAliases, "Daily Attendances");
+            dynamic? dutyBoard = ResolveDutyBoard(wbObj);
 
             SheetOperations.RunFrozen(() =>
             {
@@ -807,8 +1039,13 @@ internal static partial class SheetMapper
                     .ToList();
 
                 ScheduleBoardMapper.SetDismissedProjects(record.DismissedProjects);
-                if (board != null) ScheduleBoardMapper.Render((object)board!, record.DailyScheduleDate, record.Projects, dayEntries, autoPopulate: true);
-                if (attendanceSheet != null) WriteAttendanceRows(attendanceSheet, record.WorkerAttendance, record.Projects);
+                // Saved copy becomes the draft baseline (server baseline only when it really reached PostgreSQL).
+                if (ServerEnvironment.IsOnline && !OfflineSnapshot.HasPendingSnapshot<ScheduleRecord>())
+                    CaptureServerBaseline(record.DailyScheduleDate, record.Projects, null);
+                RenderBoards((object?)board, (object?)dutyBoard, record.DailyScheduleDate, record.Projects, dayEntries);
+                var rendered = CaptureRenderedBaseline((object?)board, (object?)dutyBoard, record.DailyScheduleDate, null, null);
+                if (attendanceSheet != null) WriteAttendanceRows(attendanceSheet, record.WorkerAttendance, record.Projects, record.DailyScheduleDate, dayEntries);
+                RecomputeDraftCount(record.DailyScheduleDate, rendered, null);
             });
             RibbonController.RefreshWorkingDayDisplay();
         }
@@ -1051,10 +1288,20 @@ internal static partial class SheetMapper
         }
     }
 
-    private static void WriteAttendanceRows(dynamic attendanceSheet, List<DailyWorkerAttendance> rows, IReadOnlyList<DailyProjectSchedule> slots)
+    /// <summary>Fills the UI-only <see cref="DailyWorkerAttendance.ProofDisplay"/> button text from the working day's entries.</summary>
+    private static void ApplyProofDisplay(List<DailyWorkerAttendance> rows, DateOnly date, IReadOnlyList<AttendanceEntry> dayEntries)
+    {
+        foreach (var r in rows)
+            r.ProofDisplay = r.StaffID > 0 ? ScheduleFilesCoordinator.FormatDailyProofLabel(r.StaffID, date, dayEntries) : string.Empty;
+    }
+
+    private static void WriteAttendanceRows(dynamic attendanceSheet, List<DailyWorkerAttendance> rows, IReadOnlyList<DailyProjectSchedule> slots,
+        DateOnly date, IReadOnlyList<AttendanceEntry> dayEntries)
     {
         foreach (var r in rows) r.StaffName = Roster.NameOf(r.StaffID, r.StaffName);
+        ApplyProofDisplay(rows, date, dayEntries);
         TableMapper.PopulateTableSafe<DailyWorkerAttendance>((object)attendanceSheet!, MasterTableName, rows);
+        ScheduleFilesCoordinator.StyleDailyProofColumn(attendanceSheet);
         try { GreyOffBoardPlannedProjects(attendanceSheet, rows, slots); }
         catch (Exception ex) { AppLogger.Warn($"[ScheduleManager] Planned Projects greying failed: {ex.Message}"); }
         try { StyleAttendanceTimeAndOtCells(attendanceSheet, rows); }
@@ -1215,6 +1462,7 @@ internal static partial class SheetMapper
             dynamic? attendanceSheet = SheetMapperHelper.ResolveSheetSafely(wbObj, MasterSheetAliases, "Daily Attendances");
             dynamic? entriesSheet = SheetMapperHelper.ResolveSheetSafely(wbObj, EntriesAliases, "Attendance Entries");
             if (board == null) return;
+            dynamic? dutyBoard = ResolveDutyBoard(wbObj);
 
             DateOnly? date = ScheduleBoardMapper.ReadDate((object)board!);
             if (date == null) return;
@@ -1240,9 +1488,13 @@ internal static partial class SheetMapper
                     ServerSyncCommands.SyncSkillList();
                 }
 
-                var slots = ScheduleBoardMapper.Read((object)board!, date.Value);
-                if (ScheduleBoardMapper.ExpandTeams(slots, out string? notice) && notice != null)
-                    SheetOperations.ShowStatusConfirmation(notice);
+                var projectSlots = ScheduleBoardMapper.Read((object)board!, date.Value);
+                var dutySlots = dutyBoard != null ? ScheduleBoardMapper.Read((object)dutyBoard!, date.Value) : new List<DailyProjectSchedule>();
+                string? teamNotice = null;
+                if (ScheduleBoardMapper.ExpandTeams(projectSlots, out string? notice) && notice != null) teamNotice = notice;
+                if (ScheduleBoardMapper.ExpandTeams(dutySlots, out string? dutyNotice) && dutyNotice != null) teamNotice ??= dutyNotice;
+                if (teamNotice != null) SheetOperations.ShowStatusConfirmation(teamNotice);
+                var slots = ScheduleBoardMapper.MergeBoardSlots(projectSlots, dutySlots);
 
                 var entries = entriesSheet != null
                     ? TableMapper.ExtractFromTable<AttendanceEntry>((object)entriesSheet!, EntriesTableName)
@@ -1260,22 +1512,29 @@ internal static partial class SheetMapper
                         ClearTableFilter(entriesSheet, EntriesTableName);
                         TableMapper.PopulateTableSafe<AttendanceEntry>((object)entriesSheet!, EntriesTableName, entries);
                         ApplyDateFilter(entriesSheet, EntriesTableName, date.Value);
+                        ScheduleFilesCoordinator.RememberServerEntries(entries);
+                        ScheduleFilesCoordinator.StyleProofColumn(entriesSheet);
                         foreach (var e in adminAutoEntries) _loadedEntryFingerprints.Add(EntryFingerprint(e));
                         // Generated entries are not in the database yet: persist them on the next date switch.
                         _hasUnsavedGlobalEdits = true;
                     }
                 }
 
-                ScheduleBoardMapper.Render((object)board!, date.Value, slots, entries);
+                ScheduleBoardMapper.Render((object)board!, date.Value, projectSlots, entries, otherBoardSlots: dutySlots);
+                if (dutyBoard != null)
+                    ScheduleBoardMapper.Render((object)dutyBoard!, date.Value, dutySlots, entries, otherBoardSlots: projectSlots);
 
                 if (rollup && attendanceSheet != null)
                 {
                     var existing = TableMapper.ExtractFromTable<DailyWorkerAttendance>((object)attendanceSheet!, MasterTableName);
+                    var dayEntries = entries.Where(e => DeviceSyncManager.IsInWorkingDay(e.Date, e.Time, date.Value, BoardContext.DayStartTime, BoardContext.NextDayStartTime)).ToList();
                     var rows = AttendanceRollupService.Run(date.Value,
-                        entries.Where(e => DeviceSyncManager.IsInWorkingDay(e.Date, e.Time, date.Value, BoardContext.DayStartTime, BoardContext.NextDayStartTime)).ToList(),
+                        dayEntries,
                         slots, existing, BoardContext.DayStartTime, BoardContext.LateCutOff, BoardContext.OTStartTime, BoardContext.NextDayStartTime,
                         LeavesFor(date.Value));
-                    if (Signature(rows) != Signature(existing)) WriteAttendanceRows(attendanceSheet, rows, slots);
+                    ApplyProofDisplay(rows, date.Value, dayEntries);
+                    bool hasProofCol = ScheduleFilesCoordinator.HasDailyProofColumn(attendanceSheet);
+                    if (Signature(rows, hasProofCol) != Signature(existing, hasProofCol)) WriteAttendanceRows(attendanceSheet, rows, slots, date.Value, dayEntries);
                     else
                     {
                         // A removed / re-added slot can change only the grey styling, not the row values.
@@ -1283,6 +1542,9 @@ internal static partial class SheetMapper
                         catch (Exception ex) { AppLogger.Warn($"[ScheduleManager] Planned Projects greying failed: {ex.Message}"); }
                     }
                 }
+
+                // Board + entries were just read: refresh the cached draft count for the Ribbon status label.
+                RecomputeDraftCount(date.Value, slots, entriesSheet != null ? entries : null);
             });
         }
         catch (Exception ex)
@@ -1295,9 +1557,9 @@ internal static partial class SheetMapper
         }
     }
 
-    private static string Signature(IEnumerable<DailyWorkerAttendance> rows) =>
+    private static string Signature(IEnumerable<DailyWorkerAttendance> rows, bool includeProof = true) =>
         string.Join("|", rows.OrderBy(r => r.StaffID).Select(r =>
-            $"{r.StaffID}:{r.AttendanceStatus}:{r.ClockInTime:HH:mm}:{r.ClockOutTime:HH:mm}:{r.ClockInDisplayFormat}:{r.ClockOutDisplayFormat}:{r.ClockInIsFallback}:{r.ClockOutIsFallback}:{r.ProjectCheckIns}:{r.PlannedProjects}:{r.RegularShift}:{r.AdditionalShifts}:{r.OTHours}:{r.AdditionalOTHours}:{r.TotalFlattenedHours}:{r.IsAllocated}"));
+            $"{r.StaffID}:{r.AttendanceStatus}:{r.ClockInTime:HH:mm}:{r.ClockOutTime:HH:mm}:{r.ClockInDisplayFormat}:{r.ClockOutDisplayFormat}:{r.ClockInIsFallback}:{r.ClockOutIsFallback}:{r.ProjectCheckIns}:{r.PlannedProjects}:{r.RegularShift}:{r.AdditionalShifts}:{r.OTHours}:{r.AdditionalOTHours}:{r.TotalFlattenedHours}:{r.IsAllocated}:{(includeProof ? r.ProofDisplay : string.Empty)}"));
 
     internal static void QueueRefresh(bool reloadContext, bool rollup)
     {
@@ -1332,7 +1594,7 @@ internal static partial class SheetMapper
                 dynamic xlApp = ExcelDnaUtil.Application;
                 bool hitsDate = SheetOperations.Hits(xlApp, target,sheet.Range[ScheduleBoardMapper.DateCell]);
                 bool hitsDay = SheetOperations.Hits(xlApp, target,sheet.Range[ScheduleBoardMapper.DayCell]);
-                if (hitsDate || hitsDay) { QueueDateChange(hitsDate ? DateSource.Date : DateSource.Day); return; }
+                if (hitsDate || hitsDay) { QueueDateChange(hitsDate ? DateSource.Date : DateSource.Day, (object)sheet); return; }
                 RegisterRecordEdit();
 
                 // Clearing Staff Skills / Vehicle Type clears its Staff Name / Vehicle Plate (queued: COM writes belong on the macro thread).
@@ -1373,6 +1635,7 @@ internal static partial class SheetMapper
                     return;
                 }
 
+                if (cellCount <= MaxPullScanCells && TryQueueStorePull((object)sheet, target)) return;
                 if (ScheduleBoardMapper.IsBoardArea(row, col) || cellCount > 1) QueueRefresh(reloadContext: false, rollup: true);
                 return;
             }
@@ -1397,7 +1660,13 @@ internal static partial class SheetMapper
 
             if (isEntries || (isAttendance && row >= 4)) RegisterRecordEdit();
 
-            if (isEntries) QueueRefresh(reloadContext: false, rollup: true);
+            if (isEntries)
+            {
+                object entriesObj = sheet;
+                object targetObj = target;
+                ExcelAsyncUtil.QueueAsMacro(() => ScheduleFilesCoordinator.RestyleEditedProofCells(entriesObj, targetObj));
+                QueueRefresh(reloadContext: false, rollup: true);
+            }
             else if (PreferenceAliases.Any(a => a.Equals(name, StringComparison.OrdinalIgnoreCase)) ||
                      name.Equals("Lookups", StringComparison.OrdinalIgnoreCase))
             {
@@ -1409,6 +1678,49 @@ internal static partial class SheetMapper
         catch (Exception ex)
         {
             AppLogger.Warn($"[ScheduleManager] OnSheetChanged warning: {ex.Message}");
+        }
+    }
+
+    /// <summary>Largest edit (cells) inspected for the one-way Store auto-pull; bigger pastes just refresh.</summary>
+    private const int MaxPullScanCells = 400;
+
+    /// <summary>
+    /// One-way auto-pull: worker names written into worker cells of a non-Store slot are removed from STOR PJ / STOR KLANG
+    /// of the same shift (queued on the macro thread, before the refresh). Editing a Store slot itself never pulls.
+    /// Returns true when the pull + refresh were queued.
+    /// </summary>
+    private static bool TryQueueStorePull(object sheetObj, dynamic target)
+    {
+        try
+        {
+            var byShift = new Dictionary<Shifts, List<string>>();
+            foreach (dynamic c in target.Cells)
+            {
+                int r = (int)c.Row, cc = (int)c.Column;
+                if (!ScheduleBoardMapper.IsBoardArea(r, cc)) continue;
+                if (ScheduleBoardMapper.IsStoreCell(sheetObj, r, cc)) continue;
+                var loc = ScheduleBoardMapper.Locate(sheetObj, r, cc);
+                if (loc.Kind != ScheduleBoardMapper.CellKind.Worker) continue;
+                string name = ((c.Value2 as object)?.ToString() ?? string.Empty).Trim();
+                if (name.Length == 0) continue;
+                if (!byShift.TryGetValue(loc.Shift, out var list)) byShift[loc.Shift] = list = new List<string>();
+                list.Add(name);
+            }
+            if (byShift.Count == 0) return false;
+
+            object wbObj = ((dynamic)sheetObj).Parent;
+            ExcelAsyncUtil.QueueAsMacro(() =>
+            {
+                foreach (var kv in byShift)
+                    ScheduleBoardMapper.PullWorkersFromStoreStaging(wbObj, kv.Key, kv.Value);
+                RefreshDerived(reloadContext: false, rollup: true);
+            });
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ScheduleManager] Store auto-pull scan failed: {ex.Message}");
+            return false;
         }
     }
 
@@ -1485,16 +1797,31 @@ internal static partial class SheetMapper
     private static DateSource _pendingDateSource;
 
     /// <summary>Coalesces A2 / B2 edits into one macro. A date edit wins over a day edit made in the same burst.</summary>
-    private static void QueueDateChange(DateSource source)
+    private static object? _pendingDateBoard;
+
+    private static void QueueDateChange(DateSource source, object? sourceBoardObj = null)
     {
-        if (!_dateChangeQueued || source == DateSource.Date) _pendingDateSource = source;
+        if (!_dateChangeQueued || source == DateSource.Date)
+        {
+            _pendingDateSource = source;
+            _pendingDateBoard = sourceBoardObj;
+        }
         if (_dateChangeQueued) return;
         _dateChangeQueued = true;
         ExcelAsyncUtil.QueueAsMacro(() =>
         {
             _dateChangeQueued = false;
-            OnDateCellChanged(_pendingDateSource);
+            var src = _pendingDateBoard;
+            _pendingDateBoard = null;
+            OnDateCellChanged(_pendingDateSource, src);
         });
+    }
+
+    /// <summary>Writes date + day on both boards of the workbook that owns <paramref name="boardObj"/>. Call inside RunFrozen.</summary>
+    private static void WriteDateOnBoardsOf(object boardObj, DateOnly date)
+    {
+        try { WriteDateOnBoards(((dynamic)boardObj).Parent, date); }
+        catch { ScheduleBoardMapper.WriteDate(boardObj, date); }
     }
 
     /// <summary>
@@ -1547,15 +1874,150 @@ internal static partial class SheetMapper
     }
 
     // =========================================================================
+    // 6a-1. SERVER FILES PANE -> "JUMP TO ROW IN EXCEL"
+    // =========================================================================
+    private static readonly string[] FileTreeDateFormats = { "yyyy-MM-dd", "dd-MM-yyyy", "yyyyMMdd" };
+
+    private static DateOnly? ParseFileTreeDate(string? text)
+    {
+        string t = (text ?? string.Empty).Trim();
+        return DateOnly.TryParseExact(t, FileTreeDateFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) ? d : null;
+    }
+
+    /// <summary>
+    /// Navigates to a Server Files entity: <c>AttendanceProofs/&lt;date&gt;/&lt;staffId&gt;/...</c>,
+    /// <c>ScheduleSheets/&lt;date&gt;/...</c>, a <c>yyyy-MM-dd</c> date, an attendance EntryId or a StaffID.
+    /// Switches the board date first when needed. Queued onto the macro thread.
+    /// </summary>
+    internal static void SelectFromFileTree(string entityId)
+    {
+        string id = (entityId ?? string.Empty).Trim();
+        if (id.Length == 0) return;
+        ExcelAsyncUtil.QueueAsMacro(() =>
+        {
+            try { SelectFromFileTreeCore(id); }
+            catch (Exception ex) { AppLogger.Warn($"[ScheduleManager] Jump to row '{id}' failed: {ex.Message}"); }
+        });
+    }
+
+    private static void SelectFromFileTreeCore(string id)
+    {
+        string path = id.Replace('\\', '/').Trim('/');
+        string[] parts = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        DateOnly? date = null;
+        long staffId = 0;
+        AttendanceEntry? entry = null;
+        bool scheduleSheet = false;
+
+        if (parts.Length >= 2 && (parts[0].Equals("AttendanceProofs", StringComparison.OrdinalIgnoreCase) ||
+                                  parts[0].Equals("ScheduleSheets", StringComparison.OrdinalIgnoreCase)))
+        {
+            scheduleSheet = parts[0].Equals("ScheduleSheets", StringComparison.OrdinalIgnoreCase);
+            date = parts.Skip(1).Select(ParseFileTreeDate).FirstOrDefault(d => d.HasValue);
+            if (!scheduleSheet && parts.Length >= 3 && long.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out long sid)) staffId = sid;
+        }
+        else if (ParseFileTreeDate(path) is { } plainDate)
+        {
+            date = plainDate;
+        }
+        else if (long.TryParse(path, NumberStyles.Integer, CultureInfo.InvariantCulture, out long numeric) && numeric > 0)
+        {
+            entry = ScheduleFilesCoordinator.TryFindCachedEntryById(numeric);
+            if (entry != null)
+            {
+                date = DeviceSyncManager.WorkingDate(entry.Date, entry.Time, BoardContext.DayStartTime);
+                staffId = entry.StaffID;
+            }
+            else staffId = numeric;
+        }
+        if (date == null && staffId <= 0)
+        {
+            SheetOperations.ShowStatusConfirmation($"'{id}' does not point to a schedule date, worker or entry.");
+            return;
+        }
+
+        if (date.HasValue && date != _loadedDate) GoToDate(date.Value);
+        if (date.HasValue && _loadedDate != date) return;   // switch blocked (unsaved changes kept on the outgoing date)
+
+        dynamic xlApp = ExcelDnaUtil.Application;
+        dynamic? wb = xlApp.ActiveWorkbook;
+        if (wb == null) return;
+        object wbObj = wb!;
+
+        if (entry != null && SelectEntryRow(wbObj, entry)) return;
+        if (staffId > 0 && SelectDailyAttendanceRow(wbObj, staffId)) return;
+
+        // Date-only (or schedule sheet): show the board.
+        dynamic? board = SheetMapperHelper.ResolveSheetSafely(wbObj, ScheduleBoardMapper.SheetAliases, ScheduleBoardMapper.DefaultSheetName);
+        if (board == null) return;
+        board.Activate();
+        try { board.Range[ScheduleBoardMapper.DateCell].Select(); } catch { }
+        if (staffId > 0) SheetOperations.ShowStatusConfirmation($"Staff #{staffId} has no row on Daily Attendances for {_loadedDate:yyyy-MM-dd}.");
+    }
+
+    /// <summary>Activates 'Daily Attendances' and selects the worker's Proof (or Staff ID) cell. Bulk read of the Staff ID column.</summary>
+    private static bool SelectDailyAttendanceRow(object wbObj, long staffId)
+    {
+        dynamic? sheet = SheetMapperHelper.ResolveSheetSafely(wbObj, MasterSheetAliases, "Daily Attendances");
+        if (sheet == null) return false;
+        dynamic? table = TableMapper.ResolveTable(sheet, MasterTableName);
+        dynamic? body = table?.DataBodyRange;
+        if (table == null || body == null) return false;
+
+        int rows = (int)body.Rows.Count;
+        int cols = (int)table.ListColumns.Count;
+        object[,] header = TableMapper.GetRange2DValues(table.HeaderRowRange, 1, cols);
+        int idCol = 0, proofCol = 0;
+        for (int c = 1; c <= cols; c++)
+        {
+            string h = TableMapper.NormalizeHeader(header[1, c]?.ToString() ?? string.Empty);
+            if (h.Equals(TableMapper.NormalizeHeader("Staff ID"), StringComparison.OrdinalIgnoreCase)) idCol = c;
+            else if (h.Equals(TableMapper.NormalizeHeader(ScheduleFilesCoordinator.DailyProofHeader), StringComparison.OrdinalIgnoreCase)) proofCol = c;
+        }
+        if (idCol == 0) return false;
+
+        object[,] ids = TableMapper.GetRange2DValues(body.Columns[idCol], rows, 1);
+        for (int r = 1; r <= rows; r++)
+        {
+            object? raw = ids[r, 1];
+            long v = raw is double d ? (long)d : long.TryParse(raw?.ToString(), NumberStyles.Any, CultureInfo.InvariantCulture, out var l) ? l : 0;
+            if (v != staffId) continue;
+            sheet.Activate();
+            body.Cells[r, proofCol > 0 ? proofCol : idCol].Select();
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>Activates 'Attendance Entries' and selects the entry's Photo / Proof cell (natural-key match).</summary>
+    private static bool SelectEntryRow(object wbObj, AttendanceEntry target)
+    {
+        dynamic? sheet = SheetMapperHelper.ResolveSheetSafely(wbObj, EntriesAliases, "Attendance Entries");
+        if (sheet == null) return false;
+        DateOnly workingDate = _loadedDate ?? target.Date;
+        foreach (var (row, e) in ScheduleFilesCoordinator.FindWorkerDayRows((object)sheet!, target.StaffID, workingDate))
+        {
+            if (ScheduleFilesCoordinator.EntryKey(e) != ScheduleFilesCoordinator.EntryKey(target)) continue;
+            ScheduleFilesCoordinator.TryReadRowAt((object)sheet, row, out AttendanceEntry _, out int proofCol, out int _);
+            sheet.Activate();
+            if (proofCol > 0) sheet.Cells[row, proofCol].Select();
+            else sheet.Rows[row].Select();
+            return true;
+        }
+        return false;
+    }
+
+    // =========================================================================
     // 6a. PAST-RECORD EDIT FAILSAFE
     // =========================================================================
     /// <summary>
     /// Marks the loaded date as edited and, for a date before today, asks once (per workbook + date) whether the user
     /// really wants to change history. Declining discards the edit by reloading the saved copy.
     /// </summary>
-    private static void RegisterRecordEdit()
+    internal static void RegisterRecordEdit()
     {
         _hasUnsavedRecordEdits = true;
+        RibbonController.RefreshDraftStatus();
 
         DateOnly? loaded = _loadedDate;
         if (loaded == null || loaded.Value >= DateOnly.FromDateTime(DateTime.Today) || _editPromptPending) return;
@@ -1576,21 +2038,24 @@ internal static partial class SheetMapper
         });
     }
 
-    private static void OnDateCellChanged(DateSource source)
+    private static void OnDateCellChanged(DateSource source, object? sourceBoardObj = null)
     {
         try
         {
             dynamic xlApp = ExcelDnaUtil.Application;
             dynamic? wb = xlApp.ActiveWorkbook;
             if (wb == null) return;
-            dynamic? board = SheetMapperHelper.ResolveSheetSafely((object)wb!, ScheduleBoardMapper.SheetAliases, ScheduleBoardMapper.DefaultSheetName);
+            // The board whose A2 / B2 the user edited (Daily or Duty); falls back to 'Daily Schedule'.
+            dynamic? board = sourceBoardObj != null && ScheduleBoardMapper.IsBoardSheet(sourceBoardObj)
+                ? sourceBoardObj
+                : SheetMapperHelper.ResolveSheetSafely((object)wb!, ScheduleBoardMapper.SheetAliases, ScheduleBoardMapper.DefaultSheetName);
             if (board == null) return;
 
             DateOnly? date = source == DateSource.Day ? ResolveDayPick((object)board!) : ScheduleBoardMapper.ReadDate((object)board!);
             if (date == null)
             {
                 // Unreadable date / unknown weekday: put the loaded date back rather than leave junk in the top bar.
-                if (_loadedDate.HasValue) SheetOperations.RunFrozen(() => ScheduleBoardMapper.WriteDate((object)board!, _loadedDate.Value));
+                if (_loadedDate.HasValue) SheetOperations.RunFrozen(() => WriteDateOnBoardsOf((object)board!, _loadedDate.Value));
                 SheetOperations.ShowStatusConfirmation(source == DateSource.Day ? "Pick a day of the week (Monday - Sunday)." : "Enter a valid date.");
                 return;
             }
@@ -1598,7 +2063,7 @@ internal static partial class SheetMapper
             if (date == _loadedDate)
             {
                 // A2 and B2 always mirror each other. Events are off inside RunFrozen, so this write cannot re-enter the observer.
-                SheetOperations.RunFrozen(() => ScheduleBoardMapper.WriteDate((object)board!, date.Value));
+                SheetOperations.RunFrozen(() => WriteDateOnBoardsOf((object)board!, date.Value));
                 return;
             }
 
@@ -1622,7 +2087,7 @@ internal static partial class SheetMapper
         {
             if (target == _loadedDate)
             {
-                SheetOperations.RunFrozen(() => ScheduleBoardMapper.WriteDate(boardObj, target));
+                SheetOperations.RunFrozen(() => WriteDateOnBoardsOf(boardObj, target));
                 return;
             }
 
@@ -1632,12 +2097,12 @@ internal static partial class SheetMapper
             if (HasUnsavedChanges && previousDate.HasValue && !SKSB_App.Core.Integration.Auth.AuthContext.IsCurrentWorkbookReadOnly)
             {
                 // Extraction reads A2/B2, so put the outgoing date back first or it would be saved under the new date.
-                SheetOperations.RunFrozen(() => ScheduleBoardMapper.WriteDate(boardObj, previousDate.Value));
+                SheetOperations.RunFrozen(() => WriteDateOnBoardsOf(boardObj, previousDate.Value));
 
                 bool saved = SaveEntry.TrySave(Events.ScheduleSyncDescriptor, showSuccessNotification: false, repopulateAfterSave: false);
                 if (!saved)
                 {
-                    SheetOperations.RunFrozen(() => ScheduleBoardMapper.WriteDate(boardObj, previousDate.Value));
+                    SheetOperations.RunFrozen(() => WriteDateOnBoardsOf(boardObj, previousDate.Value));
                     SheetOperations.ShowStatusConfirmation($"Could not switch to {target:yyyy-MM-dd}; stayed on {previousDate.Value:yyyy-MM-dd}.");
                     return;
                 }

@@ -7,6 +7,7 @@ using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Integration.Erp;
 using SKSB_App.Core.Localization;
 using SKSB_App.Core.RuntimeUI.DropDown;
+using SKSB_App.Core.ThumbprintSync;
 using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookOpen.Sync;
@@ -67,9 +68,9 @@ internal static class ServerSyncCommands
             int draftsCreated = ServerDispatcher.PersistScheduleDelta(payload, forceOverwrite);
             if (draftsCreated > 0)
             {
-                // New Draft iJob codes replaced DISPATCH:* placeholders: reload project_master on next roster access.
+                // New iJob codes replaced DISPATCH:* placeholders: reload project_master on next roster access.
                 Roster.Invalidate();
-                AppLogger.Info($"[{Module}.SaveScheduleWithDelta] {draftsCreated} Daily Dispatch placeholder(s) promoted to Draft projects.");
+                AppLogger.Info($"[{Module}.SaveScheduleWithDelta] {draftsCreated} Daily Dispatch placeholder(s) promoted to iJob project(s).");
             }
 
             // 2. Local offline snapshot (only after the server commit succeeded).
@@ -208,7 +209,8 @@ internal static class ServerSyncCommands
         RowDelta.NormUpperKey(p.DedicatedVehiclePlate),
         p.PreferredShift.ToString(),
         Math.Max(0, p.MaxDaysPerWeek).ToString(CultureInfo.InvariantCulture),
-        p.RestDayPreference.ToString());
+        p.RestDayPreference.ToString(),
+        StoreStaging.NormalizeHomeStore(p.HomeStore));
 
     private static string TeamFingerprint(TeamRecord t) => RowDelta.JoinFields(
         RowDelta.Norm(t.TeamName),
@@ -349,9 +351,66 @@ internal static class ServerSyncCommands
     /// </param>
     internal static ScheduleRecord FetchSchedule(DateOnly date, bool refreshPayrollCalendar = false)
     {
+        // Startup / "Load from System": pull new terminal punches into attendance_entries BEFORE BuildFromServer reads them.
+        if (refreshPayrollCalendar) SyncThumbprintTerminalBestEffort();
         var record = FetchScheduleCore(date);
         ApplyPayrollCalendar(record, refreshPayrollCalendar);
         return record;
+    }
+
+    // =========================================================================
+    // 2a. BUNDLED THUMBPRINT TERMINAL SYNC (best effort, never fails Load)
+    // =========================================================================
+    private const int TerminalProbeTimeoutMs = 1200;
+
+    /// <summary>Fast TCP reachability probe so off-LAN / powered-off terminals never stall Load.</summary>
+    private static bool IsTerminalReachable(string ip, int port, int timeoutMs)
+    {
+        try
+        {
+            using var client = new System.Net.Sockets.TcpClient();
+            var connect = client.ConnectAsync(ip, port);
+            return connect.Wait(timeoutMs) && client.Connected;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>
+    /// Online + editable only: pulls every punch from the thumbprint terminal and inserts the new ones into
+    /// attendance_entries. Any failure is logged as a warning and Load continues with the stored entries.
+    /// </summary>
+    internal static void SyncThumbprintTerminalBestEffort()
+    {
+        if (!ServerEnvironment.IsOnline || SKSB_App.Core.Integration.Auth.AuthContext.IsCurrentWorkbookReadOnly) return;
+        try
+        {
+            if (!IsTerminalReachable(DeviceSyncManager.DefaultIp, DeviceSyncManager.DefaultPort, TerminalProbeTimeoutMs))
+            {
+                AppLogger.Info($"[{Module}] Thumbprint terminal {DeviceSyncManager.DefaultIp}:{DeviceSyncManager.DefaultPort} unreachable; Load continues without terminal sync.");
+                return;
+            }
+
+            string? addinDir = null;
+            try { addinDir = Path.GetDirectoryName(ExcelDnaUtil.XllPath); } catch { }
+            try { SKSB_App.Core.RuntimeUI.Progress.LoadingOverlay.Report(Loc.T("schedule.syncTerminal.statusSyncing", DeviceSyncManager.DefaultIp)); } catch { }
+
+            var punches = Task.Run(() => DeviceSyncManager.FetchPunchesAsync(since: null, addinDirectory: addinDir)).GetAwaiter().GetResult();
+            if (punches.Count == 0) return;
+
+            var knownStaffIds = Roster.AttendanceStaff.Select(s => s.Id).ToHashSet();
+            DateOnly firstDate = DateOnly.FromDateTime(punches.Min(p => p.Timestamp));
+            var dayStarts = FetchDayStartTimesSince(firstDate.AddDays(-1));
+            TimeOnly DayStartFor(DateOnly d) => dayStarts.TryGetValue(d, out var t) ? t : DeviceSyncManager.DefaultDayStartTime;
+            var existing = FetchThumbprintEntriesSince(firstDate.AddDays(-1));
+
+            var (newEntries, duplicates, unknown) = DeviceSyncManager.BuildEntries(punches, existing, id => knownStaffIds.Contains(id), DayStartFor);
+            int saved = newEntries.Count > 0 ? ServerDispatcher.InsertAttendanceEntries(newEntries) : 0;
+            AppLogger.Info($"[{Module}] Terminal sync on Load: {punches.Count} punch(es), {saved} new saved, {duplicates} duplicate(s), {unknown} unknown/other.");
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[{Module}] Terminal sync on Load skipped: {ex.Message}");
+        }
     }
 
     private static ScheduleRecord FetchScheduleCore(DateOnly date)
@@ -682,7 +741,9 @@ internal static class ServerSyncCommands
 
         // All-time attendance entries are loaded; the Attendance Entries sheet filters its Date column to the selected date.
         const string sqlEntries = @"
-        SELECT * FROM attendance_entries
+        SELECT entry_id, entry_date, entry_time, staff_id, project_id, entry_type, source, override_reason,
+               is_approved, whatsapp_picture, proof_metadata::text AS proof_metadata
+        FROM attendance_entries
         ORDER BY entry_date, entry_time, entry_id;";
         foreach (var r in db.Query<dynamic>(sqlEntries))
         {
@@ -697,7 +758,9 @@ internal static class ServerSyncCommands
                 Source = Parse(r.source, AttendanceSource.Manual),
                 OverrideReason = Text(r.override_reason),
                 IsApproved = (bool)r.is_approved,
-                WhatsAppPicture = Text(r.whatsapp_picture)
+                WhatsAppPicture = Text(r.whatsapp_picture),
+                ProofMetadataJson = ((IDictionary<string, object>)r).TryGetValue("proof_metadata", out var pm) && pm != null
+                    ? pm.ToString() : null
             });
         }
 
@@ -759,11 +822,12 @@ internal static class ServerSyncCommands
                     DispatchOrder = Convert.ToInt32(r.dispatch_order),
                     CompanyID = cid is null or DBNull ? 0 : Convert.ToInt64(cid),
                     CompanyName = Text(r.company_name).Trim(),
-                    Category = Parse(r.category, GeneralProjectCategory.iJob),
+                    Category = string.Equals(Text(r.dispatch_type).Trim(), "Duty", StringComparison.OrdinalIgnoreCase)
+                        ? DailyDispatchCategory.Duty
+                        : Parse(r.category, DailyDispatchCategory.iJob),
                     Shift = Parse(r.shift, Shifts.Morning),
                     DefaultTeam = Text(r.default_team).Trim(),
                     Active = (bool)r.active,
-                    DispatchType = Parse(r.dispatch_type, DispatchType.Project),
                     ServerUpdatedAt = RowDelta.ToUtcDateTime((object?)r.updated_at)
                 });
             }
@@ -1077,6 +1141,17 @@ internal static class ServerSyncCommands
     // =========================================================================
     // 5. REFERENCE ROW MAPPERS (shared by the load and the conflict re-query)
     // =========================================================================
+    private static string ReadHomeStore(dynamic r)
+    {
+        try
+        {
+            if (r is IDictionary<string, object> d && d.TryGetValue("home_store", out var v) && v is not null and not DBNull)
+                return StoreStaging.NormalizeHomeStore(Convert.ToString(v, CultureInfo.InvariantCulture));
+        }
+        catch { /* column missing / unreadable: default below */ }
+        return StoreStaging.HomeStoreAuto;
+    }
+
     private static WorkerPreference MapPreference(dynamic r) => new()
     {
         StaffID = Convert.ToInt64(r.staff_id),
@@ -1089,6 +1164,7 @@ internal static class ServerSyncCommands
         PreferredShift = Parse(r.preferred_shift, Shifts.None),
         MaxDaysPerWeek = Convert.ToInt32(r.max_days_per_week),
         RestDayPreference = Parse(r.rest_day_preference, Days.None),
+        HomeStore = ReadHomeStore(r),
         ServerUpdatedAt = RowDelta.ToUtcDateTime((object?)r.updated_at)
     };
 

@@ -91,10 +91,10 @@ public static class WorkbookDraft
     private const int BoardFirstRow = 4;
     private const int BoardLastRow = 34;
     private const int BoardFirstCol = 2;
-    private const int ColsPerSlot = 3;
+    private const int ColsPerSlot = 4;
     private const int MaxSlots = 100;
 
-    private static readonly string[] ScheduleSheetNames = { "Daily Schedule", "Daily_Schedule", "Schedule" };
+    private static readonly string[] ScheduleSheetNames = { "Project Schedule", "Project_Schedule", "Duty Schedule", "Duty_Schedule", "Daily Schedule", "Daily_Schedule", "Schedule" };
     private static readonly string[] SkippedSheetNames = { "Lookups", "Data" };
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -261,7 +261,7 @@ public static class WorkbookDraft
                 lastCol = (int)used.Column + (int)used.Columns.Count - 1;
             }
             catch { }
-            board.SlotCount = Math.Min(MaxSlots, Math.Max(1, (int)Math.Ceiling((lastCol - 1) / 3.0)));
+            board.SlotCount = Math.Min(MaxSlots, Math.Max(1, (int)Math.Ceiling((lastCol - 1) / (double)ColsPerSlot)));
 
             int rows = BoardLastRow - BoardFirstRow + 1;
             int cols = board.SlotCount * ColsPerSlot;

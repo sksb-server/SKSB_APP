@@ -1,6 +1,18 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.6.0",
+        "date":  "2026-12-16",
+        "notes":  [
+                      "Portal \u0026 Managers: Added universal AI Search bar, SKSB Assistant chat \u0026 drag-and-drop file upload",
+                      "All Managers: Added multi-column Table Sort/Filter, local Personal Drafts \u0026 @mention comments",
+                      "Schedule Manager: Split into Project \u0026 Duty Schedules with Store Staging, Spillover \u0026 Schedule Import",
+                      "Schedule \u0026 Staff: Added Telegram invites, Check-In Sites/geofencing, proof review \u0026 Push Schedule",
+                      "Project Manager: Added Schedule Mode, Pending Approval gate, Project Focus filter \u0026 Portal Sync",
+                      "Claim \u0026 Vehicle: Separated local Drafts from Pending Approval/Document \u0026 added 7 vehicle permit types"
+                  ]
+    },
+    {
         "version":  "1.5.6",
         "date":  "2026-12-14",
         "notes":  [

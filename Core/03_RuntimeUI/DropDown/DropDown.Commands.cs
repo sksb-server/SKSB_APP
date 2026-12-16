@@ -29,7 +29,11 @@ public static class Commands
         try
         {
             string name = singleCell.Worksheet.Name?.ToString() ?? string.Empty;
-            return name.Equals("Daily Schedule", StringComparison.OrdinalIgnoreCase) ||
+            return name.Equals("Project Schedule", StringComparison.OrdinalIgnoreCase) ||
+                   name.Equals("Project_Schedule", StringComparison.OrdinalIgnoreCase) ||
+                   name.Equals("Duty Schedule", StringComparison.OrdinalIgnoreCase) ||
+                   name.Equals("Duty_Schedule", StringComparison.OrdinalIgnoreCase) ||
+                   name.Equals("Daily Schedule", StringComparison.OrdinalIgnoreCase) ||
                    name.Equals("Daily_Schedule", StringComparison.OrdinalIgnoreCase) ||
                    name.Equals("Schedule", StringComparison.OrdinalIgnoreCase);
         }

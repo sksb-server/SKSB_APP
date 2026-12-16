@@ -92,7 +92,8 @@ public sealed record AccountingOpenInvoiceRow(
     decimal DocAmount,
     decimal PaymentAmount,
     decimal OutstandingAmount,
-    string GlCode = "");
+    string GlCode = "",
+    string DocRef1 = "");
 
 /// <summary>AP_KNOCKOFF link: supplier payment (AP_SP) settling a purchase invoice (AP_PI).</summary>
 public sealed record AccountingApKnockoffLink(long SpDocKey, long PiDocKey, string SpDocNo, DateOnly? SpDocDate, string PiDocNo = "");
@@ -403,7 +404,7 @@ ORDER BY h.DOCDATE DESC, h.DOCNO DESC, d.SEQ ASC";
     private const string SqlOpenSupplierInvoices = @"
 SELECT i.DOCKEY, i.DOCNO, i.DOCDATE, i.DUEDATE, COALESCE(i.CODE, ''), COALESCE(s.COMPANYNAME, ''),
        COALESCE(i.DESCRIPTION, ''), COALESCE(i.PROJECT, ''), i.DOCAMT, COALESCE(i.PAYMENTAMT, 0),
-       COALESCE((SELECT FIRST 1 TRIM(d.ACCOUNT) FROM AP_PIDTL d WHERE d.DOCKEY = i.DOCKEY AND COALESCE(TRIM(d.ACCOUNT), '') <> '' ORDER BY ABS(COALESCE(d.AMOUNT, 0)) DESC, d.SEQ ASC), '')
+       COALESCE((SELECT FIRST 1 TRIM(d.ACCOUNT) FROM AP_PIDTL d WHERE d.DOCKEY = i.DOCKEY AND COALESCE(TRIM(d.ACCOUNT), '') <> '' ORDER BY ABS(COALESCE(d.AMOUNT, 0)) DESC, d.SEQ ASC), ''), ''
 FROM AP_PI i
 LEFT JOIN AP_SUPPLIER s ON s.CODE = i.CODE
 WHERE COALESCE(i.CANCELLED, FALSE) = FALSE
@@ -414,7 +415,8 @@ ORDER BY i.DOCDATE DESC, i.DOCKEY DESC";
     private const string SqlOpenCustomerInvoices = @"
 SELECT i.DOCKEY, i.DOCNO, i.DOCDATE, i.DUEDATE, COALESCE(i.CODE, ''), COALESCE(c.COMPANYNAME, ''),
        COALESCE(i.DESCRIPTION, ''), COALESCE(i.PROJECT, ''), i.DOCAMT, COALESCE(i.PAYMENTAMT, 0),
-       COALESCE((SELECT FIRST 1 TRIM(d.ACCOUNT) FROM AR_IVDTL d WHERE d.DOCKEY = i.DOCKEY AND COALESCE(TRIM(d.ACCOUNT), '') <> '' ORDER BY ABS(COALESCE(d.AMOUNT, 0)) DESC, d.SEQ ASC), '')
+       COALESCE((SELECT FIRST 1 TRIM(d.ACCOUNT) FROM AR_IVDTL d WHERE d.DOCKEY = i.DOCKEY AND COALESCE(TRIM(d.ACCOUNT), '') <> '' ORDER BY ABS(COALESCE(d.AMOUNT, 0)) DESC, d.SEQ ASC), ''),
+       COALESCE((SELECT FIRST 1 TRIM(s.DOCREF1) FROM SL_IV s WHERE s.DOCNO = i.DOCNO AND COALESCE(s.CANCELLED, FALSE) = FALSE), '')
 FROM AR_IV i
 LEFT JOIN AR_CUSTOMER c ON c.CODE = i.CODE
 WHERE COALESCE(i.CANCELLED, FALSE) = FALSE
@@ -481,7 +483,7 @@ WHERE k.FROMDOCTYPE = 'SP'
                         sourceTable, docKey, Str(reader, 1).Trim(), docDate.Value, Date(reader, 3),
                         Str(reader, 4).Trim(), NormalizeDescription(Str(reader, 5)), NormalizeDescription(Str(reader, 6)),
                         Str(reader, 7).Trim(), docAmt, paid, decimal.Round(docAmt - paid, 2),
-                        Str(reader, 10).Trim()));
+                        Str(reader, 10).Trim(), Str(reader, 11).Trim()));
                 }
                 return rows;
             }

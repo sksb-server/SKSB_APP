@@ -1,5 +1,6 @@
 ﻿namespace SKSB_App.Core.Types;
 
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using SKSB_App.Core.Types.Attributes;
 
@@ -94,6 +95,7 @@ public enum AttendanceSource
     Manual,
     SKSB_App,
     WhatsApp,
+    Telegram,
     Admin
 }
 
@@ -231,14 +233,133 @@ public record AttendanceEntry
     [ColumnRule(IsRequired = false)]
     public string OverrideReason { get; set; } = string.Empty;
 
-    /// <summary>Thumbprint / Manual / SKSB_App / Admin rows default to approved; WhatsApp rows wait for an admin.</summary>
+    /// <summary>Thumbprint / Manual / SKSB_App / Admin rows default to approved; WhatsApp and Telegram rows wait for an admin.</summary>
     [ExcelColumn("Is Approved")]
     [ColumnRule(IsRequired = false)]
     public bool IsApproved { get; set; } = true;
 
-    [ExcelColumn("WhatsApp Picture")]
+    [ExcelColumn("Photo / Proof", aliases: new[] { "WhatsApp Picture" })]
     [ColumnRule(IsRequired = false)]
     public string WhatsAppPicture { get; set; } = string.Empty;
+
+    /// <summary>Raw <c>proof_metadata</c> JSONB text written by the Telegram bot (no Excel column; kept in JSON snapshots).</summary>
+    public string? ProofMetadataJson { get; set; }
+}
+
+/// <summary>Parsed <see cref="AttendanceEntry.ProofMetadataJson"/>.</summary>
+public sealed class AttendanceProofMetadata
+{
+    [JsonPropertyName("photo_key")] public string? PhotoKey { get; set; }
+    [JsonPropertyName("telegram_user_id")] public long? TelegramUserId { get; set; }
+    [JsonPropertyName("photo_keys")] public List<string>? PhotoKeys { get; set; }
+    [JsonPropertyName("extra_photo_keys")] public List<string>? ExtraPhotoKeys { get; set; }
+    [JsonPropertyName("photos")] public List<AttendanceProofPhoto>? Photos { get; set; }
+    [JsonPropertyName("eval")] public AttendanceProofEval? Eval { get; set; }
+
+    public static AttendanceProofMetadata? TryParse(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try { return JsonSerializer.Deserialize<AttendanceProofMetadata>(json); }
+        catch { return null; }
+    }
+
+    /// <summary>All proof photos in order (Photos, PhotoKey, ExtraPhotoKeys, PhotoKeys, fallback), de-duplicated by normalized key.</summary>
+    public List<AttendanceProofPhoto> GetAllPhotos(string? primaryFallbackKey)
+    {
+        var result = new List<AttendanceProofPhoto>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void Add(AttendanceProofPhoto p)
+        {
+            if (string.IsNullOrWhiteSpace(p.PhotoKey)) return;
+            string norm = p.PhotoKey.Trim().Replace('\\', '/').TrimStart('/');
+            if (norm.Length == 0 || !seen.Add(norm)) return;
+            result.Add(p);
+        }
+
+        if (Photos != null) foreach (var p in Photos) if (p != null) Add(p);
+        if (!string.IsNullOrWhiteSpace(PhotoKey)) Add(new AttendanceProofPhoto { PhotoKey = PhotoKey });
+        if (ExtraPhotoKeys != null) foreach (var k in ExtraPhotoKeys) Add(new AttendanceProofPhoto { PhotoKey = k });
+        if (PhotoKeys != null) foreach (var k in PhotoKeys) Add(new AttendanceProofPhoto { PhotoKey = k });
+        if (!string.IsNullOrWhiteSpace(primaryFallbackKey))
+        {
+            foreach (var k in primaryFallbackKey.Split(new[] { '|', ';', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+                Add(new AttendanceProofPhoto { PhotoKey = k });
+        }
+        return result;
+    }
+}
+
+public sealed class AttendanceProofPhoto
+{
+    [JsonPropertyName("photo_key")] public string? PhotoKey { get; set; }
+    [JsonPropertyName("caption")] public string? Caption { get; set; }
+    [JsonPropertyName("quality_ok")] public bool? QualityOk { get; set; }
+    [JsonPropertyName("reason")] public string? Reason { get; set; }
+}
+
+public enum CheckInSiteType { Office, Yard, Store, Workshop, Other }
+
+public record CheckInSite
+{
+    public long SiteId { get; set; }
+    public string SiteName { get; set; } = string.Empty;
+    public CheckInSiteType SiteType { get; set; } = CheckInSiteType.Office;
+    public double Latitude { get; set; }
+    public double Longitude { get; set; }
+    public int RadiusMeters { get; set; } = 150;
+    public bool IsActive { get; set; } = true;
+    public string Remarks { get; set; } = string.Empty;
+    public DateTime? UpdatedAt { get; set; }
+}
+
+public record CheckInGeofenceSettings
+{
+    public int DefaultProjectRadiusMeters { get; set; } = 250;
+    public int MaxGpsAccuracyMeters { get; set; } = 100;
+    public DateTime? UpdatedAt { get; set; }
+}
+
+public sealed class AttendanceProofEval
+{
+    [JsonPropertyName("quality_ok")] public bool? QualityOk { get; set; }
+    [JsonPropertyName("face_match_score")] public double? FaceMatchScore { get; set; }
+    [JsonPropertyName("spoof_passed")] public bool? SpoofPassed { get; set; }
+    [JsonPropertyName("scene_label")] public string? SceneLabel { get; set; }
+    [JsonPropertyName("scene_reason")] public string? SceneReason { get; set; }
+    [JsonPropertyName("enough_data")] public bool? EnoughData { get; set; }
+    [JsonPropertyName("detected_issues")] public List<string>? DetectedIssues { get; set; }
+    [JsonPropertyName("soft_flags")] public List<string>? SoftFlags { get; set; }
+    [JsonPropertyName("gps_lat")] public double? GpsLat { get; set; }
+    [JsonPropertyName("gps_lng")] public double? GpsLng { get; set; }
+    [JsonPropertyName("gps_status")] public string? GpsStatus { get; set; }
+    [JsonPropertyName("gps_accuracy_m")] public double? GpsAccuracyMeters { get; set; }
+    [JsonPropertyName("nearest_site_name")] public string? NearestSiteName { get; set; }
+    [JsonPropertyName("distance_m")] public double? DistanceMeters { get; set; }
+    [JsonPropertyName("allowed_radius_m")] public int? AllowedRadiusMeters { get; set; }
+    [JsonPropertyName("project_address")] public string? ProjectAddress { get; set; }
+    [JsonPropertyName("exception_reason")] public string? ExceptionReason { get; set; }
+
+    public bool HasGpsException()
+    {
+        string s = (GpsStatus ?? string.Empty).Trim();
+        bool verified = s.Equals("GPS: Verified", StringComparison.OrdinalIgnoreCase);
+        if (s.Length > 0
+            && !verified
+            && !s.Equals("ok", StringComparison.OrdinalIgnoreCase)
+            && !s.Equals("inside_geofence", StringComparison.OrdinalIgnoreCase)
+            && !s.Equals("passed", StringComparison.OrdinalIgnoreCase)) return true;
+
+        if (SoftFlags == null) return false;
+        return SoftFlags.Any(f => f != null
+            && (f.Contains("gps", StringComparison.OrdinalIgnoreCase)
+                || f.Contains("geofence", StringComparison.OrdinalIgnoreCase)
+                || f.Contains("location", StringComparison.OrdinalIgnoreCase))
+            // A verified GPS status overrides generic GPS soft flags; only explicit warnings still count.
+            && (!verified || f.Contains("warn", StringComparison.OrdinalIgnoreCase)
+                || f.Contains("outside", StringComparison.OrdinalIgnoreCase)
+                || f.Contains("mismatch", StringComparison.OrdinalIgnoreCase)));
+    }
 }
 
 // =========================================================================
@@ -320,6 +441,15 @@ public record DailyWorkerAttendance
     /// <summary>Persisted for DB / JSON compatibility; no longer an Excel column (replaced by <see cref="PlannedProjects"/>).</summary>
     public bool IsAllocated { get; set; }
 
+    /// <summary>
+    /// UI-only in-column proof button ("👁 View Proof", "⚠ Review Proof", "↑ Attach"), derived from the working day's
+    /// Attendance Entries. Never persisted; double-click / dropdown opens the proof dialog.
+    /// </summary>
+    [JsonIgnore]
+    [ExcelColumn("Proof")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string ProofDisplay { get; set; } = string.Empty;
+
     // ---- UI-only display / tooltip metadata (not Excel columns, not serialized) ----
 
     /// <summary>Excel custom NumberFormat for the Clock-In cell (source icon + optional tag).</summary>
@@ -391,8 +521,8 @@ public record DailyProjectSchedule
 // 5b. DAILY DISPATCH TEMPLATES ("DailyDispatchTable" on optional "Daily Dispatch" sheet)
 // =========================================================================
 
-/// <summary>Project = lazily promoted to a Draft project; Duty = daily non-project duty that stays a <c>DISPATCH:&lt;NAME&gt;</c> slot.</summary>
-public enum DispatchType { Project, Duty }
+/// <summary>General project category (iJob/MWO/PVT/Other) = lazily promoted to a Draft project; Duty = daily non-project duty that stays a <c>DISPATCH:&lt;NAME&gt;</c> slot.</summary>
+public enum DailyDispatchCategory { iJob, MWO, PVT, Other, Duty, None }
 
 [ExcelTable("DailyDispatchTable")]
 public record DailyDispatchRule
@@ -407,7 +537,9 @@ public record DailyDispatchRule
     public string CompanyName { get; set; } = string.Empty;
 
     [ExcelColumn("Category", isRequired: false)]
-    public GeneralProjectCategory Category { get; set; } = GeneralProjectCategory.iJob;
+    [ColumnRule("DailyDispatchCategoryList", IsRequired = false)]
+    [ColumnDefault(DefaultKind.Literal, literalValue: "iJob")]
+    public DailyDispatchCategory Category { get; set; } = DailyDispatchCategory.iJob;
 
     [ExcelColumn("Shift", isRequired: false)]
     public Shifts Shift { get; set; } = Shifts.Morning;
@@ -418,10 +550,8 @@ public record DailyDispatchRule
     [ExcelColumn("Active", isRequired: false)]
     public bool Active { get; set; } = true;
 
-    [ExcelColumn("Dispatch Type", isRequired: false)]
-    [ColumnRule("DispatchTypeList", IsRequired = false)]
-    [ColumnDefault(DefaultKind.Literal, literalValue: "Project")]
-    public DispatchType DispatchType { get; set; } = DispatchType.Project;
+    [JsonIgnore]
+    public bool IsDuty => Category == DailyDispatchCategory.Duty;
 
     /// <summary>Server <c>updated_at</c>; never written to Excel or JSON.</summary>
     [JsonIgnore]
@@ -504,6 +634,10 @@ public record WorkerPreference
     [ExcelColumn("Rest Day Preference")]
     [ColumnRule("DaysList", IsRequired = false)]
     public Days RestDayPreference { get; set; } = Days.None;
+
+    [ExcelColumn("Home Store")]
+    [ColumnRule(IsRequired = false)]
+    public string HomeStore { get; set; } = "Auto";
 
     /// <summary>Server <c>updated_at</c> (optimistic-concurrency token); never written to Excel or JSON.</summary>
     [JsonIgnore]

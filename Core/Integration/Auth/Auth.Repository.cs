@@ -57,6 +57,29 @@ public static class AuthRepository
             using var conn = OpenConnection();
             conn.Execute(sql);
             try { conn.Execute("ALTER TABLE IF EXISTS staff_master ADD COLUMN IF NOT EXISTS email VARCHAR(200) NOT NULL DEFAULT '';"); } catch (PostgresException) { }
+            try
+            {
+                conn.Execute(@"
+                    CREATE TABLE IF NOT EXISTS public.staff_telegram_links (
+                        telegram_user_id BIGINT UNIQUE,
+                        staff_id BIGINT PRIMARY KEY REFERENCES public.staff_master(staff_id),
+                        user_id BIGINT,
+                        link_code VARCHAR(32) UNIQUE,
+                        link_code_expires_at TIMESTAMPTZ,
+                        reference_photo_key TEXT NOT NULL DEFAULT '',
+                        face_embedding REAL[],
+                        profile_photo_status VARCHAR(32) NOT NULL DEFAULT 'Unset',
+                        profile_photo_updated_at TIMESTAMPTZ,
+                        is_active BOOLEAN NOT NULL DEFAULT TRUE,
+                        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                        updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    );");
+            }
+            catch (PostgresException) { /* staff_master missing or non-owner client */ }
+            try { conn.Execute("ALTER TABLE IF EXISTS app.users ADD COLUMN IF NOT EXISTS preferred_language VARCHAR(16);"); } catch (PostgresException) { }
+            try { conn.Execute("ALTER TABLE IF EXISTS app.users ADD COLUMN IF NOT EXISTS project_focus JSONB;"); } catch (PostgresException) { }
+            try { conn.Execute("ALTER TABLE IF EXISTS public.staff_telegram_links ADD COLUMN IF NOT EXISTS preferred_language VARCHAR(16);"); } catch (PostgresException) { }
+            try { conn.Execute("ALTER TABLE IF EXISTS public.staff_telegram_links ADD COLUMN IF NOT EXISTS language_locked BOOLEAN NOT NULL DEFAULT FALSE;"); } catch (PostgresException) { }
             if (conn.ExecuteScalar<int?>("SELECT 1 FROM app.users WHERE username = 'he'") == null)
             {
                 conn.Execute(@"
@@ -84,7 +107,7 @@ public static class AuthRepository
         COALESCE(NULLIF(TRIM(s.short_name), ''), u.display_name) AS display_name,
         COALESCE(NULLIF(TRIM(s.email), ''), u.email) AS email,
         u.email_notify_mode, u.fallback_managers, u.password_hash, u.is_admin, u.is_active, u.erp_username,
-        u.must_change_password, u.created_at, u.updated_at, u.last_login_at";
+        u.must_change_password, u.created_at, u.updated_at, u.last_login_at, u.preferred_language, u.project_focus::text AS project_focus_json";
 
     public static bool HasAnyAdminUser()
     {
@@ -139,23 +162,25 @@ public static class AuthRepository
             }
             catch (PostgresException) { }
         }
+        string? projectFocusJson = ProjectFocusConfig.ToJson(ProjectFocusConfig.ParseJson(u.ProjectFocusJson));
         if (u.UserId <= 0)
         {
             return conn.ExecuteScalar<int>(@"
                 INSERT INTO app.users (staff_id, username, display_name, email, email_notify_mode, fallback_managers,
-                                       is_admin, is_active, erp_username, must_change_password)
+                                       is_admin, is_active, erp_username, must_change_password, project_focus)
                 VALUES (@StaffId, @username, @DisplayName, @Email, @EmailNotifyMode, @FallbackManagers,
-                        @IsAdmin, @IsActive, @ErpUsername, @MustChangePassword)
+                        @IsAdmin, @IsActive, @ErpUsername, @MustChangePassword, CAST(@ProjectFocusJson AS jsonb))
                 RETURNING user_id",
-                new { u.StaffId, username, DisplayName = displayName, Email = email, u.EmailNotifyMode, u.FallbackManagers, u.IsAdmin, u.IsActive, u.ErpUsername, u.MustChangePassword });
+                new { u.StaffId, username, DisplayName = displayName, Email = email, u.EmailNotifyMode, u.FallbackManagers, u.IsAdmin, u.IsActive, u.ErpUsername, u.MustChangePassword, ProjectFocusJson = projectFocusJson });
         }
         conn.Execute(@"
             UPDATE app.users SET staff_id = @StaffId, username = @username, display_name = @DisplayName, email = @Email,
                 email_notify_mode = @EmailNotifyMode, fallback_managers = @FallbackManagers, is_admin = @IsAdmin,
                 is_active = @IsActive, erp_username = @ErpUsername, must_change_password = @MustChangePassword,
+                project_focus = CAST(@ProjectFocusJson AS jsonb),
                 updated_at = CURRENT_TIMESTAMP
             WHERE user_id = @UserId",
-            new { u.UserId, u.StaffId, username, DisplayName = displayName, Email = email, u.EmailNotifyMode, u.FallbackManagers, u.IsAdmin, u.IsActive, u.ErpUsername, u.MustChangePassword });
+            new { u.UserId, u.StaffId, username, DisplayName = displayName, Email = email, u.EmailNotifyMode, u.FallbackManagers, u.IsAdmin, u.IsActive, u.ErpUsername, u.MustChangePassword, ProjectFocusJson = projectFocusJson });
         return u.UserId;
     }
 
@@ -316,6 +341,133 @@ public static class AuthRepository
             }
         }
         return result;
+    }
+
+    // =========================================================================
+    // 2b. TELEGRAM LINKS & REFERENCE PHOTO
+    // =========================================================================
+    private const string TelegramCols = @"staff_id, user_id, telegram_user_id, link_code, link_code_expires_at,
+        reference_photo_key, profile_photo_status, profile_photo_updated_at, is_active,
+        preferred_language, COALESCE(language_locked, FALSE) AS language_locked";
+    private const string LinkCodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+    public static Dictionary<long, StaffTelegramLink> GetAllTelegramLinks()
+    {
+        using var conn = OpenEnsured();
+        try
+        {
+            return conn.Query($"SELECT {TelegramCols} FROM public.staff_telegram_links").Select(r => (StaffTelegramLink)MapLink(r)).ToDictionary(l => l.StaffId);
+        }
+        catch (PostgresException ex) when (ex.SqlState == "42P01") { return new(); }
+    }
+
+    public static StaffTelegramLink? GetTelegramLinkByStaffId(long staffId)
+    {
+        using var conn = OpenEnsured();
+        try
+        {
+            return conn.Query($"SELECT {TelegramCols} FROM public.staff_telegram_links WHERE staff_id = @staffId", new { staffId })
+                .Select(r => (StaffTelegramLink)MapLink(r)).FirstOrDefault();
+        }
+        catch (PostgresException ex) when (ex.SqlState == "42P01") { return null; }
+    }
+
+    private static DateTimeOffset? ToDto(object? v) => v switch
+    {
+        DateTimeOffset o => o,
+        DateTime d => new DateTimeOffset(d.Kind == DateTimeKind.Unspecified ? DateTime.SpecifyKind(d, DateTimeKind.Utc) : d),
+        _ => null
+    };
+
+    private static StaffTelegramLink MapLink(dynamic r) => new()
+    {
+        StaffId = (long)r.staff_id,
+        UserId = (long?)r.user_id,
+        TelegramUserId = (long?)r.telegram_user_id,
+        LinkCode = (string?)r.link_code,
+        LinkCodeExpiresAt = ToDto((object?)r.link_code_expires_at),
+        ReferencePhotoKey = (string?)r.reference_photo_key ?? string.Empty,
+        ProfilePhotoStatus = (string?)r.profile_photo_status ?? "Unset",
+        ProfilePhotoUpdatedAt = ToDto((object?)r.profile_photo_updated_at),
+        IsActive = (bool)r.is_active,
+        PreferredLanguage = (string?)r.preferred_language,
+        LanguageLocked = (bool)r.language_locked
+    };
+
+    private static string NewLinkCode()
+    {
+        Span<char> c = stackalloc char[9];
+        for (int i = 0, k = 0; i < 9; i++)
+            c[i] = i == 4 ? '-' : LinkCodeAlphabet[System.Security.Cryptography.RandomNumberGenerator.GetInt32(LinkCodeAlphabet.Length)];
+        return new string(c);
+    }
+
+    public static StaffTelegramLink GenerateTelegramLinkCode(long staffId, long? userId, TimeSpan? ttl = null)
+    {
+        using var conn = OpenEnsured();
+        DateTimeOffset expires = DateTimeOffset.UtcNow + (ttl ?? TimeSpan.FromHours(24));
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return MapLink(conn.QuerySingle($@"
+                    INSERT INTO public.staff_telegram_links (staff_id, user_id, link_code, link_code_expires_at, is_active)
+                    VALUES (@staffId, @userId, @code, @expires, TRUE)
+                    ON CONFLICT (staff_id) DO UPDATE SET user_id = COALESCE(EXCLUDED.user_id, public.staff_telegram_links.user_id), link_code = EXCLUDED.link_code,
+                        link_code_expires_at = EXCLUDED.link_code_expires_at, is_active = TRUE, updated_at = CURRENT_TIMESTAMP
+                    RETURNING {TelegramCols}", new { staffId, userId, code = NewLinkCode(), expires }));
+            }
+            catch (PostgresException ex) when (ex.SqlState == "23505" && attempt < 5) { /* code collision: retry */ }
+        }
+    }
+
+    public static List<StaffTelegramDirectoryRow> GetStaffTelegramDirectory()
+    {
+        using var conn = OpenEnsured();
+        try
+        {
+            return conn.Query<StaffTelegramDirectoryRow>(@"
+                SELECT s.staff_id AS StaffId, COALESCE(s.staff_name, '') AS StaffName, COALESCE(s.short_name, '') AS ShortName,
+                       COALESCE(s.department, '') AS Department, COALESCE(s.phone, '') AS Phone,
+                       COALESCE(s.contract_status, '') AS ContractStatus, u.user_id AS UserId, COALESCE(u.username, '') AS Username
+                FROM staff_master s
+                LEFT JOIN app.users u ON u.staff_id = s.staff_id
+                ORDER BY CASE WHEN LOWER(COALESCE(s.contract_status, '')) = 'active' THEN 0 ELSE 1 END, s.staff_id").ToList();
+        }
+        catch (PostgresException) { return new List<StaffTelegramDirectoryRow>(); }
+    }
+
+    public static StaffTelegramLink BindTelegramUserId(long staffId, long? userId, long telegramUserId)
+    {
+        using var conn = OpenEnsured();
+        return MapLink(conn.QuerySingle($@"
+            INSERT INTO public.staff_telegram_links (staff_id, user_id, telegram_user_id, is_active)
+            VALUES (@staffId, @userId, @telegramUserId, TRUE)
+            ON CONFLICT (staff_id) DO UPDATE SET telegram_user_id = EXCLUDED.telegram_user_id,
+                user_id = COALESCE(EXCLUDED.user_id, public.staff_telegram_links.user_id),
+                link_code = NULL, link_code_expires_at = NULL, is_active = TRUE, updated_at = CURRENT_TIMESTAMP
+            RETURNING {TelegramCols}", new { staffId, userId, telegramUserId }));
+    }
+
+    public static void UnlinkTelegramAccount(long staffId)
+    {
+        using var conn = OpenEnsured();
+        conn.Execute(@"UPDATE public.staff_telegram_links SET telegram_user_id = NULL, link_code = NULL,
+            link_code_expires_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE staff_id = @staffId", new { staffId });
+    }
+
+    public static void ApproveProfilePhoto(long staffId)
+    {
+        using var conn = OpenEnsured();
+        conn.Execute(@"UPDATE public.staff_telegram_links SET profile_photo_status = 'Active',
+            updated_at = CURRENT_TIMESTAMP WHERE staff_id = @staffId", new { staffId });
+    }
+
+    public static void RejectProfilePhoto(long staffId)
+    {
+        using var conn = OpenEnsured();
+        conn.Execute(@"UPDATE public.staff_telegram_links SET profile_photo_status = 'Unset', reference_photo_key = '',
+            face_embedding = NULL, updated_at = CURRENT_TIMESTAMP WHERE staff_id = @staffId", new { staffId });
     }
 
     // =========================================================================
@@ -636,9 +788,126 @@ public static class AuthRepository
         return result;
     }
 
+    /// <summary>Best-effort sync of the app language to <c>app.users</c> and the Telegram link (shared with DMZ_Bots). Never throws.</summary>
+    public static void TrySyncPreferredLanguageToDb(int userId, long? staffId, string langCode)
+    {
+        try
+        {
+            using var conn = OpenEnsured();
+            conn.Execute("UPDATE app.users SET preferred_language = @lang, updated_at = CURRENT_TIMESTAMP WHERE user_id = @userId",
+                new { lang = langCode, userId });
+            if (staffId is > 0)
+                conn.Execute("UPDATE public.staff_telegram_links SET preferred_language = @lang, updated_at = CURRENT_TIMESTAMP WHERE staff_id = @staffId",
+                    new { lang = langCode, staffId });
+        }
+        catch { /* offline, missing column or unprivileged client: language stays local */ }
+    }
+
+    // ---- Project Manager Focus ----
+    /// <summary>Category -> sorted distinct company short names that currently have projects assigned.</summary>
+    public static Dictionary<string, List<string>> GetAssignedProjectCategoryCompanies()
+    {
+        var result = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            using var conn = OpenEnsured();
+            var rows = conn.Query<(string category, string company_name)>(@"
+                SELECT DISTINCT p.category, TRIM(c.short_company_name) AS company_name
+                FROM public.project_master p
+                JOIN public.company_master c ON c.company_id = p.company_id
+                WHERE COALESCE(TRIM(c.short_company_name), '') <> ''
+                  AND p.category IN ('iJob', 'MWO', 'PVT', 'Other')
+                ORDER BY p.category, company_name");
+            foreach (var (cat, company) in rows)
+            {
+                if (!result.TryGetValue(cat, out var list)) result[cat] = list = new List<string>();
+                if (!list.Contains(company, StringComparer.OrdinalIgnoreCase)) list.Add(company);
+            }
+            foreach (var l in result.Values) l.Sort(StringComparer.OrdinalIgnoreCase);
+        }
+        catch (PostgresException) { result.Clear(); }
+        return result;
+    }
+
+    private static ProjectFocusConfig? ResolveEffectiveProjectFocus(NpgsqlConnection conn, UserAccount user,
+        Dictionary<string, ManagerAccessLevel> perms, Dictionary<string, string> coverageGrants)
+    {
+        if (!perms.TryGetValue(ManagerKeys.Project, out var projLvl) || projLvl == ManagerAccessLevel.None) return null;
+        var own = ProjectFocusConfig.ParseJson(user.ProjectFocusJson);
+
+        var delegatorConfigs = new List<ProjectFocusConfig?>();
+        try
+        {
+            var rows = conn.Query<(int from_user_id, string? focus)>(@"
+                SELECT d.from_user_id, u.project_focus::text AS focus
+                FROM app.access_delegations d
+                JOIN app.users u ON u.user_id = d.from_user_id
+                WHERE d.to_user_id = @uid AND d.revoked_at IS NULL AND CURRENT_DATE BETWEEN d.starts_on AND d.ends_on
+                  AND (d.manager_key IS NULL OR TRIM(d.manager_key) = '' OR LOWER(TRIM(d.manager_key)) = 'project')",
+                new { uid = user.UserId }).ToList();
+            foreach (var (fromId, focus) in rows)
+            {
+                var fromPerms = ReadPermissions(conn, fromId);
+                bool hasProject = fromPerms.TryGetValue(ManagerKeys.Project, out var fl) && fl >= ManagerAccessLevel.ReadOnly;
+                if (!hasProject) continue;
+                delegatorConfigs.Add(ProjectFocusConfig.ParseJson(focus));
+            }
+        }
+        catch (PostgresException) { }
+
+        if (delegatorConfigs.Count > 0)
+        {
+            var sources = new List<ProjectFocusConfig?>();
+            if (own != null) sources.Add(own);
+            sources.AddRange(delegatorConfigs);
+
+            var merged = new ProjectFocusConfig();
+            if (sources.All(s => s != null && s.HasGeneralFocus))
+            {
+                var general = new List<string>();
+                foreach (var e in sources.SelectMany(s => s!.General).Select(e => e.Trim()).Where(e => e.Length > 0))
+                    if (!general.Contains(e, StringComparer.OrdinalIgnoreCase)) general.Add(e);
+                var allCats = general.Where(e => e.EndsWith(":*", StringComparison.Ordinal))
+                    .Select(e => e[..^2]).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                merged.General = general.Where(e => e.EndsWith(":*", StringComparison.Ordinal)
+                    || !allCats.Contains(e.Split(':')[0])).ToList();
+            }
+            if (sources.All(s => s != null && s.HasInternalFocus))
+            {
+                var internals = new List<string>();
+                foreach (var e in sources.SelectMany(s => s!.Internal).Select(e => e.Trim()).Where(e => e.Length > 0))
+                    if (!internals.Contains(e, StringComparer.OrdinalIgnoreCase)) internals.Add(e);
+                merged.Internal = internals;
+            }
+            return merged.IsEmpty ? null : merged;
+        }
+
+        if (own != null) return own;
+
+        if (coverageGrants.TryGetValue(ManagerKeys.Project, out var grant)
+            && string.Equals(grant, CoverageText, StringComparison.Ordinal))
+        {
+            var guessed = new ProjectFocusConfig();
+            if (perms.TryGetValue(ManagerKeys.Vehicle, out var vl) && vl >= ManagerAccessLevel.ReadOnly)
+                guessed.Internal.Add("Vehicle");
+            if ((perms.TryGetValue(ManagerKeys.Staff, out var sl) && sl >= ManagerAccessLevel.ReadOnly)
+                || (perms.TryGetValue(ManagerKeys.Claim, out var cl) && cl >= ManagerAccessLevel.ReadOnly))
+                guessed.Internal.Add("Office");
+            return guessed.IsEmpty ? null : guessed;
+        }
+        return null;
+    }
+
     private static AuthSessionSnapshot BuildSession(UserAccount user, bool isSwitched, string? defaultUsername)
     {
         var perms = ResolveEffectivePermissions(user, out var coverage);
+        ProjectFocusConfig? focus = null;
+        try
+        {
+            using var focusConn = OpenEnsured();
+            focus = ResolveEffectiveProjectFocus(focusConn, user, perms, coverage);
+        }
+        catch (Exception ex) when (ex is PostgresException || ServerEnvironment.IsConnectionException(ex)) { }
         return new AuthSessionSnapshot
         {
             UserId = user.UserId,
@@ -646,12 +915,14 @@ public static class AuthRepository
             Username = user.Username,
             DisplayName = string.IsNullOrWhiteSpace(user.DisplayName) ? user.Username : user.DisplayName,
             Email = user.Email,
+            PreferredLanguage = user.PreferredLanguage,
             IsAdmin = user.IsAdmin,
             IsSwitchedUser = isSwitched,
             DefaultUsername = defaultUsername,
             MachineGuid = MachineIdentity.GetMachineGuid(),
             Permissions = perms,
             CoverageGrants = coverage,
+            EffectiveProjectFocus = focus,
             IssuedAtUtc = DateTime.UtcNow
         };
     }

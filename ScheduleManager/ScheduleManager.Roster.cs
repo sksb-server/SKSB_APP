@@ -36,7 +36,8 @@ internal sealed record VehicleInfo(
 internal sealed record ProjectInfo(
     string Id, string Name, IReadOnlyList<ProjectType> Types,
     ProjectStatus Status, ProjectCategory Category,
-    DateOnly StartDate, DateOnly TargetEndDate, DateOnly? ActualEndDate, int PremixHoles = 0, string CompanyName = "");
+    DateOnly StartDate, DateOnly TargetEndDate, DateOnly? ActualEndDate, int PremixHoles = 0, string CompanyName = "",
+    ProjectScheduleMode ScheduleMode = ProjectScheduleMode.Off);
 
 /// <summary>
 /// Read-only reference data the board needs while the user types: staff, vehicles and projects.
@@ -116,6 +117,10 @@ internal static class Roster
 
     private static List<DailyDispatchRule> _dispatchRules = new();
 
+    private static Dictionary<long, string> _predictedHomeStores = new();
+    /// <summary>staffId → DISPATCH store project id predicted from the last 30 days of approved check-ins.</summary>
+    public static IReadOnlyDictionary<long, string> PredictedHomeStores { get { EnsureLoaded(); return _predictedHomeStores; } }
+
     /// <summary>Active Daily Dispatch rules for the board band of <paramref name="shift"/> (Night band = Night rules; Day band = the rest).</summary>
     public static IReadOnlyList<DailyDispatchRule> ActiveDailyDispatchRules(Shifts shift) =>
         DailyDispatchRules
@@ -125,7 +130,7 @@ internal static class Roster
 
     /// <summary>True when <paramref name="p"/> belongs to the company + category of <paramref name="rule"/>.</summary>
     internal static bool MatchesDispatchRule(ProjectInfo p, DailyDispatchRule rule) =>
-        rule.DispatchType != DispatchType.Duty &&
+        !rule.IsDuty &&
         string.Equals(p.CompanyName.Trim(), rule.CompanyName.Trim(), StringComparison.OrdinalIgnoreCase) &&
         string.Equals(p.Category.ToString(), rule.Category.ToString(), StringComparison.OrdinalIgnoreCase);
 
@@ -209,12 +214,12 @@ internal static class Roster
         return !string.IsNullOrWhiteSpace(id) && _projectById.TryGetValue(id.Trim(), out var p) ? p : null;
     }
 
-    /// <summary>True for a <c>DISPATCH:&lt;NAME&gt;</c> placeholder whose Daily Dispatch rule is a <see cref="DispatchType.Duty"/>.</summary>
+    /// <summary>True for a <c>DISPATCH:&lt;NAME&gt;</c> placeholder whose Daily Dispatch rule is a <see cref="DailyDispatchCategory.Duty"/>.</summary>
     internal static bool IsDutyPlaceholder(string? projectId)
     {
         if (!DailyDispatchTokens.IsPlaceholder(projectId)) return false;
         string name = DailyDispatchTokens.ExtractCompanyName(projectId);
-        return DailyDispatchRules.Any(r => r.DispatchType == DispatchType.Duty &&
+        return DailyDispatchRules.Any(r => r.IsDuty &&
             string.Equals((r.CompanyName ?? string.Empty).Trim(), name, StringComparison.OrdinalIgnoreCase));
     }
 
@@ -248,31 +253,55 @@ internal static class Roster
     internal static int EffectivePremixHoles(string? projectId, int slotPremixHoles) =>
         Math.Max(FindProject(projectId)?.PremixHoles ?? 0, Math.Max(0, slotPremixHoles));
 
-    private static bool IsActiveWindow(ProjectInfo p, DateOnly date) =>
-        p.Status == ProjectStatus.Active && p.StartDate <= date && date <= (p.ActualEndDate ?? p.TargetEndDate);
+    private static int CategoryOrder(ProjectCategory c) => c switch
+    {
+        ProjectCategory.iJob => 0, ProjectCategory.MWO => 1, ProjectCategory.PVT => 2, ProjectCategory.Other => 3, _ => 4
+    };
 
-    /// <summary>
-    /// General projects that are Active on <paramref name="date"/> (started, and not past the actual / target end
-    /// date), always auto-listed on the board, ordered iJob -> MWO -> PVT -> Other, then by project ID. Internal projects
-    /// are excluded (see <see cref="ActiveManualProjectsOn"/>) but stay in <see cref="Projects"/>.
-    /// </summary>
-    public static IReadOnlyList<ProjectInfo> ActiveProjectsOn(DateOnly date) =>
+    private static bool IsTier1General(ProjectInfo p, DateOnly date) =>
+        p.Category != ProjectCategory.Internal && ProjectStatusRules.IsSchedulableTier1(p.Status, p.StartDate, date);
+
+    private static bool IsActiveInternal(ProjectInfo p, DateOnly date) =>
+        p.Category == ProjectCategory.Internal && p.Status == ProjectStatus.Active && p.StartDate <= date;
+
+    /// <summary>Tier-1 non-Internal projects with Schedule Mode = Daily; auto-listed on the board (iJob -> MWO -> PVT -> Other, then ID).</summary>
+    public static IReadOnlyList<ProjectInfo> AutoScheduledProjectsOn(DateOnly date) =>
         Projects
-            .Where(p => p.Category != ProjectCategory.Internal && IsActiveWindow(p, date))
-            .OrderBy(p => p.Category switch
-            {
-                ProjectCategory.iJob => 0, ProjectCategory.MWO => 1, ProjectCategory.PVT => 2, ProjectCategory.Other => 3, _ => 4
-            })
+            .Where(p => IsTier1General(p, date) && p.ScheduleMode == ProjectScheduleMode.Daily)
+            .OrderBy(p => CategoryOrder(p.Category))
             .ThenBy(p => p.Id, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-    /// <summary>
-    /// Active Internal projects on <paramref name="date"/>, which are only ever placed on the board by hand, ordered by project ID.
-    /// </summary>
+    /// <summary>Tier-1 non-Internal projects with Schedule Mode Daily or Ready; Daily first, then category, then ID.</summary>
+    public static IReadOnlyList<ProjectInfo> SchedulableReadyProjectsOn(DateOnly date) =>
+        Projects
+            .Where(p => IsTier1General(p, date) && p.ScheduleMode is ProjectScheduleMode.Daily or ProjectScheduleMode.Ready)
+            .OrderBy(p => p.ScheduleMode == ProjectScheduleMode.Daily ? 0 : 1)
+            .ThenBy(p => CategoryOrder(p.Category))
+            .ThenBy(p => p.Id, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    /// <summary>Tier-1 non-Internal projects with Schedule Mode = Off (pickable manually, shown greyed out).</summary>
+    public static IReadOnlyList<ProjectInfo> SchedulableOffProjectsOn(DateOnly date) =>
+        Projects
+            .Where(p => IsTier1General(p, date) && p.ScheduleMode == ProjectScheduleMode.Off)
+            .OrderBy(p => CategoryOrder(p.Category))
+            .ThenBy(p => p.Id, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    /// <summary>Active Internal projects started on <paramref name="date"/>; only ever placed by hand, ordered by project ID.</summary>
     public static IReadOnlyList<ProjectInfo> ActiveManualProjectsOn(DateOnly date) =>
         Projects
-            .Where(p => p.Category == ProjectCategory.Internal && IsActiveWindow(p, date))
+            .Where(p => IsActiveInternal(p, date))
             .OrderBy(p => p.Id, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    /// <summary>Non-blocked projects that are neither Tier-1 General nor active Internal (Draft, Pending, On_Hold, Work_Done, future Planned...).</summary>
+    public static IReadOnlyList<ProjectInfo> ExceptionProjectsOn(DateOnly date) =>
+        Projects
+            .Where(p => !ProjectStatusRules.IsScheduleBlocked(p.Status) && !IsTier1General(p, date) && !IsActiveInternal(p, date))
+            .OrderBy(p => CategoryOrder(p.Category))
+            .ThenBy(p => p.Id, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
     public static void Invalidate() => _loadedAt = DateTime.MinValue;
@@ -370,9 +399,10 @@ internal static class Roster
             // project_name comes from the General / Internal Projects migration.
             ServerDispatcher.EnsureProjectSchema();
             _projects = new List<ProjectInfo>();
-            foreach (var r in db.Query<dynamic>("SELECT project_id, project_name, project_type, status, category, start_date, target_end_date, actual_end_date, COALESCE(premix_holes, 0) AS premix_holes, COALESCE(company_name, '') AS company_name FROM project_master ORDER BY project_id;"))
+            foreach (var r in db.Query<dynamic>("SELECT project_id, project_name, project_type, status, category, start_date, target_end_date, actual_end_date, COALESCE(premix_holes, 0) AS premix_holes, COALESCE(company_name, '') AS company_name, COALESCE(schedule_mode, 'Off') AS schedule_mode FROM project_master ORDER BY project_id;"))
             {
                 string? companyName = r.company_name;
+                string? scheduleModeText = r.schedule_mode;
                 string id = ((string)r.project_id).Trim().ToUpperInvariant();
                 string? name = r.project_name;
                 string? types = r.project_type;
@@ -389,7 +419,8 @@ internal static class Roster
                     Enum.TryParse<ProjectStatus>(statusText, true, out var ps) ? ps : ProjectStatus.None,
                     pc,
                     ToDate(start) ?? DateOnly.MinValue, ToDate(target) ?? DateOnly.MaxValue, ToDate(actual), premix,
-                    companyName?.Trim() ?? string.Empty));
+                    companyName?.Trim() ?? string.Empty,
+                    Enum.TryParse<ProjectScheduleMode>(scheduleModeText, true, out var psm) ? psm : ProjectScheduleMode.Off));
             }
 
             _dispatchRules = new List<DailyDispatchRule>();
@@ -409,16 +440,29 @@ internal static class Roster
                         DispatchOrder = Convert.ToInt32(r.dispatch_order),
                         CompanyID = cid is null or DBNull ? 0 : Convert.ToInt64(cid),
                         CompanyName = ((string?)r.company_name)?.Trim() ?? string.Empty,
-                        Category = Enum.TryParse<GeneralProjectCategory>(cat, true, out var gc) ? gc : GeneralProjectCategory.iJob,
+                        Category = string.Equals(dispatchTypeText?.Trim(), "Duty", StringComparison.OrdinalIgnoreCase)
+                            ? DailyDispatchCategory.Duty
+                            : (Enum.TryParse<DailyDispatchCategory>(cat, true, out var gc) ? gc : DailyDispatchCategory.iJob),
                         Shift = Enum.TryParse<Shifts>(shiftText, true, out var sh) ? sh : Shifts.Morning,
                         DefaultTeam = ((string?)r.default_team)?.Trim() ?? string.Empty,
                         Active = (bool)r.active,
-                        DispatchType = Enum.TryParse<DispatchType>(dispatchTypeText, true, out var dtp) ? dtp : DispatchType.Project,
                         ServerUpdatedAt = updated is DateTime dt ? dt : null
                     });
                 }
             }
             catch (Exception ex) { AppLogger.Warn($"[ScheduleManager.Roster] daily_dispatch_templates load skipped: {ex.Message}"); }
+
+            _predictedHomeStores = new Dictionary<long, string>();
+            try
+            {
+                foreach (var (staffId, counts) in ServerDispatcher.FetchRecentStoreCheckInCounts(30))
+                {
+                    if (counts.PjCount == counts.KlangCount) continue;
+                    _predictedHomeStores[staffId] = counts.PjCount > counts.KlangCount
+                        ? StoreStaging.StorPjProjectId : StoreStaging.StorKlangProjectId;
+                }
+            }
+            catch (Exception ex) { AppLogger.Warn($"[ScheduleManager.Roster] store prediction skipped: {ex.Message}"); }
         }
         catch (Exception ex)
         {
@@ -482,7 +526,8 @@ internal static class Roster
                 p.ProjectDetails.Status, p.Category,
                 p.ProjectDetails.StartDate, p.ProjectDetails.TargetEndDate, p.ProjectDetails.ActualEndDate,
                 Math.Max(0, p.ProjectDetails.PremixHoles ?? 0),
-                (p.ProjectDetails.CompanyName ?? string.Empty).Trim()))
+                (p.ProjectDetails.CompanyName ?? string.Empty).Trim(),
+                p.ProjectDetails.ScheduleMode))
             .ToList();
         _dispatchRules = ((OfflineSnapshot.Load<ScheduleRecord>()?.DailyDispatchRules) ?? new List<DailyDispatchRule>())
             .Where(r => !string.IsNullOrWhiteSpace(r.CompanyName))
@@ -529,7 +574,7 @@ internal static class Roster
 
         if (v.Status == VehicleStatus.Suspended) issues.Add(("suspended", "Vehicle is Suspended"));
         if (v.Status == VehicleStatus.Reserved) issues.Add(("reserved", "Vehicle is Reserved"));
-        if (v.Status == VehicleStatus.Draft) issues.Add(("draft", "Vehicle is Draft (missing VOC / Geran)"));
+        if (v.Status == VehicleStatus.Pending_Document) issues.Add(("pending_doc", "Vehicle is Pending Document (missing VOC / Geran)"));
 
         var shop = v.Maintenances.FirstOrDefault(m => m.Status != MaintenanceStatus.Cancelled &&
             ((m.DateCompleted.HasValue && m.DateIn <= date && date <= m.DateCompleted.Value) ||

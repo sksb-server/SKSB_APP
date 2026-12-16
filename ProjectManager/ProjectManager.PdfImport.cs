@@ -967,7 +967,7 @@ internal static class ProjectPdfImporter
         d.Priority = ParseEnum(Str(root, "priority"), ProjectPriority.Standard);
         if (d.Priority == ProjectPriority.None) d.Priority = ProjectPriority.Standard;
         // Status is evaluated by the server once the queued PDF is uploaded.
-        d.Status = ProjectStatus.Draft;
+        d.Status = ProjectStatus.Pending_Proof; // PDF queued for upload; server evaluates the real status on save
         d.District = ParseEnum(Str(root, "district"), ProjectDistrict.None);
 
         // ---- Dates ----

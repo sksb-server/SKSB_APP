@@ -1,5 +1,6 @@
 namespace SKSB_App.Core.Integration.Auth;
 
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 // =========================================================================
@@ -87,6 +88,212 @@ public sealed class UserAccount
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
     public DateTime? LastLoginAt { get; set; }
+    public string? PreferredLanguage { get; set; }
+    /// <summary>Raw <c>project_focus</c> JSONB (<see cref="ProjectFocusConfig"/>); null = All Projects.</summary>
+    public string? ProjectFocusJson { get; set; }
+}
+
+/// <summary>Per-user Project Manager focus (which General/Internal projects auto-filter on open). Empty = All.</summary>
+public sealed class ProjectFocusConfig
+{
+    private static readonly JsonSerializerOptions _opts = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+        WriteIndented = false
+    };
+
+    /// <summary>Entries like <c>iJob:CHK</c>, <c>MWO:*</c>, <c>PVT:SKSB</c>, <c>Other:*</c>.</summary>
+    public List<string> General { get; set; } = new();
+    /// <summary>Entries from <c>Vehicle</c>, <c>Office</c>, <c>Other</c>, or <c>*</c>.</summary>
+    public List<string> Internal { get; set; } = new();
+
+    [JsonIgnore] public bool HasGeneralFocus => General is { Count: > 0 };
+    [JsonIgnore] public bool HasInternalFocus => Internal is { Count: > 0 };
+    [JsonIgnore] public bool IsEmpty => !HasGeneralFocus && !HasInternalFocus;
+
+    public static ProjectFocusConfig? ParseJson(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            var cfg = JsonSerializer.Deserialize<ProjectFocusConfig>(json, _opts);
+            if (cfg == null) return null;
+            cfg.General ??= new();
+            cfg.Internal ??= new();
+            return cfg.IsEmpty ? null : cfg;
+        }
+        catch { return null; }
+    }
+
+    public static string? ToJson(ProjectFocusConfig? cfg)
+        => cfg == null || cfg.IsEmpty ? null : JsonSerializer.Serialize(cfg, _opts);
+
+    public bool MatchesGeneral(SKSB_App.Core.Types.ProjectCategory category, string? companyName)
+    {
+        if (!HasGeneralFocus) return true;
+        string cat = category.ToString();
+        string company = (companyName ?? string.Empty).Trim();
+        string all = $"{cat}:*";
+        string one = $"{cat}:{company}";
+        return General.Any(e => e != null
+            && (e.Trim().Equals(all, StringComparison.OrdinalIgnoreCase)
+                || e.Trim().Equals(one, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    public bool MatchesInternal(IEnumerable<SKSB_App.Core.Types.ProjectType>? types)
+    {
+        if (!HasInternalFocus) return true;
+        if (Internal.Any(e => string.Equals(e?.Trim(), "*", StringComparison.OrdinalIgnoreCase))) return true;
+        if (types == null) return false;
+        foreach (var t in types)
+        {
+            string? group = t switch
+            {
+                SKSB_App.Core.Types.ProjectType.Vehicle_Maintenance
+                    or SKSB_App.Core.Types.ProjectType.Vehicle_Service
+                    or SKSB_App.Core.Types.ProjectType.Vehicle_Renewal
+                    or SKSB_App.Core.Types.ProjectType.Vehicle_Inspection
+                    or SKSB_App.Core.Types.ProjectType.Vehicle_Improvement => "Vehicle",
+                SKSB_App.Core.Types.ProjectType.Office_Improvement
+                    or SKSB_App.Core.Types.ProjectType.IT_System
+                    or SKSB_App.Core.Types.ProjectType.Admin_Internal => "Office",
+                SKSB_App.Core.Types.ProjectType.Other => "Other",
+                _ => null
+            };
+            if (group != null && Internal.Any(e => string.Equals(e?.Trim(), group, StringComparison.OrdinalIgnoreCase)))
+                return true;
+        }
+        return false;
+    }
+
+    public string FormatSummary(bool isInternal)
+    {
+        string text;
+        if (isInternal)
+        {
+            if (!HasInternalFocus) return "All";
+            text = Internal.Any(e => e?.Trim() == "*") ? "All Internal" : string.Join(", ", Internal);
+        }
+        else
+        {
+            if (!HasGeneralFocus) return "All";
+            var parts = new List<string>();
+            foreach (var g in General.Where(e => !string.IsNullOrWhiteSpace(e)).Select(e => e.Trim()).GroupBy(e => e.Split(':')[0], StringComparer.OrdinalIgnoreCase))
+            {
+                var companies = g.Select(e => e.Contains(':') ? e[(e.IndexOf(':') + 1)..] : "*").ToList();
+                parts.Add(companies.Contains("*") ? $"{g.Key} (All)" : $"{g.Key} ({string.Join(", ", companies)})");
+            }
+            text = string.Join(", ", parts);
+        }
+        return text.Length > 80 ? text[..77] + "..." : text;
+    }
+
+    /// <summary>Converts this focus into the shared TableSort filter spec (null = no focus / show all).</summary>
+    public SKSB_App.Core.RuntimeUI.TableSort.TableFilterSpec? ToTableFilterSpec(bool isInternal)
+    {
+        if (isInternal)
+        {
+            if (!HasInternalFocus || Internal.Any(e => string.Equals(e?.Trim(), "*", StringComparison.OrdinalIgnoreCase))) return null;
+            var types = new List<string>();
+            foreach (var raw in Internal)
+            {
+                string g = (raw ?? string.Empty).Trim();
+                IEnumerable<SKSB_App.Core.Types.ProjectType> mapped = g.ToLowerInvariant() switch
+                {
+                    "vehicle" => new[]
+                    {
+                        SKSB_App.Core.Types.ProjectType.Vehicle_Maintenance,
+                        SKSB_App.Core.Types.ProjectType.Vehicle_Service,
+                        SKSB_App.Core.Types.ProjectType.Vehicle_Renewal,
+                        SKSB_App.Core.Types.ProjectType.Vehicle_Inspection,
+                        SKSB_App.Core.Types.ProjectType.Vehicle_Improvement
+                    },
+                    "office" => new[]
+                    {
+                        SKSB_App.Core.Types.ProjectType.Office_Improvement,
+                        SKSB_App.Core.Types.ProjectType.IT_System,
+                        SKSB_App.Core.Types.ProjectType.Admin_Internal
+                    },
+                    "other" => new[] { SKSB_App.Core.Types.ProjectType.Other },
+                    _ => Array.Empty<SKSB_App.Core.Types.ProjectType>()
+                };
+                foreach (var t in mapped)
+                {
+                    string name = t.ToString();
+                    if (!types.Contains(name, StringComparer.OrdinalIgnoreCase)) types.Add(name);
+                }
+            }
+            if (types.Count == 0) return null;
+            var cond = new SKSB_App.Core.RuntimeUI.TableSort.TableFilterCondition("Type", types, SKSB_App.Core.RuntimeUI.TableSort.FilterMatchMode.Contains);
+            return new SKSB_App.Core.RuntimeUI.TableSort.TableFilterSpec(
+                new[] { new SKSB_App.Core.RuntimeUI.TableSort.TableFilterGroup(new[] { cond }) }, FormatSummary(true));
+        }
+
+        if (!HasGeneralFocus) return null;
+        var groups = new List<SKSB_App.Core.RuntimeUI.TableSort.TableFilterGroup>();
+        foreach (var g in General.Where(e => !string.IsNullOrWhiteSpace(e)).Select(e => e.Trim())
+                     .GroupBy(e => e.Split(':')[0].Trim(), StringComparer.OrdinalIgnoreCase))
+        {
+            string cat = g.Key;
+            if (cat.Length == 0) continue;
+            var categoryCond = new SKSB_App.Core.RuntimeUI.TableSort.TableFilterCondition(
+                "Category", new[] { cat }, SKSB_App.Core.RuntimeUI.TableSort.FilterMatchMode.Equals);
+            var companies = g.Select(e => e.Contains(':') ? e[(e.IndexOf(':') + 1)..].Trim() : string.Empty).ToList();
+            if (companies.Any(c => c.Length == 0 || c == "*"))
+            {
+                groups.Add(new SKSB_App.Core.RuntimeUI.TableSort.TableFilterGroup(new[] { categoryCond }));
+            }
+            else
+            {
+                var distinct = companies.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                groups.Add(new SKSB_App.Core.RuntimeUI.TableSort.TableFilterGroup(new[]
+                {
+                    categoryCond,
+                    new SKSB_App.Core.RuntimeUI.TableSort.TableFilterCondition(
+                        "Company Name", distinct, SKSB_App.Core.RuntimeUI.TableSort.FilterMatchMode.Equals)
+                }));
+            }
+        }
+        return groups.Count == 0 ? null : new SKSB_App.Core.RuntimeUI.TableSort.TableFilterSpec(groups, FormatSummary(false));
+    }
+}
+
+/// <summary>Row of <c>public.staff_telegram_links</c> (shared with DMZ_Bots).</summary>
+public sealed class StaffTelegramLink
+{
+    public long StaffId { get; set; }
+    public long? UserId { get; set; }
+    public long? TelegramUserId { get; set; }
+    public string? LinkCode { get; set; }
+    public DateTimeOffset? LinkCodeExpiresAt { get; set; }
+    public string ReferencePhotoKey { get; set; } = string.Empty;
+    public string ProfilePhotoStatus { get; set; } = "Unset";
+    public DateTimeOffset? ProfilePhotoUpdatedAt { get; set; }
+    public bool IsActive { get; set; } = true;
+    public string? PreferredLanguage { get; set; }
+    public bool LanguageLocked { get; set; }
+
+    public bool IsLinked => TelegramUserId is > 0;
+    public bool HasActiveLinkCode => !string.IsNullOrWhiteSpace(LinkCode)
+        && (!LinkCodeExpiresAt.HasValue || LinkCodeExpiresAt.Value > DateTimeOffset.UtcNow);
+    public bool HasReferencePhoto => !string.IsNullOrWhiteSpace(ReferencePhotoKey);
+}
+
+/// <summary>Staff directory row (<c>staff_master</c> left-joined to <c>app.users</c>) for Telegram enrollment.</summary>
+public sealed class StaffTelegramDirectoryRow
+{
+    public long StaffId { get; set; }
+    public string StaffName { get; set; } = string.Empty;
+    public string ShortName { get; set; } = string.Empty;
+    public string Department { get; set; } = string.Empty;
+    public string Phone { get; set; } = string.Empty;
+    public string ContractStatus { get; set; } = string.Empty;
+    public long? UserId { get; set; }
+    public string Username { get; set; } = string.Empty;
+
+    public string DisplayName => !string.IsNullOrWhiteSpace(ShortName) ? ShortName : StaffName;
+    public bool IsActiveContract => string.Equals(ContractStatus?.Trim(), "Active", StringComparison.OrdinalIgnoreCase);
 }
 
 public sealed class UserPermissionRow
@@ -166,10 +373,12 @@ public sealed class AuthSessionSnapshot
     public bool IsSwitchedUser { get; set; }
     public string? DefaultUsername { get; set; }
     public bool IsOfflineSession { get; set; }
+    public string? PreferredLanguage { get; set; }
     public string MachineGuid { get; set; } = string.Empty;
     public Dictionary<string, ManagerAccessLevel> Permissions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, string> CoverageGrants { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public DateTime IssuedAtUtc { get; set; } = DateTime.UtcNow;
+    public ProjectFocusConfig? EffectiveProjectFocus { get; set; }
 }
 
 public sealed class CachedAuthProfile

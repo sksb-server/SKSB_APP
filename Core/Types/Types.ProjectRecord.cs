@@ -11,12 +11,14 @@ public enum ProjectType
 {
     Pipe_Repair,
     Pipe_Laying,
+    Pipe_Relocation,
     Comm_Pipe_Meter,
     Valve_Hydrant,
     Tapping_Connection,
+    NRW_DMZ_PMZ,
+    Testing_Survey,
     Road_Reinstatement,
     Civil_Earthworks,
-    Machinery_Rental,
     General_Maintenance,
     Office_Improvement,
     IT_System,
@@ -35,12 +37,14 @@ public enum GeneralProjectType
 {
     Pipe_Repair,
     Pipe_Laying,
+    Pipe_Relocation,
     Comm_Pipe_Meter,
     Valve_Hydrant,
     Tapping_Connection,
+    NRW_DMZ_PMZ,
+    Testing_Survey,
     Road_Reinstatement,
     Civil_Earthworks,
-    Machinery_Rental,
     General_Maintenance,
     Other,
     None
@@ -91,17 +95,27 @@ public enum ProjectPriority
 public enum ProjectStatus
 {
     Draft,
+    Pending_Approval,
     Planned,
     Active,
     Pending,
     On_Hold,
     Work_Done,
     Pending_Proof,
+    Pending_Schedule,
     Pending_Claim,
     Claimed,
     Completed,
     Cancelled,
     None
+}
+
+/// <summary>PM-controlled scheduling intent: Off (not on site), Ready (queued; pick manually), Daily (auto-populates the board).</summary>
+public enum ProjectScheduleMode
+{
+    Off,
+    Ready,
+    Daily
 }
 
 /// <summary>Lifecycle rules shared by ProjectManager (file gating, labour costs) and ScheduleManager (payroll bonuses).</summary>
@@ -116,17 +130,32 @@ public static class ProjectStatusRules
     public static bool IsProvenForPayroll(ProjectStatus s, ProjectCategory cat) => s switch
     {
         ProjectStatus.Pending_Claim or ProjectStatus.Claimed or ProjectStatus.Completed => true,
-        ProjectStatus.Draft or ProjectStatus.Pending_Proof or ProjectStatus.Cancelled
-            or ProjectStatus.None => false,
+        ProjectStatus.Draft or ProjectStatus.Pending_Approval or ProjectStatus.Pending_Proof or ProjectStatus.Pending_Schedule
+            or ProjectStatus.Cancelled or ProjectStatus.None => false,
         ProjectStatus.Active or ProjectStatus.Planned or ProjectStatus.Pending
             or ProjectStatus.On_Hold or ProjectStatus.Work_Done => cat != ProjectCategory.iJob,
         _ => false
     };
 
+    /// <summary>True when Schedule Mode must auto-reset to Off.</summary>
+    public static bool ShouldResetScheduleMode(ProjectStatus s) =>
+        s is ProjectStatus.Work_Done or ProjectStatus.Pending_Claim or ProjectStatus.Claimed
+            or ProjectStatus.Completed or ProjectStatus.Cancelled;
+
+    /// <summary>True when the project must not appear in ScheduleManager at all.</summary>
+    public static bool IsScheduleBlocked(ProjectStatus s) =>
+        s is ProjectStatus.Pending_Approval or ProjectStatus.Pending_Claim or ProjectStatus.Claimed
+            or ProjectStatus.Completed or ProjectStatus.Cancelled;
+
+    /// <summary>Tier-1 schedulable: Active, Pending_Schedule, or Planned whose start date has arrived.</summary>
+    public static bool IsSchedulableTier1(ProjectStatus s, DateOnly startDate, DateOnly boardDate) =>
+        s is ProjectStatus.Active or ProjectStatus.Pending_Schedule
+        || (s == ProjectStatus.Planned && startDate <= boardDate);
+
     /// <summary>True when the status may only be held once a proof file has been uploaded.</summary>
     public static bool RequiresUploadedFile(ProjectStatus s) =>
-        s is not (ProjectStatus.Draft or ProjectStatus.Work_Done or ProjectStatus.Pending_Proof
-            or ProjectStatus.Cancelled or ProjectStatus.None);
+        s is not (ProjectStatus.Draft or ProjectStatus.Pending_Approval or ProjectStatus.Work_Done or ProjectStatus.Pending_Proof
+            or ProjectStatus.Pending_Schedule or ProjectStatus.Cancelled or ProjectStatus.None);
 }
 
 /// <summary>
@@ -220,6 +249,23 @@ public record ProjectDetails
     /// <summary>Server-side metadata (not an Excel column): human-readable reason for the evaluated Status.</summary>
     [JsonIgnore]
     public string StatusReason { get; set; } = string.Empty;
+
+    /// <summary>Server-side metadata (not an Excel column): who created the project.</summary>
+    [JsonIgnore]
+    public string CreatedBy { get; set; } = string.Empty;
+
+    /// <summary>Server-side metadata (not an Excel column): admin who approved the project.</summary>
+    [JsonIgnore]
+    public string ApprovedBy { get; set; } = string.Empty;
+
+    /// <summary>Server-side metadata (not an Excel column): approval timestamp (UTC).</summary>
+    [JsonIgnore]
+    public DateTime? ApprovedAt { get; set; }
+
+    [ExcelColumn("Schedule Mode", isRequired: false)]
+    [ColumnRule("ProjectScheduleModeList", IsRequired = false)]
+    [ColumnDefault(DefaultKind.Literal, literalValue: "Off")]
+    public ProjectScheduleMode ScheduleMode { get; set; } = ProjectScheduleMode.Off;
 
     // Optional column: required on GeneralProjectsTable, absent on InternalProjectsTable.
     // Category-aware 'SQL Account Project' defaults are applied by ProjectManager's sheet-change observer.

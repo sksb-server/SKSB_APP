@@ -1,14 +1,18 @@
-﻿namespace SKSB_App.ProjectManager;
+namespace SKSB_App.ProjectManager;
 
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Integration.Files;
 using SKSB_App.Core.RuntimeUI.DropDown;
+using SKSB_App.Core.RuntimeUI.Ribbon;
 using SKSB_App.Core.RuntimeUI.RuleEngine;
+using SKSB_App.Core.RuntimeUI.TableSort;
 using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
+using SKSB_App.Core.WorkbookSave.Storage;
 using SKSB_App.Core.WorkbookSave.Validation;
 using System.Globalization;
 using System.Text.RegularExpressions;
@@ -119,7 +123,7 @@ internal static partial class SheetMapper
                 sheetName = foundSheet;
 
             warnings.Add(new ValidationIssue(ValidationSeverity.Warning, sheetName, sheet.TableName, row, col, "Status",
-                $"Project '{p.ProjectCode}' has no uploaded file — Status was automatically set to Draft until a file is uploaded."));
+                $"Project '{p.ProjectCode}' has no uploaded file — Status was set to Draft and it will be saved locally on this PC as a personal Draft until a file is attached (or delete the row with Ctrl+Shift+D)."));
         }
     }
 
@@ -161,10 +165,31 @@ internal static partial class SheetMapper
         excelCol = (int)cell.Column;
         if (activate)
         {
+            try
+            {
+                if (TableSortEngine.IsTableFiltered(table) && Convert.ToBoolean(cell.EntireRow.Hidden))
+                    TableSortEngine.ClearFilter(table, persist: false);
+            }
+            catch { }
             ws.Activate();
             cell.Select();
         }
         return true;
+    }
+
+    // =========================================================================
+    // 3b. PER-USER PROJECT FOCUS (default TableSort filter provider)
+    // =========================================================================
+    internal static void RegisterFocusFilterHooks()
+    {
+        TableSortEngine.RegisterDefaultFilter(GeneralTableName, () => AuthContext.EffectiveProjectFocus?.ToTableFilterSpec(false));
+        TableSortEngine.RegisterDefaultFilter(InternalTableName, () => AuthContext.EffectiveProjectFocus?.ToTableFilterSpec(true));
+    }
+
+    internal static void UnregisterFocusFilterHooks()
+    {
+        TableSortEngine.UnregisterDefaultFilter(GeneralTableName);
+        TableSortEngine.UnregisterDefaultFilter(InternalTableName);
     }
 
     /// <summary>Activates the sheet holding <paramref name="projectCode"/> and selects its Project Code cell (Excel macro thread).</summary>
@@ -188,7 +213,18 @@ internal static partial class SheetMapper
     }
 
     internal static void PopulateWorksheet(List<ProjectRecord> records)
-        => WorkbookMapper.PopulateMasterAndChildren(Mapping, records);
+    {
+        // Merge personal local Drafts for display only; the caller's list (server / snapshot) stays untouched.
+        var display = new List<ProjectRecord>(records ?? new List<ProjectRecord>());
+        var seen = new HashSet<string>(display.Select(r => (r.ProjectCode ?? string.Empty).Trim()), StringComparer.OrdinalIgnoreCase);
+        foreach (var d in PersonalDraftStore.Load<ProjectRecord>())
+        {
+            string code = (d.ProjectCode ?? string.Empty).Trim();
+            if (code.Length == 0 || !seen.Add(code)) continue;
+            display.Add(d);
+        }
+        WorkbookMapper.PopulateMasterAndChildren(Mapping, display);
+    }
 
     // =========================================================================
     // 4. MULTI-SHEET MASTER EXTRACTION
@@ -285,6 +321,7 @@ internal static partial class SheetMapper
                 ProjectFilesCoordinator.ApplyFileLabels(forSheet);
                 TableMapper.PopulateTableSafe<ProjectRecord>((object)ws, sheet.TableName, forSheet);
                 ProjectFilesCoordinator.StyleProjectFileColumns(ws, sheet.TableName);
+                // Sort + filter (saved view or Project Focus default) are reapplied by PopulateTableSafe via TableSortEngine.
 
                 var originals = forSheet.Select(r =>
                 {
@@ -332,8 +369,8 @@ internal static partial class SheetMapper
             string status = ReadGuideCellText(table, rowIdx, "Status");
 
             if (code.Length == 0)
-                return ("New project",
-                    "Two ways to add a project: (1) Drop a PO/LOA PDF, project folder or .zip into the Folder Tree on the left — AI creates the project automatically. (2) Type it here manually; it is saved as Draft until a file is uploaded.");
+                return ("New project — Upload First",
+                    "To create a new project, upload its PO/LOA PDF, folder, or .zip in the 'New Entry & Files' pane on the left — AI creates the row automatically. Typing directly in Excel without a file only saves a local Draft (uncommitted) until a file is attached.");
 
             string reason;
             lock (_statusSync) _knownStatusReasons.TryGetValue(code.Trim().ToUpperInvariant(), out reason!);
@@ -348,8 +385,8 @@ internal static partial class SheetMapper
 
             if (string.Equals(status.Trim(), nameof(ProjectStatus.Draft), StringComparison.OrdinalIgnoreCase)
                 || blankStatusNoFiles)
-                return ("Draft — waiting for a file",
-                    "Drop the PO / Award Letter onto this project's [Draft] folder in the Folder Tree on the left (or right-click that folder → Upload File(s) Here) to confirm it and switch out of Draft."
+                return ("Draft (Uncommitted) — Upload File to Commit",
+                    "No upload, no committed entry. This Draft is saved locally on this PC only (not on the server). Upload the PO/LOA in the 'New Entry & Files' pane (or double-click the Source File cell) to commit it — or delete the row with Ctrl+Shift+D."
                     + statusNote + statusReminder);
 
             (string Title, string Body)? guide = status.Trim().ToLowerInvariant() switch
@@ -357,11 +394,13 @@ internal static partial class SheetMapper
                 "planned" => ("Planned — scheduled future start",
                     "The award/PO is confirmed (or this is an Internal project) and the Start Date is in the future. It switches to Active automatically on the Start Date, or once work is logged."),
                 "active" => ("Active — project in progress",
-                    "The project is confirmed and underway. Upload site photos, reports or claims anytime via the Folder Tree."),
+                    "The project is confirmed and underway. Upload site photos, reports or claims anytime via the New Entry & Files pane."),
                 "pending" or "on_hold" => ("Paused — waiting to resume",
                     "Work is temporarily paused or waiting on an external action."),
                 "pending_proof" => ("Pending Proof — site photos/report needed",
-                    "Site work was logged in the schedule without site photos or a completion report. Upload proof files in the Folder Tree to unblock iJob payroll bonuses and move to Work Done / Pending Claim."),
+                    "Site work was logged in the schedule without site photos or a completion report. Upload proof files in the New Entry & Files pane to unblock iJob payroll bonuses and move to Work Done / Pending Claim."),
+                "pending_schedule" => ("Pending Schedule — link to Schedule Manager",
+                    "This iJob was synced from the Air Selangor portal without a linked Schedule Manager slot. Assign a team in Schedule Manager (or link an existing schedule slot) to unlock status progression and labour tracking."),
                 "work_done" => ("Work Done — awaiting completion report",
                     "Site photos are uploaded and work is logged. Upload the signed completion report (Penyata Kerja Siap / CPC) to move to Pending_Claim."),
                 "pending_claim" => ("Pending Claim — ready to bill",
@@ -379,7 +418,7 @@ internal static partial class SheetMapper
                 return (guide.Value.Title, guide.Value.Body + statusNote + statusReminder);
 
             return ("Project confirmed",
-                "Extra reports, claims or site photos can be added: right-click this project's folder in the Folder Tree on the left → Upload File(s) Here."
+                "Extra reports, claims or site photos can be added: right-click this project's folder in the New Entry & Files pane on the left → Upload File(s) Here."
                 + statusNote + statusReminder);
         }
         catch { return null; }
@@ -629,24 +668,16 @@ internal static partial class SheetMapper
         int codeCol = grid.Col(HdrProjectCode);
         int nameCol = grid.Col(HdrProjectName);
         int startCol = grid.Col(HdrStartDate);
-        bool nameChanged = changedHeaders.Contains(HdrProjectName) || changedHeaders.Contains(HdrStartDate);
         bool dirty = false;
 
         foreach (int r in rows)
         {
-            string current = grid.Text(r, codeCol).Trim().ToUpperInvariant();
-            string projName = nameCol > 0 ? grid.Text(r, nameCol) : string.Empty;
-            if (current.Length > 0)
-            {
-                // Upgrade an unsaved auto-generated numeric fallback once a usable name arrives.
-                if (!nameChanged || ServerSyncCommands.IsSavedProjectCode(current) || IsPendingRenameTarget(current)
-                    || !IsUpgradableCode(current, InternalPrefix) || ExtractProjectTag(projName).Length == 0) continue;
-            }
-            else if (!grid.RowHasAnyValue(r)) continue;
+            // Preserve already-typed/saved codes; only fill blanks.
+            string current = grid.Text(r, codeCol).Trim();
+            if (current.Length > 0 || !grid.RowHasAnyValue(r)) continue;
 
-            codes.Remove(current);
             DateOnly? start = startCol > 0 ? ParseStartDate(grid.Text(r, startCol)) : null;
-            string next = NextCode(InternalPrefix, codes, projName, start);
+            string next = NextInternalCode(codes, start);
             codes.Add(next);
             grid.Set(r, codeCol, next);
             dirty = true;
@@ -712,6 +743,12 @@ internal static partial class SheetMapper
                 dynamic table = cell.ListObject;
                 int rowIdx = Convert.ToInt32(cell.Row) - Convert.ToInt32(table.DataBodyRange.Row) + 1;
                 code = RowDelta.NormUpperKey(ReadGuideCellText(table, rowIdx, HdrProjectCode));
+                try
+                {
+                    dynamic modeCol = table.ListColumns["Schedule Mode"];
+                    modeCol.DataBodyRange.Cells[rowIdx, 1].Value2 = "Off";
+                }
+                catch { /* table has no Schedule Mode column */ }
             }
             catch { }
 
@@ -742,6 +779,17 @@ internal static partial class SheetMapper
             && ProjectFilesCoordinator.GetTotalCount(code) == 0
             && !ProjectFilesCoordinator.HasAnyPendingUpload(code))
             return ProjectStatus.Draft;
+        if (internalTable && !actual.HasValue && code.Length > 0
+            && !code.StartsWith("VEH-", StringComparison.OrdinalIgnoreCase)
+            && !code.StartsWith("DUTY-", StringComparison.OrdinalIgnoreCase))
+        {
+            bool found;
+            ProjectStatus known;
+            lock (_statusSync) found = _knownStatuses.TryGetValue(code, out known);
+            if (found && known == ProjectStatus.Pending_Approval) return ProjectStatus.Pending_Approval;
+            if (!ServerSyncCommands.IsSavedProjectCode(code) && AuthContext.CurrentSession?.IsAdmin != true)
+                return ProjectStatus.Pending_Approval;
+        }
         if (internalTable && actual.HasValue) return ProjectStatus.Completed;
         if (start.HasValue && start.Value > today) return ProjectStatus.Planned;
         return ProjectStatus.Active;
@@ -764,6 +812,12 @@ internal static partial class SheetMapper
                 if (!string.Equals(statusText, "Cancelled", StringComparison.Ordinal))
                 {
                     grid.Set(r, statusCol, "Cancelled");
+                    dirty = true;
+                }
+                int modeCol = grid.Col("Schedule Mode");
+                if (modeCol >= 1 && !string.Equals(grid.Text(r, modeCol), "Off", StringComparison.OrdinalIgnoreCase))
+                {
+                    grid.Set(r, modeCol, "Off");
                     dirty = true;
                 }
                 if (code.Length > 0)
@@ -1006,6 +1060,21 @@ internal static partial class SheetMapper
                 max = n;
         }
         return head + (max + 1).ToString("D2", CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>Next internal project code <c>INT-{yy}-{seq:000}</c> (max existing sequence for the year + 1).</summary>
+    private static string NextInternalCode(IEnumerable<string> existing, DateOnly? startDate = null)
+    {
+        string yy = (startDate?.ToDateTime(TimeOnly.MinValue) ?? DateTime.Today).ToString("yy", CultureInfo.InvariantCulture);
+        var rx = new Regex($"^INT-{yy}-(\\d+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        int max = 0;
+        foreach (string code in existing)
+        {
+            var m = rx.Match(code?.Trim() ?? string.Empty);
+            if (m.Success && int.TryParse(m.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out int n) && n > max)
+                max = n;
+        }
+        return $"INT-{yy}-{(max + 1).ToString("000", CultureInfo.InvariantCulture)}";
     }
 
     private static DateOnly? ParseStartDate(string text)

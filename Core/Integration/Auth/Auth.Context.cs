@@ -1,6 +1,7 @@
 namespace SKSB_App.Core.Integration.Auth;
 
 using System.Text.Json;
+using SKSB_App.Core.Localization;
 
 /// <summary>
 /// Cross-AssemblyLoadContext shared auth session. State lives in <see cref="AppDomain"/> data as BCL strings
@@ -49,6 +50,13 @@ public static class AuthContext
             AppDomain.CurrentDomain.SetData(SessionKey, session == null ? null : JsonSerializer.Serialize(session, _json));
             if (persistToDisk) AuthSessionStore.SaveActiveSession(session);
         }
+
+        if (session is { IsOfflineSession: false } && !string.IsNullOrWhiteSpace(session.PreferredLanguage))
+        {
+            // Adopt the language saved in the DB (e.g. changed in DMZ_Bot) without echoing it back.
+            try { Loc.SetLanguage(AppLanguageInfo.FromCode(session.PreferredLanguage), persist: true, syncToDb: false); }
+            catch { }
+        }
     }
 
     // =========================================================================
@@ -67,6 +75,7 @@ public static class AuthContext
     public static bool IsAdmin => CurrentSession?.IsAdmin ?? false;
     public static bool IsSwitchedUser => CurrentSession?.IsSwitchedUser ?? false;
     public static bool IsOfflineSession => CurrentSession?.IsOfflineSession ?? false;
+    public static ProjectFocusConfig? EffectiveProjectFocus => CurrentSession?.EffectiveProjectFocus;
 
     // =========================================================================
     // ACCESS

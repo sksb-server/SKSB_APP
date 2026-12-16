@@ -239,9 +239,77 @@ VALUES
         EmitNotify(conn, new[] { userId });
     }
 
+    /// <summary>Notifies active admins (once while unread) that claims were saved under a <c>Pending_Approval</c> internal project.</summary>
+    public static void NotifyAdminsPendingProjectClaim(string projectId, string projectName, int claimCount, int? actorUserId, string actorDisplayName)
+    {
+        if (string.IsNullOrWhiteSpace(projectId)) return;
+        using var conn = OpenEnsured();
+        var admins = conn.Query<int>("SELECT user_id FROM app.users WHERE is_active = TRUE AND is_admin = TRUE").ToList();
+        var notified = new List<int>();
+        string body = $"{actorDisplayName} saved {claimCount} claim(s) under unapproved internal project {projectId}"
+            + $"{(string.IsNullOrWhiteSpace(projectName) ? "" : $" ({projectName})")}. Please review and approve.";
+        foreach (int uid in admins)
+        {
+            bool exists = conn.ExecuteScalar<int?>(
+                $"SELECT 1 FROM {Table} WHERE user_id = @uid AND source_type = 'project_pending_approval' AND source_id = @pid AND is_read = FALSE LIMIT 1",
+                new { uid, pid = projectId }) != null;
+            if (exists) continue;
+            Insert(conn, uid, NotificationCategories.General, NotificationPriority.Normal, $"Approval needed: {projectId}", body,
+                ManagerKeys.Project, "project_pending_approval", projectId, actorUserId, actorDisplayName,
+                NotificationActions.OpenManager, ManagerKeys.Project);
+            notified.Add(uid);
+        }
+        if (notified.Count > 0) EmitNotify(conn, notified);
+    }
+
     public static void NotifyManagerComment(ManagerComment comment, int actorUserId, string actorDisplayName, int? parentAuthorUserId = null)
     {
         using var conn = OpenEnsured();
+        var mentioned = (comment.MentionedUserIds ?? Array.Empty<int>()).Where(i => i > 0 && i != actorUserId).Distinct().ToList();
+        if (mentioned.Count > 0)
+        {
+            string mDisplay = ManagerKeys.DisplayName(comment.ManagerKey);
+            string mAnchor = string.Join(" · ", new[] { comment.RecordLabel, comment.ColumnHeader }
+                .Where(s => !string.IsNullOrWhiteSpace(s)));
+            string mBody = string.IsNullOrEmpty(mAnchor)
+                ? $"{actorDisplayName}: {Truncate(comment.Body, 140)}"
+                : $"{actorDisplayName} ({mAnchor}): {Truncate(comment.Body, 140)}";
+            string mSourceId = (comment.ParentCommentId ?? comment.CommentId).ToString();
+            string mTitle = $"{actorDisplayName} mentioned you in {mDisplay}";
+            foreach (int uid in mentioned)
+                Insert(conn, uid, NotificationCategories.CommentMention, NotificationPriority.Normal, mTitle, mBody, comment.ManagerKey,
+                    "comment", mSourceId, actorUserId, actorDisplayName, NotificationActions.OpenManager, comment.ManagerKey);
+            var notifyIds = new List<int>(mentioned);
+            if (parentAuthorUserId.HasValue && parentAuthorUserId.Value > 0 && parentAuthorUserId.Value != actorUserId
+                && !mentioned.Contains(parentAuthorUserId.Value))
+            {
+                Insert(conn, parentAuthorUserId.Value, NotificationCategories.CommentReply, NotificationPriority.Normal,
+                    $"New reply in {mDisplay}", mBody, comment.ManagerKey,
+                    "comment", mSourceId, actorUserId, actorDisplayName, NotificationActions.OpenManager, comment.ManagerKey);
+                notifyIds.Add(parentAuthorUserId.Value);
+            }
+            EmitNotify(conn, notifyIds);
+#if !DEBUG
+            try
+            {
+                conn.Execute(@"
+INSERT INTO public.bot_notifications (staff_id, category, title, body, dedup_key)
+SELECT DISTINCT u.staff_id, 'comment_mention', @title, @body, 'cmt:' || @cid::text || ':' || u.staff_id::text
+FROM app.users u
+JOIN public.staff_telegram_links l
+  ON l.is_active AND l.telegram_user_id IS NOT NULL AND (l.user_id = u.user_id OR l.staff_id = u.staff_id)
+WHERE u.user_id = ANY(@ids) AND u.staff_id IS NOT NULL
+ON CONFLICT (dedup_key) WHERE dedup_key IS NOT NULL DO NOTHING",
+                    new { title = mTitle, body = mBody, cid = comment.CommentId, ids = mentioned.ToArray() });
+            }
+            catch (Exception ex)
+            {
+                SKSB_App.Core.Diagnostics.AppLogger.Warn($"[Notifications] Telegram mention push failed for comment #{comment.CommentId}: {ex.Message}");
+            }
+#endif
+            return;
+        }
+
         var recipients = GetEditableManagerRecipients(conn, comment.ManagerKey, actorUserId);
         if (parentAuthorUserId.HasValue && parentAuthorUserId.Value > 0 && parentAuthorUserId.Value != actorUserId
             && !recipients.Contains(parentAuthorUserId.Value))

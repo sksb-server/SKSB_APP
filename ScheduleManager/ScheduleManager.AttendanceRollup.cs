@@ -173,6 +173,7 @@ internal static class AttendanceRollupService
         AttendanceSource.Manual => "📝",
         AttendanceSource.SKSB_App => "📱",
         AttendanceSource.WhatsApp => "💬",
+        AttendanceSource.Telegram => "✈",
         AttendanceSource.Admin => "⚙",
         _ => "👆"
     };

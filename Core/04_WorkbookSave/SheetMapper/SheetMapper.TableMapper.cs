@@ -5,6 +5,7 @@ using SKSB_App.Core.Localization;
 using SKSB_App.Core.RuntimeUI.Progress;
 using SKSB_App.Core.RuntimeUI.RuleEngine;
 using SKSB_App.Core.RuntimeUI.TableRowManager;
+using SKSB_App.Core.RuntimeUI.TableSort;
 using SKSB_App.Core.Types.Attributes;
 using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookSave.Validation;
@@ -187,6 +188,9 @@ public static class TableMapper
             // 1. Temporarily disable Total Row (restored in finally)
             if (hadTotals) { try { table.ShowTotals = false; } catch { } }
 
+            // 1b. Resizing a filtered ListObject throws COM errors: reveal all rows first (filter is reapplied at the end).
+            if (TableSortEngine.IsTableFiltered(table)) { try { table.AutoFilter.ShowAllData(); } catch { } }
+
             // 2. Empty dataset handling
             if (recordCount == 0)
             {
@@ -368,6 +372,7 @@ public static class TableMapper
             int finalPhysicalRows = finalBody != null ? (int)finalBody.Rows.Count : 0;
             string finalRangeAddr = table.Range?.Address?.ToString() ?? "N/A";
             AppLogger.Info($"[{tName}] Physical verify after write: DataRows={finalPhysicalRows}, Range={finalRangeAddr}");
+            TableSortEngine.ReapplySavedSort(table, skipIfMatching: false);
             StackedEntryGuard.CaptureTableSnapshot(worksheet, table);
         }
         catch (Exception ex)
@@ -725,7 +730,21 @@ public static class TableMapper
                 }
 
                 string normalized = NormalizeHeader(candidateHeader);
-                if (headerMap.TryGetValue(normalized, out int colIndex))
+                int colIndex = 0;
+                bool direct = headerMap.TryGetValue(normalized, out colIndex);
+                if (!direct && colAttr != null)
+                {
+                    foreach (var alias in colAttr.Aliases)
+                    {
+                        if (headerMap.TryGetValue(NormalizeHeader(alias), out colIndex))
+                        {
+                            direct = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (direct)
                 {
                     bindings.Add(new PropertyBinding(prop, instanceResolver, colIndex));
                 }

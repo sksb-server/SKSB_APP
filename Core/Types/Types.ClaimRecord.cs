@@ -10,6 +10,7 @@ using SKSB_App.Core.Types.Attributes;
 public enum ClaimStatus
 {
     Draft,
+    Pending_Approval,
     Unpaid,
     Approved,
     Paid,
@@ -283,8 +284,8 @@ public record ClaimRecord
     [ColumnRule("ClaimOutStatusList", IsRequired = true, TableName = "ClaimsOutTable")]
     [ColumnRule("ClaimInStatusList", IsRequired = true, TableName = "ClaimsInTable")]
     [ColumnRule("ClaimStatusList", IsRequired = true)]
-    [ColumnDefault(DefaultKind.Literal, literalValue: "Draft")]
-    public ClaimStatus Status { get; set; } = ClaimStatus.Draft;
+    [ColumnDefault(DefaultKind.Literal, literalValue: "Pending_Approval")]
+    public ClaimStatus Status { get; set; } = ClaimStatus.Pending_Approval;
 
     [ExcelColumn("PV No")]
     public string PvNo { get; set; } = string.Empty;

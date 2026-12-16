@@ -10,6 +10,7 @@ using SKSB_App.Core.RuntimeUI.FileButton;
 using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
+using SKSB_App.Core.WorkbookSave.Storage;
 using SKSB_App.Core.WorkbookSave.Validation;
 
 internal static partial class SheetMapper
@@ -214,9 +215,14 @@ internal static partial class SheetMapper
     internal static void PopulateWorksheet(List<ClaimRecord> claims)
     {
         ServerSyncCommands.EnsureLookupCaches();
-        claims ??= new List<ClaimRecord>();
-        ServerSyncCommands.EnrichClaims(claims);
-        WorkbookMapper.PopulateMasterAndChildren(Mapping, claims);
+        // Display list = server rows + personal local drafts. A new list is built so the caller's server/snapshot
+        // list and the server baseline are never mutated.
+        var display = new List<ClaimRecord>(claims ?? new List<ClaimRecord>());
+        var drafts = PersonalDraftStore.Load<ClaimRecord>()
+            .Where(d => d.ClaimId <= 0 && d.Status == ClaimStatus.Draft).ToList();
+        display.AddRange(drafts);
+        ServerSyncCommands.EnrichClaims(display);
+        WorkbookMapper.PopulateMasterAndChildren(Mapping, display);
     }
 
     // =========================================================================
@@ -337,15 +343,18 @@ internal static partial class SheetMapper
 
             if (flow.Length == 0 && status.Length == 0 && id.Length == 0)
                 return inSheet
-                    ? ("New row (Claims In)",
-                        "Record money coming in: Customer Invoice, Customer Receipt or Other Inflow. Fill Receipt Date, Vendor / Merchant (customer), Amount and Receipt / Inv No or Description. Customer invoices and receipts posted in SQL Accounting sync here automatically.")
-                    : ("New row (Claims Out)",
-                        "Type Petty Cash claims or draft Supplier Payment requests here. Direct expenses and salaries sync from SQL Accounting. Status 'Paid' is set automatically from SQL Accounting.");
+                    ? ("New claim (Claims In) — Upload First",
+                        "Upload the customer invoice or receipt in the 'New Entry & Files' pane on the left so AI creates the entry. Rows typed manually without a file stay Draft (uncommitted). Customer invoices and receipts posted in SQL Accounting sync here automatically.")
+                    : ("New claim (Claims Out) — Upload First",
+                        "Upload the receipt or supplier invoice in the 'New Entry & Files' pane on the left (or drop onto a project folder) so AI creates the claim. Rows typed manually without a file stay Draft (uncommitted). Direct expenses and salaries sync from SQL Accounting.");
 
             bool Is(string s, string v) => string.Equals(s, v, StringComparison.OrdinalIgnoreCase);
 
             if (Is(status, nameof(ClaimStatus.Rejected)))
                 return ("Rejected", "Excluded from totals and Project Cost (kept for audit history; never deleted).");
+            if (Is(status, nameof(ClaimStatus.Draft)))
+                return ("Draft (Uncommitted) — Upload Receipt to Commit",
+                    "No upload, no committed entry. This Draft stays uncommitted until a receipt/invoice is attached — drop the file into the 'New Entry & Files' pane on the left (or double-click the Files column) to commit it.");
             if (Is(status, nameof(ClaimStatus.Paid)) || Is(status, nameof(ClaimStatus.Settled)))
                 return ("Settled in SQL Accounting",
                     "Amounts and dates are read-only. Edit financial figures directly in SQL Accounting; you may still add Remarks or attach files here.");
@@ -361,14 +370,14 @@ internal static partial class SheetMapper
                 return Is(status, nameof(ClaimStatus.Approved))
                     ? ("Supplier Payment — Approved",
                         "Approved for payment — settle via bank transfer and post Supplier Payment (knock off invoice) in SQL Accounting. Do not type 'Paid' here; Status auto-updates to 'Paid' on next sync.")
-                    : ("Supplier Payment — Draft",
+                    : ("Supplier Payment — Pending Approval",
                         "Review the invoice (pulled from SQL Accounting or drafted here), attach documents, and set Status to 'Approved'. Accounts settles via bank + Supplier Payment in SQL Accounting (auto-marks Paid on next sync).");
 
             if (Is(flow, ClaimFlowTypes.PettyCash) || (flow.Length == 0 && !inSheet))
                 return Is(status, nameof(ClaimStatus.Approved))
                     ? ("Petty Cash — Approved",
                         "Ready for SQL Accounting — press 'Save to System' (Ctrl+S) to auto-post the PV to SQL Accounting (auto-marks Paid).")
-                    : ("Petty Cash — Draft",
+                    : ("Petty Cash — Pending Approval",
                         "Fill in the receipt details, attach the receipt, and set Status to 'Approved'; then press 'Save to System' (Ctrl+S) to auto-post the PV to SQL Accounting (auto-marks Paid).");
 
             if (inSheet && !fromErp)
@@ -412,11 +421,15 @@ internal static partial class SheetMapper
         c.ProjectName = ServerSyncCommands.ProjectNameOf(c.ProjectId);
         // Vehicle Plate is derived from project_master via Project ID; ERP-imported (GL sub-account) plates are preserved.
         string derivedPlate = ServerSyncCommands.VehiclePlateOf(c.ProjectId);
-        if (derivedPlate.Length > 0) c.VehiclePlate = derivedPlate;
-        else if (c.ClaimId > 0 && ServerSyncCommands.TryGetBaselineClaim(c.ClaimId) is { } plateBl
-                 && (plateBl.IsFromSqlAccounting
-                     || string.Equals(c.ProjectId, RowDelta.NormUpperKey(plateBl.ProjectId), StringComparison.OrdinalIgnoreCase)))
+        if (c.ClaimId > 0 && ServerSyncCommands.TryGetBaselineClaim(c.ClaimId) is { } plateBl
+            && (ServerSyncCommands.IsClaimSyncedToErp(plateBl) || plateBl.IsFromSqlAccounting)
+            && string.Equals(c.ProjectId, RowDelta.NormUpperKey(plateBl.ProjectId), StringComparison.OrdinalIgnoreCase))
             c.VehiclePlate = plateBl.VehiclePlate;
+        else if (derivedPlate.Length > 0) c.VehiclePlate = derivedPlate;
+        else if (c.ClaimId > 0 && ServerSyncCommands.TryGetBaselineClaim(c.ClaimId) is { } plateBl2
+                 && (plateBl2.IsFromSqlAccounting
+                     || string.Equals(c.ProjectId, RowDelta.NormUpperKey(plateBl2.ProjectId), StringComparison.OrdinalIgnoreCase)))
+            c.VehiclePlate = plateBl2.VehiclePlate;
         c.VehiclePlate = RowDelta.NormUpperKey(c.VehiclePlate);
         c.ClaimType = (c.ClaimType ?? string.Empty).Trim();
         c.ResolvedGlCode = (c.ResolvedGlCode ?? string.Empty).Trim();
@@ -447,7 +460,7 @@ internal static partial class SheetMapper
         if (c.Status == ClaimStatus.Approved)
         {
             c.IsApproved = true;
-            c.Status = ServerSyncCommands.IsOpenApInvoice(c) ? ClaimStatus.Unpaid : ClaimStatus.Draft;
+            c.Status = ServerSyncCommands.IsOpenApInvoice(c) ? ClaimStatus.Unpaid : ClaimStatus.Pending_Approval;
         }
         c.ApprovedBy = (c.ApprovedBy ?? string.Empty).Trim();
         var syncedBl = c.ClaimId > 0 ? ServerSyncCommands.TryGetBaselineClaim(c.ClaimId) : null;
@@ -649,7 +662,7 @@ internal static partial class SheetMapper
 
             if ((!c.ReceiptDate.HasValue || c.ReceiptDate.Value.Year <= 1900) && !Flagged(HdrReceiptDate))
             {
-                if (c.Status == ClaimStatus.Draft && !c.IsApproved)
+                if (c.Status is ClaimStatus.Draft or ClaimStatus.Pending_Approval && !c.IsApproved)
                     AddIssue(ValidationSeverity.Warning, HdrReceiptDate, "'Receipt Date' is missing — fill it in before approving or posting to SQL Accounting.");
                 else
                     AddIssue(ValidationSeverity.Error, HdrReceiptDate, "'Receipt Date' is required.");
@@ -667,8 +680,8 @@ internal static partial class SheetMapper
                 && ServerSyncCommands.SqlProjectOf(c.ProjectId).Length == 0 && !Flagged(HdrProjectId))
                 AddIssue(ValidationSeverity.Error, HdrProjectId,
                     $"Project '{c.ProjectId}' has no SQL Account Project mapped in Project Manager (required before approving for SQL Accounting sync).");
-            if (ServerSyncCommands.IsOpenApInvoice(c) && c.Status is not (ClaimStatus.Unpaid or ClaimStatus.Draft or ClaimStatus.Approved or ClaimStatus.Rejected))
-                AddIssue(ValidationSeverity.Error, HdrStatus, "Open supplier invoices can only be Unpaid, Draft or Rejected.");
+            if (ServerSyncCommands.IsOpenApInvoice(c) && c.Status is not (ClaimStatus.Unpaid or ClaimStatus.Draft or ClaimStatus.Pending_Approval or ClaimStatus.Approved or ClaimStatus.Rejected))
+                AddIssue(ValidationSeverity.Error, HdrStatus, "Open supplier invoices can only be Unpaid, Pending Approval or Rejected.");
 
             bool syncedRow = ServerSyncCommands.IsClaimSyncedToErp(c);
             // The row's own (already saved) PV No is never a "duplicate".
@@ -732,6 +745,10 @@ internal static partial class SheetMapper
 
             if (string.IsNullOrWhiteSpace(c.ProjectId) && !Flagged(HdrProjectId))
                 AddIssue(ValidationSeverity.Error, HdrProjectId, "'Project Code' is required.");
+            else if (!string.IsNullOrWhiteSpace(c.ProjectId)
+                     && string.Equals(ServerSyncCommands.ProjectStatusOf(c.ProjectId), "Pending_Approval", StringComparison.OrdinalIgnoreCase))
+                AddIssue(ValidationSeverity.Warning, HdrProjectId,
+                    $"Project '{c.ProjectId}' is still Pending Approval. Saving will notify admins to approve it.");
             if (c.StaffId <= 0 && !Flagged(HdrStaffId))
                 AddIssue(ValidationSeverity.Error, HdrStaffId, "'Staff ID' is required.");
             if (string.IsNullOrWhiteSpace(c.VendorName) && !Flagged(HdrVendor))
@@ -997,6 +1014,7 @@ internal static partial class SheetMapper
                     bool flowOk = flowText0.Length == 0 || string.Equals(flowText0, ClaimFlowTypes.PettyCash, StringComparison.OrdinalIgnoreCase);
                     bool statusOk = statusText0.Length == 0
                         || string.Equals(statusText0, "Draft", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(statusText0, "Pending_Approval", StringComparison.OrdinalIgnoreCase)
                         || string.Equals(statusText0, "Approved", StringComparison.OrdinalIgnoreCase);
                     if (flowOk && statusOk) grid.Set(r, pmCol, ServerSyncCommands.DefaultPaymentAccountName);
                 }
@@ -1309,7 +1327,7 @@ internal static partial class SheetMapper
             orig.TaxCode = grid.Text(r, grid.Col(HdrTaxCode));
             orig.TaxAmount = grid.Decimal(r, grid.Col(HdrTaxAmount));
             orig.TotalAmount = orig.Amount + orig.TaxAmount;
-            orig.Status = Enum.TryParse<ClaimStatus>(grid.Text(r, grid.Col(HdrStatus)), ignoreCase: true, out var st) ? st : ClaimStatus.Draft;
+            orig.Status = Enum.TryParse<ClaimStatus>(grid.Text(r, grid.Col(HdrStatus)), ignoreCase: true, out var st) ? st : ClaimStatus.Pending_Approval;
             orig.PvNo = grid.Text(r, grid.Col(HdrPvNo));
             orig.PaymentAccount = grid.Text(r, grid.Col(HdrPaymentAccount));
             orig.ReceiptFileDisplay = grid.Text(r, grid.Col(ClaimFilesCoordinator.ReceiptHeader));
@@ -1699,7 +1717,7 @@ internal static partial class SheetMapper
                     TaxAmount = Decimal(r, tax),
                     Direction = direction,
                     FlowType = Text(r, flowCol),
-                    Status = Enum.TryParse<ClaimStatus>(Text(r, status), ignoreCase: true, out var st) ? st : ClaimStatus.Draft
+                    Status = Enum.TryParse<ClaimStatus>(Text(r, status), ignoreCase: true, out var st) ? st : ClaimStatus.Pending_Approval
                 };
                 c.TotalAmount = c.Amount + c.TaxAmount;
                 list.Add(c);

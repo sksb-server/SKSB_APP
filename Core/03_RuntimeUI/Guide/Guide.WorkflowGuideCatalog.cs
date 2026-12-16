@@ -1,0 +1,200 @@
+namespace SKSB_App.Core.RuntimeUI.Guide;
+
+/// <summary>Single source of truth for the five Manager workflow guides. Excel-free so Portal and AI help search can read it.</summary>
+public static class WorkflowGuideCatalog
+{
+    // =========================================================================
+    // SCHEDULE
+    // =========================================================================
+    public static WorkflowGuideSpec Schedule { get; } = new(
+        WindowTitle: "Daily Dispatch, Attendance & Payroll Guide",
+        Subtitle: "One-time setup on the Preference & Daily Dispatch sheets (Skills -> Teams -> Worker Preferences -> Project Requirements -> Daily Dispatch), then follow this 5-step daily sequence to dispatch crews, reconcile punches, and auto-stage monthly hours into SQL Payroll.",
+        Steps: new[]
+        {
+            new WorkflowGuideStep("Select the Working Day & Load from System",
+                "Click Previous Day, Today, or Next Day in the Ribbon (or change the date in cells A2/B2). Load from System also pulls new biometric punches from the thumbprint terminal when it is reachable on the office network, and keeps your unsaved drafts (only conflicting drafts are offered for discard). Editing past dates is guarded by PastRecordGuard."),
+            new WorkflowGuideStep("Assign Workers/Teams & Vehicles on the Daily Schedule",
+                "Assign workers/teams and vehicles to Day and Night project slots (enter manual Project Start/End times or premix holes when needed). Duplicate worker assignments on the same slot block saving until resolved. Recurring slots live on Daily Dispatch (Dispatch Type: Project vs Duty). Use Auto-Assign to Store for anyone left unassigned, Print Schedule for a clean PDF for site supervisors, and Push Schedule to send the saved schedule to linked workers on Telegram immediately (otherwise it auto-pushes at 7:00 PM or 30 min after save)."),
+            new WorkflowGuideStep("Review Attendance Entries & Proofs",
+                "Review Telegram & WhatsApp check-ins directly in the Proof column of Daily Attendances or the Photo / Proof column of Attendance Entries: double-click (or use the ▾ dropdown) to view the photo, approve the entry, or attach a missing proof. The Server Files pane lists date-sorted AttendanceProofs & ScheduleSheets — drop manual schedule sheets or proofs there. Use the Check-In Sites button for geofence coordinates & GPS policy. Void bad punches by setting Is Approved = FALSE (WhatsApp check-ins start FALSE until approved), and add an Override Reason on every Manual override."),
+            new WorkflowGuideStep("Check the Automatic Attendance Rollup",
+                "Daily Attendances rolls up automatically whenever the board or entries change: shifts, late/early-out half-shifts, overtime (HW1.5), night-shift (I - NW 1.5), Public Holiday multipliers, and extra-project bonuses. Check any amber ⚠ fallback rows."),
+            new WorkflowGuideStep("Save (Ctrl+S) to Commit & Stage SQL Payroll",
+                "Click Save (Ctrl+S) to validate and commit the day's schedule and attendance. Every online Save automatically recalculates the full month (1st–last day) and stages Pending Wages (PT_WA), Pending Overtime (PT_OT), and Pending Unpaid Leave (PT_UL) into SQL Payroll in the background. Click Push Schedule if workers must be notified before the automatic push."),
+        },
+        RulesHeading: "Quick Attendance & Payroll Rules",
+        Rules: new[]
+        {
+            new WorkflowGuideRule("One-Time Preference Setup",
+                "Fill the Preference & Daily Dispatch sheets once, in order: Skills -> Teams -> Worker Preferences -> Project Requirements -> Daily Dispatch. Revisit only when skills, teams, or project needs change."),
+            new WorkflowGuideRule("Regular Shift & Paid Leaves",
+                "1.0 shift when present on time or on approved paid leave (AL/MC/HL); 0.5 when late or early checkout; 0 when absent or unpaid leave (UL deducted for MONTHLY staff)."),
+            new WorkflowGuideRule("Public Holidays",
+                "Everyone (including DW-X daily workers) gets 1.0 paid shift if unworked. If scheduled & worked on a Public Holiday → 2 × regular shift (PH 3.0 for DW-X, +1.0 DAY for MONTHLY on time; late 0.5 pays 1.0× base). Any OT on a Public Holiday is still 1.5× (HW1.5)."),
+            new WorkflowGuideRule("Overtime & Night Shifts (Workers only)",
+                "Office & Admin never earn OT. Regular OT + premix holes → HW1.5 (1.5×). Night-shift-only day (no day shift) → I - NW 1.5 (1.5×). Extra projects beyond 2 in a day → +0.5 shift (DAY)."),
+        },
+        AccentColor: Color.FromArgb(26, 115, 232));
+
+    // =========================================================================
+    // PROJECT
+    // =========================================================================
+    public static WorkflowGuideSpec Project { get; } = new(
+        WindowTitle: "Project Lifecycle, Files & Cost Guide",
+        Subtitle: "Upload project documents in New Entry & Files (or via Portal search / SKSB App -> AI Search: live search and upload-to-manager handoff) to create entries automatically — avoid keying in project rows manually whenever a PDF/document is available.",
+        Steps: new[]
+        {
+            new WorkflowGuideStep("Maintain Companies First",
+                "Keep client and contractor records up to date on the Companies sheet so they appear in project dropdowns before creating new projects."),
+            new WorkflowGuideStep("Upload PO / LOA / Folder in New Entry & Files",
+                "Create projects by dropping the PO, LOA, project PDF, folder or .zip into New Entry & Files (or use Portal upload-to-manager) — AI extracts the details into General Projects (iJob / MWO / PVT / Other) or Internal Projects and links the file. Manual rows without a file stay as personal local Drafts on this PC only until a file is attached (double-click Source File or upload in New Entry & Files) or the row is deleted with Delete Row (Ctrl+Shift+D)."),
+            new WorkflowGuideStep("Verify SQL Account Project, Vehicles & Lifecycle Status",
+                "Check each project is on the right sheet and that its SQL Account Project code (DP21, CHK, PVT 428, SK, etc.) and other required fields are filled. A vehicle plate in Project Specification auto-links the project to that vehicle. Premix Holes and single-day Workers & Vehicles sync to the Daily Schedule. Status is evaluated by the server: Draft, Planned, Active, Pending_Proof, Work_Done, Pending_Claim, Claimed, Completed."),
+            new WorkflowGuideStep("Manage Supporting Files (New Entry & Files, OneDrive, Right-Click)",
+                "Upload extra supporting documents in New Entry & Files, OR keep saving files in your OneDrive Shortcuts folders (MWO 2026, KERJA PRIVATE IKA, IJOB current/previous month) — the server syncs them into the matching project about every ~12 minutes. Right-click a file to re-evaluate with AI, open in Report Generator, or jump to its row; click a project's file cell to jump to it in the tree."),
+            new WorkflowGuideStep("External Portal Sync (Salesforce, Oracle & Gmail)",
+                "Click Project Sync in the Ribbon to see when the last sync ran or trigger a manual sync on demand, then click Load from System to pull new/updated projects."),
+            new WorkflowGuideStep("Track Dynamic Costs & Save (Ctrl+S)",
+                "Review rolled-up Fuel, Labour, and Claim costs on the project tables and Summary sheet. The Actual Project Cost / Profit / Margin cell dropdown is a view-only toggle for which cost components are included. Then Save (Ctrl+S) to commit."),
+        },
+        RulesHeading: "Quick Project Manager Rules",
+        Rules: new[]
+        {
+            new WorkflowGuideRule("What IS Synced Automatically",
+                "• Air Selangor Salesforce (iJob): new iJob work orders, status updates, and cancellations sync automatically every ~30 minutes.\n• Air Selangor Oracle Fusion (MWO & Invoices): Manage Orders & View Invoices sync twice daily (07:30 & 18:30 MYT) across active panel companies — updates existing MWO projects by PO number, auto-creates new DP## rows for unmatched Open / 2026+ POs, attaches HTML PO/Invoice summaries into 01_Award_PO and 05_Claims, and flags Actual Return warnings if an Oracle invoice is missing or differs from SQL Accounting.\n• Gmail (sksb.system@gmail.com): polled every 10 minutes — forwarded Air Selangor/Oracle .xls/.xlsx/.csv/.pdf attachments upload automatically into the same pipeline.\n• OneDrive Shortcuts folders (MWO 2026, KERJA PRIVATE IKA, IJOB): synced every ~12 minutes."),
+            new WorkflowGuideRule("What Is NOT Synced Automatically",
+                "• Actual Return is NEVER overwritten by Oracle — SQL Accounting (Claims In) stays the sole source of truth; Oracle only attaches its invoice summary and flags warnings when SQL Accounting is missing or differs.\n• Old pre-2026 closed Oracle POs are archived in database history only and are NOT auto-created as new DP## rows.\n• Oracle Service Procurement Work Confirmations have no portal Excel export and are not auto-pulled.\n• Projects manually set to Cancelled are never overwritten by automatic status evaluation."),
+            new WorkflowGuideRule("Upload Files First (Avoid Manual Key-In)",
+                "Always upload the project PDF/document via New Entry & Files (or Portal upload-to-manager) so the file is archived in the vault and fields are auto-extracted accurately. Manual typing should only be used when no document exists."),
+            new WorkflowGuideRule("OneDrive Live Sync (Shortcuts Folders)",
+                "Files saved in the existing OneDrive Shortcuts folders (MWO 2026, KERJA PRIVATE IKA, IJOB current/previous month) sync automatically into the matching project every ~12 minutes going forward. Deletions in OneDrive are mirrored to server Trash (after 2 consecutive scans). Use the ☁ OneDrive button in the New Entry & Files pane to open the clean read-only mirror (SKSB_Data/Projects)."),
+            new WorkflowGuideRule("General vs. Internal Projects",
+                "Operational revenue projects (iJob, MWO, PVT, Other) belong on General Projects; internal non-operational work belongs on Internal Projects. Project Codes are normalized to uppercase."),
+            new WorkflowGuideRule("Umbrella SQL Account Mapping",
+                "If SQL Account Project is left blank, Claim Manager cannot auto-post Petty Cash PVs for that project and Schedule Manager cannot tag its worked hours to an umbrella code."),
+            new WorkflowGuideRule("Upsert-Only Concurrency",
+                "Saves use optimistic row-delta concurrency and never silently wipe other users' rows. Use explicit Delete Row in the SKSB App tab when removing a row."),
+        },
+        AccentColor: Color.FromArgb(15, 118, 110));
+
+    // =========================================================================
+    // STAFF
+    // =========================================================================
+    public static WorkflowGuideSpec Staff { get; } = new(
+        WindowTitle: "Hours & Monthly Payroll Pipeline",
+        Subtitle: "Follow this sequence to keep staff records, attendance hours, and SQL Payroll in sync.",
+        Steps: new[]
+        {
+            new WorkflowGuideStep("Maintain Staff, Wages & Leaves in SQL Payroll",
+                "Add new employees, update monthly/daily rates (MONTHLY / DW-X), mark resignations, and key in approved leaves (AL, MC, UL, HL, etc.) plus Public Holidays in SQL Payroll first."),
+            new WorkflowGuideStep("Load & Sync in Staff Manager",
+                "All Staffs, Staff Salaries, and Staff Leaves are read-only mirrors from SQL Payroll — edit staff profiles, departments, short names, salaries, and leaves in SQL Payroll, then click Load from System in Staff Manager to refresh them. What you DO maintain here: add any new category in SkillLicenseTypesTable (Skill Licenses!J:K) first, then add new rows in Vehicle Licenses and Skill Licenses (always add a new row for renewals; never overwrite history), and Save (Ctrl+S)."),
+            new WorkflowGuideStep("Sync Staff Names to Thumbprint Terminal",
+                "Off-shift, after syncing attendance, click Sync Staff Names to Thumbprint whenever staff join or change names so the biometric terminal matches your Staff IDs. Telegram worker enrollment/linking (for Telegram check-ins and schedule pushes) is managed in Portal (Users & Access / Telegram Enrollment)."),
+            new WorkflowGuideStep("Map Umbrella Projects in Project Manager",
+                "Ensure every active SKSB project has its SQL Account Project (DP21, CHK, PVT 428, SK, etc.) filled in Project Manager. SQL Payroll tags worked hours and wages using this umbrella code."),
+            new WorkflowGuideStep("Daily Schedule, Punches & Roll-Up (Schedule Manager)",
+                "In Schedule Manager, Load from System pulls thumbprint terminal punches automatically when reachable. Assign workers on the Daily Schedule (or use Auto-Assign to Store), review/approve Telegram & WhatsApp check-ins via the in-column Proof / Photo / Proof cell (Daily Attendances rolls up automatically), then click Save (Ctrl+S). Every online Save automatically recalculates the full month (1st–last day) and stages Pending Wages (PT_WA), Pending Overtime (PT_OT), and Pending Unpaid Leave (PT_UL) into SQL Payroll in the background."),
+            new WorkflowGuideStep("Review & Process Monthly Salary in SQL Payroll",
+                "Around the 1st of the month, open SQL Payroll → Payroll → Open Pending Payroll to review the auto-staged rows (individual SKSB project codes & dates appear in each row's Description). Click New Payroll → Process so SQL Payroll computes pay rates, EPF, SOCSO, EIS, PCB, HRDF, payslips, and bank GIRO. Once processed, that month is automatically locked against further overwrites."),
+        },
+        RulesHeading: "Quick Payroll Rules Reference",
+        Rules: new[]
+        {
+            new WorkflowGuideRule("Regular Shift & Paid Leaves",
+                "1.0 shift when present on time or on approved paid leave (AL/MC/HL); 0.5 when late or early checkout; 0 when absent or unpaid leave (UL deducted for MONTHLY staff)."),
+            new WorkflowGuideRule("Public Holidays",
+                "Everyone (including DW-X daily workers) gets 1.0 paid shift if unworked. If scheduled & worked on a Public Holiday → 2 × regular shift (PH 3.0 for DW-X, +1.0 DAY for MONTHLY on time; late 0.5 pays 1.0× base). Any OT on a Public Holiday is still 1.5× (HW1.5)."),
+            new WorkflowGuideRule("Overtime & Night Shifts (Workers only)",
+                "Office & Admin never earn OT. Regular OT + premix holes → HW1.5 (1.5×). Night-shift-only day (no day shift) → I - NW 1.5 (1.5×). Extra projects beyond 2 in a day → +0.5 shift (DAY)."),
+        },
+        AccentColor: Color.FromArgb(26, 115, 232));
+
+    // =========================================================================
+    // VEHICLE
+    // =========================================================================
+    public static WorkflowGuideSpec Vehicle { get; } = new(
+        WindowTitle: "Fleet, Compliance, Fuel & Cost Guide",
+        Subtitle: "Follow this sequence to maintain fleet directories, compliance renewals, fuel reconciliation, and read-only cost rollups.",
+        Steps: new[]
+        {
+            new WorkflowGuideStep("Maintain Reference Directories First",
+                "Keep Workshops, Insurance Companies, Fuel Company Names, and Fuel Cards up to date before registering vehicles or logging compliance/fuel records."),
+            new WorkflowGuideStep("Register Fleet on All Vehicles & Upload VOC / Geran",
+                "Add the vehicle on All Vehicles, set Vehicle Type accurately (km odometer vs. machinery hrs), save (Ctrl+S) first, then double-click Source File (or upload via New Entry & Files) to attach the VOC / Geran so Status can leave Pending_Document."),
+            new WorkflowGuideStep("Log Maintenance, Compliance & Insurance Claims",
+                "Record Services/Maintenance, Permits, Road Taxes, Inspections, Insurances, and Insurance Claims on their sheets. Always add a new row for renewals (never overwrite past records); saving auto-assigns a VEH-<PLATE>-... Project Code for Claim Manager linking."),
+            new WorkflowGuideStep("Import Monthly Fuel Statements & Reconcile Odometers",
+                "Drop PETRONAS or Shell PDF/CSV/Excel/.zip fuel statements into New Entry & Files (or use Portal upload-to-manager / SKSB App -> AI Search) -> reload (Load from System) -> fix any flagged plates -> click Sort & Match Odometers in the Ribbon. Right-click a file to re-evaluate with AI or jump to its row."),
+            new WorkflowGuideStep("Save (Ctrl+S) & Review Vehicle Summary",
+                "Click Save (Ctrl+S) to commit changes and review proofs, expiring compliance alerts, or warnings in the Validation pane and Vehicle Summary sheet."),
+        },
+        RulesHeading: "Quick Vehicle Manager Rules",
+        Rules: new[]
+        {
+            new WorkflowGuideRule("Directories -> Master -> Child Order",
+                "Always add Workshops, Insurance Companies, Fuel Companies, and Fuel Cards first, then All Vehicles, then child compliance/service/fuel logs."),
+            new WorkflowGuideRule("Costs Are Read-Only",
+                "Vehicle cost totals roll up automatically from Claim Manager and fuel imports—submit vehicle expenses in Claim Manager against the VEH-... Project Code."),
+            new WorkflowGuideRule("Never Delete Rows & Add New Rows for Renewals",
+                "Historical compliance and service rows are audit-tracked (StackedEntryGuard); always append a new row for every renewal instead of overwriting or deleting rows."),
+            new WorkflowGuideRule("VOC / Geran Required to Leave Pending_Document",
+                "Save the new vehicle first, then upload its VOC / Geran via Source File / New Entry & Files so Status can transition out of Pending_Document."),
+        },
+        AccentColor: Color.FromArgb(30, 64, 175));
+
+    // =========================================================================
+    // CLAIM
+    // =========================================================================
+    public static WorkflowGuideSpec Claim { get; } = new(
+        WindowTitle: "Claims, Receipts & SQL Accounting Guide",
+        Subtitle: "Upload receipts and invoices in New Entry & Files to create claim entries automatically — avoid keying in claims manually whenever a receipt or document exists.",
+        Steps: new[]
+        {
+            new WorkflowGuideStep("Staff: Drop Receipts / Invoices into New Entry & Files",
+                "Drop the receipt, invoice, or payment slip into New Entry & Files (or use Portal upload-to-manager). AI auto-extracts date, vendor, amount, tax, and details into Claims Out (Petty Cash, Supplier Payment, Direct Expense) or Claims In (Customer Invoice, Customer Receipt, Other Inflow) and attaches the file. Attached receipts are automatically filed under the project's `05_Claims` folder and linked to the claim — no need to upload them into project folders manually. Manual claims without a file stay as personal local Drafts on this PC until a file is attached."),
+            new WorkflowGuideStep("Staff: Review Details, Split Claim & Attach Supporting Docs",
+                "Review the entry on Claims Out / Claims In: Flow Type, Project (must have an umbrella SQL Account Project), Claim Type (GL) plus Vehicle Plate if the GL is vehicle-linked, and Tax Code. Use Split Claim on the ribbon to split an unsynced claim/invoice into multiple project/GL lines that share the same attached file(s). Attach extra Delivery Orders, Payment Slips, or MCs via New Entry & Files."),
+            new WorkflowGuideStep("Approver: Tick Approved",
+                "The approver ticks the Approved checkbox (or sets Status = Approved). Mark open supplier invoices Unpaid. For Petty Cash, also fill in Payment Account, Payout Date, and an optional explicit PV No."),
+            new WorkflowGuideStep("Press Save to System (Ctrl+S) & Confirm PV Sync",
+                "On Save, SKSB prompts you to confirm posting ready Approved Petty Cash claims into SQL Accounting as Payment Vouchers (grouped by explicit PV No, or auto-numbered `PV-xxxxx` per Payment Account + Payout Date; an explicit PV batch containing any unapproved claim is held back until all its lines are approved) and marks them Paid. SQL Accounting stays the single source of truth for PV numbering, GL, and bank reconciliation. Supplier Payments are settled in SQL Accounting and auto-marked Paid on sync."),
+            new WorkflowGuideStep("Accounts: Archive Signed PV & Bank Slip in OneDrive",
+                "After paying via HLB ConnectFirst, save the signed SQL Accounting PV printout and bank slip into OneDrive `PAYMENT VOUCHER`. SKSB auto-syncs it into `Payment Vouchers / YYYY / YYYY-MM`, links it to matching claims by `PV No`, and shows it under each project's `05_Claims / Payment Vouchers` — no need to re-scan receipts already attached in Claim Manager."),
+        },
+        RulesHeading: "Quick Claim Manager Rules",
+        Rules: new[]
+        {
+            new WorkflowGuideRule("Upload Files First (Avoid Manual Key-In)",
+                "Always upload the receipt/invoice in New Entry & Files rather than keying in by hand — it prevents typos, saves time, and ensures every claim has its supporting document attached for audit."),
+            new WorkflowGuideRule("New vs Historical Receipts & Payment Vouchers",
+                "For new claims, attach individual receipts in Claim Manager (auto-filed to each project's `05_Claims`). For older historical PVs, do not re-upload individual receipts — the linked PV PDF automatically appears under each project's `05_Claims / Payment Vouchers`."),
+            new WorkflowGuideRule("Never Delete Rows & Never Type Paid Manually",
+                "Claims are audit-tracked and never deleted — set Status = Rejected to cancel an invalid or duplicate claim. Never type Paid by hand; the system sets it after SQL Accounting posting/sync."),
+            new WorkflowGuideRule("Petty Cash PV Sync Is Prompted on Ctrl+S",
+                "Only Approved (checkbox ticked), not-yet-synced Petty Cash claims are offered for posting after you confirm the PV sync prompt on Save. A missing umbrella SQL Account Project, or a missing Vehicle Plate on vehicle-linked GLs, skips that claim with a warning."),
+            new WorkflowGuideRule("Supplier Payments & ERP-Synced Rows Settle in SQL Accounting",
+                "Supplier Payments are settled in SQL Accounting, and rows already synced or imported from it carry their ERP document reference and are read-only. Select the matching tax code (PSV 8%, PSV, PST, PST5, or blank for no tax)."),
+        },
+        AccentColor: Color.FromArgb(180, 83, 9));
+
+    // =========================================================================
+    // LOOKUP
+    // =========================================================================
+    public static IReadOnlyDictionary<string, WorkflowGuideSpec> All { get; } =
+        new Dictionary<string, WorkflowGuideSpec>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["schedule"] = Schedule,
+            ["project"] = Project,
+            ["staff"] = Staff,
+            ["vehicle"] = Vehicle,
+            ["claim"] = Claim,
+        };
+
+    public static WorkflowGuideSpec? GetByManagerKey(string? managerKey)
+    {
+        string k = (managerKey ?? string.Empty).Trim().ToLowerInvariant();
+        if (k.EndsWith("manager", StringComparison.Ordinal)) k = k[..^"manager".Length].Trim();
+        return All.TryGetValue(k, out var spec) ? spec : null;
+    }
+}
