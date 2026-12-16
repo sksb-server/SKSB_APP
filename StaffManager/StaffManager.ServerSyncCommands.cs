@@ -54,6 +54,7 @@ public static class ServerSyncCommands
             RowDelta.Norm(d.Passport),
             RowDelta.Norm(d.Phone),
             RowDelta.Norm(d.Email),
+            RowDelta.Norm(d.Company),
             RowDelta.Norm(d.JoinDate),
             RowDelta.Norm(d.ResignDate),
             d.ContractStatus.ToString());
@@ -509,6 +510,7 @@ public static class ServerSyncCommands
         }
 
         string email = ((IDictionary<string, object>)w).TryGetValue("email", out var emObj) ? (emObj?.ToString() ?? string.Empty).Trim() : string.Empty;
+        string company = ((IDictionary<string, object>)w).TryGetValue("company", out var coObj) ? (coObj?.ToString() ?? string.Empty).Trim() : string.Empty;
 
         return new StaffRecord
         {
@@ -522,6 +524,7 @@ public static class ServerSyncCommands
                 Passport = (string)(w.passport ?? string.Empty),
                 Phone = (string)(w.phone ?? string.Empty),
                 Email = email,
+                Company = company,
                 JoinDate = w.join_date != null ? DateOnly.FromDateTime((DateTime)w.join_date) : DateOnly.FromDateTime(DateTime.Today),
                 ResignDate = w.resign_date != null ? DateOnly.FromDateTime((DateTime)w.resign_date) : null,
                 ContractStatus = Enum.TryParse<ContractStatus>((string)(w.contract_status ?? "Active"), true, out var cs) ? cs : ContractStatus.Active

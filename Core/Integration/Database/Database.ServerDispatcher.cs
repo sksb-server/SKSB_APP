@@ -1119,6 +1119,7 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
         if (_staffHistoryConstraintsEnsured) return false;
 
         conn.Execute("ALTER TABLE IF EXISTS staff_master ADD COLUMN IF NOT EXISTS email VARCHAR(200) NOT NULL DEFAULT '';", transaction: trans);
+        conn.Execute("ALTER TABLE IF EXISTS staff_master ADD COLUMN IF NOT EXISTS company VARCHAR(120) NOT NULL DEFAULT '';", transaction: trans);
 
         conn.Execute(@"
             ALTER TABLE staff_vehicle_licenses DROP CONSTRAINT IF EXISTS staff_vehicle_licenses_staff_id_vehicle_license_class_key;
@@ -1206,6 +1207,7 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
         public string Passport { get; init; } = string.Empty;
         public string Phone { get; init; } = string.Empty;
         public string Email { get; init; } = string.Empty;
+        public string Company { get; init; } = string.Empty;
         public DateTime JoinDate { get; init; }
         public DateTime? ResignDate { get; init; }
         public string ContractStatus { get; init; } = string.Empty;
@@ -1253,6 +1255,7 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
         Passport = s.StaffDetails.Passport ?? string.Empty,
         Phone = s.StaffDetails.Phone ?? string.Empty,
         Email = (s.StaffDetails.Email ?? string.Empty).Trim(),
+        Company = (s.StaffDetails.Company ?? string.Empty).Trim(),
         JoinDate = s.StaffDetails.JoinDate.ToDateTime(TimeOnly.MinValue),
         ResignDate = s.StaffDetails.ResignDate.HasValue ? s.StaffDetails.ResignDate.Value.ToDateTime(TimeOnly.MinValue) : null,
         ContractStatus = s.StaffDetails.ContractStatus.ToString(),
@@ -1317,10 +1320,10 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
     // -------------------------------------------------------------------------
     private const string SqlStaffInsert = @"
         INSERT INTO staff_master (
-            staff_id, staff_name, short_name, department, nric, passport, phone, email, join_date, resign_date, contract_status, updated_at
+            staff_id, staff_name, short_name, department, nric, passport, phone, email, company, join_date, resign_date, contract_status, updated_at
         )
         VALUES (
-            @StaffId, @StaffName, @ShortName, @Department, @Nric, @Passport, @Phone, @Email, @JoinDate, @ResignDate, @ContractStatus, clock_timestamp()
+            @StaffId, @StaffName, @ShortName, @Department, @Nric, @Passport, @Phone, @Email, @Company, @JoinDate, @ResignDate, @ContractStatus, clock_timestamp()
         )";
 
     private const string SqlStaffUpsert = SqlStaffInsert + @"
@@ -1332,6 +1335,7 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
             passport        = EXCLUDED.passport,
             phone           = EXCLUDED.phone,
             email           = EXCLUDED.email,
+            company         = EXCLUDED.company,
             join_date       = EXCLUDED.join_date,
             resign_date     = EXCLUDED.resign_date,
             contract_status = EXCLUDED.contract_status,
@@ -1349,6 +1353,7 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
             passport        = @Passport,
             phone           = @Phone,
             email           = @Email,
+            company         = @Company,
             join_date       = @JoinDate,
             resign_date     = @ResignDate,
             contract_status = @ContractStatus,
@@ -1763,6 +1768,7 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
                 Passport = Text(row, "passport"),
                 Phone = Text(row, "phone"),
                 Email = Text(row, "email"),
+                Company = Text(row, "company"),
                 JoinDate = Date(row, "join_date") ?? DateOnly.FromDateTime(DateTime.Today),
                 ResignDate = Date(row, "resign_date"),
                 ContractStatus = Enum.TryParse<ContractStatus>(Text(row, "contract_status"), ignoreCase: true, out var cs) ? cs : ContractStatus.Active
@@ -1776,6 +1782,7 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
             AddText(diffs, "Passport Number", server.Passport, d.Passport);
             AddText(diffs, "Phone Number", server.Phone, d.Phone);
             AddText(diffs, "Email", server.Email, d.Email);
+            AddText(diffs, "Company", server.Company, d.Company);
             Add(diffs, "Join Date", ShowDate(server.JoinDate), ShowDate(d.JoinDate), ExcelDate(server.JoinDate));
             Add(diffs, "Resign Date", ShowDate(server.ResignDate), ShowDate(d.ResignDate), ExcelDate(server.ResignDate));
             AddEnum(diffs, "Contract Status", server.ContractStatus, d.ContractStatus);

@@ -1,4 +1,4 @@
-namespace SKSB_App.ScheduleManager;
+﻿namespace SKSB_App.ScheduleManager;
 
 using System.Runtime.InteropServices;
 using ExcelDna.Integration;
@@ -74,7 +74,7 @@ public class RibbonController : ManagerRibbonBase
                   <toggleButton id='btnToggleFileTree' getLabel='GetCustomLabel' size='large' imageMso='Folder'
                           getScreentip='GetCustomScreentip' getSupertip='GetCustomSupertip'
                           getPressed='GetFileTreePanelPressed' onAction='OnToggleFileTreePanelClicked' />
-                  <button id='btnCheckInSites' getLabel='GetCustomLabel' size='large' imageMso='Globe' onAction='OnCheckInSitesClicked'
+                  <button id='btnCheckInSites' getLabel='GetCustomLabel' size='large' imageMso='OutlookGlobe' onAction='OnCheckInSitesClicked'
                           getScreentip='GetCustomScreentip' getSupertip='GetCustomSupertip' />
                 </group>";
 

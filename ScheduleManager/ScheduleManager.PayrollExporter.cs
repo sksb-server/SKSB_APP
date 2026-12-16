@@ -105,8 +105,15 @@ internal static class PayrollExporter
         }
 
         var payrollByStaff = new Dictionary<long, PayrollEmployeeRow>();
+        // Multi-company SQL Payroll: never let a secondary-DB / resigned row overwrite an Active or primary-DB row.
         foreach (var e in new FirebirdPayrollService().FetchPayrollSnapshot().Employees)
-            if (long.TryParse(e.Code.Trim(), out long empId)) payrollByStaff[empId] = e;
+        {
+            if (!long.TryParse(e.Code.Trim(), out long empId)) continue;
+            if (!payrollByStaff.TryGetValue(empId, out var prev)
+                || (!prev.IsActive && e.IsActive)
+                || (prev.DbIndex != 0 && e.DbIndex == 0 && e.IsActive))
+                payrollByStaff[empId] = e;
+        }
 
         // (date, short name) -> which slots the staff member is scheduled in.
         var morning = new HashSet<(DateOnly, string)>();

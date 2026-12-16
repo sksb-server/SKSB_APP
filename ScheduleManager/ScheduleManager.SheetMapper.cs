@@ -1885,8 +1885,8 @@ internal static partial class SheetMapper
     }
 
     /// <summary>
-    /// Navigates to a Server Files entity: <c>AttendanceProofs/&lt;date&gt;/&lt;staffId&gt;/...</c>,
-    /// <c>ScheduleSheets/&lt;date&gt;/...</c>, a <c>yyyy-MM-dd</c> date, an attendance EntryId or a StaffID.
+    /// Navigates to a Server Files entity: <c>AttendanceProofs/&lt;yyyy&gt;/&lt;yyyy-MM&gt;/&lt;yyyy-MM-dd&gt;/&lt;staffId&gt;_...</c>,
+    /// <c>ScheduleSheets/&lt;yyyy&gt;/&lt;yyyy-MM&gt;/&lt;yyyy-MM-dd&gt;/...</c>, a <c>yyyy-MM-dd</c> date, an attendance EntryId or a StaffID.
     /// Switches the board date first when needed. Queued onto the macro thread.
     /// </summary>
     internal static void SelectFromFileTree(string entityId)
@@ -1914,7 +1914,18 @@ internal static partial class SheetMapper
         {
             scheduleSheet = parts[0].Equals("ScheduleSheets", StringComparison.OrdinalIgnoreCase);
             date = parts.Skip(1).Select(ParseFileTreeDate).FirstOrDefault(d => d.HasValue);
-            if (!scheduleSheet && parts.Length >= 3 && long.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out long sid)) staffId = sid;
+            if (!scheduleSheet)
+            {
+                int di = Array.FindIndex(parts, 1, p => ParseFileTreeDate(p).HasValue);
+                if (di >= 0 && di + 1 < parts.Length)
+                {
+                    string next = parts[di + 1];
+                    int us = next.IndexOf('_');
+                    // New flat layout: <staffId>_<file>; legacy layout: numeric <staffId> subfolder.
+                    string idText = us > 0 ? next.Substring(0, us) : next;
+                    if (long.TryParse(idText, NumberStyles.Integer, CultureInfo.InvariantCulture, out long sid) && sid > 0) staffId = sid;
+                }
+            }
         }
         else if (ParseFileTreeDate(path) is { } plainDate)
         {

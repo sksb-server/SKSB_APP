@@ -1,4 +1,4 @@
-namespace SKSB_App.StaffManager;
+﻿namespace SKSB_App.StaffManager;
 
 using System.Runtime.InteropServices;
 using ExcelDna.Integration;
@@ -42,7 +42,7 @@ public class RibbonController : ManagerRibbonBase
                           getEnabled='GetEditActionEnabled'
                           getLabel='GetCustomLabel'
                           size='large'
-                          imageMso='MailMergeGreetingLine'
+                          imageMso='FileSendAsAttachment'
                           getScreentip='GetCustomScreentip'
                           getSupertip='GetCustomSupertip'
                           onAction='OnSendTelegramInviteClicked' />

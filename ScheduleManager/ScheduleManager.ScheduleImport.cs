@@ -70,7 +70,7 @@ internal static class ScheduleSheetImporter
                 {
                     try
                     {
-                        string folder = $"ScheduleSheets/{date:yyyy-MM-dd}";
+                        string folder = $"ScheduleSheets/{date:yyyy}/{date:yyyy-MM}/{date:yyyy-MM-dd}";
                         var items = files.Select(f => (f, $"{DateTime.Now:HHmmss}_{Path.GetFileName(f)}")).ToList();
                         Task.Run(() => FileTreeClient.UploadFilesAsync("schedule", items, targetFolder: folder, autoEvaluate: false))
                             .GetAwaiter().GetResult();
@@ -100,7 +100,7 @@ internal static class ScheduleSheetImporter
             }
 
             SheetOperations.UnfreezeForModal();
-            string archive = $"ScheduleSheets/{date:yyyy-MM-dd}";
+            string archive = $"ScheduleSheets/{date:yyyy}/{date:yyyy-MM}/{date:yyyy-MM-dd}";
             if (!online)
                 MessageBox.Show(ExcelOwnerWindow.TryCreate(), "The file server is offline, so the sheet(s) were not uploaded and cannot be AI-parsed. Try again when online.",
                     Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);

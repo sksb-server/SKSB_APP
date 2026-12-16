@@ -158,12 +158,12 @@ internal static class ScheduleFilesCoordinator
             .Select(c => char.IsLetterOrDigit(c) || c is '-' or '_' ? c : '_').ToArray()).Trim('_');
         if (safeName.Length == 0) safeName = "proof";
         if (safeName.Length > 60) safeName = safeName[..60];
-        string fileName = $"{DateTime.Now:HHmmssfff}_{safeName}{ext}";
-        string targetFolder = $"AttendanceProofs/{date:yyyy-MM-dd}/{staffId}";
+        string fileName = $"{staffId}_{DateTime.Now:HHmmssfff}_{safeName}{ext}";
+        string targetFolder = $"AttendanceProofs/{date:yyyy}/{date:yyyy-MM}/{date:yyyy-MM-dd}";
 
         await FileTreeClient.UploadFilesAsync("schedule", new[] { (localFilePath, fileName) },
             targetFolder: targetFolder, autoEvaluate: false, ct: ct).ConfigureAwait(false);
-        return $"{date:yyyy-MM-dd}/{staffId}/{fileName}";
+        return $"{date:yyyy}/{date:yyyy-MM}/{date:yyyy-MM-dd}/{fileName}";
     }
 
     // =========================================================================
@@ -889,11 +889,11 @@ internal static class ScheduleFilesCoordinator
         }
     }
 
-    /// <summary>Highlights <c>AttendanceProofs/&lt;date&gt;/&lt;staffId&gt;</c> (falls back to the date folder).</summary>
+    /// <summary>Highlights <c>AttendanceProofs/&lt;yyyy&gt;/&lt;yyyy-MM&gt;/&lt;yyyy-MM-dd&gt;</c> (files there are prefixed with the staff ID).</summary>
     internal static void FocusWorkerInFileTree(DateOnly date, long staffId, bool focusTree)
     {
         if (staffId <= 0) return;
-        FocusFileTreePath($"AttendanceProofs/{date:yyyy-MM-dd}/{staffId}", focusTree);
+        FocusFileTreePath($"AttendanceProofs/{date:yyyy}/{date:yyyy-MM}/{date:yyyy-MM-dd}", focusTree);
     }
 
     private static void FocusFileTreePath(string relativePath, bool focusTree)

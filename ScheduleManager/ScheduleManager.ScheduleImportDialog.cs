@@ -18,7 +18,7 @@ internal sealed class ScheduleImportDialog : Form
         StartPosition = FormStartPosition.CenterScreen;
         ShowInTaskbar = false;
 
-        string archive = $"ScheduleSheets/{date:yyyy-MM-dd}";
+        string archive = $"ScheduleSheets/{date:yyyy}/{date:yyyy-MM}/{date:yyyy-MM-dd}";
         string uploaded = uploadedPaths.Count == 0 ? "No file was uploaded (offline)." : $"Uploaded {uploadedPaths.Count} file(s).";
         var header = new Label
         {

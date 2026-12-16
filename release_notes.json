@@ -1,6 +1,17 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.6.1",
+        "date":  "2026-12-16",
+        "notes":  [
+                      "Staff Manager: Sync employees, wages, and leaves across all 6 company payroll databases.",
+                      "Staff Manager: Added read-only Company column synced from SQL Payroll.",
+                      "Staff Manager: Fixed Telegram invite phone lookup for the \"Phone Number\" column.",
+                      "Schedule Manager: Organized Attendance Proofs and Schedule Sheets into Year/Month/Date folders.",
+                      "Updated ribbon icons for Check-In Sites and Telegram Invite buttons."
+                  ]
+    },
+    {
         "version":  "1.6.0",
         "date":  "2026-12-16",
         "notes":  [

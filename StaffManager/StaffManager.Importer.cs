@@ -1,4 +1,4 @@
-﻿namespace SKSB_App.StaffManager;
+namespace SKSB_App.StaffManager;
 
 using System.Globalization;
 using System.Text.RegularExpressions;
@@ -146,163 +146,253 @@ public static class Importer
             .GroupBy(s => s.StaffID)
             .ToDictionary(g => g.Key, g => g.First());
 
-        var historyByCode = snapshot.WageHistory
-            .GroupBy(h => (h.Code ?? string.Empty).Trim(), StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.OrderBy(h => h.PostDate).ThenBy(h => h.AutoKey).ToList(), StringComparer.OrdinalIgnoreCase);
+        // Wage history + leaves are keyed by (DbIndex, Code) so codes in different company DBs never cross-contaminate.
+        var historyByKey = snapshot.WageHistory
+            .GroupBy(h => (h.DbIndex, Code: (h.Code ?? string.Empty).Trim().ToUpperInvariant()))
+            .ToDictionary(g => g.Key, g => g.OrderBy(h => h.PostDate).ThenBy(h => h.AutoKey).ToList());
 
-        var leavesByCode = snapshot.Leaves
-            .GroupBy(l => NormalizeEnroll(l.Code), StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
+        var leavesByKey = snapshot.Leaves
+            .GroupBy(l => (l.DbIndex, Code: NormalizeEnroll(l.Code).ToUpperInvariant()))
+            .ToDictionary(g => g.Key, g => g.ToList());
 
-        var seen = new HashSet<long>();
-
-        foreach (var emp in snapshot.Employees)
+        foreach (string unavailable in snapshot.UnavailableDatabases)
         {
-            string code = (emp.Code ?? string.Empty).Trim();
-            string name = (emp.Name ?? string.Empty).Trim();
-
-            // 3a. Identity
-            if (!long.TryParse(code, NumberStyles.Integer, CultureInfo.InvariantCulture, out long staffId) || staffId <= 0)
-            {
-                Advise(result, CatProfile, "profile.invalidCode", "Non-numeric Employee Code",
-                    "These employees were skipped because their Employee Code is not a positive number. Change the Code in SQL Payroll to a numeric Staff ID.",
-                    code.Length == 0 ? "[Empty]" : code, name,
-                    $"Code '{code}' is not a positive number. Skipped.");
-                continue;
-            }
-            if (!seen.Add(staffId))
-            {
-                Advise(result, CatProfile, "profile.duplicateId", "Duplicate Staff ID",
-                    "The same Staff ID appears more than once in SQL Payroll (codes with leading zeros?). Only the first row was used; make each Employee Code unique.",
-                    code, name, $"Duplicate Staff ID {staffId}.");
-                continue;
-            }
-            if (name.Length == 0)
-            {
-                Advise(result, CatProfile, "profile.missingName", "Employee missing Name",
-                    "These employees were skipped because they have no Name in SQL Payroll. Enter the Name in SQL Payroll.",
-                    code, "[Empty]", $"Staff ID {staffId} has no Name. Skipped.");
-                continue;
-            }
-
-            pgById.TryGetValue(staffId, out var pg);
-
-            // 3b. Employment status (strictly driven by Resign Date)
-            //     Inactive with no Resign Date is auto-evaluated as Suspended.
-            ContractStatus status = emp.ResignDate.HasValue && emp.ResignDate.Value <= today
-                ? ContractStatus.Resigned
-                : (!emp.IsActive && !emp.ResignDate.HasValue ? ContractStatus.Suspended : ContractStatus.Active);
-
-            if (emp.IsActive && emp.ResignDate.HasValue)
-            {
-                Advise(result, CatStatus, "status.activeWithResignDate", "Active staff with a Resign Date",
-                    "Untick 'Active' in SQL Payroll for these resigned staff. SKSB_App follows the Resign Date.",
-                    code, name,
-                    $"Resign Date {emp.ResignDate.Value:dd/MM/yyyy} (treated as {(status == ContractStatus.Resigned ? "Resigned" : "Active until that date")}).");
-            }
-            else if (!emp.IsActive && !emp.ResignDate.HasValue)
-            {
-                Advise(result, CatStatus, "status.inactiveNoResignDate", "Inactive staff with no Resign Date",
-                    "Auto-evaluated as Suspended. In SQL Payroll, enter a Resign Date if they have left, or tick 'Active' if still working.",
-                    code, name, "Inactive, no Resign Date (Suspended).");
-            }
-
-            DateOnly joinDate;
-            if (emp.JoinDate.HasValue)
-            {
-                joinDate = emp.JoinDate.Value;
-            }
-            else
-            {
-                joinDate = pg?.StaffDetails?.JoinDate ?? today;
-                if (emp.ResignDate.HasValue && emp.ResignDate.Value < joinDate) joinDate = emp.ResignDate.Value;
-                if (status == ContractStatus.Active)
-                {
-                    Advise(result, CatJoinDate, "joindate.missing", "Active staff missing Join Date",
-                        "Set the Join Date in SQL Payroll so salary history and attendance resolve correctly.",
-                        code, name, $"No Join Date (using {joinDate:dd/MM/yyyy}).");
-                }
-            }
-            if (emp.ResignDate.HasValue && emp.ResignDate.Value < joinDate)
-            {
-                Advise(result, CatJoinDate, "joindate.afterResign", "Resign Date earlier than Join Date",
-                    "Correct the Join Date / Resign Date in SQL Payroll. Join Date was set to the Resign Date for now.",
-                    code, name, $"Resign {emp.ResignDate.Value:dd/MM/yyyy} < Join {joinDate:dd/MM/yyyy}.");
-                joinDate = emp.ResignDate.Value;
-            }
-
-            // 3c. Department (mapped from SQL Payroll HR Group)
-            string? mappedDept = StaffImportConfig.MapHrGroup(emp.HrGroup);
-            string department = mappedDept ?? StaffImportConfig.DefaultDepartment;
-            string rawHrGroup = string.IsNullOrWhiteSpace(emp.HrGroup) ? "(blank)" : emp.HrGroup.Trim();
-
-            if (mappedDept == null)
-            {
-                Advise(result, CatHrGroup, "hrgroup.unrecognised", "Unrecognised HR Group in SQL Payroll",
-                    "SKSB_App maps SQL Payroll HR Group (SITE WORKER / OFFICE STAFF / ADMIN) to Worker, Office, or Admin (unrecognised values default to Worker). Update the HR Group in SQL Payroll.",
-                    code, name, $"HR Group '{rawHrGroup}'.");
-            }
-
-            // 3d. Contact & identity
-            long nric = 0;
-            if (!string.IsNullOrWhiteSpace(emp.NewIc))
-            {
-                string cleanIc = Regex.Replace(emp.NewIc, @"[^\d]", string.Empty);
-                long.TryParse(cleanIc, NumberStyles.Integer, CultureInfo.InvariantCulture, out nric);
-            }
-            string phone = !string.IsNullOrWhiteSpace(emp.Mobile) ? emp.Mobile.Trim() : (emp.Phone1 ?? string.Empty).Trim();
-            string email = ParsePayrollEmail(emp.Email, out string? emailAdvisory);
-            if (emailAdvisory != null)
-                Advise(result, CatProfile, "profile.invalidEmail", "Invalid or messy Email in SQL Payroll",
-                    "Enter a single clean email address in SQL Payroll (remove extra notes, passwords, or extra addresses).",
-                    code, name, emailAdvisory);
-
-            var staff = new StaffRecord
-            {
-                StaffID = staffId,
-                StaffDetails = new StaffDetails
-                {
-                    StaffName = name,
-                    StaffShortName = !string.IsNullOrWhiteSpace(pg?.StaffDetails?.StaffShortName)
-                        ? pg!.StaffDetails.StaffShortName
-                        : RuleEvaluator.ApplyTextTransform(name, TransformKind.ShortNameFirstLast),
-                    Department = department,
-                    NRIC = nric,
-                    Passport = (emp.Passport ?? string.Empty).Trim(),
-                    Phone = phone,
-                    JoinDate = joinDate,
-                    ResignDate = emp.ResignDate,
-                    ContractStatus = status,
-                    Email = email,
-                    AppUsername = pg?.StaffDetails?.AppUsername ?? string.Empty,
-                    FallbackAccess = pg?.StaffDetails?.FallbackAccess ?? string.Empty
-                },
-                VehicleLicenses = pg?.VehicleLicenses ?? new List<VehicleLicense>(),
-                SkillLicenses = pg?.SkillLicenses ?? new List<SkillLicense>(),
-                ServerUpdatedAt = pg?.ServerUpdatedAt
-            };
-
-            // 3e. Salaries + reconstructed history
-            historyByCode.TryGetValue(code, out var history);
-            staff.Salaries = BuildSalaryHistory(result, emp, staff, history ?? new List<PayrollWageHistoryRow>(), pg, today);
-            staff.RefreshCurrentSalary();
-
-            // 3f. Leaves (LV_APP), keeping server updated_at tokens by payroll_dockey.
-            leavesByCode.TryGetValue(staffId.ToString(CultureInfo.InvariantCulture), out var empLeaves);
-            staff.Leaves = BuildLeaves(empLeaves, staff, pg);
-            foreach (var lv in staff.Leaves.Where(l => l.LeaveDay <= 0))
-            {
-                Advise(result, CatLeaves, "leaves.negativeDays", "Legacy leave entries with negative/zero days",
-                    "Historical SQL Payroll leave adjustments with negative or zero days. Imported as-is; safe to leave unless HR wants to clean up old years.",
-                    staffId.ToString(CultureInfo.InvariantCulture), staff.StaffDetails.StaffName,
-                    $"Leave {lv.LeaveDate:yyyy-MM-dd} (DOCKEY {lv.LeaveID}) has {lv.LeaveDay} day(s).");
-            }
-
-            result.ImportedStaffs.Add(staff);
+            int cut = unavailable.IndexOf("): ", StringComparison.Ordinal);
+            Advise(result, CatProfile, "profile.secondaryDbUnavailable", "Secondary SQL Payroll database unavailable",
+                "These company databases could not be read, so their staff were not refreshed this time. Check the database file exists on the payroll server and that SKSB_RO can read it, then resync.",
+                cut > 0 ? unavailable.Substring(0, cut + 1) : unavailable, "SQL Payroll", unavailable);
         }
 
+        var importedById = new Dictionary<long, StaffRecord>();
+        var importedDbById = new Dictionary<long, int>();
+        var identityByNric = new Dictionary<long, PayrollIdentity>();
+        var identityByPassport = new Dictionary<string, PayrollIdentity>(StringComparer.OrdinalIgnoreCase);
+
+        PayrollIdentity? FindIdentity(long nricKey, string passportKey)
+        {
+            if (nricKey > 0 && identityByNric.TryGetValue(nricKey, out var byNric)) return byNric;
+            if (passportKey.Length > 0 && identityByPassport.TryGetValue(passportKey, out var byPassport)) return byPassport;
+            return null;
+        }
+
+        try
+        {
+            foreach (var emp in snapshot.Employees
+                         .OrderBy(e => e.DbIndex)
+                         .ThenBy(e => (e.Code ?? string.Empty).Trim(), StringComparer.OrdinalIgnoreCase))
+            {
+                string code = (emp.Code ?? string.Empty).Trim();
+                string name = (emp.Name ?? string.Empty).Trim();
+                string company = (emp.CompanyName ?? string.Empty).Trim();
+                _advisePrefix = emp.DbIndex > 0 && company.Length > 0 ? $"[{company}] " : string.Empty;
+
+                // 3a. Contact & identity (NRIC / Passport drive cross-database identity checks)
+                long nric = 0;
+                if (!string.IsNullOrWhiteSpace(emp.NewIc))
+                {
+                    string cleanIc = Regex.Replace(emp.NewIc, @"[^\d]", string.Empty);
+                    long.TryParse(cleanIc, NumberStyles.Integer, CultureInfo.InvariantCulture, out nric);
+                }
+                string passport = (emp.Passport ?? string.Empty).Trim();
+                string passportKey = passport.ToUpperInvariant();
+
+                if (!long.TryParse(code, NumberStyles.Integer, CultureInfo.InvariantCulture, out long staffId) || staffId <= 0)
+                {
+                    var match = FindIdentity(nric, passportKey);
+                    string reason = $"Code '{code}' is not a positive number. Skipped.";
+                    if (match != null)
+                        reason += $" Matches existing Staff ID {match.StaffId:0000} ({match.CompanyName}); change Employee Code in {company} to {match.StaffId:0000}.";
+                    Advise(result, CatProfile, "profile.invalidCode", "Non-numeric Employee Code",
+                        "These employees were skipped because their Employee Code is not a positive number. Change the Code in SQL Payroll to a numeric Staff ID.",
+                        code.Length == 0 ? "[Empty]" : code, name, reason);
+                    continue;
+                }
+                if (name.Length == 0)
+                {
+                    Advise(result, CatProfile, "profile.missingName", "Employee missing Name",
+                        "These employees were skipped because they have no Name in SQL Payroll. Enter the Name in SQL Payroll.",
+                        code, "[Empty]", $"Staff ID {staffId} has no Name. Skipped.");
+                    continue;
+                }
+
+                // Same person (NRIC / Passport) already imported from another company DB under a different code.
+                var known = FindIdentity(nric, passportKey);
+                if (known != null && known.StaffId != staffId && known.DbIndex != emp.DbIndex)
+                {
+                    Advise(result, CatProfile, "profile.codeMismatch", "Employee Code mismatch across SQL Payroll databases",
+                        "The same person (matched by IC / Passport) has different Employee Codes in different SQL Payroll databases. Change the Employee Code so every company uses the same Staff ID.",
+                        code, name,
+                        $"Same person as Staff ID {known.StaffId:0000} ({known.StaffName}) in {known.CompanyName}. Change Employee Code in {company} from {code} to {known.StaffId:0000} to match {known.CompanyName}. Skipped.");
+                    continue;
+                }
+
+                // 3b. Employment status (strictly driven by Resign Date)
+                //     Inactive with no Resign Date is auto-evaluated as Suspended.
+                ContractStatus status = emp.ResignDate.HasValue && emp.ResignDate.Value <= today
+                    ? ContractStatus.Resigned
+                    : (!emp.IsActive && !emp.ResignDate.HasValue ? ContractStatus.Suspended : ContractStatus.Active);
+
+                bool replacing = false;
+                if (importedById.TryGetValue(staffId, out var existing))
+                {
+                    var ed = existing.StaffDetails;
+                    if (!IsSamePayrollPerson(ed.NRIC, ed.Passport, ed.StaffName, nric, passport, name))
+                    {
+                        Advise(result, CatProfile, "profile.codeCollision", "Employee Code collides with another staff member",
+                            "Two different people share the same Employee Code across SQL Payroll databases. Assign a unique Staff ID to one of them.",
+                            code, name,
+                            $"Code {code} is {name} in {company} but Staff ID {staffId:0000} is {ed.StaffName} in {ed.Company}. Assign a unique Staff ID in {company}. Skipped.");
+                        continue;
+                    }
+
+                    int existingDb = importedDbById.TryGetValue(staffId, out int edb) ? edb : 0;
+                    if (existingDb == emp.DbIndex)
+                    {
+                        Advise(result, CatProfile, "profile.duplicateId", "Duplicate Staff ID",
+                            "The same Staff ID appears more than once in SQL Payroll (codes with leading zeros?). Only the first row was used; make each Employee Code unique.",
+                            code, name, $"Duplicate Staff ID {staffId}.");
+                        continue;
+                    }
+
+                    bool existingActive = ed.ContractStatus == ContractStatus.Active;
+                    bool newActive = status == ContractStatus.Active;
+                    if (existingActive && newActive)
+                    {
+                        Advise(result, CatProfile, "profile.activeInMultipleCompanies", "Staff is Active in multiple SQL Payroll databases",
+                            "Each staff member belongs to one company only. Resign the staff in the company database they no longer work for, or confirm the dual registration is expected.",
+                            code, name,
+                            $"Active in {ed.Company} and also Active in {company} (Code {code}). Kept {ed.Company} record only; verify if secondary DB registration is expected.");
+                        continue;
+                    }
+                    if (existingActive) continue; // never overwrite an Active record with a Resigned/Suspended one
+
+                    if (!newActive)
+                    {
+                        bool later = emp.ResignDate.HasValue && (!ed.ResignDate.HasValue || emp.ResignDate.Value > ed.ResignDate.Value);
+                        if (!later) continue;
+                    }
+                    replacing = true; // transferred staff (now Active here) or a later resignation
+                }
+
+                pgById.TryGetValue(staffId, out var pg);
+
+                if (emp.IsActive && emp.ResignDate.HasValue)
+                {
+                    Advise(result, CatStatus, "status.activeWithResignDate", "Active staff with a Resign Date",
+                        "Untick 'Active' in SQL Payroll for these resigned staff. SKSB_App follows the Resign Date.",
+                        code, name,
+                        $"Resign Date {emp.ResignDate.Value:dd/MM/yyyy} (treated as {(status == ContractStatus.Resigned ? "Resigned" : "Active until that date")}).");
+                }
+                else if (!emp.IsActive && !emp.ResignDate.HasValue)
+                {
+                    Advise(result, CatStatus, "status.inactiveNoResignDate", "Inactive staff with no Resign Date",
+                        "Auto-evaluated as Suspended. In SQL Payroll, enter a Resign Date if they have left, or tick 'Active' if still working.",
+                        code, name, "Inactive, no Resign Date (Suspended).");
+                }
+
+                DateOnly joinDate;
+                if (emp.JoinDate.HasValue)
+                {
+                    joinDate = emp.JoinDate.Value;
+                }
+                else
+                {
+                    joinDate = pg?.StaffDetails?.JoinDate ?? today;
+                    if (emp.ResignDate.HasValue && emp.ResignDate.Value < joinDate) joinDate = emp.ResignDate.Value;
+                    if (status == ContractStatus.Active)
+                    {
+                        Advise(result, CatJoinDate, "joindate.missing", "Active staff missing Join Date",
+                            "Set the Join Date in SQL Payroll so salary history and attendance resolve correctly.",
+                            code, name, $"No Join Date (using {joinDate:dd/MM/yyyy}).");
+                    }
+                }
+                if (emp.ResignDate.HasValue && emp.ResignDate.Value < joinDate)
+                {
+                    Advise(result, CatJoinDate, "joindate.afterResign", "Resign Date earlier than Join Date",
+                        "Correct the Join Date / Resign Date in SQL Payroll. Join Date was set to the Resign Date for now.",
+                        code, name, $"Resign {emp.ResignDate.Value:dd/MM/yyyy} < Join {joinDate:dd/MM/yyyy}.");
+                    joinDate = emp.ResignDate.Value;
+                }
+
+                // 3c. Department (mapped from SQL Payroll HR Group)
+                string? mappedDept = StaffImportConfig.MapHrGroup(emp.HrGroup);
+                string department = mappedDept ?? StaffImportConfig.DefaultDepartment;
+                string rawHrGroup = string.IsNullOrWhiteSpace(emp.HrGroup) ? "(blank)" : emp.HrGroup.Trim();
+
+                if (mappedDept == null)
+                {
+                    Advise(result, CatHrGroup, "hrgroup.unrecognised", "Unrecognised HR Group in SQL Payroll",
+                        "SKSB_App maps SQL Payroll HR Group (SITE WORKER / OFFICE STAFF / ADMIN) to Worker, Office, or Admin (unrecognised values default to Worker). Update the HR Group in SQL Payroll.",
+                        code, name, $"HR Group '{rawHrGroup}'.");
+                }
+
+                // 3d. Contact
+                string phone = !string.IsNullOrWhiteSpace(emp.Mobile) ? emp.Mobile.Trim() : (emp.Phone1 ?? string.Empty).Trim();
+                string email = ParsePayrollEmail(emp.Email, out string? emailAdvisory);
+                if (emailAdvisory != null)
+                    Advise(result, CatProfile, "profile.invalidEmail", "Invalid or messy Email in SQL Payroll",
+                        "Enter a single clean email address in SQL Payroll (remove extra notes, passwords, or extra addresses).",
+                        code, name, emailAdvisory);
+
+                var staff = new StaffRecord
+                {
+                    StaffID = staffId,
+                    StaffDetails = new StaffDetails
+                    {
+                        StaffName = name,
+                        StaffShortName = !string.IsNullOrWhiteSpace(pg?.StaffDetails?.StaffShortName)
+                            ? pg!.StaffDetails.StaffShortName
+                            : RuleEvaluator.ApplyTextTransform(name, TransformKind.ShortNameFirstLast),
+                        Department = department,
+                        Company = company,
+                        NRIC = nric,
+                        Passport = passport,
+                        Phone = phone,
+                        JoinDate = joinDate,
+                        ResignDate = emp.ResignDate,
+                        ContractStatus = status,
+                        Email = email,
+                        AppUsername = pg?.StaffDetails?.AppUsername ?? string.Empty,
+                        FallbackAccess = pg?.StaffDetails?.FallbackAccess ?? string.Empty
+                    },
+                    VehicleLicenses = pg?.VehicleLicenses ?? new List<VehicleLicense>(),
+                    SkillLicenses = pg?.SkillLicenses ?? new List<SkillLicense>(),
+                    ServerUpdatedAt = pg?.ServerUpdatedAt
+                };
+
+                // 3e. Salaries + reconstructed history (this company DB only)
+                historyByKey.TryGetValue((emp.DbIndex, code.ToUpperInvariant()), out var history);
+                staff.Salaries = BuildSalaryHistory(result, emp, staff, history ?? new List<PayrollWageHistoryRow>(), pg, today);
+                staff.RefreshCurrentSalary();
+
+                // 3f. Leaves (LV_APP, this company DB only), keeping server updated_at tokens by payroll_dockey.
+                leavesByKey.TryGetValue((emp.DbIndex, staffId.ToString(CultureInfo.InvariantCulture)), out var empLeaves);
+                staff.Leaves = BuildLeaves(empLeaves, staff, pg);
+                foreach (var lv in staff.Leaves.Where(l => l.LeaveDay <= 0))
+                {
+                    Advise(result, CatLeaves, "leaves.negativeDays", "Legacy leave entries with negative/zero days",
+                        "Historical SQL Payroll leave adjustments with negative or zero days. Imported as-is; safe to leave unless HR wants to clean up old years.",
+                        staffId.ToString(CultureInfo.InvariantCulture), staff.StaffDetails.StaffName,
+                        $"Leave {lv.LeaveDate:yyyy-MM-dd} (DOCKEY {lv.LeaveID}) has {lv.LeaveDay} day(s).");
+                }
+
+                importedById[staffId] = staff;
+                importedDbById[staffId] = emp.DbIndex;
+
+                var identity = new PayrollIdentity(staffId, company, name, status, emp.DbIndex);
+                if (nric > 0 && (replacing || !identityByNric.ContainsKey(nric))) identityByNric[nric] = identity;
+                if (passportKey.Length > 0 && (replacing || !identityByPassport.ContainsKey(passportKey))) identityByPassport[passportKey] = identity;
+            }
+        }
+        finally
+        {
+            _advisePrefix = string.Empty;
+        }
+
+        result.ImportedStaffs = importedById.Values.ToList();
+
         // 3g. Keep SKSB_App-only staff (no hard deletes) but flag them.
-        foreach (var pg in pgById.Values.Where(p => !seen.Contains(p.StaffID)).OrderBy(p => p.StaffID))
+        foreach (var pg in pgById.Values.Where(p => !importedById.ContainsKey(p.StaffID)).OrderBy(p => p.StaffID))
         {
             pg.RefreshCurrentSalary();
             result.ImportedStaffs.Add(pg);
@@ -575,6 +665,21 @@ public static class Importer
     // =========================================================================
     // 6. ADVISORY HELPER
     // =========================================================================
+    /// <summary>Prefix added to every advisory reason while importing a secondary-DB employee ("[Company] ").</summary>
+    [ThreadStatic] private static string? _advisePrefix;
+
+    /// <summary>Identity seen during a multi-company SQL Payroll import (keyed by NRIC / Passport).</summary>
+    private sealed record PayrollIdentity(long StaffId, string CompanyName, string StaffName, ContractStatus Status, int DbIndex);
+
+    /// <summary>NRIC when both have one, else Passport when both have one, else trimmed Name (case-insensitive).</summary>
+    private static bool IsSamePayrollPerson(long nricA, string? passportA, string? nameA, long nricB, string? passportB, string? nameB)
+    {
+        if (nricA > 0 && nricB > 0) return nricA == nricB;
+        string pa = (passportA ?? string.Empty).Trim();
+        string pb = (passportB ?? string.Empty).Trim();
+        if (pa.Length > 0 && pb.Length > 0) return string.Equals(pa, pb, StringComparison.OrdinalIgnoreCase);
+        return string.Equals((nameA ?? string.Empty).Trim(), (nameB ?? string.Empty).Trim(), StringComparison.OrdinalIgnoreCase);
+    }
     private static void Advise(StaffImportResult result, string category, string groupKey, string summaryTitle, string fixGuidance,
         string identifier, string name, string reason) =>
         result.AdvisoryItems.Add(new ImportSkippedRecord
@@ -586,6 +691,6 @@ public static class Importer
             FixGuidance = fixGuidance,
             Identifier = identifier,
             NameOrTitle = name,
-            Reason = reason
+            Reason = (_advisePrefix ?? string.Empty) + reason
         });
 }

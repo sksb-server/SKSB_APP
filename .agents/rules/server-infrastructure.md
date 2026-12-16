@@ -1,9 +1,10 @@
 ---
-trigger: always_on
+trigger: model_decision
 description: >-
-  SKSB server infrastructure, SSH aliases, SKSB_Server (:5000) API source location,
-  file vault roots, and build/deploy commands. Always loaded so agents inspect
-  /home/sksb-server/sksb_server via ssh sksb-server directly instead of asking.
+  SKSB server infrastructure, SSH aliases (sksb-server, dmz-bot, erp-server),
+  SKSB_Server (:5000) API source (/home/sksb-server/sksb_server), file vault
+  roots (/srv/SKSB_Files), and build/deploy/journalctl commands. Load whenever
+  inspecting, deploying, or troubleshooting remote servers, SSH, or :5000 APIs.
 ---
 
 # SKSB Server Infrastructure (`192.168.30.20`)

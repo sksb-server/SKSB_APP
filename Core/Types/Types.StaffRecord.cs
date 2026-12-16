@@ -169,6 +169,11 @@ public record StaffDetails
     [ColumnDefault(DefaultKind.Literal, literalValue: "Worker")]
     public string Department { get; set; } = "Worker";
 
+    /// <summary>Registered employer company synced read-only from SQL Payroll database.</summary>
+    [ExcelColumn("Company")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true, Transform = TransformKind.Trim)]
+    public string Company { get; set; } = string.Empty;
+
     // Restored as long for backward compatibility with legacy importer/database mapping
     [ExcelColumn("IC Number")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]

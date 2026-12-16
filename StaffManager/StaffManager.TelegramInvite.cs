@@ -80,7 +80,9 @@ internal static class TelegramInvite
             if (!long.TryParse(Cell(Col("Staff ID")), out staffId) || staffId <= 0) return false;
             displayName = Cell(Col("Short Name"));
             if (displayName.Length == 0) displayName = Cell(Col("Staff Name"));
-            phone = Cell(Col("Phone"));
+            int phoneCol = Col("Phone Number");
+            if (phoneCol == 0) phoneCol = Col("Phone");
+            phone = Cell(phoneCol);
             return true;
         }
         catch { return false; }

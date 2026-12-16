@@ -928,7 +928,7 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
             string.Equals(d.LinkedEntityId, id, StringComparison.OrdinalIgnoreCase));
         if (any != null) return FolderOf(any.Tag is FileTreeNodeDto { IsFolder: true } ? any : any.Parent ?? any);
 
-        // Relative path (e.g. "AttendanceProofs/2026-12-15/12" or a file path).
+        // Relative path (e.g. "AttendanceProofs/2026/2026-12/2026-12-15" or a file path).
         string wantPath = NormalizeRelPath(id);
         if (wantPath.Length == 0) return null;
         hit = all.FirstOrDefault(n => n.Tag is FileTreeNodeDto d &&
@@ -1035,7 +1035,7 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         {
             MessageBox.Show(this,
                 "1. ATTENDANCE PROOFS\n" +
-                "   Telegram / WhatsApp check-in photos and manually attached proofs are filed under AttendanceProofs / <date> / <Staff ID>/. Newest dates are listed first.\n\n" +
+                "   Telegram / WhatsApp check-in photos and manually attached proofs are filed under AttendanceProofs / <Year> / <Month> / <Date>/ (files prefixed with the Staff ID). Schedule sheets go under ScheduleSheets / <Year> / <Month> / <Date>/. Newest dates are listed first.\n\n" +
                 "2. VIEW OR ATTACH PROOF FROM EXCEL\n" +
                 "   Double-click (or use the ▾ dropdown on) a 'Proof' cell in Daily Attendances or a 'Photo / Proof' cell in Attendance Entries to view the photo, AI verification and GPS pin, approve the entry, or attach a missing proof. Selecting the cell highlights its folder here.\n\n" +
                 "3. MANUAL SCHEDULE SHEETS\n" +
