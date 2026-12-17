@@ -6,6 +6,7 @@ using SKSB_App.Core.Integration.Ai;
 using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Notifications;
 using SKSB_App.Core.Localization;
+using SKSB_App.Core.RuntimeUI.AiSearch;
 using SKSB_App.Core.RuntimeUI.Auth;
 using SKSB_App.Core.RuntimeUI.BugReport;
 using SKSB_App.Core.RuntimeUI.Comments;
@@ -224,6 +225,11 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
             {
                 // Reloads an already-visible pane and focuses the new file once the fresh tree arrives.
                 ManagerRibbonBase.FocusFileTreeEntity(treeTarget, subfolderHint: null, focusTree: false, refreshIfVisible: true);
+            }
+
+            if (intent.ChatHandoff is { Turns.Count: > 0 } chatHandoff)
+            {
+                AiSearchTaskPaneManager.ImportChatInActiveWorkbook(_instance?.Contract?.ModuleName, chatHandoff);
             }
         }
         catch (Exception ex)

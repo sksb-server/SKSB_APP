@@ -1161,8 +1161,8 @@ public class PortalForm : Form
         {
             bool launched = ClientVersionGuard.ShowUpdateRequiredDialog(
                 Loc.T("portal.update.title"),
-                Loc.T("portal.update.heading", ServerEnvironment.RequiredVersion),
-                Loc.T("portal.update.body", ClientVersionGuard.GetLocalVersion(), ServerEnvironment.RequiredVersion),
+                Loc.T("portal.update.requiredHeading", ServerEnvironment.RequiredVersion),
+                Loc.T("portal.update.requiredBody",ClientVersionGuard.GetLocalVersion(), ServerEnvironment.RequiredVersion),
                 allowStayOffline: true);
             if (launched) return null;
         }
@@ -1460,7 +1460,17 @@ public class PortalForm : Form
 #if !DEBUG
             if (checkVersion)
             {
-                try { _versionCheckResult = ClientVersionGuard.CheckForOnlineTransition(); } catch { }
+                try
+                {
+                    var vr = ClientVersionGuard.CheckForOnlineTransition();
+                    _versionCheckResult = vr;
+                    if (vr.Status != VersionGateStatus.UpToDate && !IsDisposed && IsHandleCreated)
+                        BeginInvoke(new Action(() =>
+                        {
+                            if (!IsDisposed) ShowUpdateAvailablePrompt(vr, fromManualCheck: false);
+                        }));
+                }
+                catch { }
             }
 #endif
             try
@@ -1920,6 +1930,74 @@ public class PortalForm : Form
         catch { }
     }
 
+    private bool _updatePromptOpen;
+    private string? _requiredPromptDismissedFor;
+
+    private static string LastPromptedUpdatePath()
+        => Path.Combine(FolderRegistry.SKSB_App.GetPath(), "last_prompted_update.txt");
+
+    private void ShowUpdateAvailablePrompt(VersionCheckResult res, bool fromManualCheck)
+    {
+        if (_updatePromptOpen || IsDisposed) return;
+        string latest = (res.LatestVersion ?? res.MinCompatibleVersion ?? "").Trim().TrimStart('v', 'V');
+        if (latest.Length == 0) return;
+        bool required = res.Status == VersionGateStatus.UpdateRequired;
+
+        if (!fromManualCheck)
+        {
+#if DEBUG
+            return;
+#else
+            if (required)
+            {
+                // Don't re-nag within the same session once dismissed.
+                if (string.Equals(_requiredPromptDismissedFor, latest, StringComparison.OrdinalIgnoreCase)) return;
+            }
+            else
+            {
+                try
+                {
+                    string path = LastPromptedUpdatePath();
+                    if (File.Exists(path) && string.Equals(File.ReadAllText(path).Trim(), latest, StringComparison.OrdinalIgnoreCase))
+                        return;
+                    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                    File.WriteAllText(path, latest);
+                }
+                catch { }
+            }
+#endif
+        }
+
+        _updatePromptOpen = true;
+        try
+        {
+            using var dlg = new UpdateAvailableDialog(res.LocalVersion, latest, required, fromManualCheck || Visible);
+            DialogResult result;
+            if (fromManualCheck)
+            {
+                RestoreFromTray();
+                result = dlg.ShowDialog(this);
+            }
+            else if (!Visible)
+            {
+                dlg.StartPosition = FormStartPosition.CenterScreen;
+                dlg.ShowInTaskbar = true;
+                dlg.TopMost = false;
+                result = dlg.ShowDialog();
+            }
+            else result = dlg.ShowDialog(this);
+
+            if (result == DialogResult.OK)
+            {
+                if (!ClientVersionGuard.TryLaunchUpdater(out string? err))
+                    MessageBox.Show(this, err ?? Loc.T("update.err.launcherNotFound"), Loc.T("portal.update.dlgTitle"),
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            else if (required) _requiredPromptDismissedFor = latest;
+        }
+        finally { _updatePromptOpen = false; }
+    }
+
     private async void CheckForUpdatesFromTrayAsync()
     {
 #if DEBUG
@@ -1944,11 +2022,7 @@ public class PortalForm : Form
             }
             else
             {
-                string latest = res.LatestVersion ?? res.MinCompatibleVersion ?? "latest";
-                RestoreFromTray();
-                var answer = MessageBox.Show(this, Loc.T("portal.tray.updateFoundBody", latest),
-                    Loc.T("portal.tray.updateFoundTitle", latest), MessageBoxButtons.YesNo, MessageBoxIcon.Information);
-                if (answer == DialogResult.Yes) ClientVersionGuard.TryLaunchUpdater(out _);
+                ShowUpdateAvailablePrompt(res, fromManualCheck: true);
             }
         }
         catch

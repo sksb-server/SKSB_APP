@@ -32,16 +32,71 @@ public sealed class StartupGuideSession
     private bool _excelLocked;
     private bool _suspended;
     private bool _processExitHooked;
+    private readonly System.Threading.Channels.Channel<(IntPtr Hwnd, bool Enable, bool RestoreFocus)> _lockQueue =
+        System.Threading.Channels.Channel.CreateUnbounded<(IntPtr, bool, bool)>(
+            new System.Threading.Channels.UnboundedChannelOptions { SingleReader = true });
+
+    public StartupGuideSession()
+    {
+        _ = Task.Run(LockWorkerAsync);
+    }
 
     public Task ClosedTask => _closedTcs.Task;
 
-    private void OnProcessExit(object? sender, EventArgs e) => UnlockExcel(restoreFocus: false);
+    // Last-resort safety net: process is exiting, so a synchronous call is acceptable.
+    private void OnProcessExit(object? sender, EventArgs e)
+    {
+        IntPtr hwnd;
+        lock (_gate)
+        {
+            hwnd = _lockedExcelHwnd;
+            _lockedExcelHwnd = IntPtr.Zero;
+            _excelLocked = false;
+        }
+        if (hwnd == IntPtr.Zero) return;
+        try { if (IsWindow(hwnd)) EnableWindow(hwnd, true); } catch { }
+    }
+
+    private void QueueLock(IntPtr hwnd, bool enable, bool restoreFocus)
+    {
+        if (hwnd == IntPtr.Zero) return;
+        _lockQueue.Writer.TryWrite((hwnd, enable, restoreFocus));
+    }
+
+    /// <summary>Serialized worker: cross-process EnableWindow never runs on the pipe reader / guide UI thread or under _gate.</summary>
+    private async Task LockWorkerAsync()
+    {
+        try
+        {
+            await foreach (var (hwnd, enable, restoreFocus) in _lockQueue.Reader.ReadAllAsync().ConfigureAwait(false))
+            {
+                try
+                {
+                    if (enable)
+                    {
+                        if (!IsWindow(hwnd)) continue;
+                        EnableWindow(hwnd, true);
+                        if (restoreFocus) SetForegroundWindow(hwnd);
+                    }
+                    else
+                    {
+                        bool allowed;
+                        lock (_gate) allowed = !_closed && !_suspended && _lockedExcelHwnd == hwnd;
+                        if (allowed && IsWindow(hwnd)) EnableWindow(hwnd, false);
+                    }
+                }
+                catch { }
+            }
+        }
+        catch { }
+    }
 
     /// <summary>Locks Excel input until the guide closes (thread-safe; no Excel COM).</summary>
     public void SetLockTargetHwnd(IntPtr hwnd)
     {
         if (hwnd == IntPtr.Zero) return;
         bool newlyLocked = false;
+        IntPtr release = IntPtr.Zero;
         try
         {
             lock (_gate)
@@ -49,7 +104,7 @@ public sealed class StartupGuideSession
                 if (_closed || _dlg == null) return;
                 if (_lockedExcelHwnd == hwnd && (_excelLocked || _suspended)) return;
                 if (_lockedExcelHwnd != IntPtr.Zero && _lockedExcelHwnd != hwnd && _excelLocked)
-                    EnableWindow(_lockedExcelHwnd, true);
+                    release = _lockedExcelHwnd;
                 _lockedExcelHwnd = hwnd;
                 if (!_processExitHooked)
                 {
@@ -58,11 +113,12 @@ public sealed class StartupGuideSession
                 }
                 if (!_suspended && IsWindow(hwnd))
                 {
-                    EnableWindow(hwnd, false);
                     _excelLocked = true;
                     newlyLocked = true;
                 }
             }
+            if (release != IntPtr.Zero) QueueLock(release, true, false);
+            if (newlyLocked) QueueLock(hwnd, false, false);
         }
         catch { }
         if (newlyLocked) BringToFront();
@@ -82,14 +138,7 @@ public sealed class StartupGuideSession
                 _processExitHooked = false;
             }
         }
-        if (hwnd == IntPtr.Zero) return;
-        try
-        {
-            if (!IsWindow(hwnd)) return;
-            EnableWindow(hwnd, true);
-            if (restoreFocus) SetForegroundWindow(hwnd);
-        }
-        catch { }
+        QueueLock(hwnd, true, restoreFocus);
     }
 
     public bool IsOpen
@@ -101,9 +150,10 @@ public sealed class StartupGuideSession
         }
     }
 
-    public static StartupGuideSession? Start(WorkflowGuideSpec spec, string? initialStatus, IntPtr targetHwnd)
+    public static StartupGuideSession? Start(WorkflowGuideSpec spec, string? initialStatus, IntPtr targetHwnd, bool initialTopMost = true)
     {
         var session = new StartupGuideSession();
+        session._topMostWanted = initialTopMost;
         using var created = new ManualResetEventSlim(false);
         var thread = new Thread(() =>
         {
@@ -113,7 +163,7 @@ public sealed class StartupGuideSession
                 try { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2); } catch { }
                 dlg = new WorkflowGuideDialog(spec, showStartupLoader: true, initialStatus: initialStatus)
                 {
-                    TopMost = true,
+                    TopMost = initialTopMost,
                     ShowInTaskbar = true
                 };
                 if (targetHwnd != IntPtr.Zero)
@@ -144,6 +194,7 @@ public sealed class StartupGuideSession
                 lock (session._gate) session._dlg = null;
                 try { dlg?.Dispose(); } catch { }
                 session.UnlockExcel(restoreFocus: true);
+                session._lockQueue.Writer.TryComplete();
                 session._closedTcs.TrySetResult(true);
             }
         })
@@ -179,20 +230,15 @@ public sealed class StartupGuideSession
 
     public void SetSuspended(bool suspended)
     {
+        IntPtr hwnd;
         lock (_gate)
         {
             _topMostWanted = !suspended;
             _suspended = suspended;
-            if (_lockedExcelHwnd != IntPtr.Zero && IsWindow(_lockedExcelHwnd))
-            {
-                try
-                {
-                    EnableWindow(_lockedExcelHwnd, !suspended);
-                    _excelLocked = !suspended;
-                }
-                catch { }
-            }
+            hwnd = _lockedExcelHwnd;
+            if (hwnd != IntPtr.Zero) _excelLocked = !suspended;
         }
+        QueueLock(hwnd, suspended, false);
         With(d => d.SetLoadingSuspended(suspended));
         if (!suspended) BringToFront();
     }
@@ -271,7 +317,7 @@ public static class StartupGuideIpc
         var spec = WorkflowGuideCatalog.GetByManagerKey(managerKey);
         if (spec == null || string.IsNullOrWhiteSpace(pipeName)) return null;
 
-        var session = StartupGuideSession.Start(spec, "Starting Excel…", ownerHwnd);
+        var session = StartupGuideSession.Start(spec, "Starting Excel…", ownerHwnd, initialTopMost: false);
         if (session == null) return null;
 
         if (!string.IsNullOrWhiteSpace(closedEventName))
@@ -295,7 +341,8 @@ public static class StartupGuideIpc
             try
             {
                 using var server = new NamedPipeServerStream(pipeName, PipeDirection.In, 1,
-                    PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+                    PipeTransmissionMode.Byte, PipeOptions.Asynchronous,
+                    inBufferSize: 16384, outBufferSize: 4096);
 
                 using var cts = new CancellationTokenSource();
                 var connectTask = server.WaitForConnectionAsync(cts.Token);
@@ -323,6 +370,7 @@ public static class StartupGuideIpc
                     return;
                 }
                 connected = true;
+                session.SetTopMost(true);
 
                 // Add-in is now inside LoadingOverlay.BeginScope and will send SUSPEND/RESUME/DONE/DISMISS.
                 try
@@ -330,6 +378,7 @@ public static class StartupGuideIpc
                     excelProcess.Refresh();
                     var mainHwnd = excelProcess.MainWindowHandle;
                     if (mainHwnd != IntPtr.Zero) session.SetLockTargetHwnd(mainHwnd);
+                    else session.BringToFront();
                 }
                 catch { }
 
@@ -418,14 +467,12 @@ public static class StartupGuideIpc
 /// <summary>Excel-side one-shot pipe client; every send is exception-safe.</summary>
 internal sealed class StartupGuidePipeClient : IDisposable
 {
-    private NamedPipeClientStream? _pipe;
-    private StreamWriter? _writer;
+    private System.Threading.Channels.Channel<string>? _queue;
+    private volatile bool _connected;
+    private int _disposed;
     private readonly object _gate = new();
 
-    public bool IsConnected
-    {
-        get { lock (_gate) return _writer != null && _pipe is { IsConnected: true }; }
-    }
+    public bool IsConnected => _connected && Volatile.Read(ref _disposed) == 0;
 
     public bool TryConnectFromEnvironment()
     {
@@ -438,11 +485,15 @@ internal sealed class StartupGuidePipeClient : IDisposable
             var pipe = new NamedPipeClientStream(".", name, PipeDirection.Out);
             try { pipe.Connect(1500); }
             catch { pipe.Dispose(); return false; }
+            var queue = System.Threading.Channels.Channel.CreateUnbounded<string>(
+                new System.Threading.Channels.UnboundedChannelOptions { SingleReader = true });
             lock (_gate)
             {
-                _pipe = pipe;
-                _writer = new StreamWriter(pipe, new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" };
+                if (Volatile.Read(ref _disposed) != 0) { pipe.Dispose(); return false; }
+                _queue = queue;
+                _connected = true;
             }
+            _ = Task.Run(() => DrainAsync(pipe, queue));
             return true;
         }
         catch
@@ -451,21 +502,38 @@ internal sealed class StartupGuidePipeClient : IDisposable
         }
     }
 
+    private async Task DrainAsync(NamedPipeClientStream pipe, System.Threading.Channels.Channel<string> queue)
+    {
+        StreamWriter? writer = null;
+        try
+        {
+            writer = new StreamWriter(pipe, new UTF8Encoding(false)) { AutoFlush = true, NewLine = "\n" };
+            await foreach (var line in queue.Reader.ReadAllAsync().ConfigureAwait(false))
+                writer.WriteLine(line);
+        }
+        catch
+        {
+        }
+        finally
+        {
+            _connected = false;
+            queue.Writer.TryComplete();
+            try { writer?.Dispose(); } catch { }
+            try { pipe.Dispose(); } catch { }
+        }
+    }
+
     private static string Clean(string? s)
         => string.IsNullOrEmpty(s) ? string.Empty : s.Replace("\r", " ").Replace("\n", " ").Replace("\t", " ");
 
     private void Send(string line)
     {
-        lock (_gate)
+        try
         {
-            if (_writer == null) return;
-            try { _writer.WriteLine(line); }
-            catch
-            {
-                try { _writer.Dispose(); } catch { }
-                _writer = null;
-            }
+            if (!_connected) return;
+            _queue?.Writer.TryWrite(line);
         }
+        catch { }
     }
 
     public void SendStep(string step, string? detail, LoadingEstimate estimate)
@@ -484,12 +552,7 @@ internal sealed class StartupGuidePipeClient : IDisposable
 
     public void Dispose()
     {
-        lock (_gate)
-        {
-            try { _writer?.Dispose(); } catch { }
-            try { _pipe?.Dispose(); } catch { }
-            _writer = null;
-            _pipe = null;
-        }
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        try { lock (_gate) _queue?.Writer.TryComplete(); } catch { }
     }
 }

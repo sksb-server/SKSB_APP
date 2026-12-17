@@ -79,6 +79,7 @@ internal static class ServerSyncCommands
             // 3. Move the baselines to what was just written (only the written rows / board, so concurrent server
             //    edits to rows this workbook never touched are still detected on the next save).
             RefreshBaselinesAfterSave(payload, boardWritten);
+            UpdateHolidayCacheFromSave(schedule);
             if (boardWritten) PayrollExporter.QueueAutoSyncMonth(date.Year, date.Month);
             return true;
         }
@@ -428,7 +429,7 @@ internal static class ServerSyncCommands
         if (record.DailyScheduleDate != date)
         {
             AppLogger.Warn($"[{Module}] Offline snapshot is for {record.DailyScheduleDate:yyyy-MM-dd}; showing {date:yyyy-MM-dd} without date-scoped rows.");
-            record = new ScheduleRecord { DailyScheduleDate = date, AttendanceEntries = record.AttendanceEntries, Preferences = record.Preferences, Teams = record.Teams, Skills = record.Skills, ProjectSkillRequirements = record.ProjectSkillRequirements, DailyDispatchRules = record.DailyDispatchRules };
+            record = new ScheduleRecord { DailyScheduleDate = date, AttendanceEntries = record.AttendanceEntries, Preferences = record.Preferences, Teams = record.Teams, Skills = record.Skills, ProjectSkillRequirements = record.ProjectSkillRequirements, DailyDispatchRules = record.DailyDispatchRules, PublicHolidays = record.PublicHolidays };
         }
 
         // Offline Mode only: Online Mode already got LicensedSkills from staff_vehicle_licenses / staff_skill_licenses
@@ -504,42 +505,34 @@ internal static class ServerSyncCommands
         // Online Mode only, like the Staff Manager payroll sync (respects ServerEnvironment.SimulateOffline).
         if (!ServerEnvironment.IsOnline) return;
 
-        try
+        // PostgreSQL public_holidays is the single source of truth (EnsureScheduleSchema seeds 2025-2027 once).
+        var map = QueryHolidaysFromDb();
+        if (map == null) return;
+
+        lock (_calendarSync) _holidaysByDate = map;
+
+        int year = DateTime.Today.Year;
+        if (!map.Keys.Any(d => d.Year == year))
         {
-            var rows = new FirebirdPayrollService().FetchPublicHolidays();
-            var map = rows
-                .GroupBy(h => h.HolidayDate)
-                .ToDictionary(g => g.Key, g => (g.OrderByDescending(h => h.AutoKey).First().Description ?? string.Empty).Trim());
+            string advisory = Loc.T("schedule.calendar.noHolidaysBody", year);
+            AppLogger.Warn($"[{Module}] public_holidays has 0 public holidays for {year}.");
             lock (_calendarSync)
             {
-                _holidaysByDate = map;
-                _payrollUnreachable = false;
-            }
-
-            try { ServerDispatcher.UpsertPublicHolidays(rows); }
-            catch (Exception ex) { AppLogger.Warn($"[{Module}] public_holidays mirror failed: {ex.Message}"); }
-
-            int year = DateTime.Today.Year;
-            if (!map.Keys.Any(d => d.Year == year))
-            {
-                string advisory = Loc.T("schedule.calendar.noHolidaysBody", year);
-                AppLogger.Warn($"[{Module}] SQL Payroll LV_CALENDAR_DAYS has 0 public holidays for {year}.");
-                lock (_calendarSync)
-                {
-                    if (!_holidayAdvisoryShown) _pendingHolidayAdvisory = advisory;
-                }
+                if (!_holidayAdvisoryShown) _pendingHolidayAdvisory = advisory;
             }
         }
-        catch (Exception ex)
-        {
-            AppLogger.Warn($"[{Module}] SQL Payroll public holidays unavailable, using PostgreSQL public_holidays: {ex.Message}");
-            var fallback = QueryHolidaysFromDb();
-            lock (_calendarSync)
-            {
-                _payrollUnreachable = true;
-                if (fallback != null) _holidaysByDate = fallback;
-            }
-        }
+    }
+
+    /// <summary>Rebuilds the holiday cache from the saved Public Holidays sheet and re-applies the flag for the loaded date.</summary>
+    private static void UpdateHolidayCacheFromSave(ScheduleRecord schedule)
+    {
+        if (!schedule.HasPublicHolidaysSheet) return;
+        var map = new Dictionary<DateOnly, string>();
+        foreach (var h in schedule.PublicHolidays)
+            if (h.HolidayDate.Year > 2000) map[h.HolidayDate] = (h.Description ?? string.Empty).Trim();
+        lock (_calendarSync) _holidaysByDate = map;
+        schedule.IsHoliday = map.TryGetValue(schedule.DailyScheduleDate, out string? desc);
+        schedule.HolidayDescription = schedule.IsHoliday ? (desc ?? string.Empty) : string.Empty;
     }
 
     private static Dictionary<DateOnly, string>? QueryHolidaysFromDb()
@@ -833,6 +826,17 @@ internal static class ServerSyncCommands
             }
         }
         catch (Exception ex) { AppLogger.Warn($"[{Module}] daily_dispatch_templates load skipped: {ex.Message}"); }
+
+        // Public holidays (optional "Public Holidays" sheet).
+        try
+        {
+            foreach (var r in db.Query<dynamic>("SELECT holiday_date, COALESCE(description, '') AS description FROM public_holidays ORDER BY holiday_date;"))
+            {
+                DateOnly? hd = Date(r.holiday_date);
+                if (hd.HasValue) record.PublicHolidays.Add(new PublicHolidayRecord { HolidayDate = hd.Value, Description = Text(r.description).Trim() });
+            }
+        }
+        catch (Exception ex) { AppLogger.Warn($"[{Module}] public_holidays load skipped: {ex.Message}"); }
 
         // Only reached when the server answered: an empty result is an authoritative (empty) baseline.
         if (captureReferenceBaselines)

@@ -84,7 +84,7 @@ public class FirebirdPayrollService
     [
         new(0, "Seleksi Kekal Sdn. Bhd.", DatabasePath, true),
         new(1, "Pipesmore Sdn. Bhd.", @"C:\eStream\SQL Payroll\DB\PAY-0001.FDB", false),
-        new(2, "Times Engineering Sdn. Bhd.", @"C:\eStream\SQL Payroll\DB\PAY-0003.FDB", false),
+        new(2, "Call Times Engineer Sdn. Bhd.", @"C:\eStream\SQL Payroll\DB\PAY-0003.FDB", false),
         new(3, "ISS Enertech", @"C:\eStream\SQL Payroll\DB\PAY-0004.FDB", false),
         new(4, "Setia Kekal", @"C:\eStream\SQL Payroll\DB\PAY-0005.FDB", false),
         new(5, "Trinity", @"C:\eStream\SQL Payroll\DB\PAY-0006.FDB", false),

@@ -1,6 +1,17 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.6.3",
+        "date":  "2026-12-17",
+        "notes":  [
+                      "Added expandable release notes in the Portal Update Available dialog",
+                      "Added AI chat handoff from Portal search directly into Excel Manager panes",
+                      "Pre-loaded 2025-2027 Malaysia \u0026 Selangor public holidays in Schedule Manager",
+                      "Improved Startup Guide window locking stability to prevent UI freezes",
+                      "Updated SQL Payroll company name and Staff/Schedule sync reliability"
+                  ]
+    },
+    {
         "version":  "1.6.2",
         "date":  "2026-12-17",
         "notes":  [

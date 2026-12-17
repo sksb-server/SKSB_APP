@@ -206,6 +206,7 @@ public static class Importer
                     : (!emp.IsActive && !emp.ResignDate.HasValue ? ContractStatus.Suspended : ContractStatus.Active);
 
                 // Active in more than one company DB is always an error, even if the code is invalid/mismatched.
+                bool flaggedDualActive = false;
                 if (status == ContractStatus.Active && (nric > 0 || passportKey.Length > 0))
                 {
                     (int DbIndex, string CompanyName, string Code, string StaffName) firstActive = default;
@@ -217,6 +218,7 @@ public static class Importer
                     {
                         if (firstActive.DbIndex != emp.DbIndex)
                         {
+                            flaggedDualActive = true;
                             Advise(result, CatProfile, "profile.activeInMultipleCompanies", "Error: Staff is Active in multiple SQL Payroll databases",
                                 "A staff member cannot be Active in more than one SQL Payroll database. Enter a Resign Date and untick 'Active' in the company database they no longer work for.",
                                 code, name,
@@ -287,8 +289,8 @@ public static class Importer
                     bool newActive = status == ContractStatus.Active;
                     if (existingActive && newActive)
                     {
-                        // NRIC / Passport matches are already flagged by the early tracker; only name-only matches land here.
-                        if (nric <= 0 && passportKey.Length == 0)
+                        // NRIC / same-Passport matches are already flagged by the early tracker; name-only and renewed-passport matches land here.
+                        if (!flaggedDualActive)
                         {
                             Advise(result, CatProfile, "profile.activeInMultipleCompanies", "Error: Staff is Active in multiple SQL Payroll databases",
                                 "A staff member cannot be Active in more than one SQL Payroll database. Enter a Resign Date and untick 'Active' in the company database they no longer work for.",
@@ -704,13 +706,13 @@ public static class Importer
     /// <summary>Identity seen during a multi-company SQL Payroll import (keyed by NRIC / Passport).</summary>
     private sealed record PayrollIdentity(long StaffId, string CompanyName, string StaffName, ContractStatus Status, int DbIndex);
 
-    /// <summary>NRIC when both have one, else Passport when both have one, else trimmed Name (case-insensitive).</summary>
+    /// <summary>NRIC when both have one (strict); matching Passport when both have one; otherwise (missing or differing passports, e.g. renewals) falls back to trimmed Name (case-insensitive).</summary>
     private static bool IsSamePayrollPerson(long nricA, string? passportA, string? nameA, long nricB, string? passportB, string? nameB)
     {
         if (nricA > 0 && nricB > 0) return nricA == nricB;
         string pa = (passportA ?? string.Empty).Trim();
         string pb = (passportB ?? string.Empty).Trim();
-        if (pa.Length > 0 && pb.Length > 0) return string.Equals(pa, pb, StringComparison.OrdinalIgnoreCase);
+        if (pa.Length > 0 && pb.Length > 0 && string.Equals(pa, pb, StringComparison.OrdinalIgnoreCase)) return true;
         return string.Equals((nameA ?? string.Empty).Trim(), (nameB ?? string.Empty).Trim(), StringComparison.OrdinalIgnoreCase);
     }
     private static void Advise(StaffImportResult result, string category, string groupKey, string summaryTitle, string fixGuidance,

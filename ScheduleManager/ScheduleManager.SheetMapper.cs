@@ -60,6 +60,54 @@ internal static partial class SheetMapper
             AppLogger.Warn($"[ScheduleManager] Daily Dispatch sheet populate skipped: {ex.Message}");
         }
     }
+
+    /// <summary>Optional sheet holding <c>PublicHolidaysTable</c>; absent in older templates (read reports <c>sheetPresent = false</c>).</summary>
+    internal static readonly string[] PublicHolidaysAliases = { "Public Holidays", "Public Holiday", "Holidays" };
+    private const string PublicHolidaysTableName = "PublicHolidaysTable";
+
+    private static bool HasListObject(dynamic sheet, string tableName)
+    {
+        try { _ = sheet.ListObjects[tableName]; return true; }
+        catch { return false; }
+    }
+
+    /// <summary>Reads <c>PublicHolidaysTable</c>; <paramref name="sheetPresent"/> is false when the optional sheet/table is missing.</summary>
+    private static List<PublicHolidayRecord> ReadPublicHolidays(object wbObj, out bool sheetPresent)
+    {
+        sheetPresent = false;
+        try
+        {
+            dynamic? sheet = SheetMapperHelper.ResolveSheetSafely(wbObj, PublicHolidaysAliases, "Public Holidays");
+            if (sheet == null || !HasListObject(sheet!, PublicHolidaysTableName)) return new List<PublicHolidayRecord>();
+            sheetPresent = true;
+            return TableMapper.ExtractFromTable<PublicHolidayRecord>((object)sheet!, PublicHolidaysTableName)
+                .Where(r => r.HolidayDate.Year > 2000 || !string.IsNullOrWhiteSpace(r.Description))
+                .ToList();
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ScheduleManager] Public Holidays sheet read skipped: {ex.Message}");
+            sheetPresent = false;
+            return new List<PublicHolidayRecord>();
+        }
+    }
+
+    /// <summary>Writes <c>PublicHolidaysTable</c> when the optional sheet exists (no-op otherwise). Caller owns the freeze.</summary>
+    private static void PopulatePublicHolidays(object wbObj, List<PublicHolidayRecord> holidays)
+    {
+        try
+        {
+            dynamic? sheet = SheetMapperHelper.ResolveSheetSafely(wbObj, PublicHolidaysAliases, "Public Holidays");
+            if (sheet == null) return;
+            var sorted = (holidays ?? new List<PublicHolidayRecord>()).OrderBy(h => h.HolidayDate).ToList();
+            TableMapper.PopulateTableSafe<PublicHolidayRecord>((object)sheet!, PublicHolidaysTableName, sorted);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ScheduleManager] Public Holidays sheet populate skipped: {ex.Message}");
+        }
+    }
+
     internal static readonly string[] EntriesAliases = { "Attendance Entries", "Attendance_Entries" };
     internal const string EntriesTableName = "AttendanceEntriesTable";
 
@@ -253,6 +301,8 @@ internal static partial class SheetMapper
                 record.Skills = TableMapper.ExtractFromTable<ScheduleSkillRecord>((object)prefSheet!, "SkillsTable");
                 record.ProjectSkillRequirements = TableMapper.ExtractFromTable<ProjectSkillRequirement>((object)prefSheet!, "ProjectRequirementsTable");
                 record.DailyDispatchRules = ReadDailyDispatchRules(wbObj);
+                record.PublicHolidays = ReadPublicHolidays(wbObj, out bool hasHolidaysSheet);
+                record.HasPublicHolidaysSheet = hasHolidaysSheet;
                 ClearTableFilter(entriesSheet, EntriesTableName);
                 try
                 {
@@ -368,6 +418,18 @@ internal static partial class SheetMapper
         // Duplicate workers within a shift band block the save.
         errors.AddRange(ScheduleBoardMapper.FindDuplicateWorkers(record.Projects, record.DailyScheduleDate, record.AttendanceEntries));
         errors.AddRange(ScheduleBoardMapper.FindDuplicateProjects(record.Projects));
+
+        // Public Holidays sheet: valid date, description, no duplicate dates.
+        if (record.HasPublicHolidaysSheet)
+        {
+            foreach (var h in record.PublicHolidays)
+            {
+                if (h.HolidayDate.Year <= 2000) errors.Add($"Public Holidays: invalid or missing Holiday Date (description '{h.Description}').");
+                else if (string.IsNullOrWhiteSpace(h.Description)) errors.Add($"Public Holidays: {h.HolidayDate:dd/MM/yyyy} has no Description.");
+            }
+            foreach (var g in record.PublicHolidays.Where(h => h.HolidayDate.Year > 2000).GroupBy(h => h.HolidayDate).Where(g => g.Count() > 1))
+                errors.Add($"Public Holidays: duplicate Holiday Date {g.Key:dd/MM/yyyy}.");
+        }
 
         foreach (var slot in record.Projects)
         {
@@ -929,6 +991,7 @@ internal static partial class SheetMapper
                     TableMapper.PopulateTableSafe<WorkerPreference>((object)prefSheet!, "WorkerPreferencesTable", record.Preferences);
                 }
                 PopulateDailyDispatchRules(wbObj, record.DailyDispatchRules);
+                PopulatePublicHolidays(wbObj, record.PublicHolidays);
 
                 // The loaded date's day start / cut-off / OT start go on the sheet first so Reload (and the rollup below) use them.
                 if (attendanceSheet != null) WriteAttendanceParameters((object)attendanceSheet!, record.DayStartTime, record.LateCutOffTime, record.OTStartTime);
@@ -1046,6 +1109,12 @@ internal static partial class SheetMapper
                 RenderBoards((object?)board, (object?)dutyBoard, record.DailyScheduleDate, record.Projects, dayEntries);
                 var rendered = CaptureRenderedBaseline((object?)board, (object?)dutyBoard, record.DailyScheduleDate, null, null);
                 if (attendanceSheet != null) WriteAttendanceRows(attendanceSheet, record.WorkerAttendance, record.Projects, record.DailyScheduleDate, dayEntries);
+                if (record.HasPublicHolidaysSheet)
+                {
+                    _calendarIsHoliday = record.IsHoliday;
+                    _calendarHolidayDescription = record.HolidayDescription;
+                    WriteHolidayCells((object?)board, (object?)dutyBoard, (object?)attendanceSheet);
+                }
                 RecomputeDraftCount(record.DailyScheduleDate, rendered, null);
             });
             RibbonController.RefreshWorkingDayDisplay();

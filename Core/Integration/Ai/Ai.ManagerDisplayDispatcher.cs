@@ -22,6 +22,20 @@ public static class AiManagerDisplayDispatcher
         public string? CommandId { get; set; }
         public string? CommandLabel { get; set; }
         public Dictionary<string, string>? CommandArgs { get; set; }
+        public PendingChatHandoff? ChatHandoff { get; set; }
+    }
+
+    private sealed class PendingChatTurn
+    {
+        public string Role { get; set; } = "";
+        public string Text { get; set; } = "";
+    }
+
+    private sealed class PendingChatHandoff
+    {
+        public Guid SessionId { get; set; }
+        public int TurnIndex { get; set; }
+        public List<PendingChatTurn> Turns { get; set; } = new();
     }
 
     private sealed class PendingSortCriterion
@@ -55,7 +69,7 @@ public static class AiManagerDisplayDispatcher
                 ProjectIds = action.ProjectIds ?? new(),
                 TargetDate = action.TargetDate,
                 SearchTerm = action.SearchTerm,
-                ExpiresUtc = DateTime.UtcNow.AddSeconds(30),
+                ExpiresUtc = DateTime.UtcNow.AddSeconds(60),
                 Sort = action.Sort == null ? null : new PendingSort
                 {
                     SheetName = action.Sort.SheetName,
@@ -66,7 +80,15 @@ public static class AiManagerDisplayDispatcher
                 },
                 CommandId = action.Command?.CommandId,
                 CommandLabel = action.Command?.Label,
-                CommandArgs = action.Command?.Args
+                CommandArgs = action.Command?.Args,
+                ChatHandoff = action.ChatHandoff is { Turns: { Count: > 0 } ht } h
+                    ? new PendingChatHandoff
+                    {
+                        SessionId = h.SessionId,
+                        TurnIndex = h.TurnIndex,
+                        Turns = ht.Select(t => new PendingChatTurn { Role = t.Role ?? "", Text = t.Text ?? "" }).ToList()
+                    }
+                    : null
             };
             File.WriteAllText(path, JsonSerializer.Serialize(intent));
         }
@@ -99,7 +121,13 @@ public static class AiManagerDisplayDispatcher
             AiCommandAction? cmd = string.IsNullOrWhiteSpace(intent.CommandId)
                 ? null
                 : new AiCommandAction(intent.CommandId, intent.CommandLabel ?? intent.CommandId, intent.ManagerKey, "confirm", intent.CommandArgs);
-            return new AiDisplayAction(intent.ManagerKey, intent.ProjectIds ?? new(), intent.TargetDate, intent.SearchTerm, sort, cmd);
+            AiChatHandoff? chat = null;
+            if (intent.ChatHandoff is { Turns: { Count: > 0 } pt } ph)
+            {
+                var turns = pt.Where(t => !string.IsNullOrWhiteSpace(t.Text)).Select(t => new AiChatTurn(t.Role, t.Text)).ToList();
+                if (turns.Count > 0) chat = new AiChatHandoff(ph.SessionId, ph.TurnIndex, turns);
+            }
+            return new AiDisplayAction(intent.ManagerKey, intent.ProjectIds ?? new(), intent.TargetDate, intent.SearchTerm, sort, cmd, chat);
         }
         catch (Exception ex)
         {

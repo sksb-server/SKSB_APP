@@ -984,6 +984,54 @@ public class AiSearchTaskPaneControl : UserControl, IAiSearchTaskPaneControl
         AddWelcome();
     }
 
+    /// <summary>Replaces the current thread with a conversation transferred from the Portal AI bot.</summary>
+    public void ImportChatHandoff(AiChatHandoff handoff)
+    {
+        try
+        {
+            if (handoff == null || handoff.Turns == null || handoff.Turns.Count == 0 || IsDisposed) return;
+            if (InvokeRequired)
+            {
+                BeginInvoke(new Action(() => ImportChatHandoff(handoff)));
+                return;
+            }
+            try { _askCts?.Cancel(); } catch { }
+            _opId++;
+            SetBusy(false);
+            SetArmed(false);
+            CollapseHits();
+            _txtSearch.Clear();
+            _txtFollowUp.Clear();
+            ClearThread();
+            RemoveWelcome();
+
+            _sessionId = handoff.SessionId != Guid.Empty ? handoff.SessionId : Guid.NewGuid();
+            _history.Clear();
+            foreach (var turn in handoff.Turns)
+            {
+                if (turn == null || string.IsNullOrWhiteSpace(turn.Text)) continue;
+                if (string.Equals(turn.Role, "user", StringComparison.OrdinalIgnoreCase))
+                {
+                    AddUserBubble(turn.Text);
+                    _history.Add(new AiChatTurn("user", turn.Text));
+                }
+                else
+                {
+                    AddAssistantCard(turn.Text, null);
+                    _history.Add(new AiChatTurn("assistant", turn.Text));
+                }
+            }
+            _turnIndex = handoff.TurnIndex > 0
+                ? handoff.TurnIndex
+                : _history.Count(t => string.Equals(t.Role, "user", StringComparison.OrdinalIgnoreCase));
+            try { _txtFollowUp.Focus(); } catch { }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[AiSearch] ImportChatHandoff failed ({ex.GetType().Name}: {ex.Message})");
+        }
+    }
+
     /// <summary>Runs <paramref name="question"/> as if the user had typed and submitted it (marshals to the UI thread).</summary>
     public void SubmitQuestion(string question)
     {

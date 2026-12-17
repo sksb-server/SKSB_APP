@@ -50,6 +50,47 @@ public static partial class ServerDispatcher
             updated_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
 
+        DO $$
+        BEGIN
+            IF NOT EXISTS (SELECT 1 FROM public_holidays WHERE holiday_date >= DATE '2025-01-01') THEN
+                INSERT INTO public_holidays (holiday_date, description, updated_at) VALUES
+                    ('2025-01-01', 'New Year''s Day', CURRENT_TIMESTAMP),
+                    ('2025-01-29', 'Chinese New Year', CURRENT_TIMESTAMP),
+                    ('2025-03-31', 'Hari Raya Aidilfitri', CURRENT_TIMESTAMP),
+                    ('2025-05-01', 'Labour Day', CURRENT_TIMESTAMP),
+                    ('2025-06-02', 'Agong''s Birthday', CURRENT_TIMESTAMP),
+                    ('2025-06-07', 'Hari Raya Haji', CURRENT_TIMESTAMP),
+                    ('2025-09-01', 'National Day (Replacement)', CURRENT_TIMESTAMP),
+                    ('2025-09-16', 'Malaysia Day', CURRENT_TIMESTAMP),
+                    ('2025-10-20', 'Deepavali', CURRENT_TIMESTAMP),
+                    ('2025-12-11', 'Selangor Sultan''s Birthday', CURRENT_TIMESTAMP),
+                    ('2025-12-25', 'Christmas Day', CURRENT_TIMESTAMP),
+                    ('2026-01-01', 'New Year''s Day', CURRENT_TIMESTAMP),
+                    ('2026-02-17', 'Chinese New Year', CURRENT_TIMESTAMP),
+                    ('2026-03-21', 'Hari Raya Aidilfitri', CURRENT_TIMESTAMP),
+                    ('2026-05-01', 'Labour Day', CURRENT_TIMESTAMP),
+                    ('2026-05-27', 'Hari Raya Haji', CURRENT_TIMESTAMP),
+                    ('2026-06-01', 'Agong''s Birthday', CURRENT_TIMESTAMP),
+                    ('2026-08-31', 'National Day', CURRENT_TIMESTAMP),
+                    ('2026-09-16', 'Malaysia Day', CURRENT_TIMESTAMP),
+                    ('2026-11-09', 'Deepavali (Replacement)', CURRENT_TIMESTAMP),
+                    ('2026-12-11', 'Selangor Sultan''s Birthday', CURRENT_TIMESTAMP),
+                    ('2026-12-25', 'Christmas Day', CURRENT_TIMESTAMP),
+                    ('2027-01-01', 'New Year''s Day', CURRENT_TIMESTAMP),
+                    ('2027-02-06', 'Chinese New Year', CURRENT_TIMESTAMP),
+                    ('2027-03-10', 'Hari Raya Aidilfitri', CURRENT_TIMESTAMP),
+                    ('2027-05-01', 'Labour Day', CURRENT_TIMESTAMP),
+                    ('2027-05-17', 'Hari Raya Haji', CURRENT_TIMESTAMP),
+                    ('2027-06-07', 'Agong''s Birthday', CURRENT_TIMESTAMP),
+                    ('2027-08-31', 'National Day', CURRENT_TIMESTAMP),
+                    ('2027-09-16', 'Malaysia Day', CURRENT_TIMESTAMP),
+                    ('2027-10-28', 'Deepavali', CURRENT_TIMESTAMP),
+                    ('2027-12-11', 'Selangor Sultan''s Birthday', CURRENT_TIMESTAMP),
+                    ('2027-12-25', 'Christmas Day', CURRENT_TIMESTAMP)
+                ON CONFLICT (holiday_date) DO NOTHING;
+            END IF;
+        END $$;
+
         CREATE TABLE IF NOT EXISTS staff_leaves (
             leave_id       BIGSERIAL PRIMARY KEY,
             payroll_dockey BIGINT UNIQUE,
@@ -837,6 +878,36 @@ public static partial class ServerDispatcher
             updated_at  = CURRENT_TIMESTAMP
         WHERE public_holidays.description IS DISTINCT FROM EXCLUDED.description;";
 
+    /// <summary>
+    /// Syncs the optional "Public Holidays" sheet into <c>public_holidays</c> (upsert + delete removed dates).
+    /// No-op when the workbook has no such sheet, so older templates never wipe the table.
+    /// </summary>
+    private static int SyncPublicHolidays(IDbConnection conn, IDbTransaction trans, IEnumerable<PublicHolidayRecord>? holidays, bool sheetPresent)
+    {
+        if (!sheetPresent) return 0;
+
+        var rows = (holidays ?? Enumerable.Empty<PublicHolidayRecord>())
+            .Where(h => h.HolidayDate.Year > 2000)
+            .GroupBy(h => h.HolidayDate)
+            .Select(g => new
+            {
+                HolidayDate = g.Key.ToDateTime(TimeOnly.MinValue),
+                Description = (g.Last().Description ?? string.Empty).Trim()
+            })
+            .ToList();
+
+        if (rows.Count == 0)
+        {
+            conn.Execute("DELETE FROM public_holidays;", transaction: trans);
+            return 0;
+        }
+
+        int written = conn.Execute(SqlPublicHolidayUpsert, rows, trans);
+        conn.Execute("DELETE FROM public_holidays WHERE NOT (holiday_date = ANY(@KeepDates));",
+            new { KeepDates = rows.Select(r => r.HolidayDate).ToArray() }, trans);
+        return written;
+    }
+
     private const string SqlStaffLeaveUpsert = @"
         INSERT INTO staff_leaves (payroll_dockey, staff_id, leave_date, leave_type, leave_day, description, updated_at)
         VALUES (@DocKey, @StaffId, @LeaveDate, @LeaveType, @LeaveDay, @Description, CURRENT_TIMESTAMP)
@@ -955,6 +1026,7 @@ public static partial class ServerDispatcher
         Db.ExecuteInTransaction((conn, trans) =>
         {
             dispatchRules = UpsertDailyDispatchRules(conn, trans, schedule.DailyDispatchRules);
+            SyncPublicHolidays(conn, trans, schedule.PublicHolidays, schedule.HasPublicHolidaysSheet);
             written = WriteScheduleDateScoped(conn, trans, schedule, promoted);
 
             // Reference tables: upsert-only (no hard deletes; rows missing from the workbook are kept).
@@ -1128,6 +1200,7 @@ public static partial class ServerDispatcher
 
             // a0. Daily Dispatch templates (upsert-only; no-op when the optional sheet is absent).
             UpsertDailyDispatchRules(conn, trans, schedule.DailyDispatchRules);
+            SyncPublicHolidays(conn, trans, schedule.PublicHolidays, schedule.HasPublicHolidaysSheet);
 
             // a. Global reference tables (teams first: preferences reference them by name).
             ApplyScheduleRefDelta(conn, trans, TeamRefSpec, delta.Teams, forceOverwrite, conflicts);

@@ -24,6 +24,7 @@ public sealed record VersionCheckResult(
 public static class ClientVersionGuard
 {
     public const string UpdateVersionUrl = "http://192.168.30.20:5000/api/update/version";
+    public const string UpdateReleaseNotesUrl = "http://192.168.30.20:5000/api/update/release-notes";
     private const int TimeoutSeconds = 3;
 
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(TimeoutSeconds) };
@@ -109,6 +110,19 @@ public static class ClientVersionGuard
                 return NormalizeVersion(v.GetString());
         }
         catch (Exception ex) { AppLogger.Warn($"[ClientVersionGuard] Latest version unavailable: {ex.Message}"); }
+        return null;
+    }
+
+    /// <summary>Returns the raw release-notes JSON from the update server, or null on any failure.</summary>
+    public static string? FetchRemoteReleaseNotesJson()
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(TimeoutSeconds));
+            string json = Http.GetStringAsync(UpdateReleaseNotesUrl, cts.Token).GetAwaiter().GetResult();
+            return string.IsNullOrWhiteSpace(json) ? null : json;
+        }
+        catch (Exception ex) { AppLogger.Warn($"[ClientVersionGuard] Release notes unavailable: {ex.Message}"); }
         return null;
     }
 

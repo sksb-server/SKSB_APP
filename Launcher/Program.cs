@@ -524,8 +524,23 @@ static class Program
                     if (excelKey == null) continue;
                 }
 
-                using var key = Registry.CurrentUser.CreateSubKey(
-                    $@"Software\Microsoft\Office\{ver}\Excel\Security\Trusted Locations\SKSB_App");
+                string basePath = $@"Software\Microsoft\Office\{ver}\Excel\Security\Trusted Locations";
+#if DEBUG
+                static void Register(string basePath, string name, string path, string desc)
+                {
+                    using var k = Registry.CurrentUser.CreateSubKey($@"{basePath}\{name}");
+                    if (k == null) return;
+                    k.SetValue("Path", path, RegistryValueKind.String);
+                    k.SetValue("AllowSubfolders", 1, RegistryValueKind.DWord);
+                    k.SetValue("Description", desc, RegistryValueKind.String);
+                }
+
+                Register(basePath, "SKSB_App_DebugRepo", RootPath, "SKSB_App Debug Repo");
+                string releaseRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SKSB_App");
+                if (Directory.Exists(releaseRoot))
+                    Register(basePath, "SKSB_App", releaseRoot, "SKSB_App");
+#else
+                using var key = Registry.CurrentUser.CreateSubKey($@"{basePath}\SKSB_App");
                 if (key == null)
                 {
                     LogLauncher($"[TrustedLocation] Could not create registry key for Office {ver}.");
@@ -535,6 +550,7 @@ static class Program
                 key.SetValue("Path", RootPath, RegistryValueKind.String);
                 key.SetValue("AllowSubfolders", 1, RegistryValueKind.DWord);
                 key.SetValue("Description", "SKSB_App", RegistryValueKind.String);
+#endif
             }
             catch (Exception ex)
             {

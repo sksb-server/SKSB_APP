@@ -11,10 +11,13 @@ using SKSB_App.Core.RuntimeUI.TableSort;
 
 public sealed record AiSortSpec(string? SheetName, string? TableName, List<TableSortCriterion> Criteria);
 
-public sealed record AiDisplayAction(string ManagerKey, List<string> ProjectIds, string? TargetDate, string? SearchTerm, AiSortSpec? Sort = null, AiCommandAction? Command = null);
+public sealed record AiDisplayAction(string ManagerKey, List<string> ProjectIds, string? TargetDate, string? SearchTerm, AiSortSpec? Sort = null, AiCommandAction? Command = null, AiChatHandoff? ChatHandoff = null);
 
 /// <summary>One prior conversation turn. <c>Role</c> is "user" or "assistant".</summary>
 public sealed record AiChatTurn(string Role, string Text);
+
+/// <summary>Active Portal AI chat transferred into a Manager's AI task pane.</summary>
+public sealed record AiChatHandoff(Guid SessionId, int TurnIndex, List<AiChatTurn> Turns);
 
 public sealed record AiSearchResult(string AnswerText, AiDisplayAction? DisplayAction, List<GatekeeperQuickSearchHit> RelatedHits,
     bool UsedAi, string? ErrorMessage = null, long? LogId = null, AiPendingAction? PendingAction = null, AiCommandAction? CommandAction = null);

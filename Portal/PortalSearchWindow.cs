@@ -471,8 +471,14 @@ public sealed class PortalSearchWindow : Form
     // ---- Assistant card ----
     private void LaunchAction(AiDisplayAction a)
     {
-        try { AiManagerDisplayDispatcher.WritePendingIntent(a); } catch { }
+        try { AiManagerDisplayDispatcher.WritePendingIntent(AttachChatHandoff(a)); } catch { }
         _launchManager(a.ManagerKey);
+    }
+
+    private AiDisplayAction AttachChatHandoff(AiDisplayAction action)
+    {
+        if (_history.Count == 0) return action;
+        return action with { ChatHandoff = new AiChatHandoff(_sessionId, _turnIndex, _history.ToList()) };
     }
 
     private ThreadItem BuildAssistantCard(string text, AiDisplayAction? action, IReadOnlyList<GatekeeperQuickSearchHit> related,
@@ -1102,7 +1108,7 @@ public sealed class PortalSearchWindow : Form
             var ids = !string.IsNullOrWhiteSpace(linked) ? new List<string> { linked! } : new List<string>();
             var action = new AiDisplayAction(managerKey, ids, card.TargetDate, searchTerm);
 
-            try { AiManagerDisplayDispatcher.WritePendingIntent(action); } catch { }
+            try { AiManagerDisplayDispatcher.WritePendingIntent(AttachChatHandoff(action)); } catch { }
             if (AuthContext.GetAccess(managerKey) != ManagerAccessLevel.None)
                 _launchManager(managerKey);
         }

@@ -274,6 +274,9 @@ public static class PortalRouter
                 string basePath = $@"Software\Microsoft\Office\{ver}\Excel\Security\Trusted Locations";
                 RegisterTrustedLocation(basePath, "SKSB_App_DebugShadow", shadowRoot, "SKSB_App Debug Shadow");
                 RegisterTrustedLocation(basePath, "SKSB_App_DebugRepo", solutionRoot, "SKSB_App Debug Repo");
+                string releaseRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SKSB_App");
+                if (Directory.Exists(releaseRoot))
+                    RegisterTrustedLocation(basePath, "SKSB_App", releaseRoot, "SKSB_App");
             }
             catch { }
         }

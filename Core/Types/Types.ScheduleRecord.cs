@@ -165,10 +165,10 @@ public record ScheduleRecord
     [JsonIgnore]
     public DateTime? BoardServerUpdatedAt { get; set; }
 
-    /// <summary>Public holiday flag for <see cref="DailyScheduleDate"/> (SQL Payroll LV_CALENDAR_DAYS; read-only).</summary>
+    /// <summary>Public holiday flag for <see cref="DailyScheduleDate"/> (PostgreSQL <c>public_holidays</c>, maintained on the Public Holidays sheet).</summary>
     public bool IsHoliday { get; set; }
 
-    /// <summary>SQL Payroll description of the public holiday (empty when not a holiday).</summary>
+    /// <summary>Description of the public holiday from <c>public_holidays</c> (empty when not a holiday).</summary>
     public string HolidayDescription { get; set; } = string.Empty;
 
     /// <summary>Approved leave days on <see cref="DailyScheduleDate"/> (SQL Payroll LV_APP; read-only).</summary>
@@ -181,6 +181,26 @@ public record ScheduleRecord
 
     /// <summary>Global Daily Dispatch templates (optional "Daily Dispatch" sheet; <c>daily_dispatch_templates</c>).</summary>
     public List<DailyDispatchRule> DailyDispatchRules { get; set; } = new();
+
+    /// <summary>Company public holidays (optional "Public Holidays" sheet; <c>public_holidays</c>).</summary>
+    public List<PublicHolidayRecord> PublicHolidays { get; set; } = new();
+
+    /// <summary>True when the workbook contains the optional "Public Holidays" sheet (prevents older templates from wiping <c>public_holidays</c> on save).</summary>
+    [JsonIgnore]
+    public bool HasPublicHolidaysSheet { get; set; }
+}
+
+[ExcelTable("PublicHolidaysTable")]
+public record PublicHolidayRecord
+{
+    [ExcelColumn("Holiday Date", isRequired: true)]
+    [ColumnRule(IsRequired = true)]
+    [ColumnFormat(ColumnFormatKind.Date, ZeroBehavior.Blank)]
+    public DateOnly HolidayDate { get; set; }
+
+    [ExcelColumn("Description", isRequired: true)]
+    [ColumnRule(IsRequired = true)]
+    public string Description { get; set; } = string.Empty;
 }
 
 // =========================================================================

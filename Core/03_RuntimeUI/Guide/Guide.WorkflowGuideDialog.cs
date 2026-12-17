@@ -146,7 +146,11 @@ public sealed class WorkflowGuideDialog : Form
     {
         base.OnShown(e);
         if (CloseBlocked) SetCloseAllowed(false);
-        if (_showStartupLoader) BringToFrontTopMost();
+        if (_showStartupLoader)
+        {
+            if (TopMost) BringToFrontTopMost();
+            else { BringToFront(); Activate(); }
+        }
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)

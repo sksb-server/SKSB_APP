@@ -1263,9 +1263,18 @@ public static class RuleEvaluator
         rowValues[targetRel] = countText;
     }
 
+    private static readonly HashSet<string> NameConnectors = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "BIN", "BINTI", "BINT", "B", "B.", "BT", "BT.", "BTE", "BTE.",
+        "A/L", "A/P", "S/O", "D/O", "ANAK", "AK", "AK."
+    };
+
     private static string FormatShortName(string fullName)
     {
-        var parts = fullName.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+        var rawParts = fullName.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+        if (rawParts.Length == 0) return string.Empty;
+        var parts = rawParts.Where(p => !NameConnectors.Contains(p)).ToArray();
+        if (parts.Length == 0) parts = rawParts;
         if (parts.Length <= 3) return string.Join(" ", parts);
         return $"{parts[0]} {parts[1]} {parts[^1]}";
     }

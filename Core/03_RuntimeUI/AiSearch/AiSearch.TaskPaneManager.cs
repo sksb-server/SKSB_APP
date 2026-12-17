@@ -208,6 +208,32 @@ public static class AiSearchTaskPaneManager
         }
     }
 
+    /// <summary>Opens the active workbook's AI pane and loads a conversation handed off from the Portal. Macro thread only.</summary>
+    public static void ImportChatInActiveWorkbook(string? moduleName, AiChatHandoff handoff)
+    {
+        try
+        {
+            if (handoff == null || handoff.Turns == null || handoff.Turns.Count == 0) return;
+            dynamic xlApp = ExcelDnaUtil.Application;
+            dynamic? wb = xlApp.ActiveWorkbook;
+            if (wb is null) return;
+            string key = BuildKey(xlApp, wb);
+
+            PruneDeadPanes();
+            string module = _panes.TryGetValue(key, out PaneEntry? existing) && !string.IsNullOrEmpty(existing.ModuleName)
+                ? existing.ModuleName
+                : (moduleName ?? string.Empty);
+            SetVisible(module, true);
+
+            if (_panes.TryGetValue(key, out PaneEntry? entry) && !entry.Control.IsDisposed)
+                entry.Control.ImportChatHandoff(handoff);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[AiSearch] Import chat handoff failed ({ex.GetType().Name}: {ex.Message})");
+        }
+    }
+
     /// <summary>Hides and deletes every tracked pane.</summary>
     public static void DisposeAll()
     {
