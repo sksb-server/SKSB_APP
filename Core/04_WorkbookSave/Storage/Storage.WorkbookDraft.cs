@@ -79,6 +79,7 @@ public sealed class WorkbookDraftPayload
     public int WarningCount { get; set; }
     public List<SheetTableDraft> Tables { get; set; } = new();
     public ScheduleBoardDraft? ScheduleBoard { get; set; }
+    public List<ScheduleBoardDraft> ScheduleBoards { get; set; } = new();
 }
 
 /// <summary>
@@ -196,10 +197,10 @@ public static class WorkbookDraft
                 AppLogger.Warn($"[WorkbookDraft] Could not enumerate tables on '{sheetName}': {ex.Message}");
             }
 
-            if (payload.ScheduleBoard == null &&
-                ScheduleSheetNames.Any(n => string.Equals(n, sheetName.Trim(), StringComparison.OrdinalIgnoreCase)))
+            if (ScheduleSheetNames.Any(n => string.Equals(n, sheetName.Trim(), StringComparison.OrdinalIgnoreCase)))
             {
-                payload.ScheduleBoard = CaptureScheduleBoard(ws, sheetName);
+                var captured = CaptureScheduleBoard(ws, sheetName);
+                if (captured != null) payload.ScheduleBoards.Add(captured);
             }
         }
 
@@ -207,7 +208,7 @@ public static class WorkbookDraft
         string path = GetDraftPath<T>();
         File.WriteAllText(path, JsonSerializer.Serialize(payload, JsonOptions));
         AppLogger.Info($"[WorkbookDraft] Saved local draft '{Path.GetFileName(path)}': {payload.Tables.Count} table(s), " +
-                       $"{payload.Tables.Sum(t => t.Rows.Count)} row(s), board={(payload.ScheduleBoard != null ? payload.ScheduleBoard.SlotCount + " slot(s)" : "none")}, " +
+                       $"{payload.Tables.Sum(t => t.Rows.Count)} row(s), board={(payload.ScheduleBoards.Count > 0 ? "boards=" + payload.ScheduleBoards.Count + " (" + string.Join("+", payload.ScheduleBoards.Select(b => b.SlotCount)) + " slot(s))" : "none")}, " +
                        $"{errorCount} error(s), {warningCount} warning(s).");
     }
 
@@ -294,11 +295,23 @@ public static class WorkbookDraft
         {
             dynamic wb = wbObj;
 
-            if (draft.ScheduleBoard != null)
+            var boardsToRestore = new List<ScheduleBoardDraft>(draft.ScheduleBoards ?? new());
+            if (boardsToRestore.Count == 0 && draft.ScheduleBoard != null) boardsToRestore.Add(draft.ScheduleBoard);
+            foreach (var b in boardsToRestore)
             {
-                dynamic? boardWs = FindSheet(wb, draft.ScheduleBoard.SheetName);
-                if (boardWs != null) RestoreScheduleBoard(boardWs, draft.ScheduleBoard);
-                else AppLogger.Warn($"[WorkbookDraft] Board sheet '{draft.ScheduleBoard.SheetName}' not found; board skipped.");
+                dynamic? boardWs = FindSheet(wb, b.SheetName);
+                if (boardWs == null)
+                {
+                    string n = (b.SheetName ?? string.Empty).Trim();
+                    string? alt = null;
+                    if (n.Equals("Daily Schedule", StringComparison.OrdinalIgnoreCase) || n.Equals("Daily_Schedule", StringComparison.OrdinalIgnoreCase) || n.Equals("Schedule", StringComparison.OrdinalIgnoreCase)) alt = "Project Schedule";
+                    else if (n.Equals("Project Schedule", StringComparison.OrdinalIgnoreCase) || n.Equals("Project_Schedule", StringComparison.OrdinalIgnoreCase)) alt = "Daily Schedule";
+                    else if (n.Equals("Duty_Schedule", StringComparison.OrdinalIgnoreCase)) alt = "Duty Schedule";
+                    else if (n.Equals("Duty Schedule", StringComparison.OrdinalIgnoreCase)) alt = "Duty_Schedule";
+                    if (alt != null) boardWs = FindSheet(wb, alt);
+                }
+                if (boardWs != null) RestoreScheduleBoard(boardWs, b);
+                else AppLogger.Warn($"[WorkbookDraft] Board sheet '{b.SheetName}' not found; board skipped.");
             }
 
             int restored = 0;
@@ -378,7 +391,14 @@ public static class WorkbookDraft
                     int destCol = BoardFirstCol + s * ColsPerSlot;
                     try { slot0.Copy(ws.Cells[BoardFirstRow, destCol]); }
                     catch (Exception ex) { AppLogger.Warn($"[WorkbookDraft] Could not clone board slot {s}: {ex.Message}"); }
+                    try
+                    {
+                        for (int k = 0; k < ColsPerSlot; k++)
+                            ws.Cells[1, destCol + k].ColumnWidth = ws.Cells[1, BoardFirstCol + k].ColumnWidth;
+                    }
+                    catch (Exception ex) { AppLogger.Warn($"[WorkbookDraft] Could not copy widths for slot {s}: {ex.Message}"); }
                 }
+                try { dynamic app = ExcelDnaUtil.Application; app.CutCopyMode = false; } catch { }
             }
 
             // 3. Grid values: one Formula read, then one write per row (formulas carried through untouched)

@@ -1,6 +1,8 @@
 namespace SKSB_App.Core.RuntimeUI.Guide;
 
+using System.Diagnostics;
 using System.Drawing.Drawing2D;
+using SKSB_App.Core.Localization;
 
 public sealed record WorkflowGuideStep(string Title, string Body);
 
@@ -17,6 +19,7 @@ public sealed record WorkflowGuideSpec(
 /// <summary>
 /// Shared, DPI-safe step-by-step workflow guide dialog driven by a <see cref="WorkflowGuideSpec"/>.
 /// Cards lock their width explicitly and auto-size their height so wrapped text never collapses or clips.
+/// When <c>showStartupLoader</c> is true a slim loading strip is docked above the footer (startup mode).
 /// </summary>
 public sealed class WorkflowGuideDialog : Form
 {
@@ -37,6 +40,11 @@ public sealed class WorkflowGuideDialog : Form
         public BufferedTableLayoutPanel() { DoubleBuffered = true; ResizeRedraw = true; }
     }
 
+    private sealed class BufferedPanel : Panel
+    {
+        public BufferedPanel() { DoubleBuffered = true; ResizeRedraw = true; }
+    }
+
     private readonly Color _accent;
     private readonly Panel _header;
     private readonly Label _title;
@@ -45,15 +53,121 @@ public sealed class WorkflowGuideDialog : Form
     private readonly FlowLayoutPanel _flow;
     private readonly List<Action<int>> _cardWidthAppliers = new();
 
-    private int _remainingLockSeconds;
-    private System.Windows.Forms.Timer? _lockTimer;
+    // ---- Startup loader state (only used when showStartupLoader == true) ----
+    private readonly bool _showStartupLoader;
+    private readonly object _loadGate = new();
+    private readonly object _uiGate = new();
+    private readonly List<Action> _pendingUi = new();
+    private bool _shown;
+    private readonly Stopwatch _loadWatch = new();
+    private readonly Stopwatch _animClock = Stopwatch.StartNew();
+    private string _loadStep = "Starting…";
+    private string? _loadDetail;
+    private double? _estLocalMs;
+    private double? _estServerMs;
+    private bool _loadComplete;
+    private string? _readyText;
+    private double _completedMs;
+    private Panel? _loaderStrip;
+    private CheckBox? _autoClose;
+    private System.Windows.Forms.Timer? _animTimer;
+    private Font? _loaderFont;
+    private Button? _closeButton;
+    private bool _allowSilentDismiss;
 
-    /// <summary>True when no close-lock was requested or the countdown finished.</summary>
-    public bool CompletedLock => _remainingLockSeconds <= 0;
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr GetSystemMenu(IntPtr hWnd, bool bRevert);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern int EnableMenuItem(IntPtr hMenu, uint uIDEnableItem, uint uEnable);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+    private static readonly IntPtr HWND_TOPMOST = new(-1);
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_SHOWWINDOW = 0x0040;
 
-    public WorkflowGuideDialog(WorkflowGuideSpec spec, int lockCloseSeconds = 0)
+    /// <summary>Raises the guide above Excel as a topmost window (safe from any thread).</summary>
+    public void BringToFrontTopMost()
+    {
+        if (IsDisposed) return;
+        if (InvokeRequired)
+        {
+            try { BeginInvoke(new Action(BringToFrontTopMost)); } catch { }
+            return;
+        }
+        if (!IsHandleCreated) return;
+        try
+        {
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            TopMost = true;
+            SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+            BringToFront();
+            Activate();
+            SetForegroundWindow(Handle);
+        }
+        catch { }
+    }
+
+    private const uint SC_CLOSE = 0xF060;
+    private const uint MF_BYCOMMAND = 0x0000;
+    private const uint MF_ENABLED = 0x0000;
+    private const uint MF_GRAYED = 0x0001;
+
+    private void SetCloseAllowed(bool allowed)
+    {
+        if (_closeButton != null) _closeButton.Enabled = allowed;
+        AcceptButton = allowed ? _closeButton : null;
+        CancelButton = allowed ? _closeButton : null;
+        if (IsHandleCreated)
+        {
+            try
+            {
+                var menu = GetSystemMenu(Handle, false);
+                if (menu != IntPtr.Zero)
+                    EnableMenuItem(menu, SC_CLOSE, MF_BYCOMMAND | (allowed ? MF_ENABLED : MF_GRAYED));
+            }
+            catch { }
+        }
+    }
+
+    private bool CloseBlocked => _showStartupLoader && !_loadComplete && !_allowSilentDismiss;
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        if (CloseBlocked) SetCloseAllowed(false);
+    }
+
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        if (CloseBlocked) SetCloseAllowed(false);
+        if (_showStartupLoader) BringToFrontTopMost();
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        if (CloseBlocked && e.CloseReason == CloseReason.UserClosing)
+        {
+            e.Cancel = true;
+            return;
+        }
+        base.OnFormClosing(e);
+    }
+
+    public WorkflowGuideDialog(WorkflowGuideSpec spec, bool showStartupLoader = false, string? initialStatus = null)
     {
         _accent = spec.AccentColor ?? DefaultAccent;
+        _showStartupLoader = showStartupLoader;
+        if (showStartupLoader)
+        {
+            _loadStep = string.IsNullOrWhiteSpace(initialStatus) ? "Starting…" : initialStatus!;
+            _loadWatch.Start();
+        }
 
         AutoScaleDimensions = new SizeF(96F, 96F);
         AutoScaleMode = AutoScaleMode.Dpi;
@@ -87,53 +201,35 @@ public sealed class WorkflowGuideDialog : Form
         };
         close.Location = new Point(footer.Width - close.Width - 20, 12);
         footer.Controls.Add(close);
+        close.Click += (_, _) => Close();
         footer.Resize += (_, _) => close.Left = footer.ClientSize.Width - close.Width - LogicalToDeviceUnits(20);
-
-        if (lockCloseSeconds > 0)
-        {
-            _remainingLockSeconds = lockCloseSeconds;
-            close.Enabled = false;
-            close.Size = new Size(124, 32);
-            close.Text = $"Close ({_remainingLockSeconds}s)";
-            var hint = new Label
-            {
-                ForeColor = Color.FromArgb(100, 110, 124),
-                AutoSize = true,
-                UseMnemonic = false,
-                Text = $"Please review this guide — Close unlocks in {_remainingLockSeconds}s"
-            };
-            footer.Controls.Add(hint);
-            hint.Left = 20;
-            hint.Top = Math.Max(0, (footer.Height - hint.PreferredHeight) / 2);
-            Shown += (_, _) =>
-            {
-                if (_lockTimer != null || _remainingLockSeconds <= 0) return;
-                _lockTimer = new System.Windows.Forms.Timer { Interval = 1000 };
-                _lockTimer.Tick += (_, _) =>
-                {
-                    _remainingLockSeconds--;
-                    if (_remainingLockSeconds > 0)
-                    {
-                        close.Text = $"Close ({_remainingLockSeconds}s)";
-                        hint.Text = $"Please review this guide — Close unlocks in {_remainingLockSeconds}s";
-                        return;
-                    }
-                    _lockTimer?.Stop();
-                    _lockTimer?.Dispose();
-                    _lockTimer = null;
-                    close.Text = "Close";
-                    close.Enabled = true;
-                    hint.Visible = false;
-                    AcceptButton = close;
-                    CancelButton = close;
-                };
-                _lockTimer.Start();
-            };
-        }
+        _closeButton = close;
+        if (showStartupLoader) SetCloseAllowed(false);
         else
         {
             AcceptButton = close;
             CancelButton = close;
+        }
+
+        if (showStartupLoader)
+        {
+            _autoClose = new CheckBox
+            {
+                Text = "Auto-close on startup",
+                AutoSize = true,
+                UseMnemonic = false,
+                ForeColor = Color.FromArgb(71, 85, 105),
+                Checked = UserPreferences.GetAutoCloseStartupGuide()
+            };
+            var cb = _autoClose;
+            cb.CheckedChanged += (_, _) => UserPreferences.SetAutoCloseStartupGuide(cb.Checked);
+            footer.Controls.Add(cb);
+            cb.Location = new Point(20, Math.Max(0, (footer.Height - cb.PreferredSize.Height) / 2));
+            cb.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+
+            _loaderFont = new Font("Segoe UI", 8.5f);
+            _loaderStrip = new BufferedPanel { Dock = DockStyle.Bottom, Height = 34, BackColor = Color.White };
+            _loaderStrip.Paint += PaintLoaderStrip;
         }
 
         // Header: auto-sizing so wrapped subtitles never clip at any DPI.
@@ -200,11 +296,214 @@ public sealed class WorkflowGuideDialog : Form
 
         Controls.Add(_body);
         Controls.Add(_header);
+        if (_loaderStrip != null) Controls.Add(_loaderStrip); // added before footer => docks right above it
         Controls.Add(footer);
 
         _body.Resize += (_, _) => ApplyWidth();
         Resize += (_, _) => ApplyHeaderWidth();
-        Shown += (_, _) => { ApplyHeaderWidth(); ApplyWidth(); };
+        Shown += (_, _) =>
+        {
+            ApplyHeaderWidth();
+            ApplyWidth();
+            if (!_showStartupLoader) return;
+            _animTimer = new System.Windows.Forms.Timer { Interval = 30 };
+            _animTimer.Tick += (_, _) => _loaderStrip?.Invalidate();
+            bool done;
+            lock (_loadGate) done = _loadComplete;
+            if (!done) _animTimer.Start();
+            List<Action> pending;
+            lock (_uiGate)
+            {
+                _shown = true;
+                pending = new List<Action>(_pendingUi);
+                _pendingUi.Clear();
+            }
+            foreach (var a in pending) { try { a(); } catch { } }
+        };
+    }
+
+    // =========================================================================
+    // STARTUP LOADER API (thread-safe)
+    // =========================================================================
+    private void RunOnUi(Action action)
+    {
+        lock (_uiGate)
+        {
+            if (!_shown) { _pendingUi.Add(action); return; }
+        }
+        try
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            BeginInvoke(new Action(() =>
+            {
+                if (IsDisposed) return;
+                try { action(); } catch { }
+            }));
+        }
+        catch { }
+    }
+
+    public void UpdateLoadingProgress(string step, string? detail = null, double? estimateLocalMs = null, double? estimateServerMs = null)
+    {
+        if (!_showStartupLoader) return;
+        lock (_loadGate)
+        {
+            if (_loadComplete) return;
+            if (!string.IsNullOrWhiteSpace(step)) _loadStep = step;
+            _loadDetail = string.IsNullOrWhiteSpace(detail) ? null : detail;
+            if (estimateLocalMs is > 0) _estLocalMs = estimateLocalMs;
+            if (estimateServerMs is > 0) _estServerMs = estimateServerMs;
+        }
+        RunOnUi(() => _loaderStrip?.Invalidate());
+    }
+
+    public void SetLoadingSuspended(bool suspended)
+    {
+        if (!_showStartupLoader) return;
+        lock (_loadGate)
+        {
+            if (_loadComplete) return;
+            if (suspended) _loadWatch.Stop();
+            else _loadWatch.Start();
+        }
+        RunOnUi(() =>
+        {
+            TopMost = !suspended;
+            _loaderStrip?.Invalidate();
+        });
+    }
+
+    public void MarkLoadingComplete(string? readyText = null)
+    {
+        if (!_showStartupLoader) return;
+        lock (_loadGate)
+        {
+            if (_loadComplete) return;
+            _loadComplete = true;
+            _loadWatch.Stop();
+            _completedMs = _loadWatch.Elapsed.TotalMilliseconds;
+            _readyText = readyText;
+        }
+        RunOnUi(() =>
+        {
+            _animTimer?.Stop();
+            SetCloseAllowed(true);
+            _loaderStrip?.Invalidate();
+            if (_autoClose is { Checked: true })
+            {
+                _allowSilentDismiss = true;
+                Close();
+            }
+            else
+            {
+                BringToFrontTopMost();
+            }
+        });
+    }
+
+    public void DismissSilently() => RunOnUi(() =>
+    {
+        _allowSilentDismiss = true;
+        SetCloseAllowed(true);
+        Close();
+    });
+
+    private void PaintLoaderStrip(object? sender, PaintEventArgs e)
+    {
+        var strip = _loaderStrip;
+        if (strip == null) return;
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        float s = DeviceDpi / 96f;
+        int w = strip.ClientSize.Width;
+        int barH = Math.Max(2, (int)Math.Round(4 * s));
+
+        string step;
+        string? detail, ready;
+        double? local, server;
+        bool done;
+        double doneMs, elapsedMs;
+        lock (_loadGate)
+        {
+            step = _loadStep; detail = _loadDetail; local = _estLocalMs; server = _estServerMs;
+            done = _loadComplete; ready = _readyText; doneMs = _completedMs; elapsedMs = _loadWatch.Elapsed.TotalMilliseconds;
+        }
+        double? est = local is > 0 ? local : server is > 0 ? server : null;
+
+        using (var track = new SolidBrush(Color.FromArgb(226, 232, 240)))
+            g.FillRectangle(track, 0, 0, w, barH);
+        if (done)
+        {
+            using var green = new SolidBrush(Color.FromArgb(22, 163, 74));
+            g.FillRectangle(green, 0, 0, w, barH);
+        }
+        else if (est is double em)
+        {
+            double ratio = elapsedMs / em;
+            double progress = ratio <= 0.95
+                ? Math.Clamp(ratio, 0.0, 0.95)
+                : 0.95 + 0.04 * (1.0 - Math.Exp(-(ratio - 0.95) * 2.0));
+            using var br = new SolidBrush(_accent);
+            g.FillRectangle(br, 0, 0, Math.Max(barH, (int)Math.Round(w * progress)), barH);
+        }
+        else
+        {
+            const double period = 1500.0;
+            double t = (_animClock.ElapsedMilliseconds % period) / period;
+            double eased = t * t * (3 - 2 * t);
+            int segW = Math.Max(1, w * 3 / 10);
+            int x = (int)Math.Round(-segW + eased * (w + segW));
+            using var br = new SolidBrush(_accent);
+            var state = g.Save();
+            g.SetClip(new Rectangle(0, 0, w, barH));
+            g.FillRectangle(br, x, 0, segW, barH);
+            g.Restore(state);
+        }
+
+        // Compact single line
+        int lineTop = barH;
+        int lineH = strip.ClientSize.Height - barH;
+        int icon = (int)Math.Round(12 * s);
+        int ix = (int)Math.Round(14 * s);
+        int iy = lineTop + (lineH - icon) / 2;
+        float penW = Math.Max(1.5f, 1.8f * s);
+        if (done)
+        {
+            using var pen = new Pen(Color.FromArgb(22, 163, 74), penW) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawLines(pen, new[]
+            {
+                new PointF(ix + icon * 0.12f, iy + icon * 0.55f),
+                new PointF(ix + icon * 0.42f, iy + icon * 0.85f),
+                new PointF(ix + icon * 0.90f, iy + icon * 0.20f)
+            });
+        }
+        else
+        {
+            var rect = new Rectangle(ix, iy, icon, icon);
+            using var trackPen = new Pen(Color.FromArgb(226, 232, 240), penW);
+            g.DrawEllipse(trackPen, rect);
+            float start = (float)((_animClock.ElapsedMilliseconds * 0.36) % 360.0);
+            using var sweep = new Pen(_accent, penW) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            g.DrawArc(sweep, rect, start, 100f);
+        }
+
+        const TextFormatFlags common = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter;
+        string clock = done
+            ? $"Loaded in {doneMs / 1000.0:0.0}s"
+            : est is double ee ? $"{elapsedMs / 1000.0:0.0}s / ~{ee / 1000.0:0.0}s" : $"{elapsedMs / 1000.0:0.0}s";
+        int clockW = TextRenderer.MeasureText(g, clock, _loaderFont, new Size(int.MaxValue, lineH), common).Width + (int)(6 * s);
+        int pad = (int)Math.Round(14 * s);
+        var clockRect = new Rectangle(w - pad - clockW, lineTop, clockW, lineH);
+        TextRenderer.DrawText(g, clock, _loaderFont, clockRect, Color.FromArgb(100, 116, 139), common | TextFormatFlags.Right);
+
+        string text = done && !string.IsNullOrWhiteSpace(ready)
+            ? ready!
+            : (string.IsNullOrWhiteSpace(detail) ? step : $"{step} — {detail}");
+        int tx = ix + icon + (int)Math.Round(8 * s);
+        var textRect = new Rectangle(tx, lineTop, Math.Max(10, clockRect.Left - tx - (int)(8 * s)), lineH);
+        TextRenderer.DrawText(g, text, _loaderFont, textRect,
+            done ? Color.FromArgb(21, 128, 61) : Color.FromArgb(51, 65, 85),
+            common | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
     }
 
     private int CardWidth => Math.Max(
@@ -315,20 +614,18 @@ public sealed class WorkflowGuideDialog : Form
         return card;
     }
 
-    protected override void OnFormClosing(FormClosingEventArgs e)
-    {
-        if (_remainingLockSeconds > 0 && e.CloseReason == CloseReason.UserClosing)
-            e.Cancel = true;
-        base.OnFormClosing(e);
-    }
-
     protected override void Dispose(bool disposing)
     {
-        if (disposing && _lockTimer != null)
+        if (disposing)
         {
-            _lockTimer.Stop();
-            _lockTimer.Dispose();
-            _lockTimer = null;
+            if (_animTimer != null)
+            {
+                _animTimer.Stop();
+                _animTimer.Dispose();
+                _animTimer = null;
+            }
+            _loaderFont?.Dispose();
+            _loaderFont = null;
         }
         base.Dispose(disposing);
     }

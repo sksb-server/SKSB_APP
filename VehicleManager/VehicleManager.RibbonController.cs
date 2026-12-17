@@ -3,6 +3,7 @@
 using System.Runtime.InteropServices;
 using ExcelDna.Integration;
 using ExcelDna.Integration.CustomUI;
+using SKSB_App.Core.Integration.Ai;
 using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Localization;
 using SKSB_App.Core.RuntimeUI.Guide;
@@ -75,6 +76,9 @@ public class RibbonController : ManagerRibbonBase
     // =========================================================================
     // 3. SORT & MATCH ODOMETERS CALLBACK
     // =========================================================================
+    protected override void RegisterCustomAiCommands() => AiCommandRegistry.Register(
+        AiCommand("vehicle.sort_heal_odometers", "Sort & Heal Odometers", "vehicle", AiCommandTier.Confirm, "Sort vehicle log rows and repair odometer readings.", ManagerAccessLevel.Edit,
+            () => OnSortAndHealOdometersClick(null!)));
     public void OnSortAndHealOdometersClick(IRibbonControl control)
     {
         if (AuthContext.IsCurrentWorkbookReadOnly) return;

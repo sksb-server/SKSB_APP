@@ -3,7 +3,9 @@ namespace SKSB_App.Core.WorkbookSave.Validation;
 using ExcelDna.Integration;
 using ExcelDna.Integration.CustomUI;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Ai;
 using SKSB_App.Core.Localization;
+using SKSB_App.Core.RuntimeUI.AiSearch;
 using SKSB_App.Core.RuntimeUI.BugReport;
 using SKSB_App.Core.RuntimeUI.Progress;
 using SKSB_App.Core.WorkbookOpen.Sheet;
@@ -196,6 +198,10 @@ public static class ValidationTaskPaneManager
     {
         errors ??= new List<ValidationIssue>();
         warnings ??= new List<ValidationIssue>();
+        if (errors.Count > 0 || warnings.Count > 0)
+        {
+            try { AiErrorContextBuffer.RecordValidationIssues(moduleName, errors, warnings); } catch { }
+        }
         AppLogger.Info($"[{moduleName}] Validation: {errors.Count} error(s), {warnings.Count} warning(s){(isClosing ? " (closing)" : string.Empty)}.");
 
         try
@@ -227,6 +233,21 @@ public static class ValidationTaskPaneManager
             }
 
             entry.Control.IssueSelected = issue => QueueMacro(() => NavigateToIssue(issue, wbObj), "navigate");
+            string askAiModule = entry.ModuleName;
+            Action? askAiAction = (errors.Count > 0 || warnings.Count > 0)
+                ? () =>
+                {
+                    try
+                    {
+                        ExcelAsyncUtil.QueueAsMacro(() =>
+                        {
+                            try { AiSearchTaskPaneManager.AskInActiveWorkbook(askAiModule, Loc.T("aiSearch.prompt.fixValidationIssues")); }
+                            catch { }
+                        });
+                    }
+                    catch { }
+                }
+                : null;
             entry.Control.SetIssues(
                 errors,
                 warnings,
@@ -238,7 +259,8 @@ public static class ValidationTaskPaneManager
                 WrapMacro(cloneAction, "clone history edits as new rows"),
                 WrapMacro(onKeepServerValues, "keep server values"),
                 WrapMacro(onSaveDraftAndClose, "save draft and close"),
-                WrapMacro(onDiscardDraftAndReload, "discard draft and reload"));
+                WrapMacro(onDiscardDraftAndReload, "discard draft and reload"),
+                askAiAction);
 
             entry.Pane.Visible = true;
 

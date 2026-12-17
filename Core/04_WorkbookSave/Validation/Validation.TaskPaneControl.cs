@@ -60,6 +60,7 @@ public class ValidationTaskPaneControl : UserControl, IValidationTaskPaneControl
     private readonly Button _btnKeepServer;
     private readonly Button _btnSaveDraftClose;
     private readonly Button _btnDiscardDraft;
+    private readonly Button _btnAskAi;
     private readonly DataGridView _grid;
 
     private static readonly Color ProceedBack = ColorTranslator.FromHtml("#16A34A");
@@ -82,6 +83,7 @@ public class ValidationTaskPaneControl : UserControl, IValidationTaskPaneControl
     private Action? _onKeepServerValues;
     private Action? _onSaveDraftAndClose;
     private Action? _onDiscardDraftAndReload;
+    private Action? _onAskAi;
     private bool _isClosing;
     private bool _isConflictMode;
     private bool _hasValidationRun;
@@ -212,6 +214,13 @@ public class ValidationTaskPaneControl : UserControl, IValidationTaskPaneControl
         _btnDiscardDraft.Visible = false;
         _btnDiscardDraft.Click += (_, _) => InvokeDraftAction(_onDiscardDraftAndReload);
 
+        _btnAskAi = CreateToolbarButton(EscapeMnemonic(Loc.T("aiSearch.askAiToFix")));
+        _btnAskAi.BackColor = AccentBack;
+        _btnAskAi.ForeColor = ColorTranslator.FromHtml("#1D4ED8");
+        _btnAskAi.FlatAppearance.BorderColor = AccentBorder;
+        _btnAskAi.Visible = false;
+        _btnAskAi.Click += (_, _) => _onAskAi?.Invoke();
+
         // RightToLeft flow: first added sits at the far right.
         rightFlow.Controls.Add(_btnProceed);
         rightFlow.Controls.Add(_btnSaveDraftClose);
@@ -221,6 +230,7 @@ public class ValidationTaskPaneControl : UserControl, IValidationTaskPaneControl
         rightFlow.Controls.Add(_btnRevertHistory);
         rightFlow.Controls.Add(_btnDiscardDraft);
         rightFlow.Controls.Add(_btnDebugQuit);
+        rightFlow.Controls.Add(_btnAskAi);
 
         _toolbar.Controls.Add(rightFlow);
         _toolbar.Controls.Add(leftFlow);
@@ -323,7 +333,8 @@ public class ValidationTaskPaneControl : UserControl, IValidationTaskPaneControl
         Action? onCloneHistoryAsNewRows = null,
         Action? onKeepServerValues = null,
         Action? onSaveDraftAndClose = null,
-        Action? onDiscardDraftAndReload = null)
+        Action? onDiscardDraftAndReload = null,
+        Action? onAskAi = null)
     {
         if (IsDisposed) return;
         if (InvokeRequired)
@@ -331,7 +342,7 @@ public class ValidationTaskPaneControl : UserControl, IValidationTaskPaneControl
             try
             {
                 BeginInvoke(new Action(() => SetIssues(errors, warnings, onRevalidate, onProceedWithSave, isClosing, onDebugQuitAnyway,
-                    onRevertHistoryEdits, onCloneHistoryAsNewRows, onKeepServerValues, onSaveDraftAndClose, onDiscardDraftAndReload)));
+                    onRevertHistoryEdits, onCloneHistoryAsNewRows, onKeepServerValues, onSaveDraftAndClose, onDiscardDraftAndReload, onAskAi)));
             }
             catch { }
             return;
@@ -347,6 +358,7 @@ public class ValidationTaskPaneControl : UserControl, IValidationTaskPaneControl
         _onKeepServerValues = onKeepServerValues;
         _onSaveDraftAndClose = onSaveDraftAndClose;
         _onDiscardDraftAndReload = onDiscardDraftAndReload;
+        _onAskAi = onAskAi;
         _isClosing = isClosing;
 #if DEBUG
         _onDebugQuitAnyway = isClosing ? onDebugQuitAnyway : null;
@@ -454,6 +466,9 @@ public class ValidationTaskPaneControl : UserControl, IValidationTaskPaneControl
         _btnCloneHistory.Text = EscapeMnemonic(Loc.T("valPane.btn.cloneHistory"));
         _btnSaveDraftClose.Text = EscapeMnemonic(Loc.T("valPane.btn.saveDraftClose"));
         _btnDiscardDraft.Text = EscapeMnemonic(Loc.T("valPane.btn.discardDraft"));
+        _btnAskAi.Text = EscapeMnemonic(Loc.T("aiSearch.askAiToFix"));
+        _btnAskAi.Visible = (e > 0 || w > 0) && _onAskAi != null;
+        _btnAskAi.Enabled = _btnAskAi.Visible;
 
         if (hasConflicts)
         {

@@ -3,6 +3,8 @@ namespace SKSB_App.Core.RuntimeUI.AiSearch;
 using ExcelDna.Integration;
 using ExcelDna.Integration.CustomUI;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Ai;
+using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Localization;
 using SKSB_App.Core.RuntimeUI.Ribbon;
 using SKSB_App.Core.RuntimeUI.TableSort;
@@ -39,7 +41,14 @@ public static class AiSearchTaskPaneManager
 
     private static List<DeterministicSearchHit> SnapshotButtons()
     {
-        lock (_registeredButtons) return new List<DeterministicSearchHit>(_registeredButtons);
+        List<DeterministicSearchHit> list;
+        lock (_registeredButtons) list = new List<DeterministicSearchHit>(_registeredButtons);
+        var seen = new HashSet<string>(list.Select(b => b.Id), StringComparer.OrdinalIgnoreCase);
+        foreach (var btn in AiCommandRegistry.GetTier1Buttons(AuthContext.ActiveModuleKey))
+        {
+            if (seen.Add(btn.Id)) list.Add(btn);
+        }
+        return list;
     }
 
     private static string BuildKey(dynamic xlApp, dynamic wb)
@@ -168,6 +177,35 @@ public static class AiSearchTaskPaneManager
             entry.Control.SetWorkbookContext(TableSortEngine.BuildAiWorkbookContext(entry.ModuleName));
         }
         catch { }
+    }
+
+    /// <summary>
+    /// One-click "Ask SKSB AI": makes sure the active workbook's AI Search pane is visible, then submits
+    /// <paramref name="question"/> as if the user typed it. Must be called on Excel's macro thread.
+    /// </summary>
+    public static void AskInActiveWorkbook(string? moduleName, string question)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(question)) return;
+            dynamic xlApp = ExcelDnaUtil.Application;
+            dynamic? wb = xlApp.ActiveWorkbook;
+            if (wb is null) return;
+            string key = BuildKey(xlApp, wb);
+
+            PruneDeadPanes();
+            string module = _panes.TryGetValue(key, out PaneEntry? existing) && !string.IsNullOrEmpty(existing.ModuleName)
+                ? existing.ModuleName
+                : (moduleName ?? string.Empty);
+            SetVisible(module, true);
+
+            if (_panes.TryGetValue(key, out PaneEntry? entry) && !entry.Control.IsDisposed)
+                entry.Control.SubmitQuestion(question);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[AiSearch] Ask SKSB AI failed ({ex.GetType().Name}: {ex.Message})");
+        }
     }
 
     /// <summary>Hides and deletes every tracked pane.</summary>

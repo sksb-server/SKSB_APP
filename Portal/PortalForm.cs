@@ -14,6 +14,7 @@ using SKSB_App.Core.RuntimeUI.AiSearch;
 using SKSB_App.Core.RuntimeUI.Auth;
 using SKSB_App.Core.RuntimeUI.BugReport;
 using SKSB_App.Core.RuntimeUI.Dictionary;
+using SKSB_App.Core.RuntimeUI.Guide;
 using SKSB_App.Core.RuntimeUI.Notifications;
 using SKSB_App.Core.RuntimeUI.Progress;
 
@@ -309,6 +310,42 @@ public class PortalForm : Form
 #if DEBUG
         _ = RefreshBugInboxCountAsync();
 #endif
+        RegisterPortalAiCommands();
+    }
+
+    private void RegisterPortalAiCommands()
+    {
+        void RunOnUi(Action action)
+        {
+            if (IsDisposed) return;
+            if (InvokeRequired) BeginInvoke(action);
+            else action();
+        }
+
+        AiCommandSpec Cmd(string id, Func<string> label, AiCommandTier tier, string desc, Action run, bool requireOnline = false, bool adminOnly = false)
+            => new(id, label, "portal", tier, () => desc, ManagerAccessLevel.None, _ => RunOnUi(run), requireOnline, adminOnly);
+
+        var specs = new List<AiCommandSpec>
+        {
+            Cmd("portal.report_bug", () => Loc.T("portal.reportBug"), AiCommandTier.Confirm, "Open the bug report form.", OpenBugReportDialog),
+            Cmd("portal.dictionary", () => Loc.T("portal.dictionary"), AiCommandTier.Safe, "Open the collective dictionary to correct or improve app wording and translations.", OpenCollectiveDictionaryDialog),
+            new AiCommandSpec("portal.switch_language", () => Loc.T("language.screentip"), "portal", AiCommandTier.Safe,
+                () => "Switch the app display language. args: lang=en|ms|zh|id|ms-en", ManagerAccessLevel.None,
+                args =>
+                {
+                    if (args == null || !args.TryGetValue("lang", out string? code)) return;
+                    string normalized = code.Trim().ToLowerInvariant();
+                    if (!AppLanguageInfo.All.Any(l => AppLanguageInfo.ToCode(l) == normalized)) return;
+                    RunOnUi(() => { Loc.SetLanguage(AppLanguageInfo.FromCode(normalized)); ApplyLanguage(); });
+                }),
+            Cmd("portal.upload_file", () => Loc.T("aiSearch.uploadToManager"), AiCommandTier.Confirm, "Pick a file to upload to a Manager.", () => _searchBar.ShowFilePicker(), requireOnline: true),
+            Cmd("portal.edit_template", () => Loc.T("portal.editTemplate"), AiCommandTier.Confirm, "Toggle Edit Template mode on the Portal.", () => { _editTemplateMode = !_editTemplateMode; UpdateEditTemplateVisuals(); }),
+        };
+#if DEBUG
+        specs.Add(Cmd("portal.bug_inbox", () => "Bug Inbox", AiCommandTier.Safe, "Open the Debug Bug Inbox.", () => { _ = OpenBugInboxFromPortalAsync(); }, requireOnline: true, adminOnly: true));
+        specs.Add(Cmd("portal.office_manager", () => "Office Manager", AiCommandTier.Safe, "Open the Office Manager dialog.", ShowOfficeManagerDialog, adminOnly: true));
+#endif
+        AiCommandRegistry.RegisterRange(specs);
     }
 
     private bool IsPortalFocused()
@@ -2478,9 +2515,16 @@ public class PortalForm : Form
         try
         {
             using var handoffEvent = new EventWaitHandle(false, EventResetMode.ManualReset, handoffEventName);
-            var result = await Task.Run(() => PortalRouter.LaunchWithTracking(pair, editTemplate: edit, handoffEventName: handoffEventName));
+            string? guidePipeName = edit ? null : $"SKSB_StartupGuide_{Guid.NewGuid():N}";
+            string? guideClosedEventName = edit ? null : $"Local\\SKSB_StartupGuideClosed_{Guid.NewGuid():N}";
+            var result = await Task.Run(() => PortalRouter.LaunchWithTracking(pair, editTemplate: edit, handoffEventName: handoffEventName, startupGuidePipeName: guidePipeName, startupGuideClosedEventName: guideClosedEventName));
             if (result.Outcome == PortalRouter.LaunchOutcome.Started && result.Process != null)
             {
+                if (!edit && guidePipeName != null)
+                {
+                    try { StartupGuideIpc.StartPortalPipeHost(managerKey, guidePipeName, result.Process, Handle, guideClosedEventName); }
+                    catch (Exception ex) { System.Diagnostics.Debug.WriteLine($"[Portal] Startup guide failed: {ex.Message}"); }
+                }
                 await Task.Run(() => WaitForExcelHandoff(result.Process, handoffEvent));
             }
         }

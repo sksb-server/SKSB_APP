@@ -1000,7 +1000,7 @@ internal static partial class SheetMapper
                     var rows = AttendanceRollupService.Run(date,
                         dayEntries,
                         record.Projects, record.WorkerAttendance, BoardContext.DayStartTime, BoardContext.LateCutOff, BoardContext.OTStartTime, BoardContext.NextDayStartTime,
-                        LeavesFor(date));
+                        LeavesFor(date), ScheduleBoardMapper.GetAutoAddedWorkerKeys());
                     WriteAttendanceRows(attendanceSheet, rows, record.Projects, date, dayEntries);
                 }
 
@@ -1039,6 +1039,7 @@ internal static partial class SheetMapper
                     .ToList();
 
                 ScheduleBoardMapper.SetDismissedProjects(record.DismissedProjects);
+                ScheduleBoardMapper.ClearAutoAddedHighlights();
                 // Saved copy becomes the draft baseline (server baseline only when it really reached PostgreSQL).
                 if (ServerEnvironment.IsOnline && !OfflineSnapshot.HasPendingSnapshot<ScheduleRecord>())
                     CaptureServerBaseline(record.DailyScheduleDate, record.Projects, null);
@@ -1306,6 +1307,48 @@ internal static partial class SheetMapper
         catch (Exception ex) { AppLogger.Warn($"[ScheduleManager] Planned Projects greying failed: {ex.Message}"); }
         try { StyleAttendanceTimeAndOtCells(attendanceSheet, rows); }
         catch (Exception ex) { AppLogger.Warn($"[ScheduleManager] Clock-In / Clock-Out styling failed: {ex.Message}"); }
+        try { HighlightUnscheduledProjectCheckIns(attendanceSheet, rows); }
+        catch (Exception ex) { AppLogger.Warn($"[ScheduleManager] Unscheduled check-in highlight failed: {ex.Message}"); }
+    }
+
+    /// <summary>Yellow-flags "Project Check-Ins" cells whose worker checked into a project that is not scheduled / not yet saved.</summary>
+    private static void HighlightUnscheduledProjectCheckIns(dynamic attendanceSheet, List<DailyWorkerAttendance> rows)
+    {
+        dynamic? table = null;
+        try { table = attendanceSheet.ListObjects[MasterTableName]; } catch { }
+        if (table == null) return;
+
+        dynamic? body = null;
+        try
+        {
+            foreach (dynamic lc in table.ListColumns)
+            {
+                if (string.Equals((string)lc.Name, "Project Check-Ins", StringComparison.OrdinalIgnoreCase)) { body = lc.DataBodyRange; break; }
+            }
+        }
+        catch { }
+        if (body == null) return;
+
+        try { body.Interior.ColorIndex = -4142; } catch { }
+        try { body.Font.ColorIndex = -4105; } catch { }
+        try { body.ClearComments(); } catch { }
+
+        int bodyRows = 0;
+        try { bodyRows = (int)body.Rows.Count; } catch { }
+        int count = Math.Min(rows.Count, bodyRows);
+        for (int i = 0; i < count; i++)
+        {
+            if (rows[i].UnscheduledCheckInProjects.Count == 0) continue;
+            try
+            {
+                dynamic cell = body.Cells[i + 1, 1];
+                cell.Interior.Color = 10284031;   // RGB(255,235,156)
+                cell.Font.Color = 22428;          // RGB(156,87,0)
+                ScheduleBoardMapper.ApplySizedComment(cell,
+                    $"⚠ Unscheduled check-in: {string.Join(", ", rows[i].UnscheduledCheckInProjects)} (not in Planned Projects).\nAuto-added to Schedule Whiteboard — save to confirm.");
+            }
+            catch { }
+        }
     }
 
     /// <summary>
@@ -1531,7 +1574,7 @@ internal static partial class SheetMapper
                     var rows = AttendanceRollupService.Run(date.Value,
                         dayEntries,
                         slots, existing, BoardContext.DayStartTime, BoardContext.LateCutOff, BoardContext.OTStartTime, BoardContext.NextDayStartTime,
-                        LeavesFor(date.Value));
+                        LeavesFor(date.Value), ScheduleBoardMapper.GetAutoAddedWorkerKeys());
                     ApplyProofDisplay(rows, date.Value, dayEntries);
                     bool hasProofCol = ScheduleFilesCoordinator.HasDailyProofColumn(attendanceSheet);
                     if (Signature(rows, hasProofCol) != Signature(existing, hasProofCol)) WriteAttendanceRows(attendanceSheet, rows, slots, date.Value, dayEntries);
@@ -1540,6 +1583,8 @@ internal static partial class SheetMapper
                         // A removed / re-added slot can change only the grey styling, not the row values.
                         try { GreyOffBoardPlannedProjects(attendanceSheet, rows, slots); }
                         catch (Exception ex) { AppLogger.Warn($"[ScheduleManager] Planned Projects greying failed: {ex.Message}"); }
+                        try { HighlightUnscheduledProjectCheckIns(attendanceSheet, rows); }
+                        catch (Exception ex) { AppLogger.Warn($"[ScheduleManager] Unscheduled check-in highlight failed: {ex.Message}"); }
                     }
                 }
 

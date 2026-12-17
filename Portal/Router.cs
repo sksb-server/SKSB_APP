@@ -8,6 +8,7 @@ using SKSB_App.Core.Bootstrap.Environment;
 using SKSB_App.Core.Bootstrap.Storage;
 using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
+using SKSB_App.Core.RuntimeUI.Guide;
 using SKSB_App.Core.RuntimeUI.Progress;
 
 public static class PortalRouter
@@ -67,7 +68,7 @@ public static class PortalRouter
 
     public static void Launch(TemplateAddInPair pair, bool editTemplate = false) => _ = LaunchWithTracking(pair, editTemplate);
 
-    public static LaunchResult LaunchWithTracking(TemplateAddInPair pair, bool editTemplate = false, string? handoffEventName = null)
+    public static LaunchResult LaunchWithTracking(TemplateAddInPair pair, bool editTemplate = false, string? handoffEventName = null, string? startupGuidePipeName = null, string? startupGuideClosedEventName = null)
     {
         string excelPath = ExcelRegistry.ExcelPath;
         if (string.IsNullOrEmpty(excelPath) || !File.Exists(excelPath))
@@ -147,6 +148,10 @@ public static class PortalRouter
             };
             if (!string.IsNullOrEmpty(handoffEventName))
                 startInfo.Environment[LoadingOverlay.LaunchHandoffEnvVar] = handoffEventName;
+            if (!string.IsNullOrEmpty(startupGuidePipeName))
+                startInfo.Environment[StartupGuideIpc.PipeEnvVar] = startupGuidePipeName;
+            if (!string.IsNullOrEmpty(startupGuideClosedEventName))
+                startInfo.Environment[StartupGuideIpc.ClosedEventEnvVar] = startupGuideClosedEventName;
             startInfo.Environment["SKSB_MANAGER_SESSION"] = "1";
 
             Process? started = Process.Start(startInfo);

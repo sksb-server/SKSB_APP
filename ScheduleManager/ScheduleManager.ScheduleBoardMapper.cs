@@ -19,7 +19,7 @@ using SKSB_App.Core.WorkbookSave.SheetMapper;
 ///   vehicles   : Col 0 Vehicle Plate | Col 1 Vehicle Type (icon) | Col 2 Current Odometer | Col 3 blank                   (4 rows: 15-18 / 31-34)
 /// Project Start / End are real Excel time values: a manual time typed / picked by the user (kept in <see cref="_manualTimes"/>,
 /// persisted as <see cref="DailyProjectSchedule.ActualStartTime"/> / <see cref="DailyProjectSchedule.ActualEndTime"/>), else an
-/// auto fallback (latest check-in / earliest exit) drawn in amber with a "⚠" prefix that is never read back as manual.
+/// auto fallback (latest check-in / earliest exit) drawn in blue with a "⚠" prefix that is never read back as manual.
 /// The template carries its own static labels; the board only writes the header row and the data blocks.
 /// The board is not a ListObject, so reads and writes are single 2D-array COM calls per block.
 /// </summary>
@@ -67,8 +67,10 @@ internal static class ScheduleBoardMapper
         ClearManualTimes();
     }
 
-    /// <summary>OLE (BGR) colour of auto-fallback times: RGB(180, 101, 0), a readable dark amber.</summary>
-    internal const int FallbackAmberColor = 0x0065B4;
+    /// <summary>OLE (BGR) colour of auto-fallback times: shared app-wide auto-default blue (#1D4ED8).</summary>
+    internal static readonly int AutoFallbackBlueColor = SKSB_App.Core.RuntimeUI.RuleEngine.RuleEvaluator.AutoDefaultFontOle;
+    /// <summary>OLE (BGR) amber header font for <see cref="HeaderStyle.Draft"/> projects.</summary>
+    private const int DraftHeaderAmberColor = 0x0065B4;
 
     private const string TimeFormat = "hh:mm";
     private static readonly string FallbackTimeFormat = $"\"{AttendanceRollupService.FallbackIcon} \"hh:mm";
@@ -487,7 +489,7 @@ internal static class ScheduleBoardMapper
                 };
                 if (projectId.Length > 0)
                 {
-                    // Manual times only (never the amber auto-fallback values drawn in the cells).
+                    // Manual times only (never the blue auto-fallback values drawn in the cells).
                     var manual = ManualTimesFor(band.Shift, projectId);
                     record.ActualStartTime = manual.Start;
                     record.ActualEndTime = manual.End;
@@ -897,6 +899,121 @@ internal static class ScheduleBoardMapper
             ? board
             : board.Concat(other.Select(s => s with { SlotIndex = OtherBoardSlotOffset + s.SlotIndex })).ToList();
 
+    // =========================================================================
+    // AUTO-ADDED UNSCHEDULED CHECK-INS (session-level, yellow until saved)
+    // =========================================================================
+    private sealed class AutoAddedWorkerComparer : IEqualityComparer<(Shifts Shift, string ProjectId, string WorkerName)>
+    {
+        public bool Equals((Shifts Shift, string ProjectId, string WorkerName) a, (Shifts Shift, string ProjectId, string WorkerName) b) =>
+            a.Shift == b.Shift
+            && string.Equals(a.ProjectId, b.ProjectId, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(a.WorkerName, b.WorkerName, StringComparison.OrdinalIgnoreCase);
+        public int GetHashCode((Shifts Shift, string ProjectId, string WorkerName) k) =>
+            HashCode.Combine(k.Shift, StringComparer.OrdinalIgnoreCase.GetHashCode(k.ProjectId), StringComparer.OrdinalIgnoreCase.GetHashCode(k.WorkerName));
+    }
+
+    private sealed class AutoAddedSlotComparer : IEqualityComparer<(Shifts Shift, string ProjectId)>
+    {
+        public bool Equals((Shifts Shift, string ProjectId) a, (Shifts Shift, string ProjectId) b) =>
+            a.Shift == b.Shift && string.Equals(a.ProjectId, b.ProjectId, StringComparison.OrdinalIgnoreCase);
+        public int GetHashCode((Shifts Shift, string ProjectId) k) =>
+            HashCode.Combine(k.Shift, StringComparer.OrdinalIgnoreCase.GetHashCode(k.ProjectId));
+    }
+
+    private static readonly HashSet<(Shifts Shift, string ProjectId, string WorkerName)> _sessionAutoAddedWorkers = new(new AutoAddedWorkerComparer());
+    private static readonly HashSet<(Shifts Shift, string ProjectId)> _sessionAutoAddedSlots = new(new AutoAddedSlotComparer());
+
+    private const string AutoAddedNote = "⚠ Auto-added from approved check-in (unscheduled) — save to confirm.";
+
+    internal static void ClearAutoAddedHighlights()
+    {
+        _sessionAutoAddedWorkers.Clear();
+        _sessionAutoAddedSlots.Clear();
+    }
+
+    internal static bool IsAutoAddedWorker(Shifts shift, string projectId, string workerName) =>
+        _sessionAutoAddedWorkers.Contains((shift, projectId.Trim(), workerName.Trim()));
+
+    /// <summary>(StaffId, normalized ProjectId) of board workers that are still unconfirmed auto-adds.</summary>
+    internal static HashSet<(long StaffId, string ProjectId)> GetAutoAddedWorkerKeys()
+    {
+        var keys = new HashSet<(long, string)>();
+        foreach (var (_, projectId, workerName) in _sessionAutoAddedWorkers)
+        {
+            long? id = Roster.FindStaff(workerName)?.Id;
+            if (id.HasValue) keys.Add((id.Value, AttendanceRollupService.NormalizeProjectId(projectId)));
+        }
+        return keys;
+    }
+
+    private static void PruneAutoAdded(Dictionary<Shifts, List<DailyProjectSchedule>> layouts)
+    {
+        _sessionAutoAddedWorkers.RemoveWhere(k =>
+            !layouts.TryGetValue(k.Shift, out var list)
+            || !list.Any(s => s.ProjectID.Trim().Equals(k.ProjectId, StringComparison.OrdinalIgnoreCase)
+                              && s.Workers.Contains(k.WorkerName, StringComparer.OrdinalIgnoreCase)));
+        _sessionAutoAddedSlots.RemoveWhere(k =>
+            !layouts.TryGetValue(k.Shift, out var list)
+            || !list.Any(s => s.ProjectID.Trim().Equals(k.ProjectId, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    private static void AutoAddUnscheduledCheckIns(Dictionary<Shifts, List<DailyProjectSchedule>> layouts, DateOnly date,
+        IReadOnlyList<AttendanceEntry> entries, IReadOnlyList<DailyProjectSchedule>? otherBoardSlots)
+    {
+        try
+        {
+            TimeSpan otOffset = AttendanceRollupService.ShiftOffset(BoardContext.OTStartTime, BoardContext.DayStartTime);
+            foreach (var e in AttendanceRollupService.ApprovedFor(entries, date, BoardContext.DayStartTime, BoardContext.NextDayStartTime)
+                         .Where(x => x.EntryType == AttendanceEntryType.CheckIn))
+            {
+                if (Roster.IsOfficeStaff(e.StaffID) || Roster.IsAdminStaff(e.StaffID)) continue;
+                string project = AttendanceRollupService.EffectiveEntryProject(e);
+                if (project.Length == 0
+                    || project.Equals(AttendanceRollupService.OfficeProjectName, StringComparison.OrdinalIgnoreCase)
+                    || StoreStaging.IsStoreStagingSlot(project)) continue;
+                string workerName = Roster.NameOf(e.StaffID);
+                if (string.IsNullOrWhiteSpace(workerName)) continue;
+
+                bool Lists(DailyProjectSchedule s) =>
+                    s.ProjectID.Trim().Equals(project, StringComparison.OrdinalIgnoreCase)
+                    && s.Workers.Contains(workerName, StringComparer.OrdinalIgnoreCase);
+                if (layouts.Values.Any(l => l.Any(Lists)) || (otherBoardSlots?.Any(Lists) ?? false)) continue;
+
+                Shifts shift = AttendanceRollupService.ShiftOffset(e.Date, e.Time, date, BoardContext.DayStartTime) >= otOffset
+                    ? Shifts.Night : Shifts.Morning;
+
+                Shifts targetShift = shift;
+                int idx = layouts[shift].FindIndex(s => s.ProjectID.Trim().Equals(project, StringComparison.OrdinalIgnoreCase));
+                if (idx < 0)
+                {
+                    Shifts other = shift == Shifts.Night ? Shifts.Morning : Shifts.Night;
+                    if (layouts.TryGetValue(other, out var otherList))
+                    {
+                        int oi = otherList.FindIndex(s => s.ProjectID.Trim().Equals(project, StringComparison.OrdinalIgnoreCase));
+                        if (oi >= 0) { targetShift = other; idx = oi; }
+                    }
+                }
+
+                if (idx >= 0)
+                {
+                    var list = layouts[targetShift];
+                    list[idx] = list[idx] with { Workers = new List<string>(list[idx].Workers) { workerName } };
+                }
+                else
+                {
+                    layouts[shift].Add(new DailyProjectSchedule
+                    {
+                        DailyScheduleDate = date, Shift = shift, ProjectID = project,
+                        Workers = new List<string> { workerName }
+                    });
+                    _sessionAutoAddedSlots.Add((shift, project));
+                }
+                _sessionAutoAddedWorkers.Add((targetShift, project, workerName));
+            }
+        }
+        catch (Exception ex) { AppLogger.Warn($"[ScheduleBoard] auto-add unscheduled check-ins failed: {ex.Message}"); }
+    }
+
     internal static void Render(object wsObj, DateOnly date, IReadOnlyList<DailyProjectSchedule> slots, IReadOnlyList<AttendanceEntry> entries,
         bool autoPopulate = false, BoardMode? modeOverride = null, IReadOnlyList<DailyProjectSchedule>? otherBoardSlots = null, bool seedManualTimes = true)
     {
@@ -907,6 +1024,14 @@ internal static class ScheduleBoardMapper
 
         BoardMode mode = modeOverride ?? ResolveBoardMode(wsObj);
         var layouts = Bands.ToDictionary(b => b.Shift, b => LayoutSlots(b.Shift, date, slots, autoPopulate, mode));
+
+        // Unscheduled approved check-ins are auto-added to the board (yellow until saved).
+        if (mode != BoardMode.DutiesOnly)
+        {
+            if (autoPopulate) { _sessionAutoAddedWorkers.Clear(); _sessionAutoAddedSlots.Clear(); }
+            else PruneAutoAdded(layouts);
+            AutoAddUnscheduledCheckIns(layouts, date, entries, otherBoardSlots);
+        }
 
         // Logical slots expand into visual chunks (>10 workers or >4 vehicles spill into "(k/n)" continuation slots).
         var visuals = Bands.ToDictionary(b => b.Shift, b => ExpandSpillover(wsObj, b.Shift, layouts[b.Shift], keepDrawnChunks: !autoPopulate));
@@ -960,6 +1085,8 @@ internal static class ScheduleBoardMapper
         PrepareColumns(ws, slotCount, drawn, previous);
 
         int cols = slotCount * SlotWidth;
+        var autoAddedWorkerCells = new HashSet<(int Row, int Col)>();
+        var autoAddedHeaderCells = new HashSet<(int Row, int Col)>();
         foreach (var band in Bands)
         {
             var visual = visuals[band.Shift];
@@ -1017,6 +1144,14 @@ internal static class ScheduleBoardMapper
                         workerComments[i, slot] = ScheduleMatchEngine.FormatBreakdown(profile, slotContext);
                     }
 
+                    if (_sessionAutoAddedWorkers.Contains((band.Shift, data.ProjectID.Trim(), name.Trim())))
+                    {
+                        autoAddedWorkerCells.Add((band.FirstWorkerRow + i, SlotColumn(slot)));
+                        workerComments[i, slot] = string.IsNullOrEmpty(workerComments[i, slot])
+                            ? AutoAddedNote
+                            : AutoAddedNote + "\n\n" + workerComments[i, slot];
+                    }
+
                     workers[i, c0] = name;
                     workers[i, c0 + 1] = string.Join(" ", skills.Select(BoardContext.IconFor).Where(s => s.Length > 0));
                     var resolved = staff != null && window != null
@@ -1032,6 +1167,11 @@ internal static class ScheduleBoardMapper
                         outFallback[i, slot] = resolved.OutIsFallback;
                         inNotes[i, slot] = resolved.InNote;
                         outNotes[i, slot] = resolved.OutNote;
+                        if (band.Shift == Shifts.Morning && resolved.EffectiveIn > BoardContext.LateCutOff)
+                        {
+                            var lateNote = $"[Yellow highlight] Late Day Work check-in (after {BoardContext.LateCutOff:HH:mm} Late Cut-Off — counts as 0.5 day).";
+                            inNotes[i, slot] = string.IsNullOrEmpty(inNotes[i, slot]) ? lateNote : inNotes[i, slot] + "\n" + lateNote;
+                        }
                     }
                 }
 
@@ -1103,6 +1243,13 @@ internal static class ScheduleBoardMapper
                 }
                 header[0, c0 + 1] = FormatPremixCell(data);
                 headerComments[slot] = h.Comment;
+                if (_sessionAutoAddedSlots.Contains((band.Shift, data.ProjectID.Trim())))
+                {
+                    autoAddedHeaderCells.Add((band.HeaderRow, SlotColumn(slot)));
+                    headerComments[slot] = string.IsNullOrEmpty(headerComments[slot])
+                        ? AutoAddedNote
+                        : AutoAddedNote + "\n\n" + headerComments[slot];
+                }
                 typeComments[slot] = BuildProjectTypeComment(data);
                 if (window != null)
                 {
@@ -1136,7 +1283,7 @@ internal static class ScheduleBoardMapper
                     switch (headerStyles[slot])
                     {
                         case HeaderStyle.Placeholder: hc.Font.Color = MutedHeaderColor; hc.Font.Italic = true; break;
-                        case HeaderStyle.Draft: hc.Font.Color = FallbackAmberColor; hc.Font.Italic = false; break;
+                        case HeaderStyle.Draft: hc.Font.Color = DraftHeaderAmberColor; hc.Font.Italic = false; break;
                         default: hc.Font.ColorIndex = -4105; hc.Font.Italic = false; break;
                     }
                 }
@@ -1155,7 +1302,7 @@ internal static class ScheduleBoardMapper
                         try { ApplySizedComment(ws.Cells[band.FirstWorkerRow + i, SlotColumn(slot) + 3], outNotes[i, slot]!); } catch { }
                 }
 
-            // Effective check-in / check-out: source-icon NumberFormats, amber font on auto-fallback times.
+            // Effective check-in / check-out: source-icon NumberFormats, blue font on auto-fallback times.
             for (int slot = 0; slot < slotCount; slot++)
             {
                 try
@@ -1191,7 +1338,7 @@ internal static class ScheduleBoardMapper
                 if (!string.IsNullOrEmpty(typeComments[slot]))
                     try { ApplySizedComment(ws.Cells[band.HeaderRow, SlotColumn(slot) + 1], typeComments[slot]!); } catch { }
 
-                // Project Start / End: plain "hh:mm" when manual (or empty), "⚠ hh:mm" in amber when auto-filled.
+                // Project Start / End: plain "hh:mm" when manual (or empty), "⚠ hh:mm" in blue when auto-filled.
                 StyleTimeCell(ws.Cells[band.HeaderRow, SlotColumn(slot) + 2], startFallback[slot] ? FallbackTimeFormat : TimeFormat, startFallback[slot]);
                 StyleTimeCell(ws.Cells[band.HeaderRow, SlotColumn(slot) + 3], endFallback[slot] ? FallbackTimeFormat : TimeFormat, endFallback[slot]);
                 if (!string.IsNullOrEmpty(startComments[slot]))
@@ -1213,14 +1360,14 @@ internal static class ScheduleBoardMapper
         var headerCells = new HashSet<(int Row, int Col)>(DuplicateProjectSlots(board.Where(b => !continuationSlots.Contains((b.Shift, b.SlotIndex))))
             .Select(d => (Bands.First(b => b.Shift == d.Shift).HeaderRow, SlotColumn(d.Slot))));
 
-        EnsureConditionalFormats(ws, slotCount, workerCells, headerCells);
+        EnsureConditionalFormats(ws, slotCount, workerCells, headerCells, autoAddedWorkerCells, autoAddedHeaderCells);
     }
 
-    /// <summary>Sets a time cell's NumberFormat (default "hh:mm") and its font: amber when auto-fallback, automatic otherwise.</summary>
+    /// <summary>Sets a time cell's NumberFormat (default "hh:mm") and its font: blue when auto-fallback, automatic otherwise.</summary>
     internal static void StyleTimeCell(dynamic cell, string? numberFormat, bool isFallback)
     {
         try { cell.NumberFormat = string.IsNullOrEmpty(numberFormat) ? TimeFormat : numberFormat; } catch { }
-        if (isFallback) { try { cell.Font.Color = FallbackAmberColor; } catch { } }
+        if (isFallback) { try { cell.Font.Color = AutoFallbackBlueColor; } catch { } }
         else { try { cell.Font.ColorIndex = -4105; } catch { } }
     }
 
@@ -1300,12 +1447,22 @@ internal static class ScheduleBoardMapper
                     dynamic proto = ws.Range[ws.Cells[band.HeaderRow, FirstSlotColumn], ws.Cells[band.LastVehicleRow, FirstSlotColumn + SlotWidth - 1]];
                     proto.Copy(ws.Cells[band.HeaderRow, SlotColumn(slot)]);
                 }
-                for (int k = 0; k < SlotWidth; k++)
-                {
-                    try { ws.Columns[SlotColumn(slot) + k].ColumnWidth = ws.Columns[FirstSlotColumn + k].ColumnWidth; } catch { }
-                }
             }
             try { dynamic xlApp = ExcelDna.Integration.ExcelDnaUtil.Application; xlApp.CutCopyMode = false; } catch { }
+
+            try
+            {
+                var protoWidths = new object[SlotWidth];
+                for (int k = 0; k < SlotWidth; k++)
+                    protoWidths[k] = ws.Cells[1, FirstSlotColumn + k].ColumnWidth;
+                for (int slot = 1; slot < slotCount; slot++)
+                    for (int k = 0; k < SlotWidth; k++)
+                        ws.Cells[1, SlotColumn(slot) + k].ColumnWidth = protoWidths[k];
+            }
+            catch (Exception wex)
+            {
+                AppLogger.Warn($"[ScheduleBoard] applying slot column widths failed: {wex.Message}");
+            }
 
             if (previous > slotCount)
             {
@@ -1373,6 +1530,13 @@ internal static class ScheduleBoardMapper
         if (DailyDispatchTokens.IsPlaceholder(data.ProjectID))
         {
             string company = DispatchCompanyLabel(data.ProjectID);
+            if (Roster.IsDutyPlaceholder(data.ProjectID))
+            {
+                // Duty slots never convert into an iJob on Save: staffed = normal, unstaffed = placeholder.
+                return data.Workers.Count > 0 || data.Vehicles.Count > 0
+                    ? (HeaderValueFor(data.ProjectID), $"Duty slot ({company})", HeaderStyle.Normal)
+                    : (HeaderValueFor(data.ProjectID), $"Duty slot ({company}) — assign staff or vehicles.", HeaderStyle.Placeholder);
+            }
             return (HeaderValueFor(data.ProjectID),
                 $"Daily Dispatch slot ({company}) — assign staff to create an iJob on Save.",
                 HeaderStyle.Placeholder);
@@ -1450,8 +1614,20 @@ internal static class ScheduleBoardMapper
         catch (Exception ex) { AppLogger.Warn($"[ScheduleBoard] duplicate highlight rule failed: {ex.Message}"); }
     }
 
+    private static void AddUnscheduledHighlight(dynamic ws, int row, int col)
+    {
+        try
+        {
+            dynamic fc = ws.Cells[row, col].FormatConditions.Add(2, Type.Missing, "=TRUE");   // xlExpression
+            fc.Interior.Color = 10284031;   // RGB(255,235,156)
+            fc.Font.Color = 22428;          // RGB(156,87,0)
+        }
+        catch (Exception ex) { AppLogger.Warn($"[ScheduleBoard] unscheduled highlight rule failed: {ex.Message}"); }
+    }
+
     private static void EnsureConditionalFormats(dynamic ws, int slotCount,
-        HashSet<(int Row, int Col)> workerCells, HashSet<(int Row, int Col)> headerCells)
+        HashSet<(int Row, int Col)> workerCells, HashSet<(int Row, int Col)> headerCells,
+        HashSet<(int Row, int Col)> autoAddedWorkerCells, HashSet<(int Row, int Col)> autoAddedHeaderCells)
     {
         const int xlExpression = 2;
         var cutOff = BoardContext.LateCutOff;
@@ -1465,7 +1641,11 @@ internal static class ScheduleBoardMapper
             }
             catch (Exception ex) { AppLogger.Warn($"[ScheduleBoard] clearing header rules failed: {ex.Message}"); }
             for (int slot = 0; slot < slotCount; slot++)
-                if (headerCells.Contains((band.HeaderRow, SlotColumn(slot)))) AddDuplicateHighlight(ws, band.HeaderRow, SlotColumn(slot));
+            {
+                var hk = (band.HeaderRow, SlotColumn(slot));
+                if (headerCells.Contains(hk)) AddDuplicateHighlight(ws, hk.HeaderRow, hk.Item2);
+                else if (autoAddedHeaderCells.Contains(hk)) AddUnscheduledHighlight(ws, hk.HeaderRow, hk.Item2);
+            }
 
             for (int slot = 0; slot < slotCount; slot++)
             {
@@ -1481,11 +1661,14 @@ internal static class ScheduleBoardMapper
                 }
                 catch (Exception ex) { AppLogger.Warn($"[ScheduleBoard] clearing duplicate rules failed: {ex.Message}"); }
                 for (int r = band.FirstWorkerRow; r <= band.LastWorkerRow; r++)
+                {
                     if (workerCells.Contains((r, SlotColumn(slot)))) AddDuplicateHighlight(ws, r, SlotColumn(slot));
+                    else if (autoAddedWorkerCells.Contains((r, SlotColumn(slot)))) AddUnscheduledHighlight(ws, r, SlotColumn(slot));
+                }
 
                 // Effective In / Out are real time values now: clear stale rules on both (also left over from the
                 // 3-column layout), then flag a late Day Work check-in on the In column only. A late check-in always
-                // keeps the worker's own punch, so this never overlaps the amber auto-fallback font.
+                // keeps the worker's own punch, so this never overlaps the blue auto-fallback font.
                 try { ws.Range[$"{inCol}{band.FirstWorkerRow}:{outCol}{band.LastWorkerRow}"].FormatConditions.Delete(); }
                 catch (Exception ex) { AppLogger.Warn($"[ScheduleBoard] clearing time rules failed: {ex.Message}"); }
 

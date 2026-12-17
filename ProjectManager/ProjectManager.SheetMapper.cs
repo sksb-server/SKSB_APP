@@ -282,12 +282,14 @@ internal static partial class SheetMapper
         {
             _knownStatuses.Clear();
             _knownStatusReasons.Clear();
+            _knownReferenceTooltips.Clear();
             foreach (var r in records)
             {
                 string key = RowDelta.NormUpperKey(r.ProjectCode);
                 if (key.Length == 0) continue;
                 _knownStatuses[key] = r.ProjectDetails.Status;
                 _knownStatusReasons[key] = r.ProjectDetails.StatusReason ?? string.Empty;
+                _knownReferenceTooltips[key] = r.ProjectDetails.ReferenceNoTooltip ?? string.Empty;
             }
         }
 
@@ -321,6 +323,7 @@ internal static partial class SheetMapper
                 ProjectFilesCoordinator.ApplyFileLabels(forSheet);
                 TableMapper.PopulateTableSafe<ProjectRecord>((object)ws, sheet.TableName, forSheet);
                 ProjectFilesCoordinator.StyleProjectFileColumns(ws, sheet.TableName);
+                ApplyReferenceNoNotes(ws, sheet.TableName);
                 // Sort + filter (saved view or Project Focus default) are reapplied by PopulateTableSafe via TableSortEngine.
 
                 var originals = forSheet.Select(r =>
@@ -371,6 +374,18 @@ internal static partial class SheetMapper
             if (code.Length == 0)
                 return ("New project — Upload First",
                     "To create a new project, upload its PO/LOA PDF, folder, or .zip in the 'New Entry & Files' pane on the left — AI creates the row automatically. Typing directly in Excel without a file only saves a local Draft (uncommitted) until a file is attached.");
+
+            if (string.Equals(snapshot.ColumnHeader, HdrReferenceNo, StringComparison.OrdinalIgnoreCase))
+            {
+                string? tip;
+                lock (_statusSync) _knownReferenceTooltips.TryGetValue(code.Trim().ToUpperInvariant(), out tip);
+                if (!string.IsNullOrWhiteSpace(tip))
+                {
+                    int nl = tip.IndexOf('\n');
+                    string tipBody = nl >= 0 ? tip[(nl + 1)..].Trim() : tip.Trim();
+                    if (tipBody.Length > 0) return ("Reference No Source", tipBody);
+                }
+            }
 
             string reason;
             lock (_statusSync) _knownStatusReasons.TryGetValue(code.Trim().ToUpperInvariant(), out reason!);
@@ -535,6 +550,12 @@ internal static partial class SheetMapper
             if (changedHeaders.Contains(HdrStatus))
                 HandleStatusColumnEdits(tableName, grid, changedRows);
 
+            if (changedHeaders.Contains(HdrReferenceNo))
+            {
+                try { HandleReferenceNoEdits(table, grid, changedRows); }
+                catch (Exception ex) { AppLogger.Warn($"[ProjectManager] Reference No note update failed: {ex.Message}"); }
+            }
+
             var codes = CollectKnownProjectCodes((object)ws.Parent, tableName, grid, codeCol);
 
             if (tableName == GeneralTableName)
@@ -574,6 +595,7 @@ internal static partial class SheetMapper
             : Companies().Find(idCol > 0 ? grid.Text(r, idCol) : string.Empty, nameCol > 0 ? grid.Text(r, nameCol) : string.Empty);
 
         bool codeDirty = false, sqlDirty = false;
+        var autoCells = new List<(int Row, int Col)>();
 
         foreach (int r in rows)
         {
@@ -615,6 +637,7 @@ internal static partial class SheetMapper
                     string next = NextCode(prefix, codes, projName, start, compForCode);
                     codes.Add(next);
                     grid.Set(r, codeCol, next);
+                    autoCells.Add((r, codeCol));
                     codeDirty = true;
                 }
             }
@@ -640,6 +663,7 @@ internal static partial class SheetMapper
                         if (!string.Equals(target, sqlCurrent, StringComparison.Ordinal))
                         {
                             grid.Set(r, sqlCol, target);
+                            autoCells.Add((r, sqlCol));
                             sqlCurrent = target;
                             sqlDirty = true;
                         }
@@ -654,6 +678,7 @@ internal static partial class SheetMapper
                 if (companyDefault.Length > 0)
                 {
                     grid.Set(r, sqlCol, companyDefault);
+                    autoCells.Add((r, sqlCol));
                     sqlDirty = true;
                 }
             }
@@ -661,6 +686,7 @@ internal static partial class SheetMapper
 
         if (codeDirty) grid.WriteColumn(codeCol);
         if (sqlDirty) grid.WriteColumn(sqlCol);
+        grid.MarkAutoDefaulted(autoCells);
     }
 
     private static void AutoFillInternalRows(TableGrid grid, SortedSet<int> rows, HashSet<string> codes, HashSet<string> changedHeaders)
@@ -669,6 +695,7 @@ internal static partial class SheetMapper
         int nameCol = grid.Col(HdrProjectName);
         int startCol = grid.Col(HdrStartDate);
         bool dirty = false;
+        var autoCells = new List<(int Row, int Col)>();
 
         foreach (int r in rows)
         {
@@ -680,10 +707,12 @@ internal static partial class SheetMapper
             string next = NextInternalCode(codes, start);
             codes.Add(next);
             grid.Set(r, codeCol, next);
+            autoCells.Add((r, codeCol));
             dirty = true;
         }
 
         if (dirty) grid.WriteColumn(codeCol);
+        grid.MarkAutoDefaulted(autoCells);
     }
 
     // -------------------------------------------------------------------------
@@ -694,6 +723,96 @@ internal static partial class SheetMapper
     private static readonly object _statusSync = new();
     private static readonly Dictionary<string, ProjectStatus> _knownStatuses = new(StringComparer.OrdinalIgnoreCase);
     private static readonly Dictionary<string, string> _knownStatusReasons = new(StringComparer.OrdinalIgnoreCase);
+
+    // -------------------------------------------------------------------------
+    // 7a-2. REFERENCE NO PROVENANCE NOTES (hover-only Excel cell notes)
+    // -------------------------------------------------------------------------
+    private const string HdrReferenceNo = "Reference No";
+    private static readonly Dictionary<string, string> _knownReferenceTooltips = new(StringComparer.OrdinalIgnoreCase);
+
+    private static void ApplyReferenceNoNotes(dynamic ws, string tableName)
+    {
+        try
+        {
+            dynamic table = ws.ListObjects[tableName];
+            dynamic? body = table.DataBodyRange;
+            if (body == null) return;
+            dynamic? codeBody = null, refBody = null;
+            try { codeBody = table.ListColumns[HdrProjectCode].DataBodyRange; } catch { }
+            try { refBody = table.ListColumns[HdrReferenceNo].DataBodyRange; } catch { }
+            if (codeBody == null || refBody == null) return;
+
+            try { refBody.ClearComments(); } catch { }
+
+            int rows = Convert.ToInt32(codeBody.Rows.Count);
+            if (rows <= 0) return;
+            object[,] codes = TableMapper.GetRange2DValues(codeBody, rows, 1);
+            int lb = codes.GetLowerBound(0);
+
+            for (int r = 1; r <= rows; r++)
+            {
+                string code = (Convert.ToString(codes[lb + r - 1, codes.GetLowerBound(1)], CultureInfo.InvariantCulture) ?? string.Empty).Trim().ToUpperInvariant();
+                if (code.Length == 0) continue;
+                string? tip;
+                lock (_statusSync) _knownReferenceTooltips.TryGetValue(code, out tip);
+                if (string.IsNullOrWhiteSpace(tip)) continue;
+                SetReferenceNoCellNote(refBody.Cells[r, 1], tip);
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ProjectManager] Reference No notes skipped on '{tableName}': {ex.Message}");
+        }
+    }
+
+    private static void SetReferenceNoCellNote(dynamic cell, string noteText)
+    {
+        try { cell.ClearComments(); } catch { }
+        if (string.IsNullOrWhiteSpace(noteText)) return;
+        try
+        {
+            dynamic comment = cell.AddComment(noteText);
+            try { comment.Visible = false; } catch { }
+            try
+            {
+                dynamic shape = comment.Shape;
+                try { shape.Fill.ForeColor.RGB = 0xEEF5F7; } catch { }       // #F7F5EE (BGR)
+                try { shape.Line.ForeColor.RGB = 0xA8BFC5; } catch { }       // #C5BFA8 (BGR)
+                try { shape.Line.Weight = 0.75; } catch { }
+                try { shape.TextFrame.AutoSize = true; } catch { }
+                try
+                {
+                    dynamic font = shape.TextFrame.Characters().Font;
+                    font.Name = "Segoe UI";
+                    font.Size = 9;
+                }
+                catch { }
+            }
+            catch { }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ProjectManager] Reference No note failed: {ex.Message}");
+        }
+    }
+
+    private static void HandleReferenceNoEdits(dynamic table, TableGrid grid, SortedSet<int> changedRows)
+    {
+        int refCol = grid.Col(HdrReferenceNo);
+        int codeCol = grid.Col(HdrProjectCode);
+        if (refCol < 1 || codeCol < 1) return;
+        dynamic refBody = table.ListColumns[HdrReferenceNo].DataBodyRange;
+        foreach (int r in changedRows)
+        {
+            string code = RowDelta.NormUpperKey(grid.Text(r, codeCol));
+            if (code.Length == 0) continue;
+            string tip = grid.Text(r, refCol).Length == 0
+                ? string.Empty
+                : "Reference No Source\nSource: Manual entry (edited in Excel)";
+            lock (_statusSync) _knownReferenceTooltips[code] = tip;
+            SetReferenceNoCellNote(refBody.Cells[r, 1], tip);
+        }
+    }
 
     internal static void RegisterStatusDropdown()
         => CustomDropdowns.Register(IsStatusCell, BuildStatusDropdown);
@@ -780,7 +899,7 @@ internal static partial class SheetMapper
             && !ProjectFilesCoordinator.HasAnyPendingUpload(code))
             return ProjectStatus.Draft;
         if (internalTable && !actual.HasValue && code.Length > 0
-            && !code.StartsWith("VEH-", StringComparison.OrdinalIgnoreCase)
+            && !ProjectStatusRules.IsVehicleInternalProject(code, grid.Text(r, grid.Col("Type")))
             && !code.StartsWith("DUTY-", StringComparison.OrdinalIgnoreCase))
         {
             bool found;
@@ -1188,6 +1307,15 @@ internal static partial class SheetMapper
         public string Text(int r, int c) => c < 1 ? string.Empty : Convert.ToString(Get(r, c), CultureInfo.InvariantCulture)?.Trim() ?? string.Empty;
 
         public void Set(int r, int c, object? value) => _values[r - 1 + _rowBase, c - 1 + _colBase] = value;
+
+        /// <summary>Marks the given 1-based body cells as auto-defaulted (blue font).</summary>
+        public void MarkAutoDefaulted(IEnumerable<(int Row, int Col)> cells)
+        {
+            foreach (var (r, c) in cells)
+            {
+                try { RuleEvaluator.MarkAutoDefaulted(_body.Cells[r, c]); } catch { }
+            }
+        }
 
         public bool RowHasAnyValue(int r)
         {

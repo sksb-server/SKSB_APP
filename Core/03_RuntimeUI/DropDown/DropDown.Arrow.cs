@@ -545,6 +545,7 @@ public static class Arrow
                         try
                         {
                             WriteSelectedValueToCell(singleCell, targetItem, rule, prevText);
+                            RuleEvaluator.ClearAutoDefaultStyle(singleCell);
                         }
                         finally
                         {

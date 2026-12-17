@@ -1,8 +1,9 @@
-namespace SKSB_App.ClaimManager;
+﻿namespace SKSB_App.ClaimManager;
 
 using System.Runtime.InteropServices;
 using ExcelDna.Integration;
 using ExcelDna.Integration.CustomUI;
+using SKSB_App.Core.Integration.Ai;
 using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.RuntimeUI.Guide;
 using SKSB_App.Core.RuntimeUI.Ribbon;
@@ -52,6 +53,8 @@ public class RibbonController : ManagerRibbonBase
     public void OnSplitClaimClicked(IRibbonControl control) =>
         ExcelAsyncUtil.QueueAsMacro(() => SheetMapper.RunSplitActiveClaim());
 
+    protected override void RegisterCustomAiCommands() => AiCommandRegistry.Register(
+        AiCommand("claim.split_claim", "Split Claim", "claim", AiCommandTier.Confirm, "Split the selected claim.", ManagerAccessLevel.Edit, () => OnSplitClaimClicked(null!)));
     protected override string FileTreeManagerKey => "claim";
 
     protected override void OnFileTreeNavigateToEntity(string entityId) => SheetMapper.SelectClaimRow(entityId);

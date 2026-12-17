@@ -356,6 +356,8 @@ public static class TableMapper
 
                 // 3. Write data
                 colRange.Value2 = colData;
+                if (rule?.DefaultRule != null || rule?.CalculateRule?.Mode == CalculationMode.DefaultOnly)
+                    RuleEvaluator.ClearAutoDefaultStyleForRange(colRange);
                 if (rule?.IsLocked == true)
                     RuleRegistry.ApplyCalculatedColumnLock(colRange, rule);
 
@@ -373,6 +375,11 @@ public static class TableMapper
             string finalRangeAddr = table.Range?.Address?.ToString() ?? "N/A";
             AppLogger.Info($"[{tName}] Physical verify after write: DataRows={finalPhysicalRows}, Range={finalRangeAddr}");
             TableSortEngine.ReapplySavedSort(table, skipIfMatching: false);
+            if (records.Count > 0)
+            {
+                try { RuleEvaluator.EvaluateAndHealTable(worksheet, table); }
+                catch (Exception healEx) { AppLogger.Warn($"[{tName}] Post-populate EvaluateAndHealTable skipped: {healEx.Message}"); }
+            }
             StackedEntryGuard.CaptureTableSnapshot(worksheet, table);
         }
         catch (Exception ex)

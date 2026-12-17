@@ -1,6 +1,7 @@
 namespace SKSB_App.Core.RuntimeUI.BugReport;
 
 #if !DEBUG
+using Accessibility;
 using System.Collections.Concurrent;
 using System.Drawing;
 using System.Drawing.Imaging;
@@ -197,12 +198,15 @@ internal static class ExcelPopupWatcher
         "replace the contents of the destination cells",
         "validation issues panel at the bottom of excel", "saving to the server is blocked until all errors are resolved",
         "saving is blocked until all errors are resolved", "critical validation errors were found",
-        "concurrent edit conflict(s) were detected", "you have a local draft with unfixed errors"
+        "concurrent edit conflict(s) were detected", "you have a local draft with unfixed errors",
+        "row deletion is disabled for", "categorized as an additive / transaction log table",
+        "individual rows cannot be deleted", "preserves historical records"
     };
 
     private static readonly string[] IgnoredTitlePhrases =
     {
-        "— Save Blocked", "— Validation Warnings", "— Concurrent Edit Conflict", "- Data Integrity Check", "Upload Rejected", "— Discard Local Draft"
+        "— Save Blocked", "— Validation Warnings", "— Concurrent Edit Conflict", "- Data Integrity Check", "Upload Rejected", "— Discard Local Draft",
+        "Deletion Blocked", "Save Blocked", "Edit Blocked", "Action Blocked", "Access Denied", "Permission Denied", "Read-Only"
     };
 
     private static readonly string[] ErrorKeywords =
@@ -267,7 +271,10 @@ internal static class ExcelPopupWatcher
                 return true;
             }, IntPtr.Zero);
 
-            string body = string.Join(Environment.NewLine, bodyLines);
+            if (bodyLines.Count == 0 && cls == "NUIDialog")
+                bodyLines.AddRange(ExtractAccessibleText(hwnd, title));
+
+            string body =string.Join(Environment.NewLine, bodyLines);
             string? category = Classify(cls, title, body, buttons, hasIcon, managedCategory);
             if (category == null) return;
 
@@ -291,6 +298,74 @@ internal static class ExcelPopupWatcher
         catch { }
     }
 
+    // MSAA fallback for Office DirectUI (NUIDialog) windows that expose no Win32 child text. Bounded and never throws.
+    private const int OBJID_CLIENT = -4;
+    private const int AccMaxDepth = 8, AccMaxNodes = 64;
+    private static readonly Guid IID_IAccessible = new("618736E0-3C3D-11CF-810C-00AA00389B71");
+    private static readonly HashSet<string> AccSkipLabels = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "OK", "OK to All", "Cancel", "Close", "Help"
+    };
+
+    private static List<string> ExtractAccessibleText(IntPtr hwnd, string title)
+    {
+        var result = new List<string>();
+        try
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            Guid iid = IID_IAccessible;
+            if (AccessibleObjectFromWindow(hwnd, unchecked((uint)OBJID_CLIENT), ref iid, out IAccessible? root) != 0 || root == null)
+                return result;
+            int nodes = 0;
+            WalkAccessible(root, 0, ref nodes, title, seen, result);
+        }
+        catch { }
+        return result;
+    }
+
+    private static void AddAccText(string? s, string title, HashSet<string> seen, List<string> result)
+    {
+        string t = (s ?? string.Empty).Trim();
+        if (t.Length == 0 || t.Equals(title, StringComparison.Ordinal) || AccSkipLabels.Contains(t)) return;
+        if (seen.Add(t)) result.Add(t);
+    }
+
+    private static void WalkAccessible(IAccessible acc, int depth, ref int nodes, string title, HashSet<string> seen, List<string> result)
+    {
+        if (depth > AccMaxDepth || nodes >= AccMaxNodes) return;
+        nodes++;
+        try
+        {
+            object self = 0; // CHILDID_SELF
+            try { AddAccText(acc.get_accName(self), title, seen, result); } catch { }
+            try { AddAccText(acc.get_accValue(self), title, seen, result); } catch { }
+
+            int count;
+            try { count = acc.accChildCount; } catch { return; }
+            if (count <= 0) return;
+            count = Math.Min(count, AccMaxNodes - nodes);
+            if (count <= 0) return;
+
+            var kids = new object[count];
+            if (AccessibleChildren(acc, 0, count, kids, out int got) != 0) return;
+            for (int i = 0; i < got && nodes < AccMaxNodes; i++)
+            {
+                object? k = kids[i];
+                if (k is IAccessible child)
+                {
+                    WalkAccessible(child, depth + 1, ref nodes, title, seen, result);
+                }
+                else if (k is int id)
+                {
+                    nodes++;
+                    try { AddAccText(acc.get_accName(id), title, seen, result); } catch { }
+                    try { AddAccText(acc.get_accValue(id), title, seen, result); } catch { }
+                }
+            }
+        }
+        catch { }
+    }
+
     private static bool IsTextClass(string cls) =>
         cls.Equals("Static", StringComparison.OrdinalIgnoreCase) ||
         cls.Equals("Edit", StringComparison.OrdinalIgnoreCase) ||
@@ -305,6 +380,9 @@ internal static class ExcelPopupWatcher
     {
         // a) Managed WinForms windows resolved on the UI thread (own dialogs were already ignored).
         if (managedCategory != null) return managedCategory;
+
+        // a2) Non-critical ribbon icon errors (bad imageMso / unknown built-in control ID) are noise.
+        if (Has(title, "Custom UI Runtime Error") && (Has(body, "Unknown Office control ID") || Has(body, "imageMso"))) return null;
 
         // b) Explicit error popups by title/body.
         if (Has(title, "Diagnostic Display") || Has(title, "Excel-DNA")) return "Excel-DNA-Display";
@@ -512,5 +590,13 @@ internal static class ExcelPopupWatcher
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
+
+    [DllImport("oleacc.dll")]
+    private static extern int AccessibleObjectFromWindow(IntPtr hwnd, uint dwId, ref Guid riid,
+        [MarshalAs(UnmanagedType.Interface)] out IAccessible? ppvObject);
+
+    [DllImport("oleacc.dll")]
+    private static extern int AccessibleChildren(IAccessible paccContainer, int iChildStart, int cChildren,
+        [Out, MarshalAs(UnmanagedType.LPArray, ArraySubType = UnmanagedType.Struct)] object[] rgvarChildren, out int pcObtained);
 #endif
 }

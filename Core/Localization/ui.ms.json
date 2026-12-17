@@ -5,7 +5,7 @@
 
   "language.label": "Bahasa",
   "language.screentip": "Bahasa Paparan",
-  "language.supertip": "Pilih bahasa untuk reben SKSB, dialog dan Portal. Pilihan anda disimpan pada PC ini dan dikongsi oleh Portal dan Excel.",
+  "language.supertip": "Pilih bahasa untuk reben SKSB, dialog dan Portal. Pilihan anda disimpan pada PC ini dan dikongsi oleh Portal dan Excel. Anda juga boleh minta Pembantu SKSB dalam bahasa pilihan anda untuk menukarnya, dan guna Kamus untuk membetulkan perkataan atau terjemahan dalam aplikasi.",
 
   "module.schedule.name": "Pengurus Jadual",
   "module.schedule.desc": "Log biometrik, syif & agihan tapak kerja",
@@ -906,6 +906,9 @@
   "aiSearch.paneTitle": "Carian AI",
   "aiSearch.placeholder": "Cari butang, lajur, data...",
   "aiSearch.askAi": "Tanya AI",
+  "aiSearch.askAiToFix": "Tanya SKSB AI",
+  "aiSearch.prompt.fixImportErrors": "Bantu saya baiki ralat import {0} ini.",
+  "aiSearch.prompt.fixValidationIssues": "Bantu saya baiki isu pengesahan dalam buku kerja ini.",
   "aiSearch.autoDisplay": "Papar automatik",
   "aiSearch.showInManager": "Tunjuk dalam Manager",
   "aiSearch.openInManager": "Buka dalam Manager",
@@ -931,11 +934,13 @@
   "aiSearch.assistantBadge": "AI",
   "aiSearch.newChat": "Sembang Baru",
   "aiSearch.send": "Hantar",
+  "aiSearch.cancel": "Batal",
+  "aiSearch.requestCancelled": "Permintaan dibatalkan.",
   "aiSearch.followUpPlaceholder": "Tanya soalan susulan... (Enter untuk hantar, Shift+Enter untuk baris baharu)",
   "aiSearch.uploadFile": "Muat Naik Fail",
   "aiSearch.uploadAndOpen": "Muat Naik & Buka dalam Pengurus",
   "aiSearch.you": "Anda",
   "aiSearch.relatedRecords": "Rekod Berkaitan ({0})",
   "aiSearch.openSpecificManager": "Buka {0}",
-  "aiSearch.welcomeMessage": "Hai! Saya Pembantu SKSB. Tanya saya cara menggunakan aplikasi, atau cari projek dan jadual."
+  "aiSearch.welcomeMessage": "Hai! Saya Pembantu SKSB. Tanya saya cara menggunakan aplikasi, atau cari projek dan jadual.\n\n💡 Petua: terus bercakap dengan saya dalam bahasa pilihan anda (EN, BM, 中文, ID, Manglish) - anda juga boleh minta saya tukar bahasa aplikasi. Nampak perkataan atau terjemahan yang janggal? Minta saya buka Kamus untuk membetulkannya."
 }

@@ -64,10 +64,8 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
     private readonly Panel _treeCard = new();
     private readonly Panel _footer = new();
     private readonly Button _refreshButton = new();
-    private readonly Button _evaluateButton = new();
     private readonly Button _oneDriveButton = new();
     private readonly ToolTip _toolbarTips = new();
-    private TableLayoutPanel _toolbarRow1 = null!;
     private readonly ComboBox _filterCombo = new();
     private readonly TextBox _searchBox = new();
     private readonly Button _clearSearchButton = new();
@@ -308,35 +306,29 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         _actionBar.Padding = new Padding(0, Px(6), 0, Px(6));
 
         _refreshButton.Text = "↻ Refresh";
-        _evaluateButton.Text = "✦ Evaluate";
         _oneDriveButton.Text = "☁ OneDrive";
         StyleFlat(_refreshButton, CardBack, TextPrimary, CardBorder, 1, false);
-        StyleFlat(_oneDriveButton, CardBack, TextPrimary, CardBorder, 1, false);
-        StyleFlat(_evaluateButton, AccentSoft, Accent, Color.FromArgb(195, 217, 252), 1, true);
+        StyleFlat(_oneDriveButton, AccentSoft, Accent, Color.FromArgb(195, 217, 252), 1, true);
         _refreshButton.Click += async (_, _) => await LoadTreeAsync(refresh: true);
         _oneDriveButton.Click += async (_, _) => await OpenRootInOneDriveAsync();
-        _evaluateButton.Click += async (_, _) => await EvaluateSelectionAsync();
         _toolbarTips.SetToolTip(_oneDriveButton, "Open server files root folder in OneDrive");
-        _toolbarTips.SetToolTip(_evaluateButton, "Evaluate pending files with AI");
-        _toolbarRow1 = new TableLayoutPanel
+        var row1 = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
             Height = Px(30),
-            ColumnCount = 3,
+            ColumnCount = 2,
             RowCount = 1,
             BackColor = Color.Transparent,
             Margin = Padding.Empty,
             Padding = Padding.Empty
         };
-        for (int i = 0; i < 3; i++) _toolbarRow1.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
-        _toolbarRow1.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        row1.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        row1.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+        row1.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         _refreshButton.Margin = new Padding(0, 0, Px(3), 0);
-        _oneDriveButton.Margin = new Padding(Px(3), 0, Px(3), 0);
-        _evaluateButton.Margin = new Padding(Px(3), 0, 0, 0);
-        _toolbarRow1.Controls.Add(_refreshButton, 0, 0);
-        _toolbarRow1.Controls.Add(_oneDriveButton, 1, 0);
-        _toolbarRow1.Controls.Add(_evaluateButton, 2, 0);
-        var row1 = _toolbarRow1;
+        _oneDriveButton.Margin = new Padding(Px(3), 0, 0, 0);
+        row1.Controls.Add(_refreshButton, 0, 0);
+        row1.Controls.Add(_oneDriveButton, 1, 0);
 
         var showLabel = new Label
         {
@@ -641,31 +633,10 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         _dropZone.AllowDrop = !ro;
         _dropLabel.AllowDrop = !ro;
         _tree.AllowDrop = !ro;
-        bool showEval = !ro && !IsScheduleMode();
-        _evaluateButton.Enabled = !ro;
         _searchBox.PlaceholderText = IsScheduleMode() ? "Search date, staff ID or file…" : "Search project or file…";
         UpdateDropLabel();
         UpdateChevron();
         _uploadCard.Visible = !ro;
-        _evaluateButton.Visible = showEval;
-        if (_toolbarRow1 != null)
-        {
-            var styles = _toolbarRow1.ColumnStyles;
-            if (!showEval)
-            {
-                styles[0] = new ColumnStyle(SizeType.Percent, 50);
-                styles[1] = new ColumnStyle(SizeType.Percent, 50);
-                styles[2] = new ColumnStyle(SizeType.Absolute, 0);
-                _oneDriveButton.Margin = new Padding(Px(3), 0, 0, 0);
-            }
-            else
-            {
-                styles[0] = new ColumnStyle(SizeType.Percent, 33.33f);
-                styles[1] = new ColumnStyle(SizeType.Percent, 33.33f);
-                styles[2] = new ColumnStyle(SizeType.Percent, 33.33f);
-                _oneDriveButton.Margin = new Padding(Px(3), 0, Px(3), 0);
-            }
-        }
         UpdateTargetLabel();
         UpdateOneDriveButtonState();
     }
@@ -1053,7 +1024,7 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
                 "2. REFRESH EXCEL\n" +
                 "   Click the green reload banner once processing finishes to refresh OdometersTable.\n\n" +
                 "3. FAILED FILES\n" +
-                "   If a file shows [Eval Failed], hover over it for details, then right-click → 'Re-evaluate File with AI' or click '✦ Evaluate Pending'.\n\n" +
+                "   If a file shows [Eval Failed], hover over it for details, then right-click → 'Re-evaluate File with AI'.\n\n" +
                 "4. BROWSING FILES\n" +
                 "   Double-click any file to open it read-only, or right-click → 'Jump to Row in Excel'.",
                 "How to Use New Entry & Files — Vehicle Manager", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -1066,13 +1037,13 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
               "2. NO UPLOAD = DRAFT (UNCOMMITTED)\n   Typing a project directly in Excel without a file only saves a local Draft on your PC (not committed to the server). Upload the PO/LOA via the dropzone or right-click → 'Upload File(s) Here' to commit it and unlock Active status.\n\n" +
               "3. FIXING AI DETAILS OR FAILED FILES\n" +
               "   • Click the green reload banner once AI finishes, then edit any cell directly in Excel and Save.\n" +
-              "   • If a file shows [Eval Failed], hover over it for details, then right-click → 'Re-evaluate File with AI' (retries in Vision mode) or click '✦ Evaluate Pending'.\n\n" +
+              "   • If a file shows [Eval Failed], hover over it for details, then right-click → 'Re-evaluate File with AI' (retries in Vision mode).\n\n" +
               "4. BROWSING FILES\n" +
               "   Double-click any file to open a read-only copy, or right-click → 'Jump to Row in Excel'. Files are read-only and upload-only so nothing can be accidentally deleted."
             : "1. NEW CLAIMS START WITH AN UPLOAD (REQUIRED)\n   Drag & drop receipts/invoices directly onto a Project folder below (filed into 05_Claims with Project ID pre-filled), or drop into the top dropzone to send to Inbox (auto-sorted by AI). AI creates the claim row automatically.\n\n" +
               "2. NO UPLOAD = DRAFT (UNCOMMITTED)\n   Typing a claim directly in Excel without a receipt only keeps it as an uncommitted Draft. Upload the receipt onto the left pane (or its Draft folder) to commit it.\n\n" +
               "3. FAILED FILES\n" +
-              "   If a file shows [Eval Failed], hover over it for details, then right-click → 'Re-evaluate File with AI' (Vision mode) or click '✦ Evaluate Pending'.\n\n" +
+              "   If a file shows [Eval Failed], hover over it for details, then right-click → 'Re-evaluate File with AI' (Vision mode).\n\n" +
               "4. BROWSING FILES\n" +
               "   Double-click any file to open a read-only copy, or right-click → 'Jump to Row in Excel'. Files are upload-only so nothing can be accidentally deleted.";
         MessageBox.Show(this, body, title, MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -1130,7 +1101,7 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
             string rawErr = string.IsNullOrWhiteSpace(dto.EvalError) ? "Unknown evaluation error." : dto.EvalError.Trim();
             node.ToolTipText =
                 "AI evaluation failed. How to proceed:\n" +
-                "1. Right-click this file → 'Re-evaluate File with AI' (retries in high-detail Vision mode), or click '✦ Evaluate Pending'.\n" +
+                "1. Right-click this file → 'Re-evaluate File with AI' (retries in high-detail Vision mode).\n" +
                 "2. If it still fails (e.g. blurry scan or server spike), key the project/claim manually in Excel (it saves as Pending), then drag this file into its [Pending] folder to confirm it.\n\n" +
                 "Technical details (Gemini):\n" + rawErr;
         }
@@ -1486,25 +1457,6 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
     // =========================================================================
     // 7. EVALUATION
     // =========================================================================
-    private async Task EvaluateSelectionAsync()
-    {
-        if (IsReadOnly() || _busy || string.IsNullOrEmpty(_managerKey)) return;
-        SetBusy(true);
-        try
-        {
-            var res = await FileTreeClient.EvaluateAsync(_managerKey, fileIds: null, relativePaths: null, force: true);
-            SetStatus($"Queued {res.QueuedCount} file(s) for AI evaluation.");
-            _pendingReloadBanner = res.QueuedCount > 0;
-            await LoadTreeAsync(true);
-        }
-        catch (Exception ex)
-        {
-            AppLogger.Warn($"[FileTree] Evaluate failed: {ex.Message}");
-            SetStatus("Evaluate failed: " + ex.Message);
-        }
-        finally { SetBusy(false); }
-    }
-
     // =========================================================================
     // 7b. ASSIGN / REASSIGN
     // =========================================================================

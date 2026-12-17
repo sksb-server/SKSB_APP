@@ -408,14 +408,17 @@ public static partial class TableRowManager
             // GUARD: Block row deletion if table is Additive
             if (nature == TableNature.Additive)
             {
-                MessageBox.Show(
-                    $"Row deletion is disabled for '{tableName}'.\n\n" +
-                    $"This table is categorized as an Additive / Transaction Log table.\n" +
-                    $"Individual rows cannot be deleted directly to safeguard historical operational records.",
-                    "Deletion Blocked (Additive Table)",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Warning
-                );
+                using (SKSB_App.Core.RuntimeUI.BugReport.AutoBugReporter.SuppressPopupWatcher())
+                {
+                    MessageBox.Show(
+                        $"Row deletion is disabled for '{tableName}'.\n\n" +
+                        $"This table is categorized as an Additive / Transaction Log table.\n" +
+                        $"Individual rows cannot be deleted directly to safeguard historical operational records.",
+                        "Deletion Blocked (Additive Table)",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Warning
+                    );
+                }
                 SheetOperations.ShowStatusConfirmation($"Deletion blocked: '{tableName}' is an Additive log table.");
                 return;
             }
@@ -447,13 +450,16 @@ public static partial class TableRowManager
             {
                 if (!AreAllSelectedRowsDraftOrEmpty(table, rowIndicesToDelete, tableName))
                 {
-                    MessageBox.Show(
-                        $"Row deletion is disabled for '{tableName}' {NoHardDeleteGuidance(tableName)} " +
-                        "(Only uncommitted 'Draft' or blank rows can be deleted with Ctrl+Shift+D.)",
-                        "Deletion Blocked (History Preserved)",
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Warning
-                    );
+                    using (SKSB_App.Core.RuntimeUI.BugReport.AutoBugReporter.SuppressPopupWatcher())
+                    {
+                        MessageBox.Show(
+                            $"Row deletion is disabled for '{tableName}' {NoHardDeleteGuidance(tableName)} " +
+                            "(Only uncommitted 'Draft' or blank rows can be deleted with Ctrl+Shift+D.)",
+                            "Deletion Blocked (History Preserved)",
+                            MessageBoxButtons.OK,
+                            MessageBoxIcon.Warning
+                        );
+                    }
                     SheetOperations.ShowStatusConfirmation($"Deletion blocked: '{tableName}' preserves historical records.");
                     return;
                 }

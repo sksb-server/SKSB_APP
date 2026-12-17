@@ -140,6 +140,7 @@ static class Program
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         AutoBugReporter.InstallForPortal();
+        try { SKSB_App.Core.Integration.Ai.AiPopupErrorObserver.Start(); } catch { }
 #if !DEBUG
         string? runningLauncherPath = null;
         try

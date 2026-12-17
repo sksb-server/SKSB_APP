@@ -4,6 +4,8 @@ using System.Runtime.InteropServices;
 using ExcelDna.Integration;
 using ExcelDna.Integration.CustomUI;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Ai;
+using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Localization;
 using SKSB_App.Core.RuntimeUI.Guide;
 using SKSB_App.Core.RuntimeUI.Ribbon;
@@ -111,6 +113,16 @@ public class RibbonController : ManagerRibbonBase
     // =========================================================================
     // 4b. SERVER FILES & CHECK-IN SITES
     // =========================================================================
+    protected override void RegisterCustomAiCommands() => AiCommandRegistry.RegisterRange(new[]
+    {
+        AiCommand("schedule.prev_day", "Previous Day", "schedule", AiCommandTier.Safe, "Go to the previous schedule day.", ManagerAccessLevel.ReadOnly, () => OnPreviousDayClicked(null!)),
+        AiCommand("schedule.today", "Go to Today", "schedule", AiCommandTier.Safe, "Go to today's schedule.", ManagerAccessLevel.ReadOnly, () => OnTodayClicked(null!)),
+        AiCommand("schedule.next_day", "Next Day", "schedule", AiCommandTier.Safe, "Go to the next schedule day.", ManagerAccessLevel.ReadOnly, () => OnNextDayClicked(null!)),
+        AiCommand("schedule.check_in_sites", "Check In Sites", "schedule", AiCommandTier.Safe, "Check in the scheduled sites.", ManagerAccessLevel.ReadOnly, () => OnCheckInSitesClicked(null!)),
+        AiCommand("schedule.print", "Print Schedule", "schedule", AiCommandTier.Confirm, "Print the schedule.", ManagerAccessLevel.ReadOnly, () => OnPrintScheduleClicked(null!)),
+        AiCommand("schedule.stage_store", "Stage Store", "schedule", AiCommandTier.Confirm, "Stage store items for the schedule.", ManagerAccessLevel.Edit, () => OnStageStoreWorkersClicked(null!)),
+        AiCommand("schedule.push_telegram", "Push Schedule to Telegram", "schedule", AiCommandTier.HighImpact, "Send the schedule to workers via Telegram.", ManagerAccessLevel.Edit, () => OnPushTelegramScheduleClicked(null!), requireOnline: true),
+    });
     protected override string FileTreeManagerKey => "schedule";
 
     protected override void OnFileTreeNavigateToEntity(string entityId) => SheetMapper.SelectFromFileTree(entityId);

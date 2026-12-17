@@ -1,6 +1,7 @@
 namespace SKSB_App.Core.RuntimeUI.RuleEngine;
 
 using System.Collections.Concurrent;
+using System.Drawing;
 using System.Globalization;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
@@ -136,6 +137,30 @@ public static class RuleEvaluator
         return false;
     }
 
+    public static readonly Color AutoDefaultFontColor = Color.FromArgb(0x1D, 0x4E, 0xD8);
+    public static readonly int AutoDefaultFontOle = ColorTranslator.ToOle(AutoDefaultFontColor);
+    private const int XlColorIndexAutomatic = -4105;
+
+    public static void MarkAutoDefaulted(dynamic cell)
+    {
+        try { cell.Font.Color = AutoDefaultFontOle; } catch { }
+    }
+
+    internal static void ClearAutoDefaultStyle(dynamic cell)
+    {
+        try
+        {
+            if (cell?.Font?.Color != null && Convert.ToInt32((object)cell.Font.Color) == AutoDefaultFontOle)
+                cell.Font.ColorIndex = XlColorIndexAutomatic;
+        }
+        catch { }
+    }
+
+    internal static void ClearAutoDefaultStyleForRange(dynamic range)
+    {
+        try { range.Font.ColorIndex = XlColorIndexAutomatic; } catch { }
+    }
+
     /// <summary>
     /// Shared in-memory row pipeline used by both <see cref="EvaluateAndHealRow"/> (interactive, immediate writes)
     /// and <see cref="EvaluateAndHealTable"/> (bulk, buffered writes):
@@ -157,7 +182,7 @@ public static class RuleEvaluator
         bool hasCalculateRules,
         int? editedRelCol,
         bool interactive,
-        Action<int, object, PropertyRuleDescriptor?> writeCell,
+        Action<int, object, PropertyRuleDescriptor?, bool> writeCell,
         Action<int, string>? onNotice)
     {
         // A) Fill Missing Partner Syncs Across the Row
@@ -184,7 +209,7 @@ public static class RuleEvaluator
 
                     if (string.IsNullOrWhiteSpace(currentTargetVal) || (isMismatch && (targetRule?.IsWarningOnly ?? false)))
                     {
-                        writeCell(targetRelCol, lookedUp!, targetRule);
+                        writeCell(targetRelCol, lookedUp!, targetRule, false);
                         rowValues[targetRelCol] = lookedUp!;
                         rawObjects[targetRelCol] = lookedUp;
                         if (isMismatch)
@@ -205,10 +230,9 @@ public static class RuleEvaluator
             object? defaultVal = computeDefault(c, rule.DefaultRule);
             if (defaultVal != null)
             {
-                writeCell(c, defaultVal, rule);
+                writeCell(c, defaultVal, rule, true);
                 rawObjects[c] = defaultVal;
                 rowValues[c] = FormatDisplayValue(defaultVal, rule);
-                onNotice?.Invoke(c, $"Defaulted to '{rowValues[c]}'.");
             }
         }
 
@@ -239,7 +263,7 @@ public static class RuleEvaluator
                     if (differs)
                     {
                         object written = computed.HasValue ? (double)computed.Value : NullDash;
-                        writeCell(c, written, rule);
+                        writeCell(c, written, rule, isDefaultOnly);
                         rawObjects[c] = written;
                         rowValues[c] = SheetMapperHelper.CleanCellText(written);
                     }
@@ -264,7 +288,7 @@ public static class RuleEvaluator
             string? enforcedValue = EvaluateStateGuardsForCell(colHeaders, rawObjects, rowValues, rule, currentVal, out string? guardReason);
             if (!string.IsNullOrWhiteSpace(enforcedValue) && !RuleDataCache.ValuesMatch(currentVal, enforcedValue))
             {
-                writeCell(c, enforcedValue!, rule);
+                writeCell(c, enforcedValue!, rule, false);
                 rowValues[c] = enforcedValue!;
                 rawObjects[c] = enforcedValue;
                 if (!string.IsNullOrWhiteSpace(guardReason))
@@ -313,6 +337,9 @@ public static class RuleEvaluator
                 int bodyFirstRow = (int)bodyRange.Row;
                 int bodyLastRow = bodyFirstRow + (int)bodyRange.Rows.Count - 1;
                 if (excelRow < bodyFirstRow || excelRow > bodyLastRow) return notices;
+
+                if (editedAbsoluteCol.HasValue)
+                    ClearAutoDefaultStyle(worksheet.Cells[excelRow, editedAbsoluteCol.Value]);
 
                 ReadSingleRowCells((object)worksheet, headerRow, excelRow, startCol, colCount,
                     out string[] colHeaders, out object?[] rawObjects, out string[] rowValues);
@@ -393,7 +420,12 @@ public static class RuleEvaluator
                         hasCalculateRules: colRules.Any(r => r?.CalculateRule != null),
                         editedRelCol: editedRelCol,
                         interactive: true,
-                        writeCell: (relCol, value, rule) => WriteCellSafe(worksheet.Cells[excelRow, startCol + relCol - 1], value, rule),
+                        writeCell: (relCol, value, rule, isAutoDefault) =>
+                        {
+                            dynamic cell = worksheet.Cells[excelRow, startCol + relCol - 1];
+                            WriteCellSafe(cell, value, rule);
+                            if (isAutoDefault) MarkAutoDefaulted(cell);
+                        },
                         onNotice: (relCol, msg) => notices.Add($"Row {excelRow} [{colHeaders[relCol]}]: {msg}"));
 
                     // STEP 5: Unit display for odometer cells (hrs for machinery, km for road vehicles)
@@ -509,7 +541,7 @@ public static class RuleEvaluator
             }
 
             // Track dirty cells to write back only what changed
-            var dirtyWrites = new List<(int ExcelRow, int AbsCol, object Value, PropertyRuleDescriptor? Rule)>();
+            var dirtyWrites = new List<(int ExcelRow, int AbsCol, object Value, PropertyRuleDescriptor? Rule, bool IsAutoDefault)>();
 
             // 4b. Cross-table [ColumnRollup] (e.g. Workshops <- Maintenances): one bulk read per source table, all in RAM
             if (colRules.Any(r => r != null && r.RollupRules.Any(x => x.IsCrossTable)))
@@ -527,7 +559,7 @@ public static class RuleEvaluator
                     rowValuesGrid, rawGrid,
                     (r, c, val, rule) =>
                     {
-                        dirtyWrites.Add((startRow + r - 1, startCol + c - 1, val, rule));
+                        dirtyWrites.Add((startRow + r - 1, startCol + c - 1, val, rule, false));
                         dataGrid[r, c] = val;
                     });
             }
@@ -572,7 +604,7 @@ public static class RuleEvaluator
                     string transformed = ApplyRuleTransform(val, rule);
                     if (!string.Equals(val, transformed, StringComparison.Ordinal))
                     {
-                        dirtyWrites.Add((excelRow, startCol + c - 1, transformed, rule));
+                        dirtyWrites.Add((excelRow, startCol + c - 1, transformed, rule, false));
                         rowValues[c] = transformed;
                         rawObjects[c] = transformed;
                     }
@@ -589,7 +621,7 @@ public static class RuleEvaluator
                     decimal floored = RuleCalculator.FloorToStep(typed, (decimal)rule.RoundDownStep);
                     if (floored != typed)
                     {
-                        dirtyWrites.Add((excelRow, startCol + c - 1, (double)floored, rule));
+                        dirtyWrites.Add((excelRow, startCol + c - 1, (double)floored, rule, false));
                         rawObjects[c] = (double)floored;
                         rowValues[c] = SheetMapperHelper.CleanCellText((double)floored);
                     }
@@ -609,7 +641,7 @@ public static class RuleEvaluator
                     int count = CountMultiSelectTokens(rowValues[c]);
                     if (!string.Equals(rowValues[targetRel], count.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal))
                     {
-                        dirtyWrites.Add((excelRow, startCol + targetRel - 1, (double)count, colRules[targetRel]));
+                        dirtyWrites.Add((excelRow, startCol + targetRel - 1, (double)count, colRules[targetRel], false));
                         rowValues[targetRel] = count.ToString(CultureInfo.InvariantCulture);
                         rawObjects[targetRel] = (double)count;
                     }
@@ -627,7 +659,7 @@ public static class RuleEvaluator
                     hasCalculateRules: hasCalculateRules,
                     editedRelCol: null,
                     interactive: false,
-                    writeCell: (relCol, value, rule) => dirtyWrites.Add((excelRow, startCol + relCol - 1, value, rule)),
+                    writeCell: (relCol, value, rule, isAutoDefault) => dirtyWrites.Add((excelRow, startCol + relCol - 1, value, rule, isAutoDefault)),
                     onNotice: emitNotices
                         ? (relCol, msg) => allNotices.Add(new ValidationIssue(ValidationSeverity.Warning, sheetName, tableName, excelRow, startCol + relCol - 1, colHeaders[relCol], msg))
                         : null);
@@ -638,9 +670,11 @@ public static class RuleEvaluator
             {
                 using (SheetOperations.FreezeEventsOnly())
                 {
-                    foreach (var (excelRow, absCol, val, rule) in dirtyWrites)
+                    foreach (var (excelRow, absCol, val, rule, isAutoDefault) in dirtyWrites)
                     {
-                        WriteCellSafe(worksheet.Cells[excelRow, absCol], val, rule);
+                        dynamic cell = worksheet.Cells[excelRow, absCol];
+                        WriteCellSafe(cell, val, rule);
+                        if (isAutoDefault) MarkAutoDefaulted(cell);
                     }
                 }
             }

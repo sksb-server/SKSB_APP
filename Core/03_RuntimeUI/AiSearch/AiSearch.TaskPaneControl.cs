@@ -28,6 +28,8 @@ public class AiSearchTaskPaneControl : UserControl, IAiSearchTaskPaneControl
     // =========================================================================
     private static readonly Color Indigo = Color.FromArgb(79, 70, 229);
     private static readonly Color IndigoDark = Color.FromArgb(67, 56, 202);
+    private static readonly Color DangerRed = Color.FromArgb(220, 38, 38);
+    private static readonly Color DangerRedDark = Color.FromArgb(185, 28, 28);
     private static readonly Color IndigoSoft = Color.FromArgb(238, 242, 255);
     private static readonly Color IndigoBorder = Color.FromArgb(199, 210, 254);
     private static readonly Color BorderGray = Color.FromArgb(226, 232, 240);
@@ -121,6 +123,7 @@ public class AiSearchTaskPaneControl : UserControl, IAiSearchTaskPaneControl
     private int _searchVersion;
     private int _opId;
     private bool _busy;
+    private string _searchPlaceholder = string.Empty;
     private bool _isAiArmed;
 
     private Guid _sessionId = Guid.NewGuid();
@@ -216,10 +219,13 @@ public class AiSearchTaskPaneControl : UserControl, IAiSearchTaskPaneControl
         _searchBox.Dock = DockStyle.Fill;
         _searchBox.BackColor = Color.White;
         _searchBox.Padding = new Padding(S(8), S(6), S(8), S(4));
+        _searchBox.Cursor = Cursors.IBeam;
+        _searchBox.MouseDown += (s, e) => { _txtSearch.Select(); _txtSearch.Focus(); };
         _searchBox.Paint += (s, e) =>
         {
-            using var pen = new Pen(_txtSearch.Focused ? Indigo : BorderSearchIdle);
-            e.Graphics.DrawRectangle(pen, 0, 0, _searchBox.Width - 1, _searchBox.Height - 1);
+            using var pen = new Pen(_txtSearch.Focused ? Indigo : BorderSearchIdle, _txtSearch.Focused ? 2f : 1f);
+            if (_txtSearch.Focused) e.Graphics.DrawRectangle(pen, 1, 1, _searchBox.Width - 2, _searchBox.Height - 2);
+            else e.Graphics.DrawRectangle(pen, 0, 0, _searchBox.Width - 1, _searchBox.Height - 1);
         };
 
         _txtSearch.BorderStyle = BorderStyle.None;
@@ -227,8 +233,16 @@ public class AiSearchTaskPaneControl : UserControl, IAiSearchTaskPaneControl
         _txtSearch.Font = _fInput;
         _txtSearch.ForeColor = Ink;
         _txtSearch.BackColor = Color.White;
-        _txtSearch.GotFocus += (s, e) => _searchBox.Invalidate();
-        _txtSearch.LostFocus += (s, e) => _searchBox.Invalidate();
+        _txtSearch.GotFocus += (s, e) =>
+        {
+            try { _txtSearch.PlaceholderText = string.Empty; } catch { }
+            _searchBox.Invalidate();
+        };
+        _txtSearch.LostFocus += (s, e) =>
+        {
+            try { _txtSearch.PlaceholderText = _searchPlaceholder; } catch { }
+            _searchBox.Invalidate();
+        };
         _txtSearch.TextChanged += (s, e) =>
         {
             SetArmed(false);
@@ -288,14 +302,17 @@ public class AiSearchTaskPaneControl : UserControl, IAiSearchTaskPaneControl
         _composerCard.Padding = new Padding(S(8), S(6), S(6), S(6));
         _composerCard.Paint += (s, e) =>
         {
-            using var pen = new Pen(_txtFollowUp.Focused ? Indigo : BorderGray);
-            e.Graphics.DrawRectangle(pen, 0, 0, _composerCard.Width - 1, _composerCard.Height - 1);
+            using var pen = new Pen(_txtFollowUp.Focused ? Indigo : BorderGray, _txtFollowUp.Focused ? 2f : 1f);
+            if (_txtFollowUp.Focused) e.Graphics.DrawRectangle(pen, 1, 1, _composerCard.Width - 2, _composerCard.Height - 2);
+            else e.Graphics.DrawRectangle(pen, 0, 0, _composerCard.Width - 1, _composerCard.Height - 1);
         };
 
         _btnSend = MakeButton(Indigo, Color.White, Color.Empty, IndigoDark, bold: true);
         _btnSend.Dock = DockStyle.Right;
         _btnSend.Width = S(64);
-        _btnSend.Click += (s, e) => SendFollowUp();
+        _btnSend.Cursor = Cursors.Hand;
+        _btnSend.Click += (s, e) => { if (_busy) CancelActiveRequest(); else SendFollowUp(); };
+        _composerCard.Cursor = Cursors.IBeam;
 
         _txtFollowUp.Multiline = true;
         _txtFollowUp.AcceptsReturn = true;
@@ -305,11 +322,14 @@ public class AiSearchTaskPaneControl : UserControl, IAiSearchTaskPaneControl
         _txtFollowUp.Font = _fInput;
         _txtFollowUp.ForeColor = Ink;
         _txtFollowUp.BackColor = Color.White;
-        _txtFollowUp.GotFocus += (s, e) => _composerCard.Invalidate();
-        _txtFollowUp.LostFocus += (s, e) => _composerCard.Invalidate();
-        _txtFollowUp.TextChanged += (s, e) => _lblFollowPlaceholder.Visible = _txtFollowUp.TextLength == 0;
+        _txtFollowUp.GotFocus += (s, e) => { UpdateFollowUpPlaceholder(); _composerCard.Invalidate(); };
+        _txtFollowUp.Enter += (s, e) => { UpdateFollowUpPlaceholder(); _composerCard.Invalidate(); };
+        _txtFollowUp.LostFocus += (s, e) => { UpdateFollowUpPlaceholder(); _composerCard.Invalidate(); };
+        _txtFollowUp.Leave += (s, e) => { UpdateFollowUpPlaceholder(); _composerCard.Invalidate(); };
+        _txtFollowUp.TextChanged += (s, e) => UpdateFollowUpPlaceholder();
         _txtFollowUp.KeyDown += (s, e) =>
         {
+            if (e.KeyCode == Keys.Escape && _busy) { e.Handled = e.SuppressKeyPress = true; CancelActiveRequest(); return; }
             if (e.KeyCode == Keys.Enter && !e.Shift) { e.Handled = e.SuppressKeyPress = true; SendFollowUp(); }
         };
 
@@ -318,12 +338,23 @@ public class AiSearchTaskPaneControl : UserControl, IAiSearchTaskPaneControl
         _lblFollowPlaceholder.ForeColor = HintGray;
         _lblFollowPlaceholder.BackColor = Color.White;
         _lblFollowPlaceholder.UseMnemonic = false;
-        _lblFollowPlaceholder.Click += (s, e) => _txtFollowUp.Focus();
+        _lblFollowPlaceholder.Cursor = Cursors.IBeam;
         // Placeholder label overlays the (multiline) text box, since PlaceholderText is not drawn for multiline boxes.
         var inputHost = new Panel { Dock = DockStyle.Fill, BackColor = Color.White };
         inputHost.Controls.Add(_txtFollowUp);
         inputHost.Controls.Add(_lblFollowPlaceholder);
         _lblFollowPlaceholder.BringToFront();
+        inputHost.Cursor = Cursors.IBeam;
+        void FocusFollowUp()
+        {
+            _lblFollowPlaceholder.Visible = false;
+            _txtFollowUp.Select();
+            _txtFollowUp.Focus();
+            _composerCard.Invalidate();
+        }
+        _lblFollowPlaceholder.MouseDown += (s, e) => FocusFollowUp();
+        inputHost.MouseDown += (s, e) => FocusFollowUp();
+        _composerCard.MouseDown += (s, e) => FocusFollowUp();
         inputHost.Resize += (s, e) => _lblFollowPlaceholder.Bounds = _txtFollowUp.Bounds;
 
         _composerCard.Controls.Add(inputHost);
@@ -366,10 +397,11 @@ public class AiSearchTaskPaneControl : UserControl, IAiSearchTaskPaneControl
         _lblBadge.Text = Loc.T("aiSearch.assistantBadge");
         _btnNewChat.Text = Loc.T("aiSearch.newChat");
         _chkAutoDisplay.Text = Loc.T("aiSearch.autoDisplay");
-        try { _txtSearch.PlaceholderText = Loc.T("aiSearch.placeholder"); } catch { }
+        _searchPlaceholder = Loc.T("aiSearch.placeholder");
+        try { _txtSearch.PlaceholderText = _txtSearch.Focused ? string.Empty : _searchPlaceholder; } catch { }
         _lblArmHint.Text = Loc.T("aiSearch.pressEnterAgain");
         _lblFollowPlaceholder.Text = Loc.T("aiSearch.followUpPlaceholder");
-        _btnSend.Text = Loc.T("aiSearch.send");
+        _btnSend.Text = _busy ? Loc.T("aiSearch.cancel") : Loc.T("aiSearch.send");
         if (_shellPanel.Controls.Count > 0 && _shellPanel.Controls[^1] is Control h) LayoutHeader(h);
     }
 
@@ -398,8 +430,11 @@ public class AiSearchTaskPaneControl : UserControl, IAiSearchTaskPaneControl
         _lblArmHint.Visible = armed;
     }
 
+    private void UpdateFollowUpPlaceholder() => _lblFollowPlaceholder.Visible = !_txtFollowUp.Focused && _txtFollowUp.TextLength == 0;
+
     private void OnSearchKeyDown(object? sender, KeyEventArgs e)
     {
+        if (e.KeyCode == Keys.Escape && _busy) { e.Handled = e.SuppressKeyPress = true; CancelActiveRequest(); return; }
         if (e.KeyCode == Keys.Enter)
         {
             e.Handled = e.SuppressKeyPress = true;
@@ -531,8 +566,12 @@ public class AiSearchTaskPaneControl : UserControl, IAiSearchTaskPaneControl
                         AiManagerDisplayDispatcher.JumpToHeaderInExcel(hit.SheetName!, hit.TableName, hit.ColumnIndex);
                     break;
                 case SearchHitKind.Data:
-                    if (string.Equals(hit.ManagerKey, "project", StringComparison.OrdinalIgnoreCase))
-                        AiManagerDisplayDispatcher.ApplyDisplayActionInExcel(new AiDisplayAction("project", [hit.Id], hit.TargetDate, hit.Id));
+                    if (!string.IsNullOrWhiteSpace(hit.ManagerKey))
+                    {
+                        bool isProj = string.Equals(hit.ManagerKey, "project", StringComparison.OrdinalIgnoreCase)
+                                   || string.Equals(hit.ManagerKey, "schedule", StringComparison.OrdinalIgnoreCase);
+                        AiManagerDisplayDispatcher.ApplyDisplayActionInExcel(new AiDisplayAction(hit.ManagerKey!, isProj ? [hit.Id] : [], hit.TargetDate, hit.Id));
+                    }
                     break;
             }
         }
@@ -676,7 +715,8 @@ public class AiSearchTaskPaneControl : UserControl, IAiSearchTaskPaneControl
         AddItem(new ThreadItem(root, Layout));
     }
 
-    private ThreadItem BuildAssistantCard(string text, AiDisplayAction? action, AiPendingAction? pendingAction = null)
+    private ThreadItem BuildAssistantCard(string text, AiDisplayAction? action, AiPendingAction? pendingAction = null,
+        AiCommandAction? commandAction = null, bool commandAutoRan = false)
     {
         var root = NewCardRoot();
         var hdr = new Label
@@ -747,6 +787,73 @@ public class AiSearchTaskPaneControl : UserControl, IAiSearchTaskPaneControl
             root.Controls.Add(btnCancel);
         }
 
+        Label? lblCmd = null;
+        Button? btnCmdRun = null, btnCmdCancel = null;
+        if (commandAction != null)
+        {
+            var captured = commandAction;
+            bool isHigh = string.Equals(captured.Tier, "high_impact", StringComparison.OrdinalIgnoreCase);
+            bool isSafe = string.Equals(captured.Tier, "safe", StringComparison.OrdinalIgnoreCase);
+
+            lblCmd = new Label
+            {
+                Text = commandAutoRan
+                    ? "✓ Ran: " + captured.Label
+                    : (isHigh ? "High-impact action: " + captured.Label : "Action: " + captured.Label),
+                AutoSize = false, Font = _fBody, ForeColor = commandAutoRan ? Muted : Ink, BackColor = Color.White, UseMnemonic = false
+            };
+
+            if (commandAutoRan)
+            {
+                btnCmdRun = MakeButton(Color.White, Ink, BorderGray, IndigoSoft);
+                btnCmdRun.Text = "Run again";
+            }
+            else if (isHigh)
+            {
+                var amber = Color.FromArgb(217, 119, 6);
+                btnCmdRun = MakeButton(amber, Color.White, Color.Empty, Color.FromArgb(180, 83, 9), bold: true);
+                btnCmdRun.Text = "Confirm & Run: " + captured.Label;
+            }
+            else if (!isSafe)
+            {
+                var green = Color.FromArgb(22, 163, 74);
+                btnCmdRun = MakeButton(green, Color.White, Color.Empty, Color.FromArgb(21, 128, 61), bold: true);
+                btnCmdRun.Text = "Run: " + captured.Label;
+            }
+            else
+            {
+                btnCmdRun = MakeButton(Indigo, Color.White, Color.Empty, ControlPaint.Dark(Indigo, 0.12f), bold: true);
+                btnCmdRun.Text = "Run: " + captured.Label;
+            }
+
+            if (!commandAutoRan && !isSafe)
+            {
+                btnCmdCancel = MakeButton(Color.White, Ink, BorderGray, IndigoSoft);
+                btnCmdCancel.Text = "Cancel";
+            }
+
+            var br = btnCmdRun; var bcx = btnCmdCancel; var lc = lblCmd;
+            br.Click += (s, e) =>
+            {
+                bool ok = AiCommandRegistry.TryExecute(captured.CommandId, captured.Args, out string msg);
+                lc.Text = ok ? "✓ Ran: " + msg : "✗ " + msg;
+                lc.ForeColor = ok ? Muted : Color.FromArgb(185, 28, 28);
+                if (ok && !commandAutoRan)
+                {
+                    br.Text = "Run again";
+                    if (bcx != null) bcx.Enabled = false;
+                }
+            };
+            if (bcx != null)
+            {
+                bcx.Click += (s, e) => { br.Enabled = bcx.Enabled = false; lc.Text = "Cancelled"; lc.ForeColor = Muted; };
+            }
+
+            root.Controls.Add(lblCmd);
+            root.Controls.Add(btnCmdRun);
+            if (btnCmdCancel != null) root.Controls.Add(btnCmdCancel);
+        }
+
         int Layout(int avail)
         {
             int pad = S(10);
@@ -777,13 +884,30 @@ public class AiSearchTaskPaneControl : UserControl, IAiSearchTaskPaneControl
                 btnCancel.Location = new Point(x0 + btnConfirm.Width + S(8), y);
                 y += btnConfirm.Height + S(8);
             }
+            if (lblCmd != null && btnCmdRun != null)
+            {
+                lblCmd.Location = new Point(x0, y);
+                lblCmd.Size = new Size(w, MeasureH(lblCmd.Text, _fBody, w - S(8)) + S(4));
+                y += lblCmd.Height + S(4);
+                int runW = Math.Min(w - (btnCmdCancel != null ? S(80) : 0),
+                    Math.Max(S(88), TextRenderer.MeasureText(btnCmdRun.Text, btnCmdRun.Font).Width + S(24)));
+                btnCmdRun.Size = new Size(Math.Max(S(72), runW), S(26));
+                btnCmdRun.Location = new Point(x0, y);
+                if (btnCmdCancel != null)
+                {
+                    btnCmdCancel.Size = new Size(S(72), S(26));
+                    btnCmdCancel.Location = new Point(x0 + btnCmdRun.Width + S(8), y);
+                }
+                y += btnCmdRun.Height + S(8);
+            }
             return y + S(2);
         }
         return new ThreadItem(root, Layout);
     }
 
-    private void AddAssistantCard(string text, AiDisplayAction? action, AiPendingAction? pendingAction = null)
-        => AddItem(BuildAssistantCard(text, action, pendingAction));
+    private void AddAssistantCard(string text, AiDisplayAction? action, AiPendingAction? pendingAction = null,
+        AiCommandAction? commandAction = null, bool commandAutoRan = false)
+        => AddItem(BuildAssistantCard(text, action, pendingAction, commandAction, commandAutoRan));
 
     private void ShowThinking()
     {
@@ -824,8 +948,24 @@ public class AiSearchTaskPaneControl : UserControl, IAiSearchTaskPaneControl
     private void SetBusy(bool busy)
     {
         _busy = busy;
-        _btnSend.Enabled = !busy;
-        UseWaitCursor = busy;
+        _btnSend.Enabled = true;
+        _btnSend.Text = busy ? Loc.T("aiSearch.cancel") : Loc.T("aiSearch.send");
+        _btnSend.BackColor = busy ? DangerRed : Indigo;
+        _btnSend.FlatAppearance.MouseOverBackColor = busy ? DangerRedDark : IndigoDark;
+    }
+
+    private void CancelActiveRequest()
+    {
+        if (!_busy) return;
+        _opId++;
+        try { _askCts?.Cancel(); } catch { }
+        HideThinking();
+        SetBusy(false);
+        var lbl = new Label { Text = Loc.T("aiSearch.requestCancelled"), AutoSize = true, Font = _fMeta, ForeColor = Muted, BackColor = Canvas, UseMnemonic = false };
+        var root = new BufferedPanel { BackColor = Canvas, Margin = new Padding(0, 0, 0, S(10)) };
+        root.Controls.Add(lbl);
+        AddItem(new ThreadItem(root, avail => { lbl.Location = new Point(0, 0); return lbl.PreferredSize.Height + S(2); }));
+        try { _txtFollowUp.Focus(); } catch { }
     }
 
     private void NewChat()
@@ -842,6 +982,26 @@ public class AiSearchTaskPaneControl : UserControl, IAiSearchTaskPaneControl
         _txtFollowUp.Clear();
         ClearThread();
         AddWelcome();
+    }
+
+    /// <summary>Runs <paramref name="question"/> as if the user had typed and submitted it (marshals to the UI thread).</summary>
+    public void SubmitQuestion(string question)
+    {
+        try
+        {
+            string q = (question ?? string.Empty).Trim();
+            if (q.Length == 0 || IsDisposed) return;
+            if (InvokeRequired)
+            {
+                BeginInvoke(new Action(() => SubmitQuestion(q)));
+                return;
+            }
+            SetArmed(false);
+            CollapseHits();
+            _txtSearch.Clear();
+            _ = AskAsync(q);
+        }
+        catch { }
     }
 
     private async Task AskAsync(string query)
@@ -875,8 +1035,15 @@ public class AiSearchTaskPaneControl : UserControl, IAiSearchTaskPaneControl
             if (IsDisposed || op != _opId || cts.IsCancellationRequested) return;
 
             string text = string.IsNullOrWhiteSpace(result.AnswerText) ? (result.ErrorMessage ?? Loc.T("aiSearch.noResults")) : result.AnswerText;
+            bool commandAutoRan = false;
+            if (result.CommandAction != null
+                && string.Equals(result.CommandAction.Tier, "safe", StringComparison.OrdinalIgnoreCase)
+                && _chkAutoDisplay.Checked)
+            {
+                commandAutoRan = AiCommandRegistry.TryExecute(result.CommandAction.CommandId, result.CommandAction.Args, out _);
+            }
             HideThinking();
-            AddAssistantCard(text, result.DisplayAction, result.PendingAction);
+            AddAssistantCard(text, result.DisplayAction, result.PendingAction, result.CommandAction, commandAutoRan);
 
             if (!string.IsNullOrWhiteSpace(result.AnswerText))
             {

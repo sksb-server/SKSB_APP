@@ -178,6 +178,21 @@ internal static class AttendanceRollupService
         _ => "👆"
     };
 
+    /// <summary>Human-readable name of a punch source.</summary>
+    internal static string SourceName(AttendanceSource s) => s switch
+    {
+        AttendanceSource.Thumbprint => "Thumbprint",
+        AttendanceSource.Manual => "Manual entry",
+        AttendanceSource.SKSB_App => "SKSB App",
+        AttendanceSource.WhatsApp => "WhatsApp",
+        AttendanceSource.Telegram => "Telegram",
+        AttendanceSource.Admin => "Admin override",
+        _ => "Thumbprint"
+    };
+
+    /// <summary>Icon + name, e.g. "👆 Thumbprint".</summary>
+    internal static string SourceLabel(AttendanceSource s) => $"{SourceIcon(s)} {SourceName(s)}";
+
     /// <summary>Excel custom NumberFormat showing <paramref name="icon"/> before the time and an optional "(tag)" after it.</summary>
     internal static string BuildTimeFormat(string icon, string? tag = null) =>
         string.IsNullOrWhiteSpace(tag)
@@ -232,6 +247,39 @@ internal static class AttendanceRollupService
     internal static string EntryProject(AttendanceEntry entry) => NormalizeProjectId(entry.ProjectID);
 
     /// <summary>
+    /// The project an entry counts toward: the recorded project, corrected by the proof's GPS fix when the recorded one is
+    /// blank / "OTHER" / a wrong Office tag, or (Telegram) when GPS proves the worker was at another project's site.
+    /// Manual overrides are authoritative.
+    /// </summary>
+    internal static string EffectiveEntryProject(AttendanceEntry entry)
+    {
+        string raw = EntryProject(entry);
+        if (IsManualOverride(entry) && !string.IsNullOrWhiteSpace(entry.ProjectID)) return raw;
+
+        AttendanceProofEval? eval = null;
+        try { eval = ScheduleFilesCoordinator.TryGetMetadata(entry)?.Eval; } catch { /* metadata is best-effort */ }
+        if (eval == null) return raw;
+
+        string gpsProject = string.Empty;
+        if (eval.GpsLat is double lat && eval.GpsLng is double lng)
+            gpsProject = NormalizeProjectId(Roster.ResolveProjectFromGps(lat, lng));
+        if (gpsProject.Length == 0 && !string.IsNullOrWhiteSpace(eval.MatchedProjectId))
+            gpsProject = NormalizeProjectId(eval.MatchedProjectId);
+        if (gpsProject.Length == 0) return raw;
+
+        bool gpsIsOffice = gpsProject.Equals(OfficeProjectName, StringComparison.OrdinalIgnoreCase);
+        if (raw.Length == 0
+            || raw.Equals("OTHER", StringComparison.OrdinalIgnoreCase)
+            || (raw.Equals(OfficeProjectName, StringComparison.OrdinalIgnoreCase) && !Roster.IsOfficeStaff(entry.StaffID) && !gpsIsOffice))
+            return gpsProject;
+
+        if (entry.Source == AttendanceSource.Telegram && !raw.Equals(gpsProject, StringComparison.OrdinalIgnoreCase) && !gpsIsOffice)
+            return gpsProject;
+
+        return raw;
+    }
+
+    /// <summary>
     /// Offset of <paramref name="time"/> from the working-day start (0..24 h), so times after midnight sort after the
     /// evening of the same working day.
     /// </summary>
@@ -248,7 +296,7 @@ internal static class AttendanceRollupService
     internal static TimeSpan ShiftOffset(DateOnly punchDate, TimeOnly punchTime, DateOnly workingDate, TimeOnly dayStart) =>
         punchDate.ToDateTime(punchTime) - workingDate.ToDateTime(dayStart);
 
-    private static List<AttendanceEntry> ApprovedFor(IEnumerable<AttendanceEntry> entries, DateOnly date, TimeOnly dayStartTime, TimeOnly? nextDayStartTime = null) =>
+    internal static List<AttendanceEntry> ApprovedFor(IEnumerable<AttendanceEntry> entries, DateOnly date, TimeOnly dayStartTime, TimeOnly? nextDayStartTime = null) =>
         entries.Where(e => e.IsApproved && e.StaffID > 0 && DeviceSyncManager.IsInWorkingDay(e.Date, e.Time, date, dayStartTime, nextDayStartTime))
                .OrderBy(e => e.Date).ThenBy(e => e.Time).ToList();
 
@@ -301,7 +349,7 @@ internal static class AttendanceRollupService
         {
             string ProjectOf(AttendanceEntry e)
             {
-                string p = EntryProject(e);
+                string p = EffectiveEntryProject(e);
                 if (p.Length == 0 && slots != null && otStartTime.HasValue)
                     p = ScheduledProjectFor(worker.Key, e.Date, e.Time, date, slots, dayStartTime, otStartTime.Value);
                 return p;
@@ -399,12 +447,12 @@ internal static class AttendanceRollupService
         var sn = new StringBuilder();
         if (manualStart.HasValue)
         {
-            sn.Append(projectId).Append(" Start: ").Append(Hm(manualStart.Value)).AppendLine(" [Manual]");
+            sn.Append(ProjectIcon).Append(" Manual Project Start: ").AppendLine(Hm(manualStart.Value));
             if (fallbackStart.HasValue)
                 sn.Append("Auto fallback (latest check-in) would be ").AppendLine(Hm(fallbackStart.Value));
         }
         else if (fallbackStart.HasValue)
-            sn.Append(projectId).Append(" Start: ").Append(Hm(fallbackStart.Value)).AppendLine(" [Auto Fallback = latest check-in]");
+            sn.Append(FallbackIcon).Append(" Auto-Fallback Project Start: ").Append(Hm(fallbackStart.Value)).AppendLine(" (blue — latest check-in; enter a manual time to lock)");
         else
             sn.Append(projectId).AppendLine(" Start: -- (no manual Start and no check-in yet)");
 
@@ -414,7 +462,7 @@ internal static class AttendanceRollupService
             foreach (var x in mine.OrderBy(x => x.Span.InOffset).ThenBy(x => NameFor(x.StaffId), StringComparer.OrdinalIgnoreCase))
             {
                 sn.Append("  ").Append(SourceIcon(x.Span.InSource)).Append(' ').Append(NameFor(x.StaffId))
-                  .Append(' ').Append(Hm(x.Span.In))
+                  .Append(' ').Append(Hm(x.Span.In)).Append(" (").Append(SourceName(x.Span.InSource)).Append(')')
                   .Append(x.Span.InIsManualOverride ? " (manual override)" : string.Empty)
                   .Append(startIsFallback && x.Span.InOffset == fallbackStartOffset ? " ← latest" : string.Empty)
                   .AppendLine();
@@ -425,12 +473,12 @@ internal static class AttendanceRollupService
         var en = new StringBuilder();
         if (manualEnd.HasValue)
         {
-            en.Append(projectId).Append(" End: ").Append(Hm(manualEnd.Value)).AppendLine(" [Manual]");
+            en.Append(ProjectIcon).Append(" Manual Project End: ").AppendLine(Hm(manualEnd.Value));
             if (fallbackEnd.HasValue)
                 en.Append("Auto fallback (earliest exit) would be ").AppendLine(Hm(fallbackEnd.Value));
         }
         else if (fallbackEnd.HasValue)
-            en.Append(projectId).Append(" End: ").Append(Hm(fallbackEnd.Value)).AppendLine(" [Auto Fallback = earliest exit]");
+            en.Append(FallbackIcon).Append(" Auto-Fallback Project End: ").Append(Hm(fallbackEnd.Value)).AppendLine(" (blue — earliest exit; enter a manual time to lock)");
         else
             en.Append(projectId).AppendLine(" End: -- (no manual End and no worker has left yet)");
 
@@ -443,7 +491,8 @@ internal static class AttendanceRollupService
                     ? $"→ {x.Span.OutProject}"
                     : "CheckOut";
                 en.Append("  ").Append(SourceIcon(x.Span.OutSource ?? AttendanceSource.Thumbprint)).Append(' ')
-                  .Append(NameFor(x.StaffId)).Append(' ').Append(Hm(x.Span.Out!.Value)).Append(" (").Append(how).Append(')')
+                  .Append(NameFor(x.StaffId)).Append(' ').Append(Hm(x.Span.Out!.Value)).Append(" (")
+                  .Append(SourceName(x.Span.OutSource ?? AttendanceSource.Thumbprint)).Append(", ").Append(how).Append(')')
                   .Append(x.Span.OutIsManualOverride ? " (manual override)" : string.Empty)
                   .Append(endIsFallback && x.Span.OutOffset == fallbackEndOffset ? " ← earliest" : string.Empty)
                   .AppendLine();
@@ -475,7 +524,7 @@ internal static class AttendanceRollupService
     {
         projectId = NormalizeProjectId(projectId);
         string inIcon = SourceIcon(span.InSource);
-        string inSrc = $"{inIcon} {span.InSource} {Hm(span.In)}";
+        string inLabel = SourceLabel(span.InSource);
 
         // ---- Effective In ----
         TimeOnly effIn;
@@ -490,7 +539,8 @@ internal static class AttendanceRollupService
                 inOffset = span.InOffset;
                 inFallback = false;
                 inFormat = BuildTimeFormat(inIcon, "late");
-                inNote = $"Effective In: {Hm(span.In)} = max({inSrc}, {projectId} Start {Hm(window.Start.Value)}) [Late]";
+                inNote = $"{inLabel} In: {Hm(span.In)} (late — after {projectId} Start {Hm(window.Start.Value)})"
+                       + $"\nFormula: max({inLabel} {Hm(span.In)}, {projectId} Start {Hm(window.Start.Value)})";
             }
             else
             {
@@ -498,7 +548,11 @@ internal static class AttendanceRollupService
                 inOffset = window.StartOffset.Value;
                 inFallback = window.StartIsFallback;
                 inFormat = BuildTimeFormat(window.StartIsFallback ? FallbackIcon : ProjectIcon);
-                inNote = $"Effective In: {Hm(window.Start.Value)} = max({inSrc}, {projectId} Start {Hm(window.Start.Value)}{(window.StartIsFallback ? " [Auto Fallback]" : string.Empty)})";
+                inNote = window.StartIsFallback
+                    ? $"{FallbackIcon} Auto-Fallback In: {Hm(window.Start.Value)} (blue — follows auto-fallback {projectId} Start)"
+                      + $"\nFormula: max({inLabel} {Hm(span.In)}, {FallbackIcon} Auto-Fallback {projectId} Start {Hm(window.Start.Value)})"
+                    : $"{ProjectIcon} Manual Project Time In: {Hm(window.Start.Value)} (clamped to manual {projectId} Start)"
+                      + $"\nFormula: max({inLabel} {Hm(span.In)}, {ProjectIcon} {projectId} Start {Hm(window.Start.Value)})";
             }
         }
         else
@@ -507,7 +561,7 @@ internal static class AttendanceRollupService
             inOffset = span.InOffset;
             inFallback = false;
             inFormat = BuildTimeFormat(inIcon);
-            inNote = $"Effective In: {Hm(span.In)} = {inSrc} (no {projectId} Start time)";
+            inNote = $"{inLabel} In: {Hm(span.In)} (no manual or fallback {projectId} Start)";
         }
 
         // ---- Effective Out ----
@@ -519,7 +573,7 @@ internal static class AttendanceRollupService
         {
             AttendanceSource outSource = span.OutSource ?? AttendanceSource.Thumbprint;
             string outIcon = SourceIcon(outSource);
-            string outSrc = $"{outIcon} {outSource} {Hm(span.Out.Value)}";
+            string outLabel = SourceLabel(outSource);
             if (window.End.HasValue && window.EndOffset.HasValue)
             {
                 if (span.OutOffset.Value < window.EndOffset.Value)
@@ -528,7 +582,8 @@ internal static class AttendanceRollupService
                     outOffset = span.OutOffset.Value;
                     outFallback = false;
                     outFormat = BuildTimeFormat(outIcon, "leave early");
-                    outNote = $"Effective Out: {Hm(span.Out.Value)} = min({outSrc}, {projectId} End {Hm(window.End.Value)}) [Leave Early]";
+                    outNote = $"{outLabel} Out: {Hm(span.Out.Value)} (leaves early — before {projectId} End {Hm(window.End.Value)})"
+                            + $"\nFormula: min({outLabel} {Hm(span.Out.Value)}, {projectId} End {Hm(window.End.Value)})";
                 }
                 else
                 {
@@ -536,7 +591,11 @@ internal static class AttendanceRollupService
                     outOffset = window.EndOffset.Value;
                     outFallback = window.EndIsFallback;
                     outFormat = BuildTimeFormat(window.EndIsFallback ? FallbackIcon : ProjectIcon);
-                    outNote = $"Effective Out: {Hm(window.End.Value)} = min({outSrc}, {projectId} End {Hm(window.End.Value)}{(window.EndIsFallback ? " [Auto Fallback]" : string.Empty)})";
+                    outNote = window.EndIsFallback
+                        ? $"{FallbackIcon} Auto-Fallback Out: {Hm(window.End.Value)} (blue — follows auto-fallback {projectId} End)"
+                          + $"\nFormula: min({outLabel} {Hm(span.Out.Value)}, {FallbackIcon} Auto-Fallback {projectId} End {Hm(window.End.Value)})"
+                        : $"{ProjectIcon} Manual Project Time Out: {Hm(window.End.Value)} (capped to manual {projectId} End)"
+                          + $"\nFormula: min({outLabel} {Hm(span.Out.Value)}, {ProjectIcon} {projectId} End {Hm(window.End.Value)})";
                 }
             }
             else
@@ -545,7 +604,7 @@ internal static class AttendanceRollupService
                 outOffset = span.OutOffset.Value;
                 outFallback = false;
                 outFormat = BuildTimeFormat(outIcon);
-                outNote = $"Effective Out: {Hm(span.Out.Value)} = {outSrc} (no {projectId} End time)";
+                outNote = $"{outLabel} Out: {Hm(span.Out.Value)} (no manual or fallback {projectId} End)";
             }
         }
         else if (window.End.HasValue && window.EndOffset.HasValue)
@@ -554,7 +613,7 @@ internal static class AttendanceRollupService
             outOffset = window.EndOffset.Value;
             outFallback = true;
             outFormat = BuildTimeFormat(FallbackIcon, "no punch");
-            outNote = $"Effective Out: {Hm(window.End.Value)} = Fallback to {projectId} End (no CheckOut punch!)";
+            outNote = $"{FallbackIcon} Auto-Fallback Out: {Hm(window.End.Value)} (blue — no CheckOut punch, falls back to {projectId} End)";
         }
         else
         {
@@ -683,7 +742,8 @@ internal static class AttendanceRollupService
         TimeOnly lateCutOff,
         TimeOnly otStartTime,
         TimeOnly? nextDayStartTime = null,
-        IReadOnlyDictionary<long, StaffLeaveEntry>? leavesByStaffId = null)
+        IReadOnlyDictionary<long, StaffLeaveEntry>? leavesByStaffId = null,
+        IReadOnlySet<(long StaffId, string ProjectId)>? autoAdded = null)
     {
         var approved = ApprovedFor(entries, date, dayStartTime, nextDayStartTime);
         TimeSpan lateCutOffOffset = ShiftOffset(lateCutOff, dayStartTime);
@@ -747,7 +807,7 @@ internal static class AttendanceRollupService
             var seenProjects = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var ci in punches.Where(p => p.EntryType == AttendanceEntryType.CheckIn))
             {
-                string project = EntryProject(ci);
+                string project = EffectiveEntryProject(ci);
                 if (project.Length > 0 && seenProjects.Add(project))
                     projectsDone.Add(project);
             }
@@ -763,6 +823,20 @@ internal static class AttendanceRollupService
                 .Where(p => !boardProjects.Contains(p) && !activePlanned.Contains(p, StringComparer.OrdinalIgnoreCase))
                 .ToList();
             string plannedProjects = string.Join(", ", activePlanned.Concat(preservedOffBoard));
+
+            // Unscheduled check-ins: worked projects not planned for the worker (auto-added board entries stay flagged until saved).
+            var unscheduledProjects = new List<string>();
+            if (!isOffice && !Roster.IsAdminStaff(id))
+            {
+                foreach (var proj in projectsDone)
+                {
+                    if (proj.Equals(OfficeProjectName, StringComparison.OrdinalIgnoreCase) || StoreStaging.IsStoreStagingSlot(proj)) continue;
+                    bool pending = autoAdded != null && autoAdded.Contains((id, proj));
+                    if (!pending && (activePlanned.Contains(proj, StringComparer.OrdinalIgnoreCase)
+                                     || preservedOffBoard.Contains(proj, StringComparer.OrdinalIgnoreCase))) continue;
+                    unscheduledProjects.Add(proj);
+                }
+            }
 
             bool present = clockIn.HasValue;
             if (isOffice && present && projectsDone.Count == 0) projectsDone.Add(OfficeProjectName);
@@ -791,10 +865,10 @@ internal static class AttendanceRollupService
             string outFormat = clockOutEntry != null ? BuildTimeFormat(SourceIcon(clockOutEntry.Source)) : string.Empty;
             bool inFallback = false, outFallback = false;
             string inNote = clockInEntry != null
-                ? $"Clock-In: {Hm(clockInEntry.Time)} = {SourceIcon(clockInEntry.Source)} {clockInEntry.Source} punch{(IsManualOverride(clockInEntry) ? " (manual override)" : string.Empty)}"
+                ? $"{SourceLabel(clockInEntry.Source)} Clock-In: {Hm(clockInEntry.Time)}{(IsManualOverride(clockInEntry) ? " (manual override)" : string.Empty)}"
                 : "No CheckIn punch.";
             string outNote = clockOutEntry != null
-                ? $"Clock-Out: {Hm(clockOutEntry.Time)} = {SourceIcon(clockOutEntry.Source)} {clockOutEntry.Source} punch{(IsManualOverride(clockOutEntry) ? " (manual override)" : string.Empty)}"
+                ? $"{SourceLabel(clockOutEntry.Source)} Clock-Out: {Hm(clockOutEntry.Time)}{(IsManualOverride(clockOutEntry) ? " (manual override)" : string.Empty)}"
                 : present ? "No CheckOut punch." : string.Empty;
             decimal ot;
             string otNote;
@@ -866,6 +940,9 @@ internal static class AttendanceRollupService
                 }
             }
 
+            if (isLate && !inNote.Contains("Late Day Work check-in"))
+                inNote += $"\nLate Day Work check-in (after {Hm(lateCutOff)} Late Cut-Off — counts as 0.5 day).";
+
             AttendanceStatus status =
                 !present ? AbsentStatusFor(id, leavesByStaffId)
                 : nightBand ? AttendanceStatus.NightShift
@@ -890,6 +967,7 @@ internal static class AttendanceRollupService
                 ProjectCheckIns = string.Join(", ", projectsDone),
                 PlannedProjects = plannedProjects,
                 ProjectsDone = projectsDone,
+                UnscheduledCheckInProjects = unscheduledProjects,
                 RegularShift = regular,
                 AdditionalShifts = additionalShifts,
                 OTHours = ot,

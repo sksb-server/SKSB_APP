@@ -503,6 +503,8 @@ internal static class ServerSyncCommands
 
             ApplyDerivedClaimCosts(projects);
 
+            ApplyDerivedReferenceNoSources(db, projects);
+
             // Only reached when the server answered: an empty result is an authoritative (empty) baseline.
             CaptureProjectBaseline(projects);
             return projects;
@@ -880,6 +882,126 @@ internal static class ServerSyncCommands
         }
     }
 
+    // =========================================================================
+    // 2b. DERIVED REFERENCE NO PROVENANCE (hover tooltip)
+    // =========================================================================
+    private static void ApplyDerivedReferenceNoSources(PostgreSqlService db, List<ProjectRecord> projects)
+    {
+        try
+        {
+            var ids = projects
+                .Where(p => !string.IsNullOrWhiteSpace(p.ProjectDetails.ReferenceNo))
+                .Select(p => p.ProjectCode)
+                .Where(c => !string.IsNullOrWhiteSpace(c))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            if (ids.Length == 0) return;
+
+            static string S(object? v) => v?.ToString()?.Trim() ?? string.Empty;
+            var ijobs = new Dictionary<string, (string Wo, string Case, string Sa)>(StringComparer.OrdinalIgnoreCase);
+            var orders = new Dictionary<string, (string No, DateTime? Date)>(StringComparer.OrdinalIgnoreCase);
+            var files = new Dictionary<string, (string Category, string Name, string Source)>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var r in db.Query<dynamic>(
+                "SELECT linked_project_id, work_order_no, case_id, sa_number FROM airselangor_ijobs WHERE linked_project_id = ANY(@Ids);", new { Ids = ids }))
+            {
+                string key = S((object?)r.linked_project_id);
+                if (key.Length > 0 && !ijobs.ContainsKey(key))
+                    ijobs[key] = (S((object?)r.work_order_no), S((object?)r.case_id), S((object?)r.sa_number));
+            }
+            foreach (var r in db.Query<dynamic>(
+                "SELECT matched_project_id, order_number, order_date, supplier_name FROM oracle_orders WHERE matched_project_id = ANY(@Ids);", new { Ids = ids }))
+            {
+                string key = S((object?)r.matched_project_id);
+                if (key.Length == 0 || orders.ContainsKey(key)) continue;
+                object? od = (object?)r.order_date;
+                DateTime? date = od is DateTime dt ? dt : null;
+                orders[key] = (S((object?)r.order_number), date);
+            }
+            foreach (var r in db.Query<dynamic>(
+                "SELECT DISTINCT ON (project_id) project_id, category, display_name, source FROM project_files " +
+                "WHERE NOT is_deleted AND project_id = ANY(@Ids) " +
+                "ORDER BY project_id, CASE category WHEN 'Letter' THEN 0 WHEN 'Other' THEN 1 ELSE 2 END, uploaded_at ASC;", new { Ids = ids }))
+            {
+                files[S((object?)r.project_id)] = (S((object?)r.category), S((object?)r.display_name), S((object?)r.source));
+            }
+
+            foreach (var project in projects)
+            {
+                var d = project.ProjectDetails;
+                string refNo = (d.ReferenceNo ?? string.Empty).Trim();
+                if (refNo.Length == 0) continue;
+                string code = project.ProjectCode;
+                string src = (d.ReferenceNoSource ?? string.Empty).Trim();
+                bool hasIjob = ijobs.TryGetValue(code, out var ij);
+                var sb = new System.Text.StringBuilder("Reference No Source");
+
+                string PortalIds()
+                {
+                    var parts = new List<string>();
+                    if (ij.Case.Length > 0) parts.Add($"Case {ij.Case}");
+                    if (ij.Wo.Length > 0) parts.Add($"WO {ij.Wo}");
+                    if (ij.Sa.Length > 0) parts.Add($"SA {ij.Sa}");
+                    return parts.Count > 0 ? "\nPortal IDs: " + string.Join(" | ", parts) : string.Empty;
+                }
+
+                if (src.StartsWith("Manual", StringComparison.OrdinalIgnoreCase))
+                {
+                    sb.Append("\nSource: ").Append(string.Equals(src, "Manual", StringComparison.OrdinalIgnoreCase) ? "Manual entry" : src);
+                    if (hasIjob) sb.Append(PortalIds());
+                }
+                else if (hasIjob)
+                {
+                    if (ij.Sa.Length > 0 && string.Equals(ij.Sa, refNo, StringComparison.OrdinalIgnoreCase))
+                        sb.Append("\nSource: Air Selangor Portal — Service Appointment (SA Number)");
+                    else if (ij.Wo.Length > 0 && string.Equals(ij.Wo, refNo, StringComparison.OrdinalIgnoreCase))
+                        sb.Append("\nSource: Air Selangor Portal — Work Order No");
+                    else if (ij.Case.Length > 0 && string.Equals(ij.Case, refNo, StringComparison.OrdinalIgnoreCase))
+                        sb.Append("\nSource: Air Selangor Portal — Case ID");
+                    else if (src.Length > 0) sb.Append("\nSource: ").Append(src);
+                    else sb.Append("\nSource: Air Selangor iJob (imported)");
+                    sb.Append(PortalIds());
+                }
+                else if (orders.TryGetValue(code, out var ord) && ord.No.Length > 0
+                         && (string.Equals(ord.No, refNo, StringComparison.OrdinalIgnoreCase)
+                             || ord.No.StartsWith(refNo, StringComparison.OrdinalIgnoreCase)
+                             || refNo.StartsWith(ord.No, StringComparison.OrdinalIgnoreCase)))
+                {
+                    sb.Append("\nSource: Oracle Supplier Portal — Purchase Order");
+                    sb.Append("\nOrder: ").Append(ord.No);
+                    if (ord.Date.HasValue) sb.Append($" ({ord.Date.Value:yyyy-MM-dd})");
+                }
+                else if (src.Length > 0)
+                {
+                    sb.Append("\nSource: ").Append(src);
+                }
+                else if (files.TryGetValue(code, out var f))
+                {
+                    string friendly = f.Source switch
+                    {
+                        "OraclePortal" => "Oracle Portal file",
+                        "ProjectImport" => "AI PDF Import",
+                        "OneDriveImport" => "OneDrive Import",
+                        "OneDriveShortcut" => "OneDrive Shortcut",
+                        "TelegramBot" => "Telegram Bot",
+                        "" => "Project File",
+                        _ => f.Source
+                    };
+                    sb.Append("\nSource: ").Append(friendly);
+                    sb.Append($"\nFile: {f.Name} ({f.Category})");
+                }
+                else sb.Append("\nSource: Manual entry");
+
+                d.ReferenceNoTooltip = sb.ToString();
+            }
+        }
+        catch (Exception ex)
+        {
+            if (ServerEnvironment.IsConnectionException(ex)) throw;
+            AppLogger.Warn($"[{Module}] Reference No provenance lookup skipped: {ex.Message}");
+        }
+    }
+
     private static ProjectRecord BuildProject(dynamic p)
     {
         static DateOnly Date(object? v, DateOnly fallback) => ServerSyncHelper.DateOrDefault(v, fallback);
@@ -915,6 +1037,7 @@ internal static class ServerSyncCommands
             {
                 ProjectName = Str(Col((object)p, "project_name")),
                 ReferenceNo = Str(p.reference_no),
+                ReferenceNoSource = Str(Col((object)p, "reference_no_source")),
                 ProjectSpecification = !string.IsNullOrWhiteSpace(Str(Col((object)p, "project_specification")))
                     ? Str(Col((object)p, "project_specification"))
                     : Str(Col((object)p, "vehicle_plate")),

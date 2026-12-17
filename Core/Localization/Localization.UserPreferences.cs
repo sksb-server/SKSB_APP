@@ -27,6 +27,9 @@ public sealed class UserPreferencesData
     /// <summary>Keys of workflow guides already seen (e.g. "u5:staff", "local:claim").</summary>
     public List<string> SeenWorkflowGuides { get; set; } = new();
 
+    /// <summary>When true, the startup Workflow Guide closes itself once startup loading finishes. Defaults to false.</summary>
+    public bool AutoCloseStartupGuide { get; set; } = false;
+
     /// <summary>Round-trips keys written by newer versions (e.g. Step 2 guide preferences) so they are never lost.</summary>
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? Extra { get; set; }
@@ -83,6 +86,16 @@ public static class UserPreferences
         prefs.SeenWorkflowGuides ??= new List<string>();
         if (prefs.SeenWorkflowGuides.Contains(key, StringComparer.OrdinalIgnoreCase)) return;
         prefs.SeenWorkflowGuides.Add(key);
+        Save(prefs);
+    }
+
+    public static bool GetAutoCloseStartupGuide() => Load().AutoCloseStartupGuide;
+
+    public static void SetAutoCloseStartupGuide(bool value)
+    {
+        var prefs = Load();
+        if (prefs.AutoCloseStartupGuide == value) return;
+        prefs.AutoCloseStartupGuide = value;
         Save(prefs);
     }
 

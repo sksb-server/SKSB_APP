@@ -6,6 +6,8 @@ using System.Runtime.InteropServices;
 using ExcelDna.Integration;
 using SKSB_App.Core.Localization;
 using SKSB_App.Core.RuntimeUI.DropDown;
+using SKSB_App.Core.RuntimeUI.Guide;
+using SKSB_App.Core.RuntimeUI.Ribbon;
 
 /// <summary>
 /// Non-blocking animated loading window shown while Excel is frozen (ScreenUpdating = false).
@@ -26,6 +28,12 @@ public static class LoadingOverlay
     private static IntPtr _excelHwnd = IntPtr.Zero;
     private static bool _recordTiming = true;
     private static bool _isExternalOwner;
+
+    // Startup guide mode: the WorkflowGuideDialog loader strip replaces LoadingOverlayForm for the root scope.
+    private static volatile bool _usingStartupGuide;
+    private static StartupGuidePipeClient? _guidePipe;
+    private static StartupGuideSession? _guideSession;
+    private static bool _guideDismissRequested;
 
     /// <summary>Env var carrying the name of the cross-process handoff event set by the launching Portal.</summary>
     public const string LaunchHandoffEnvVar = "SKSB_LAUNCH_HANDOFF_EVENT";
@@ -67,7 +75,7 @@ public static class LoadingOverlay
     // 2. PUBLIC API
     // =========================================================================
     public static IDisposable BeginScope(string title, string? initialStep = null, string? detail = null, string? operationKey = null,
-        IntPtr? ownerHwnd = null, bool recordTiming = true)
+        IntPtr? ownerHwnd = null, bool recordTiming = true, string? startupManagerKey = null)
     {
         bool initialStepWasNull = initialStep == null;
         initialStep ??= Loc.T("loading.processing");
@@ -80,6 +88,7 @@ public static class LoadingOverlay
         }
 
         bool showNow = false;
+        bool startupGuide = false;
         lock (_gate)
         {
             _scopeDepth++;
@@ -89,7 +98,8 @@ public static class LoadingOverlay
                 _excelHwnd = hwnd;
                 _recordTiming = recordTiming;
                 _isExternalOwner = ownerHwnd.HasValue;
-                showNow = _suspendDepth == 0;
+                startupGuide = !string.IsNullOrWhiteSpace(startupManagerKey);
+                showNow = _suspendDepth == 0 && !startupGuide;
                 _rootOperationKey = _recordTiming ? LoadingTimeEstimator.NormalizeKey(title, operationKey) : string.Empty;
                 _rootEstimate = _recordTiming ? LoadingTimeEstimator.GetEstimate(_rootOperationKey) : default;
                 _rootStopwatch.Restart();
@@ -111,9 +121,119 @@ public static class LoadingOverlay
             StartStepLocked(stepForTiming, startRunning: _suspendDepth == 0);
         }
 
+        if (startupGuide && !TryStartStartupGuide(startupManagerKey!, hwnd))
+        {
+            bool suspended;
+            lock (_gate) suspended = _suspendDepth > 0;
+            if (!suspended) showNow = true;
+        }
+
         if (showNow) ShowForm(restartClock: true);
         else RequestRepaint();
         return new Scope();
+    }
+
+    public static void RunAfterStartupGuideClosed(Action callback)
+        => StartupGuideIpc.RunWhenStartupGuideClosed(_guideSession, callback);
+
+    private static bool TryStartStartupGuide(string managerKey, IntPtr hwnd)
+    {
+        try
+        {
+            SignalExternalHandoff();
+            _guideDismissRequested = false;
+            var pipe = new StartupGuidePipeClient();
+            if (pipe.TryConnectFromEnvironment())
+            {
+                _guidePipe = pipe;
+                if (hwnd != IntPtr.Zero) pipe.SendHwnd(hwnd);
+            }
+            else
+            {
+                pipe.Dispose();
+                var session = ManagerRibbonBase.StartInProcessStartupGuide(managerKey, hwnd);
+                if (session == null) return false;
+                _guideSession = session;
+                if (hwnd != IntPtr.Zero) session.SetLockTargetHwnd(hwnd);
+            }
+            _usingStartupGuide = true;
+            ForwardToGuide();
+            return true;
+        }
+        catch
+        {
+            _usingStartupGuide = false;
+            return false;
+        }
+    }
+
+    private static void ForwardToGuide()
+    {
+        try
+        {
+            var (_, step, detail, estimate) = Snapshot();
+            var pipe = _guidePipe;
+            var session = _guideSession;
+            if (pipe != null) pipe.SendStep(step, detail, estimate);
+            else session?.UpdateProgress(step, detail, estimate.LocalMs, estimate.ServerAvgMs);
+        }
+        catch { }
+    }
+
+    private static void GuideSuspend(bool suspended)
+    {
+        try
+        {
+            var pipe = _guidePipe;
+            if (pipe != null) { if (suspended) pipe.SendSuspend(); else pipe.SendResume(); }
+            else _guideSession?.SetSuspended(suspended);
+        }
+        catch { }
+    }
+
+    private static void GuideFinish()
+    {
+        StartupGuidePipeClient? pipe;
+        StartupGuideSession? session;
+        bool dismissed;
+        lock (_gate)
+        {
+            pipe = _guidePipe; session = _guideSession; dismissed = _guideDismissRequested;
+            _guidePipe = null; _guideSession = null; _guideDismissRequested = false;
+            _usingStartupGuide = false;
+        }
+        try
+        {
+            if (pipe != null)
+            {
+                if (dismissed) pipe.SendDismiss(); else pipe.SendDone(null);
+                pipe.Dispose();
+            }
+            else if (session != null)
+            {
+                if (dismissed) session.Dismiss(); else session.Complete();
+            }
+        }
+        catch { }
+    }
+
+    /// <summary>Closes the startup guide immediately (e.g. Access Denied). No-op when no startup guide is active.</summary>
+    public static void DismissStartupGuide()
+    {
+        StartupGuidePipeClient? pipe;
+        StartupGuideSession? session;
+        lock (_gate)
+        {
+            if (!_usingStartupGuide) return;
+            _guideDismissRequested = true;
+            pipe = _guidePipe; session = _guideSession;
+        }
+        try
+        {
+            if (pipe != null) pipe.SendDismiss();
+            else session?.Dismiss();
+        }
+        catch { }
     }
 
     /// <summary>Re-targets the overlay to another window (e.g. Excel's window once it appears). Safe from any thread.</summary>
@@ -168,7 +288,11 @@ public static class LoadingOverlay
                 _stepStopwatch.Stop();
             }
         }
-        if (hide) HideForm();
+        if (hide)
+        {
+            if (_usingStartupGuide) GuideSuspend(true);
+            else HideForm();
+        }
         return new SuspendToken();
     }
 
@@ -220,7 +344,8 @@ public static class LoadingOverlay
 
             if (hide)
             {
-                HideForm();
+                if (_usingStartupGuide) GuideFinish();
+                else HideForm();
                 if (!string.IsNullOrEmpty(rootKey))
                     LoadingTimeEstimator.RecordDuration(rootKey, elapsedMs, stepSnapshot);
             }
@@ -248,7 +373,11 @@ public static class LoadingOverlay
                 }
                 show = _scopeDepth > 0 && _suspendDepth == 0;
             }
-            if (show) ShowForm(restartClock: false);
+            if (show)
+            {
+                if (_usingStartupGuide) GuideSuspend(false);
+                else ShowForm(restartClock: false);
+            }
         }
     }
 
@@ -362,6 +491,7 @@ public static class LoadingOverlay
 
     private static void RequestRepaint()
     {
+        if (_usingStartupGuide) { ForwardToGuide(); return; }
         try
         {
             var form = _form;

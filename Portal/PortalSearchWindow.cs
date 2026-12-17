@@ -14,6 +14,8 @@ public sealed class PortalSearchWindow : Form
 
     private static readonly Color Indigo = Color.FromArgb(79, 70, 229);
     private static readonly Color IndigoDark = Color.FromArgb(67, 56, 202);
+    private static readonly Color DangerRed = Color.FromArgb(220, 38, 38);
+    private static readonly Color DangerRedDark = Color.FromArgb(185, 28, 28);
     private static readonly Color IndigoSoft = Color.FromArgb(238, 242, 255);
     private static readonly Color IndigoBorder = Color.FromArgb(199, 210, 254);
     private static readonly Color BorderGray = Color.FromArgb(226, 232, 240);
@@ -252,9 +254,11 @@ public sealed class PortalSearchWindow : Form
         _txtInput.ForeColor = Ink;
         _txtInput.Font = _fInput;
         _txtInput.ScrollBars = ScrollBars.Vertical;
-        _txtInput.Enter += (s, e) => _composerCard.Invalidate();
-        _txtInput.Leave += (s, e) => _composerCard.Invalidate();
-        _txtInput.TextChanged += (s, e) => _lblPlaceholder.Visible = _txtInput.TextLength == 0;
+        _txtInput.Enter += (s, e) => { UpdateInputPlaceholder(); _composerCard.Invalidate(); };
+        _txtInput.GotFocus += (s, e) => { UpdateInputPlaceholder(); _composerCard.Invalidate(); };
+        _txtInput.Leave += (s, e) => { UpdateInputPlaceholder(); _composerCard.Invalidate(); };
+        _txtInput.LostFocus += (s, e) => { UpdateInputPlaceholder(); _composerCard.Invalidate(); };
+        _txtInput.TextChanged += (s, e) => UpdateInputPlaceholder();
         _txtInput.KeyDown += (s, e) =>
         {
             if (e.KeyCode != Keys.Enter || e.Shift) return;
@@ -271,7 +275,17 @@ public sealed class PortalSearchWindow : Form
         _lblPlaceholder.UseMnemonic = false;
         _lblPlaceholder.Location = new Point(S(2), S(2));
         _lblPlaceholder.Size = new Size(S(300), S(22));
-        _lblPlaceholder.Click += (s, e) => _txtInput.Focus();
+        _lblPlaceholder.Cursor = Cursors.IBeam;
+        _composerCard.Cursor = Cursors.IBeam;
+        void FocusInput()
+        {
+            _lblPlaceholder.Visible = false;
+            _txtInput.Select();
+            _txtInput.Focus();
+            _composerCard.Invalidate();
+        }
+        _lblPlaceholder.MouseDown += (s, e) => FocusInput();
+        _composerCard.MouseDown += (s, e) => FocusInput();
         _txtInput.Controls.Add(_lblPlaceholder);
         _txtInput.SizeChanged += (s, e) => _lblPlaceholder.Width = Math.Max(S(40), _txtInput.ClientSize.Width - S(6));
 
@@ -289,7 +303,8 @@ public sealed class PortalSearchWindow : Form
         _btnSend = MakeButton(Loc.T("aiSearch.send"), Indigo, Color.White, Color.Empty, IndigoDark, bold: true);
         _btnSend.Dock = DockStyle.Right;
         _btnSend.Width = S(84);
-        _btnSend.Click += (s, e) => SendFromComposer();
+        _btnSend.Cursor = Cursors.Hand;
+        _btnSend.Click += (s, e) => { if (_busy) CancelActiveRequest(); else SendFromComposer(); };
 
         _composerCard.Controls.Add(_txtInput);
         _composerCard.Controls.Add(_btnAttach);
@@ -460,7 +475,8 @@ public sealed class PortalSearchWindow : Form
         _launchManager(a.ManagerKey);
     }
 
-    private ThreadItem BuildAssistantCard(string text, AiDisplayAction? action, IReadOnlyList<GatekeeperQuickSearchHit> related, AiPendingAction? pendingAction = null)
+    private ThreadItem BuildAssistantCard(string text, AiDisplayAction? action, IReadOnlyList<GatekeeperQuickSearchHit> related,
+        AiPendingAction? pendingAction = null, AiCommandAction? commandAction = null)
     {
         var root = NewCardRoot();
         var hdr = NewHeaderLabel($"{Loc.T("aiSearch.assistantTitle")} · {DateTime.Now:HH:mm}", Color.White);
@@ -509,6 +525,67 @@ public sealed class PortalSearchWindow : Form
             root.Controls.Add(lblPending);
             root.Controls.Add(btnConfirm);
             root.Controls.Add(btnCancel);
+        }
+
+        Label? lblCmd = null;
+        Button? btnCmdRun = null, btnCmdCancel = null;
+        if (commandAction != null)
+        {
+            var captured = commandAction;
+            bool isPortal = string.Equals(captured.ManagerKey, "portal", StringComparison.OrdinalIgnoreCase);
+            bool isHigh = string.Equals(captured.Tier, "high_impact", StringComparison.OrdinalIgnoreCase);
+            bool isSafe = string.Equals(captured.Tier, "safe", StringComparison.OrdinalIgnoreCase);
+
+            lblCmd = new Label
+            {
+                Text = isHigh ? "High-impact action: " + captured.Label : "Action: " + captured.Label,
+                AutoSize = false, Font = _fBody, ForeColor = Ink, BackColor = Color.White, UseMnemonic = false
+            };
+
+            string runText = isPortal
+                ? (isHigh ? "Confirm & Run: " + captured.Label : "Run: " + captured.Label)
+                : $"Open {ManagerDisplay(captured.ManagerKey)} & Run: {captured.Label}";
+
+            Color fill = isHigh
+                ? Color.FromArgb(217, 119, 6)
+                : (!isSafe ? Color.FromArgb(22, 163, 74) : Indigo);
+            Color hover = isHigh
+                ? Color.FromArgb(180, 83, 9)
+                : (!isSafe ? Color.FromArgb(21, 128, 61) : ControlPaint.Dark(Indigo, 0.12f));
+            btnCmdRun = MakeButton(runText, fill, Color.White, Color.Empty, hover, bold: true);
+
+            if (!isPortal || !isSafe)
+                btnCmdCancel = MakeButton("Cancel", Color.White, Ink, BorderGray, IndigoSoft);
+
+            var br = btnCmdRun; var bcx = btnCmdCancel; var lc = lblCmd;
+            br.Click += (s, e) =>
+            {
+                if (isPortal)
+                {
+                    bool ok = AiCommandRegistry.TryExecute(captured.CommandId, captured.Args, out string msg);
+                    lc.Text = ok ? "✓ Ran: " + msg : "✗ " + msg;
+                    lc.ForeColor = ok ? Muted : Color.FromArgb(185, 28, 28);
+                    if (ok)
+                    {
+                        br.Text = "Run again";
+                        if (bcx != null) bcx.Enabled = false;
+                    }
+                }
+                else
+                {
+                    lc.Text = $"Opening {ManagerDisplay(captured.ManagerKey)}…";
+                    lc.ForeColor = Muted;
+                    br.Enabled = false;
+                    if (bcx != null) bcx.Enabled = false;
+                    LaunchAction(new AiDisplayAction(captured.ManagerKey, new(), null, null, null, captured));
+                }
+            };
+            if (bcx != null)
+                bcx.Click += (s, e) => { br.Enabled = bcx.Enabled = false; lc.Text = "Cancelled"; lc.ForeColor = Muted; };
+
+            root.Controls.Add(lblCmd);
+            root.Controls.Add(btnCmdRun);
+            if (btnCmdCancel != null) root.Controls.Add(btnCmdCancel);
         }
 
         Button? btnToggle = null, btnOpen = null;
@@ -591,6 +668,22 @@ public sealed class PortalSearchWindow : Form
                 btnCancel.Location = new Point(x0 + btnConfirm.Width + S(8), y);
                 y += btnConfirm.Height + S(8);
             }
+            if (lblCmd != null && btnCmdRun != null)
+            {
+                lblCmd.Location = new Point(x0, y);
+                lblCmd.Size = new Size(w, MeasureH(lblCmd.Text, _fBody, w - S(8)) + S(4));
+                y += lblCmd.Height + S(4);
+                int runW = Math.Min(w - (btnCmdCancel != null ? S(88) : 0),
+                    Math.Max(S(96), TextRenderer.MeasureText(btnCmdRun.Text, btnCmdRun.Font).Width + S(28)));
+                btnCmdRun.Size = new Size(Math.Max(S(80), runW), S(28));
+                btnCmdRun.Location = new Point(x0, y);
+                if (btnCmdCancel != null)
+                {
+                    btnCmdCancel.Size = new Size(S(80), S(28));
+                    btnCmdCancel.Location = new Point(x0 + btnCmdRun.Width + S(8), y);
+                }
+                y += btnCmdRun.Height + S(8);
+            }
             if (btnToggle != null && lst != null && btnOpen != null)
             {
                 btnToggle.Size = new Size(Math.Min(w, TextRenderer.MeasureText(btnToggle.Text, _fBody).Width + S(28)), S(26));
@@ -611,8 +704,9 @@ public sealed class PortalSearchWindow : Form
         return new ThreadItem(root, Layout);
     }
 
-    private void AddAssistantCard(string text, AiDisplayAction? action, IReadOnlyList<GatekeeperQuickSearchHit>? related, AiPendingAction? pendingAction = null)
-        => AddItem(BuildAssistantCard(text, action, related ?? Array.Empty<GatekeeperQuickSearchHit>(), pendingAction));
+    private void AddAssistantCard(string text, AiDisplayAction? action, IReadOnlyList<GatekeeperQuickSearchHit>? related,
+        AiPendingAction? pendingAction = null, AiCommandAction? commandAction = null)
+        => AddItem(BuildAssistantCard(text, action, related ?? Array.Empty<GatekeeperQuickSearchHit>(), pendingAction, commandAction));
 
     // ---- Thinking row ----
     private void ShowThinking(string status)
@@ -649,12 +743,35 @@ public sealed class PortalSearchWindow : Form
     {
         _busy = busy;
         _txtInput.Enabled = !busy;
-        _btnSend.Enabled = !busy;
+        _btnSend.Enabled = true;
+        _btnSend.Text = busy ? Loc.T("aiSearch.cancel") : Loc.T("aiSearch.send");
+        _btnSend.BackColor = busy ? DangerRed : Indigo;
+        _btnSend.FlatAppearance.MouseOverBackColor = busy ? DangerRedDark : IndigoDark;
         _btnAttach.Enabled = !busy;
         _btnUploadHeader.Enabled = !busy;
         _activeUpload?.SetEnabled(!busy);
         if (busy) ShowThinking(status);
         else HideThinking();
+    }
+
+    private void UpdateInputPlaceholder() => _lblPlaceholder.Visible = !_txtInput.Focused && _txtInput.TextLength == 0;
+
+    private void CancelActiveRequest()
+    {
+        if (!_busy) return;
+        CancelCurrent();
+        SetBusy(false, string.Empty);
+        var lbl = new Label { Text = Loc.T("aiSearch.requestCancelled"), AutoSize = true, Font = _fMeta, ForeColor = Muted, BackColor = Canvas, UseMnemonic = false };
+        var root = new BufferedPanel { BackColor = Canvas, Margin = new Padding(0, 0, 0, S(10)) };
+        root.Controls.Add(lbl);
+        AddItem(new ThreadItem(root, avail => { lbl.Location = new Point(0, 0); return lbl.PreferredSize.Height + S(2); }));
+        FocusComposer();
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData == Keys.Escape && _busy) { CancelActiveRequest(); return true; }
+        return base.ProcessCmdKey(ref msg, keyData);
     }
 
     private void FocusComposer()
@@ -721,9 +838,7 @@ public sealed class PortalSearchWindow : Form
         _items.Clear();
         _thread.ResumeLayout(true);
 
-        _busy = false;
-        _txtInput.Enabled = true;
-        _btnSend.Enabled = true;
+        SetBusy(false, string.Empty);
         _btnAttach.Enabled = true;
         _btnUploadHeader.Enabled = true;
         _txtInput.Clear();
@@ -774,7 +889,7 @@ public sealed class PortalSearchWindow : Form
 
             string text = string.IsNullOrWhiteSpace(result.AnswerText) ? (result.ErrorMessage ?? Loc.T("aiSearch.noResults")) : result.AnswerText;
             HideThinking();
-            AddAssistantCard(text, result.DisplayAction, result.RelatedHits, result.PendingAction);
+            AddAssistantCard(text, result.DisplayAction, result.RelatedHits, result.PendingAction, result.CommandAction);
 
             if (!string.IsNullOrWhiteSpace(result.AnswerText))
             {

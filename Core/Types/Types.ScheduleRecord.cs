@@ -339,6 +339,8 @@ public sealed class AttendanceProofEval
     [JsonPropertyName("allowed_radius_m")] public int? AllowedRadiusMeters { get; set; }
     [JsonPropertyName("project_address")] public string? ProjectAddress { get; set; }
     [JsonPropertyName("exception_reason")] public string? ExceptionReason { get; set; }
+    [JsonPropertyName("matched_project_id")] public string? MatchedProjectId { get; set; }
+    [JsonPropertyName("matched_project_distance_m")] public double? MatchedProjectDistanceMeters { get; set; }
 
     public bool HasGpsException()
     {
@@ -479,6 +481,10 @@ public record DailyWorkerAttendance
     /// <summary>Equation note explaining the OT Hours math.</summary>
     [JsonIgnore]
     public string OTHoursNote { get; set; } = string.Empty;
+
+    /// <summary>Projects checked into that day that are not on the board (Planned Projects) or are still unsaved auto-adds.</summary>
+    [JsonIgnore]
+    public List<string> UnscheduledCheckInProjects { get; set; } = new();
 }
 
 // =========================================================================

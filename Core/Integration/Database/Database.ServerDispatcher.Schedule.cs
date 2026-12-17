@@ -322,7 +322,9 @@ public static partial class ServerDispatcher
                 GROUP BY staff_id;",
                 new { Days = lookbackDays }))
             {
-                result[Convert.ToInt64(r.staff_id)] = (Convert.ToInt32(r.pj_count), Convert.ToInt32(r.klang_count));
+                int pj = Convert.ToInt32((object)r.pj_count);
+                int klang = Convert.ToInt32((object)r.klang_count);
+                result[Convert.ToInt64((object)r.staff_id)] = (pj, klang);
             }
         }
         catch (Exception ex)

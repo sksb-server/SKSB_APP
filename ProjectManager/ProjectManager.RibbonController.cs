@@ -1,8 +1,9 @@
-namespace SKSB_App.ProjectManager;
+﻿namespace SKSB_App.ProjectManager;
 
 using System.Runtime.InteropServices;
 using ExcelDna.Integration;
 using ExcelDna.Integration.CustomUI;
+using SKSB_App.Core.Integration.Ai;
 using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Files;
 using SKSB_App.Core.WorkbookOpen.Sheet;
@@ -243,6 +244,9 @@ public class RibbonController : ManagerRibbonBase
         }
     }
 
+    protected override void RegisterCustomAiCommands() => AiCommandRegistry.Register(
+        AiCommand("project.portal_sync", "Project Portal Sync", "project", AiCommandTier.HighImpact, "Sync projects to the client portal.", ManagerAccessLevel.Edit,
+            () => ExcelAsyncUtil.QueueAsMacro(() => OnProjectPortalSyncClicked(null!)), requireOnline: true));
     protected override string FileTreeManagerKey => "project";
 
     protected override void OnFileTreeNavigateToEntity(string entityId) => SheetMapper.SelectProjectRow(entityId);

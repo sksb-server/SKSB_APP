@@ -2,6 +2,7 @@ namespace SKSB_App.Core.RuntimeUI.AiSearch;
 
 using ExcelDna.Integration;
 using SKSB_App.Core.Integration.Ai;
+using SKSB_App.Core.Integration.Auth;
 
 public enum SearchHitKind { Button, Header, Data }
 
@@ -82,7 +83,17 @@ public static class DeterministicIndex
         var resp = await AiGatekeeperClient.QuickSearchAsync(userId, query, max, ct).ConfigureAwait(false);
         foreach (var h in resp.Hits.Take(Math.Max(1, max)))
         {
-            result.Add(new DeterministicSearchHit(SearchHitKind.Data, h.Id, h.Title, h.Subtitle ?? h.Kind,
+            string title = h.Title ?? string.Empty;
+            if (!string.IsNullOrWhiteSpace(h.Id) && !title.Contains(h.Id, StringComparison.OrdinalIgnoreCase))
+                title = $"{h.Id} — {title}";
+
+            string raw = (h.Subtitle ?? h.Kind ?? string.Empty).Trim();
+            string managerName = string.IsNullOrWhiteSpace(h.ManagerKey) ? string.Empty : (ManagerKeys.DisplayName(h.ManagerKey) ?? string.Empty);
+            string subtitle = managerName.Length == 0 || raw.StartsWith(managerName, StringComparison.OrdinalIgnoreCase)
+                ? raw
+                : raw.Length == 0 ? managerName : $"{managerName} · {raw}";
+
+            result.Add(new DeterministicSearchHit(SearchHitKind.Data, h.Id, title, subtitle,
                 ManagerKey: h.ManagerKey, TargetDate: h.TargetDate));
         }
         return result;

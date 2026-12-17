@@ -121,6 +121,29 @@ public enum ProjectScheduleMode
 /// <summary>Lifecycle rules shared by ProjectManager (file gating, labour costs) and ScheduleManager (payroll bonuses).</summary>
 public static class ProjectStatusRules
 {
+    private static readonly string[] VehicleChildCodeSegments = { "-MNT-", "-SVC-", "-INS-", "-PRM-", "-RTX-", "-ISP-", "-CLM-" };
+
+    /// <summary>True for vehicle internal projects: type, legacy 'VEH-' prefix, or vehicle child code segment.</summary>
+    public static bool IsVehicleInternalProject(string? projectCode, IEnumerable<ProjectType>? types)
+    {
+        if (CodeLooksVehicle(projectCode)) return true;
+        return types != null && types.Any(t => t is ProjectType.Vehicle_Maintenance or ProjectType.Vehicle_Service
+            or ProjectType.Vehicle_Renewal or ProjectType.Vehicle_Inspection);
+    }
+
+    public static bool IsVehicleInternalProject(string? projectCode, string? projectTypeText) =>
+        CodeLooksVehicle(projectCode)
+        || (projectTypeText?.Contains("Vehicle_", StringComparison.OrdinalIgnoreCase) ?? false);
+
+    private static bool CodeLooksVehicle(string? code)
+    {
+        if (string.IsNullOrWhiteSpace(code)) return false;
+        if (code.StartsWith("VEH-", StringComparison.OrdinalIgnoreCase)) return true;
+        foreach (var seg in VehicleChildCodeSegments)
+            if (code.Contains(seg, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
     /// <summary>True once site work is finished (Work_Done onward through Completed).</summary>
     public static bool IsPostWork(ProjectStatus s) =>
         s is ProjectStatus.Work_Done or ProjectStatus.Pending_Proof or ProjectStatus.Pending_Claim
@@ -217,6 +240,14 @@ public record ProjectDetails
 
     [ExcelColumn("Reference No")]
     public string ReferenceNo { get; set; } = string.Empty;
+
+    /// <summary>Server-side provenance of <see cref="ReferenceNo"/> (project_master.reference_no_source).</summary>
+    [JsonIgnore]
+    public string ReferenceNoSource { get; set; } = string.Empty;
+
+    /// <summary>Derived hover text for the Reference No cell (not persisted).</summary>
+    [JsonIgnore]
+    public string ReferenceNoTooltip { get; set; } = string.Empty;
 
     /// <summary>Free text (e.g. "Main Office AC", "BJY 9987"); a matching vehicle plate also populates <see cref="VehiclePlate"/> on save.</summary>
     [ExcelColumn("Project Specification", isRequired: false)]

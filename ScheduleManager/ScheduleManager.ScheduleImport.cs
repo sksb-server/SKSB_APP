@@ -119,6 +119,7 @@ internal static class ScheduleSheetImporter
                 return;
             }
 
+            CarryOverMorningVehicles(date, slots);
             using var review = new ScheduleImportDialog(date, uploaded, slots);
             if (review.ShowDialog(ExcelOwnerWindow.TryCreate()) != DialogResult.OK || review.Result.Count == 0) return;
             var chosen = review.Result;
@@ -136,6 +137,67 @@ internal static class ScheduleSheetImporter
         }
     }
 
+    /// <summary>Night slots often omit vehicles: reuse vehicles of morning slots on the same project or sharing a worker.</summary>
+    private static void CarryOverMorningVehicles(DateOnly date, List<ParsedScheduleSlot> parsed)
+    {
+        try
+        {
+            if (!parsed.Any(p => p.Shift == Shifts.Night)) return;
+            var morning = new List<(string ProjectID, List<string> Workers, List<string> Vehicles)>();
+
+            try
+            {
+                dynamic app = ExcelDnaUtil.Application;
+                dynamic? wb = app.ActiveWorkbook;
+                if (wb != null)
+                {
+                    object wbObj = wb;
+                    foreach (var (aliases, def) in new[]
+                    {
+                        (ScheduleBoardMapper.SheetAliases, ScheduleBoardMapper.DefaultSheetName),
+                        (ScheduleBoardMapper.DutySheetAliases, ScheduleBoardMapper.DutyDefaultSheetName)
+                    })
+                    {
+                        dynamic? sheet = SheetMapperHelper.ResolveSheetSafely(wbObj, aliases, def);
+                        if (sheet == null) continue;
+                        foreach (var s in ScheduleBoardMapper.Read((object)sheet!, date))
+                            if (s.Shift == Shifts.Morning && s.Vehicles.Count > 0)
+                                morning.Add((s.ProjectID, s.Workers, s.Vehicles));
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn($"[ScheduleImport] Morning board read skipped: {ex.Message}");
+            }
+
+            foreach (var m in parsed.Where(p => p.Shift == Shifts.Morning && p.Vehicles.Count > 0))
+                morning.Add((m.ProjectID, m.Workers, m.Vehicles));
+            if (morning.Count == 0) return;
+
+            foreach (var night in parsed.Where(p => p.Shift == Shifts.Night))
+            {
+                var carry = new List<string>();
+                if (night.ProjectID.Length > 0)
+                    foreach (var m in morning.Where(m => string.Equals(m.ProjectID, night.ProjectID, StringComparison.OrdinalIgnoreCase)))
+                        carry.AddRange(m.Vehicles);
+                foreach (var m in morning.Where(m => m.Workers.Any(w => night.Workers.Contains(w, StringComparer.OrdinalIgnoreCase))))
+                    carry.AddRange(m.Vehicles);
+
+                foreach (string v in carry)
+                {
+                    string plate = v.Trim().ToUpperInvariant();
+                    if (plate.Length > 0 && !night.Vehicles.Contains(plate, StringComparer.OrdinalIgnoreCase))
+                        night.Vehicles.Add(plate);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ScheduleImport] Vehicle carry-over failed: {ex.Message}");
+        }
+    }
+
     // =========================================================================
     // AI PARSING
     // =========================================================================
@@ -150,7 +212,8 @@ internal static class ScheduleSheetImporter
             "You read a hand-written or printed daily work schedule sheet. Return ONLY JSON: " +
             "{\"slots\":[{\"shift\":\"Day\"|\"Night\",\"project_id\":\"...\",\"workers\":[\"...\"],\"vehicles\":[\"...\"],\"remarks\":\"...\"}]}. " +
             "Prefer these known values when a name matches. Project codes: " + projects + ". Worker names: " + workers +
-            ". Vehicle plates: " + vehicles + ". If a name is not in the lists, copy it as written. Do not invent entries.";
+            ". Vehicle plates: " + vehicles + ". If a name is not in the lists, copy it as written. " +
+            "Do not invent entries; leave vehicles empty when none are written (night work often omits them).";
         string json = await GeminiClient.ExtractJsonFromDocumentAsync(apiKey, model, bytes, mime, "Extract the schedule slots.", system).ConfigureAwait(false);
 
         var result = new List<ParsedScheduleSlot>();

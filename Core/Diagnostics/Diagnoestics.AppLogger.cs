@@ -80,7 +80,20 @@ public static class AppLogger
             : message;
         WriteEntry("ERROR", full, member, file, line);
         try { SKSB_App.Core.RuntimeUI.BugReport.AutoBugReporter.ReportLoggedError(message, ex, member, file, line); } catch { }
+        if (!_inAiErrorCapture)
+        {
+            _inAiErrorCapture = true;
+            try
+            {
+                SKSB_App.Core.Integration.Ai.AiErrorContextBuffer.Record("AppLogger", "Runtime Error",
+                    ex != null ? $"{message} ({ex.GetType().Name}: {ex.Message})" : message);
+            }
+            catch { }
+            finally { _inAiErrorCapture = false; }
+        }
     }
+
+    [ThreadStatic] private static bool _inAiErrorCapture;
 
     public static IDisposable Scope(
         string scopeName,

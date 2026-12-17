@@ -82,9 +82,13 @@ public static class GeminiClient
     /// sent in the trusted <c>systemInstruction</c> role; only the untrusted file and a minimal user text go in <c>contents</c>.
     /// </summary>
     public static async Task<string> ExtractJsonFromDocumentAsync(string apiKey, string model, byte[] fileBytes, string mimeType, string prompt,
-        string? systemInstruction, JsonObject? responseSchema = null, int maxOutputTokens = 8192, CancellationToken ct = default)
+        string? systemInstruction, JsonObject? responseSchema = null, int maxOutputTokens = 8192, CancellationToken ct = default,
+        AiUserSignature? userSignature = null)
     {
-        string mime = (mimeType ?? string.Empty).Trim().ToLowerInvariant();
+        var sig = userSignature ?? AiUserSignature.RequireCurrent();
+        if (sig.UserId <= 0) throw new InvalidOperationException("User signature is required for all AI calls.");
+
+        string mime =(mimeType ?? string.Empty).Trim().ToLowerInvariant();
         if (mime == "image/jpg") mime = "image/jpeg";
         bool isPdf = mime == "application/pdf";
         string kind = isPdf ? "PDF" : "image";
@@ -108,6 +112,7 @@ public static class GeminiClient
         string userText = hasSystem
             ? (string.IsNullOrWhiteSpace(prompt) ? "Extract." : prompt)
             : prompt ?? string.Empty;
+        systemInstruction = AiUserSignature.InjectIntoSystemInstruction(systemInstruction, sig);
 
         string BuildBody(bool withThinkingCfg)
         {
@@ -129,8 +134,7 @@ public static class GeminiClient
                 },
                 ["generationConfig"] = gen
             };
-            if (hasSystem)
-                body["systemInstruction"] = new JsonObject { ["parts"] = new JsonArray { new JsonObject { ["text"] = systemInstruction } } };
+            body["systemInstruction"] = new JsonObject { ["parts"] = new JsonArray { new JsonObject { ["text"] = systemInstruction } } };
             return body.ToJsonString();
         }
 
@@ -173,7 +177,7 @@ public static class GeminiClient
                 $"Document reading failed ({res.Status} {res.Reason})" + (detail.Length > 0 ? $": {detail}" : "."));
         }
 
-        LogUsage(modelName, res.Text);
+        LogUsage(modelName, res.Text, sig);
 
         string? json = TryReadCandidateText(res.Text);
         if (string.IsNullOrWhiteSpace(json))
@@ -184,14 +188,18 @@ public static class GeminiClient
 
     /// <summary>Text-only JSON generation (no document); same endpoint, retry and parsing rules as document extraction.</summary>
     public static async Task<string> GenerateJsonAsync(string apiKey, string model, string prompt, string? systemInstruction = null,
-        JsonObject? responseSchema = null, int maxOutputTokens = 8192, CancellationToken ct = default)
+        JsonObject? responseSchema = null, int maxOutputTokens = 8192, CancellationToken ct = default,
+        AiUserSignature? userSignature = null)
     {
+        var sig = userSignature ?? AiUserSignature.RequireCurrent();
+        if (sig.UserId <= 0) throw new InvalidOperationException("User signature is required for all AI calls.");
+
         if (string.IsNullOrWhiteSpace(apiKey))
             throw new InvalidOperationException("AI service is not configured.");
 
         string modelName = string.IsNullOrWhiteSpace(model) ? AiSettingsRepository.DefaultGeminiModel : model.Trim();
         string url = $"{BaseUrl}{Uri.EscapeDataString(modelName)}:generateContent";
-        bool hasSystem = !string.IsNullOrWhiteSpace(systemInstruction);
+        systemInstruction = AiUserSignature.InjectIntoSystemInstruction(systemInstruction, sig);
 
         string BuildBody(bool withThinkingCfg)
         {
@@ -209,8 +217,7 @@ public static class GeminiClient
                 },
                 ["generationConfig"] = gen
             };
-            if (hasSystem)
-                body["systemInstruction"] = new JsonObject { ["parts"] = new JsonArray { new JsonObject { ["text"] = systemInstruction } } };
+            body["systemInstruction"] = new JsonObject { ["parts"] = new JsonArray { new JsonObject { ["text"] = systemInstruction } } };
             return body.ToJsonString();
         }
 
@@ -253,7 +260,7 @@ public static class GeminiClient
                 $"AI request failed ({res.Status} {res.Reason})" + (detail.Length > 0 ? $": {detail}" : "."));
         }
 
-        LogUsage(modelName, res.Text);
+        LogUsage(modelName, res.Text, sig);
 
         string? json = TryReadCandidateText(res.Text);
         if (string.IsNullOrWhiteSpace(json))
@@ -304,14 +311,14 @@ public static class GeminiClient
         }
     }
 
-    private static void LogUsage(string modelName, string responseJson)
+    private static void LogUsage(string modelName, string responseJson, AiUserSignature sig)
     {
         try
         {
             using var doc = JsonDocument.Parse(responseJson);
             if (!doc.RootElement.TryGetProperty("usageMetadata", out var u)) return;
             long Get(string n) => u.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out long l) ? l : 0;
-            AppLogger.Info($"[GeminiClient] model={modelName} tokens: in={Get("promptTokenCount")} out={Get("candidatesTokenCount")} think={Get("thoughtsTokenCount")} total={Get("totalTokenCount")}");
+            AppLogger.Info($"[GeminiClient] user={sig.Username}(uid={sig.UserId}) model={modelName} tokens: in={Get("promptTokenCount")} out={Get("candidatesTokenCount")} think={Get("thoughtsTokenCount")} total={Get("totalTokenCount")}");
         }
         catch (JsonException) { }
     }

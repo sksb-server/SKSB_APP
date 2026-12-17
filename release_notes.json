@@ -1,6 +1,17 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.6.2",
+        "date":  "2026-12-17",
+        "notes":  [
+                      "SKSB Assistant can now run app actions, cancel requests, and help fix import/validation errors",
+                      "Schedule Manager auto-adds unscheduled approved check-ins (highlighted until saved) and shows blue auto-fallback times",
+                      "Improved startup loading progress integrated directly into the Workflow Guide",
+                      "Expanded AI search across vehicles, claims, staff, and projects with signed per-user access",
+                      "Added Wake-on-LAN PC MAC registration and derived Reference No. syncing in Project Manager"
+                  ]
+    },
+    {
         "version":  "1.6.1",
         "date":  "2026-12-16",
         "notes":  [

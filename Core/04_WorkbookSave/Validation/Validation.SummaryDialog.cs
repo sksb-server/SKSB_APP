@@ -2,6 +2,7 @@
 
 using System.Drawing.Drawing2D;
 using System.Text;
+using SKSB_App.Core.Integration.Ai;
 using SKSB_App.Core.Localization;
 
 public enum ValidationDialogAction
@@ -30,6 +31,18 @@ public class SummaryDialog : Form
 
         bool hasErrors = errors.Count > 0;
         bool hasWarnings = warnings.Count > 0;
+
+        if (hasErrors || hasWarnings)
+        {
+            try
+            {
+                AiErrorContextBuffer.RecordValidationIssues(
+                    moduleName,
+                    errors.Select(m => new ValidationIssue(ValidationSeverity.Error, string.Empty, string.Empty, 0, 0, string.Empty, m)).ToList(),
+                    warnings.Select(m => new ValidationIssue(ValidationSeverity.Warning, string.Empty, string.Empty, 0, 0, string.Empty, m)).ToList());
+            }
+            catch { }
+        }
 
         var layout = new TableLayoutPanel
         {

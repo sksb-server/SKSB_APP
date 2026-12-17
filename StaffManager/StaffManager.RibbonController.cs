@@ -3,6 +3,7 @@
 using System.Runtime.InteropServices;
 using ExcelDna.Integration;
 using ExcelDna.Integration.CustomUI;
+using SKSB_App.Core.Integration.Ai;
 using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.RuntimeUI.Guide;
 using SKSB_App.Core.RuntimeUI.Ribbon;
@@ -65,6 +66,13 @@ public class RibbonController : ManagerRibbonBase
     // =========================================================================
     // 3. THUMBPRINT TERMINAL PUSH CALLBACK
     // =========================================================================
+    protected override void RegisterCustomAiCommands() => AiCommandRegistry.RegisterRange(new[]
+    {
+        AiCommand("staff.push_terminal", "Push to Terminal", "staff", AiCommandTier.HighImpact, "Push staff data to the attendance terminal.", ManagerAccessLevel.Edit,
+            () => ExcelAsyncUtil.QueueAsMacro(() => OnPushStaffToTerminalClicked(null!)), requireOnline: true),
+        AiCommand("staff.send_telegram_invite", "Send Telegram Invite", "staff", AiCommandTier.HighImpact, "Send Telegram bot invites to the selected staff.", ManagerAccessLevel.Edit,
+            () => ExcelAsyncUtil.QueueAsMacro(() => OnSendTelegramInviteClicked(null!)), requireOnline: true),
+    });
     public void OnPushStaffToTerminalClicked(IRibbonControl control)
     {
         if (AuthContext.IsCurrentWorkbookReadOnly) return;

@@ -69,6 +69,7 @@ public class EventsAutoOpen : IExcelAddIn
         AppLogger.ResetSessionLog("Workbook Startup");
         AppLogger.Info($"EventsAutoOpen.AutoOpen primary hook in PID {Environment.ProcessId} (XLL: {ExcelDnaUtil.XllPath}).");
         AutoBugReporter.InstallForExcelAddIn("Core");
+        try { SKSB_App.Core.Integration.Ai.AiPopupErrorObserver.Start(); } catch { }
 
         ExcelAsyncUtil.QueueAsMacro(() =>
         {
@@ -116,6 +117,7 @@ public class EventsAutoOpen : IExcelAddIn
         try { ReadOnlyBannerManager.CloseAll(); } catch { }
         _lastSelectedTableName = null;
         AutoBugReporter.UninstallForExcelAddIn();
+        try { SKSB_App.Core.Integration.Ai.AiPopupErrorObserver.Stop(); } catch { }
         UnEventHooks();
     }
 
@@ -701,6 +703,24 @@ public class EventsAutoOpen : IExcelAddIn
             // 2. Handle Multi-Cell Deletes (e.g., selecting an entire row and hitting Delete)
             if (Convert.ToInt64((object)target.CountLarge) > 1)
             {
+                try
+                {
+                    if (Convert.ToInt64((object)target.CountLarge) <= 500)
+                    {
+                        dynamic? multiTable = null;
+                        try { multiTable = target.ListObject; } catch { }
+                        if (multiTable != null)
+                        {
+                            using (SheetOperations.FreezeEventsOnly())
+                            {
+                                foreach (dynamic c in target.Cells)
+                                    RuleEvaluator.ClearAutoDefaultStyle(c);
+                            }
+                        }
+                    }
+                }
+                catch { }
+
                 UndoManager.CommitEdit(sh, target);
                 TableRowManager.HandleSheetChange(target);
                 StackedEntryGuard.OnSheetChanged(sh, target);
@@ -714,6 +734,8 @@ public class EventsAutoOpen : IExcelAddIn
 
             dynamic? table = null;
             try { table = singleCell.ListObject; } catch { }
+
+            RuleEvaluator.ClearAutoDefaultStyle(singleCell);
 
             if (table != null)
             {

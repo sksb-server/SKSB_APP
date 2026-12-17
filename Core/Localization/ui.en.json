@@ -5,7 +5,7 @@
 
   "language.label": "Language",
   "language.screentip": "Display Language",
-  "language.supertip": "Choose the language used by the SKSB ribbon, dialogs and Portal. Your choice is saved on this PC and shared by Portal and Excel.",
+  "language.supertip": "Choose the language used by the SKSB ribbon, dialogs and Portal. Your choice is saved on this PC and shared by Portal and Excel. You can also ask SKSB Assistant in your preferred language to switch it, and use Dictionary to correct wording or translations in the app.",
 
   "module.schedule.name": "Schedule Manager",
   "module.schedule.desc": "Biometric logs, shifts & job site allocations",
@@ -910,6 +910,9 @@
   "aiSearch.paneTitle": "AI Search",
   "aiSearch.placeholder": "Search buttons, columns, data...",
   "aiSearch.askAi": "Ask AI",
+  "aiSearch.askAiToFix": "Ask SKSB AI",
+  "aiSearch.prompt.fixImportErrors": "Help me fix these {0} import errors.",
+  "aiSearch.prompt.fixValidationIssues": "Help me fix the validation issues in this workbook.",
   "aiSearch.autoDisplay": "Auto-display",
   "aiSearch.showInManager": "Show in Manager",
   "aiSearch.openInManager": "Open in Manager",
@@ -935,11 +938,13 @@
   "aiSearch.assistantBadge": "AI",
   "aiSearch.newChat": "New Chat",
   "aiSearch.send": "Send",
+  "aiSearch.cancel": "Cancel",
+  "aiSearch.requestCancelled": "Request cancelled.",
   "aiSearch.followUpPlaceholder": "Ask a follow-up... (Enter to send, Shift+Enter for new line)",
   "aiSearch.uploadFile": "Upload File",
   "aiSearch.uploadAndOpen": "Upload & Open in Manager",
   "aiSearch.you": "You",
   "aiSearch.relatedRecords": "Related Records ({0})",
   "aiSearch.openSpecificManager": "Open {0}",
-  "aiSearch.welcomeMessage": "Hi! I'm the SKSB Assistant. Ask me how to use the app, or look up projects and schedules."
+  "aiSearch.welcomeMessage": "Hi! I'm the SKSB Assistant. Ask me how to use the app, or look up projects and schedules.\n\n💡 Tip: just talk to me in your preferred language (EN, BM, 中文, ID, Manglish) - you can even ask me to switch the app language. Spot awkward wording or translations? Ask me to open Dictionary to correct it."
 }

@@ -111,6 +111,7 @@ public static class AutoBugReporter
     /// <summary>Call right before Excel quits: suppresses any further auto-reports (shutdown-time errors are noise).</summary>
     public static void MarkShuttingDown()
     {
+        try { SKSB_App.Core.Integration.Ai.AiPopupErrorObserver.Stop(); } catch { }
 #if !DEBUG
         Volatile.Write(ref _isShuttingDown, true);
         try { Environment.SetEnvironmentVariable(ShuttingDownEnvVar, "1"); } catch { }

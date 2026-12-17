@@ -7,6 +7,7 @@ using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Integration.Erp;
 using SKSB_App.Core.RuntimeUI.FileButton;
+using SKSB_App.Core.RuntimeUI.RuleEngine;
 using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
@@ -1003,6 +1004,7 @@ internal static partial class SheetMapper
                 }
             }
 
+            var autoCells = new List<(int Row, int Col)>();
             foreach (int r in changedRows)
             {
                 if (syncedRows.Contains(r)) continue;
@@ -1016,7 +1018,11 @@ internal static partial class SheetMapper
                         || string.Equals(statusText0, "Draft", StringComparison.OrdinalIgnoreCase)
                         || string.Equals(statusText0, "Pending_Approval", StringComparison.OrdinalIgnoreCase)
                         || string.Equals(statusText0, "Approved", StringComparison.OrdinalIgnoreCase);
-                    if (flowOk && statusOk) grid.Set(r, pmCol, ServerSyncCommands.DefaultPaymentAccountName);
+                    if (flowOk && statusOk)
+                    {
+                        grid.Set(r, pmCol, ServerSyncCommands.DefaultPaymentAccountName);
+                        autoCells.Add((r, pmCol));
+                    }
                 }
 
                 bool rowProjectChanged = plateChanged || projectNameChanged;
@@ -1026,6 +1032,7 @@ internal static partial class SheetMapper
                     if (matched.Length > 0)
                     {
                         grid.Set(r, projectCol, matched);
+                        autoCells.Add((r, projectCol));
                         if (projectNameCol > 0) grid.Set(r, projectNameCol, ServerSyncCommands.ProjectNameOf(matched) is { Length: > 0 } pn ? pn : null);
                         rowProjectChanged = true;
                     }
@@ -1048,6 +1055,7 @@ internal static partial class SheetMapper
                             plate = erpBl.VehiclePlate ?? string.Empty;
                     }
                     string? newGl = null, newType = null;
+                    bool typeAutoInferred = false;
 
                     if (typeChanged && curType.Length == 0 && !(glCodeChanged && curGl.Length > 0))
                     {
@@ -1099,6 +1107,7 @@ internal static partial class SheetMapper
                             if (autoParent.Length > 0 && ServerSyncCommands.FindClaimType(autoParent) is { } autoType)
                             {
                                 newType = autoType.Description;
+                                typeAutoInferred = true;
                                 newGl = ServerDispatcher.ResolveVehicleGlCode(autoParent, plate, vehicleGl).ResolvedCode;
                                 parent = string.Empty;
                             }
@@ -1109,7 +1118,11 @@ internal static partial class SheetMapper
                             newGl = ServerDispatcher.ResolveVehicleGlCode(parent, plate, vehicleGl).ResolvedCode;
                     }
 
-                    if (newType != null && !string.Equals(newType, curType, StringComparison.Ordinal)) grid.Set(r, typeCol, newType);
+                    if (newType != null && !string.Equals(newType, curType, StringComparison.Ordinal))
+                    {
+                        grid.Set(r, typeCol, newType);
+                        if (typeAutoInferred) autoCells.Add((r, typeCol));
+                    }
                     if (newGl != null && !string.Equals(newGl, curGl, StringComparison.Ordinal)) grid.Set(r, glCol, newGl);
                 }
 
@@ -1153,6 +1166,10 @@ internal static partial class SheetMapper
             }
 
             grid.WriteDirtyColumns(wsObj);
+            foreach (var (ar, ac) in autoCells)
+            {
+                try { RuleEvaluator.MarkAutoDefaulted(grid.Cell(ar, ac)); } catch { }
+            }
             summarySource = grid.ToClaims(editedSheet.Direction);
             // The summary always covers both sheets: add the sibling sheet's rows.
             var sibling = ReferenceEquals(editedSheet, InSheet) ? OutSheet : InSheet;

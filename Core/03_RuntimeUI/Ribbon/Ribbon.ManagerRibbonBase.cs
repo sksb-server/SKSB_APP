@@ -1,10 +1,11 @@
-namespace SKSB_App.Core.RuntimeUI.Ribbon;
+﻿namespace SKSB_App.Core.RuntimeUI.Ribbon;
 
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using ExcelDna.Integration;
 using ExcelDna.Integration.CustomUI;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Ai;
 using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Comments;
 using SKSB_App.Core.Integration.Database;
@@ -395,6 +396,7 @@ public abstract class ManagerRibbonBase : ExcelRibbon
         _statusContract = Contract;
         CommentsTaskPaneManager.RibbonInvalidator = InvalidateCommentsControl;
         HookLanguageChanged();
+        RegisterAiCommands();
         if (_statusHooked) return;
         _statusHooked = true;
         _statusChangedHandler = () =>
@@ -406,6 +408,83 @@ public abstract class ManagerRibbonBase : ExcelRibbon
             });
         };
         ServerEnvironment.StatusChanged += _statusChangedHandler;
+    }
+
+    // =========================================================================
+    // 2b. SKSB_AI COMMANDS (permission-gated; Debug-only destructive buttons are never registered)
+    // =========================================================================
+    /// <summary>Registers manager-specific commands with <see cref="AiCommandRegistry"/> (ManagerKey = the manager's own key).</summary>
+    protected virtual void RegisterCustomAiCommands() { }
+
+    /// <summary>Helper for <see cref="RegisterCustomAiCommands"/> overrides.</summary>
+    protected static AiCommandSpec AiCommand(
+        string id, string label, string managerKey, AiCommandTier tier, string description,
+        ManagerAccessLevel access, Action execute, bool requireOnline = false)
+        => new(id, () => label, managerKey, tier, () => description, access, _ => execute(), requireOnline);
+
+    private sealed class AiRibbonControl : IRibbonControl
+    {
+        public AiRibbonControl(string id) => Id = id;
+        public string Id { get; }
+        public object Context => null!;
+        public string Tag => string.Empty;
+    }
+
+    private void RegisterAiCommands()
+    {
+        const string current = "current";
+        var ctl = new AiRibbonControl("ai");
+        AiCommandSpec Cmd(string id, string label, AiCommandTier tier, string desc, ManagerAccessLevel access, Action run, bool online = false)
+            => AiCommand(id, label, current, tier, desc, access, run, online);
+
+        var specs = new List<AiCommandSpec>
+        {
+            Cmd("ribbon.validate", "Validate Sheet", AiCommandTier.Safe, "Validate the active sheet against the manager's rules.", ManagerAccessLevel.ReadOnly, () => OnValidateClicked(ctl)),
+            Cmd("ribbon.show_all_rows", "Show All Rows (Clear Filters)", AiCommandTier.Safe, "Clear filters so every row is visible.", ManagerAccessLevel.ReadOnly, () => OnShowAllRowsClicked(ctl)),
+            Cmd("ribbon.clear_sort", "Clear Table Sort", AiCommandTier.Safe, "Remove the sort on the active table.", ManagerAccessLevel.ReadOnly, () => OnClearTableSortClicked(ctl)),
+            Cmd("ribbon.table_sort", "Open Table Sort Dialog", AiCommandTier.Safe, "Open the table sort dialog.", ManagerAccessLevel.ReadOnly, () => OnTableSortClicked(ctl)),
+            Cmd("ribbon.ping_server", "Ping / Reconnect Server", AiCommandTier.Safe, "Check the server connection and reconnect.", ManagerAccessLevel.ReadOnly, () => OnPingServerClicked(ctl)),
+            Cmd("ribbon.workflow_guide", "Open Workflow Guide", AiCommandTier.Safe, "Open the workflow guide for this manager.", ManagerAccessLevel.ReadOnly, () => OnWorkflowGuideClicked(ctl)),
+            Cmd("ribbon.toggle_guide", "Toggle Cell Guide Panel", AiCommandTier.Safe, "Show or hide the cell guide panel.", ManagerAccessLevel.ReadOnly,
+                () => ExcelAsyncUtil.QueueAsMacro(() => OnToggleGuidePanelClicked(ctl, !GuideTaskPaneManager.IsVisibleForActiveWorkbook()))),
+            Cmd("ribbon.toggle_comments", "Toggle Comments Panel", AiCommandTier.Safe, "Show or hide the comments panel.", ManagerAccessLevel.ReadOnly,
+                () => ExcelAsyncUtil.QueueAsMacro(() => OnToggleCommentsPanelClicked(ctl, !CommentsTaskPaneManager.IsVisibleForActiveWorkbook())), online: true),
+            Cmd("ribbon.collective_dictionary", "Open Collective Dictionary", AiCommandTier.Safe, "Open the collective dictionary editor.", ManagerAccessLevel.ReadOnly, () => OnCollectiveDictionaryClicked(ctl)),
+            Cmd("ribbon.load", "Load from System", AiCommandTier.Confirm, "Reload this manager's data from the system.", ManagerAccessLevel.ReadOnly, () => OnLoadClicked(ctl), online: true),
+            Cmd("ribbon.report_bug", "Report Bug", AiCommandTier.Confirm, "Open the bug report form.", ManagerAccessLevel.ReadOnly, () => OnReportBugClicked(ctl)),
+            Cmd("ribbon.save", "Save to System", AiCommandTier.HighImpact, "Save the workbook changes to the system.", ManagerAccessLevel.Edit, () => OnSaveClicked(ctl)),
+        };
+
+        specs.Add(new AiCommandSpec(
+            "ribbon.switch_language", () => "Switch Language", current, AiCommandTier.Safe,
+            () => "args: lang=en|ms|zh|id|ms-en", ManagerAccessLevel.ReadOnly,
+            args =>
+            {
+                if (args == null || !args.TryGetValue("lang", out string? code)) return;
+                string normalized = code.Trim().ToLowerInvariant();
+                if (!AppLanguageInfo.All.Any(l => AppLanguageInfo.ToCode(l) == normalized)) return;
+                Loc.SetLanguage(AppLanguageInfo.FromCode(normalized));
+                try { RibbonUi?.Invalidate(); } catch { }
+            }));
+
+        if (!string.IsNullOrEmpty(FileTreeManagerKey))
+            specs.Add(Cmd("ribbon.toggle_file_tree", "Toggle Server File Pane", AiCommandTier.Safe, "Show or hide the server file pane.", ManagerAccessLevel.ReadOnly,
+                () => ExcelAsyncUtil.QueueAsMacro(() => OnToggleFileTreePanelClicked(ctl, !FileTreeTaskPaneManager.IsVisibleForActiveWorkbook())), online: true));
+
+        if (ShowRowManagementGroup)
+        {
+            specs.Add(Cmd("ribbon.insert_row", "Insert Table Row", AiCommandTier.Confirm, "Insert a row into the active table.", ManagerAccessLevel.Edit, () => OnInsertTableRowClicked(ctl)));
+            specs.Add(Cmd("ribbon.delete_row", "Delete Selected Table Row", AiCommandTier.Confirm, "Delete the selected table row.", ManagerAccessLevel.Edit, () => OnDeleteTableRowClicked(ctl)));
+            specs.Add(Cmd("ribbon.clean_empty_rows", "Clean Empty Rows", AiCommandTier.Confirm, "Remove empty rows from the table.", ManagerAccessLevel.Edit, () => OnCleanEmptyRowsClicked(ctl)));
+            specs.Add(Cmd("ribbon.clean_duplicate_rows", "Clean Duplicate Rows", AiCommandTier.Confirm, "Remove duplicate rows from the table.", ManagerAccessLevel.Edit, () => OnCleanDuplicateRowsClicked(ctl)));
+            specs.Add(Cmd("ribbon.toggle_insert_at_top", "Toggle Insert at Top", AiCommandTier.Confirm, "Switch new rows between top and bottom insertion.", ManagerAccessLevel.Edit,
+                () => ExcelAsyncUtil.QueueAsMacro(() => OnToggleInsertAtTopClicked(ctl, !TableRowManager.IsInsertAtTopEnabled))));
+            specs.Add(Cmd("ribbon.toggle_total_row", "Toggle Total Row", AiCommandTier.Confirm, "Show or hide the total row of the active table.", ManagerAccessLevel.ReadOnly,
+                () => ExcelAsyncUtil.QueueAsMacro(() => OnToggleTotalRowClicked(ctl, !GetTotalRowPressed(ctl)))));
+        }
+
+        AiCommandRegistry.RegisterRange(specs);
+        RegisterCustomAiCommands();
     }
 
     /// <summary>Activates this module's custom Manager tab on the Excel Ribbon.</summary>
@@ -547,37 +626,56 @@ public abstract class ManagerRibbonBase : ExcelRibbon
     {
         var spec = WorkflowGuide;
         if (spec == null) return;
+        if (_activeStartupGuide is { IsOpen: true })
+        {
+            BringStartupGuideToFront();
+            return;
+        }
         ExcelAsyncUtil.QueueAsMacro(() =>
         {
-            using var dlg = new WorkflowGuideDialog(spec, lockCloseSeconds: 0);
+            using var dlg = new WorkflowGuideDialog(spec, showStartupLoader: false);
             dlg.ShowDialog();
-            UserPreferences.MarkWorkflowGuideSeen(BuildWorkflowGuideSeenKey(ManagerKeys.FromModuleName(Contract.ModuleName)));
         });
     }
 
-    private const int FirstTimeWorkflowGuideLockSeconds = 30;
-
-    private static string BuildWorkflowGuideSeenKey(string managerKey)
+    /// <summary>Starts the startup guide (with loader strip) inside this Excel process. Excel COM is never touched on the guide thread.</summary>
+    public static StartupGuideSession? StartInProcessStartupGuide(string managerKey, IntPtr excelHwnd)
     {
-        string userPart = AuthContext.CurrentSession is { UserId: > 0 } s ? $"u{s.UserId}" : "local";
-        return $"{userPart}:{managerKey.Trim().ToLowerInvariant()}";
+        if (string.IsNullOrWhiteSpace(managerKey)) return null;
+        var spec = _activeRibbon?.WorkflowGuide ?? WorkflowGuideCatalog.GetByManagerKey(managerKey);
+        if (spec == null) return null;
+        try
+        {
+            lock (_workflowGuideGate)
+            {
+                if (_activeStartupGuide is { IsOpen: true }) _activeStartupGuide.Dismiss();
+                _activeStartupGuide = StartupGuideSession.Start(spec, null, excelHwnd);
+                return _activeStartupGuide;
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"Startup workflow guide failed: {ex.Message}");
+            return null;
+        }
     }
 
-    public static void ShowWorkflowGuideIfFirstTime(string managerKey)
+    public static void BringStartupGuideToFront()
     {
-        if (string.IsNullOrWhiteSpace(managerKey)) return;
-        var spec = _activeRibbon?.WorkflowGuide;
-        if (spec == null) return;
-
-        string seenKey = BuildWorkflowGuideSeenKey(managerKey);
-        if (UserPreferences.HasSeenWorkflowGuide(seenKey)) return;
-
-        SheetOperations.UnfreezeForModal();
-        using var dlg = new WorkflowGuideDialog(spec, lockCloseSeconds: FirstTimeWorkflowGuideLockSeconds);
-        dlg.ShowDialog();
-        if (dlg.CompletedLock)
-            UserPreferences.MarkWorkflowGuideSeen(seenKey);
+        StartupGuideSession? session;
+        lock (_workflowGuideGate) session = _activeStartupGuide;
+        if (session is { IsOpen: true })
+        {
+            try { session.BringToFront(); } catch { }
+        }
     }
+
+    private static readonly object _workflowGuideGate = new();
+    private static StartupGuideSession? _activeStartupGuide;
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr dpiContext);
+    private static readonly IntPtr DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = new(-4);
 
     // =========================================================================
     // 3b. CELL GUIDE PANEL CALLBACKS

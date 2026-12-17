@@ -44,6 +44,8 @@ internal sealed class ProjectPdfImportDialog : Form
     private readonly TextBox _code;
     private readonly TextBox _name;
     private readonly TextBox _reference;
+    private readonly string _initialReferenceNo = string.Empty;
+    private readonly string _initialReferenceNoSource = string.Empty;
     private readonly CheckedListBox _types;
     private readonly ComboBox _priority;
     private readonly TextBox _status;
@@ -253,6 +255,8 @@ internal sealed class ProjectPdfImportDialog : Form
         AddRow("Project Code *", _code);
         _name = new TextBox { Text = d.ProjectName };
         AddRow("Project Name *", _name);
+        _initialReferenceNo = d.ReferenceNo ?? string.Empty;
+        _initialReferenceNoSource = d.ReferenceNoSource ?? string.Empty;
         _reference = new TextBox { Text = d.ReferenceNo };
         AddRow("Reference No", _reference);
 
@@ -720,6 +724,9 @@ internal sealed class ProjectPdfImportDialog : Form
         rec.ProjectCode = code;
         d.ProjectName = name;
         d.ReferenceNo = _reference.Text.Trim();
+        d.ReferenceNoSource = d.ReferenceNo.Length == 0 ? string.Empty
+            : !string.Equals(d.ReferenceNo, _initialReferenceNo.Trim(), StringComparison.OrdinalIgnoreCase) ? "Manual (Import Dialog)"
+            : _initialReferenceNoSource;
         d.ProjectType = checkedTypes
             .Select(t => Enum.TryParse<ProjectType>(t, ignoreCase: true, out var pt) ? pt : ProjectType.Other)
             .Distinct().ToList();

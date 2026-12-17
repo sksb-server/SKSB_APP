@@ -2,7 +2,10 @@
 
 using System.Drawing.Drawing2D;
 using System.Text;
+using ExcelDna.Integration;
+using SKSB_App.Core.Integration.Ai;
 using SKSB_App.Core.Localization;
+using SKSB_App.Core.RuntimeUI.AiSearch;
 
 public record ImportSkippedRecord
 {
@@ -74,6 +77,10 @@ public class ImportResultDialog : Form
         BackColor = Color.White;
 
         bool hasErrors = _report.SkippedErrors.Count > 0;
+        if (hasErrors)
+        {
+            try { AiErrorContextBuffer.RecordImportReport(report, fileName); } catch { }
+        }
 
         var layout = new TableLayoutPanel
         {
@@ -241,6 +248,10 @@ public class ImportResultDialog : Form
                 : Color.FromArgb(252, 165, 165);
             btnViewErrors.Click += (_, _) => ShowDetailedErrors();
             flowButtons.Controls.Add(btnViewErrors);
+
+            var btnAskAi = MakeAskAiButton();
+            btnAskAi.Click += (_, _) => AskSksbAi(null);
+            flowButtons.Controls.Add(btnAskAi);
         }
 
         pnlContent.Controls.Add(lblTitle);
@@ -261,6 +272,40 @@ public class ImportResultDialog : Form
     private void ShowDetailedErrors()
     {
         ShowGroupedDetails();
+    }
+
+    private static Button MakeAskAiButton()
+    {
+        var b = new Button
+        {
+            Text = Loc.T("aiSearch.askAiToFix"),
+            Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+            AutoSize = true,
+            Padding = new Padding(14, 6, 14, 6),
+            ForeColor = Color.FromArgb(3, 105, 161),
+            BackColor = Color.FromArgb(240, 249, 255),
+            FlatStyle = FlatStyle.Flat
+        };
+        b.FlatAppearance.BorderColor = Color.FromArgb(125, 211, 252);
+        return b;
+    }
+
+    /// <summary>Closes the dialog(s) and asks SKSB AI (queued on Excel's macro thread; no COM in the click handler).</summary>
+    private void AskSksbAi(Form? detailForm)
+    {
+        try
+        {
+            string source = _report.SourceSystemName;
+            string question = Loc.T("aiSearch.prompt.fixImportErrors", source);
+            try { detailForm?.Close(); } catch { }
+            try { Close(); } catch { }
+            ExcelAsyncUtil.QueueAsMacro(() =>
+            {
+                try { AiSearchTaskPaneManager.AskInActiveWorkbook(null, question); }
+                catch { }
+            });
+        }
+        catch { }
     }
 
     // =========================================================================
@@ -415,6 +460,11 @@ public class ImportResultDialog : Form
         var btnCopy = MakeButton(Loc.T("import.details.copyGuide"));
         leftFlow.Controls.Add(btnToggleAll);
         leftFlow.Controls.Add(btnCopy);
+        var btnAskAiDetail = MakeAskAiButton();
+        btnAskAiDetail.Padding = new Padding(12, 3, 12, 3);
+        btnAskAiDetail.Font = new Font("Segoe UI", 9f);
+        btnAskAiDetail.Click += (_, _) => AskSksbAi(errForm);
+        leftFlow.Controls.Add(btnAskAiDetail);
         footer.Controls.Add(leftFlow);
         footer.Controls.Add(btnClose);
         errForm.AcceptButton = btnClose;

@@ -78,6 +78,8 @@ public static class AuthRepository
             catch (PostgresException) { /* staff_master missing or non-owner client */ }
             try { conn.Execute("ALTER TABLE IF EXISTS app.users ADD COLUMN IF NOT EXISTS preferred_language VARCHAR(16);"); } catch (PostgresException) { }
             try { conn.Execute("ALTER TABLE IF EXISTS app.users ADD COLUMN IF NOT EXISTS project_focus JSONB;"); } catch (PostgresException) { }
+            try { conn.Execute("ALTER TABLE IF EXISTS app.known_devices ADD COLUMN IF NOT EXISTS mac_address VARCHAR(32);"); } catch (PostgresException) { }
+            try { conn.Execute("ALTER TABLE IF EXISTS app.known_devices ADD COLUMN IF NOT EXISTS wol_interface VARCHAR(32);"); } catch (PostgresException) { }
             try { conn.Execute("ALTER TABLE IF EXISTS public.staff_telegram_links ADD COLUMN IF NOT EXISTS preferred_language VARCHAR(16);"); } catch (PostgresException) { }
             try { conn.Execute("ALTER TABLE IF EXISTS public.staff_telegram_links ADD COLUMN IF NOT EXISTS language_locked BOOLEAN NOT NULL DEFAULT FALSE;"); } catch (PostgresException) { }
             if (conn.ExecuteScalar<int?>("SELECT 1 FROM app.users WHERE username = 'he'") == null)
@@ -537,13 +539,17 @@ public static class AuthRepository
             string guid = MachineIdentity.GetMachineGuid();
             if (guid.Length == 0) return;
             EnsureSchema();
+            string mac = MachineIdentity.GetPrimaryMacAddress();
             using var conn = OpenConnection();
             conn.Execute(@"
-                INSERT INTO app.known_devices (machine_guid, machine_name, windows_user, last_seen_at)
-                VALUES (@guid, @name, @winUser, CURRENT_TIMESTAMP)
+                INSERT INTO app.known_devices (machine_guid, machine_name, windows_user, mac_address, last_seen_at)
+                VALUES (@guid, @name, @winUser, @mac, CURRENT_TIMESTAMP)
                 ON CONFLICT (machine_guid) DO UPDATE SET machine_name = EXCLUDED.machine_name,
-                    windows_user = EXCLUDED.windows_user, last_seen_at = CURRENT_TIMESTAMP",
-                new { guid, name = MachineIdentity.GetMachineName(), winUser = Environment.UserName ?? string.Empty });
+                    windows_user = EXCLUDED.windows_user,
+                    mac_address = COALESCE(NULLIF(EXCLUDED.mac_address, ''), app.known_devices.mac_address),
+                    last_seen_at = CURRENT_TIMESTAMP",
+                new { guid, name = MachineIdentity.GetMachineName(), winUser = Environment.UserName ?? string.Empty,
+                      mac = string.IsNullOrEmpty(mac) ? null : mac });
         }
         catch { /* offline / unavailable: never disrupt startup */ }
     }

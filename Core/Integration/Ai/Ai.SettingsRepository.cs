@@ -16,6 +16,8 @@ public static class AiSettingsRepository
     public const string DefaultGeminiModel = "gemini-4-hydrogen";
     public const string DefaultGatekeeperUrl = "http://192.168.30.20:5001";
     public const string DefaultAiServiceUrl = "http://192.168.30.20:5002";
+    public const string DebugLocalGatekeeperUrl = "http://127.0.0.1:5011";
+    public const string DebugLocalAiServiceUrl = "http://127.0.0.1:5012";
     private const string KeyAiServiceUrl = "ai_service_url";
     private const string KeyAiServiceToken = "ai_service_token";
     private const string KeyGatekeeperUrl = "gatekeeper_url";
@@ -131,7 +133,7 @@ public static class AiSettingsRepository
     // =========================================================================
     // 3. GATEKEEPER CONFIG (session-cached)
     // =========================================================================
-    /// <summary>Returns the db_gatekeeper base URL and service token; DB first, then <c>GATEKEEPER_URL</c> / <c>GATEKEEPER_SERVICE_TOKEN</c>.</summary>
+    /// <summary>Returns the db_gatekeeper base URL and service token. Release: DB, then <c>GATEKEEPER_URL</c> / <c>GATEKEEPER_SERVICE_TOKEN</c>. Debug: always local dev (<see cref="DebugLocalGatekeeperUrl"/> or env override), never prod.</summary>
     public static (string BaseUrl, string ServiceToken) GetGatekeeperConfig()
     {
         lock (_cacheLock)
@@ -163,6 +165,13 @@ public static class AiSettingsRepository
             AppLogger.Warn($"[AiSettings] Could not read gatekeeper settings ({ex.GetType().Name}: {ex.Message}); falling back to environment variables.");
         }
 
+#if DEBUG
+        string envUrl = (Environment.GetEnvironmentVariable("GATEKEEPER_URL") ?? string.Empty).Trim();
+        url = envUrl.Length > 0 ? envUrl : DebugLocalGatekeeperUrl;
+        string envToken = (Environment.GetEnvironmentVariable("GATEKEEPER_SERVICE_TOKEN") ?? string.Empty).Trim();
+        if (envToken.Length > 0) token = envToken;
+        AppLogger.Info($"[AiSettings] Debug mode routing db_gatekeeper to {url}");
+#endif
         if (url.Length == 0)
             url = (Environment.GetEnvironmentVariable("GATEKEEPER_URL") ?? string.Empty).Trim();
         if (url.Length == 0)
@@ -181,7 +190,7 @@ public static class AiSettingsRepository
     // =========================================================================
     // 4. AI SERVICE CONFIG (session-cached)
     // =========================================================================
-    /// <summary>Returns the ai_service base URL and token; DB first, then <c>AI_SERVICE_URL</c> / <c>AI_SERVICE_TOKEN</c> (token finally falls back to the gatekeeper token).</summary>
+    /// <summary>Returns the ai_service base URL and token. Release: DB, then <c>AI_SERVICE_URL</c> / <c>AI_SERVICE_TOKEN</c>, then gatekeeper token. Debug: always local dev (<see cref="DebugLocalAiServiceUrl"/> or env override), never prod.</summary>
     public static (string BaseUrl, string ServiceToken) GetAiServiceConfig()
     {
         lock (_cacheLock)
@@ -213,6 +222,13 @@ public static class AiSettingsRepository
             AppLogger.Warn($"[AiSettings] Could not read ai_service settings ({ex.GetType().Name}: {ex.Message}); falling back to environment variables.");
         }
 
+#if DEBUG
+        string envUrl = (Environment.GetEnvironmentVariable("AI_SERVICE_URL") ?? string.Empty).Trim();
+        url = envUrl.Length > 0 ? envUrl : DebugLocalAiServiceUrl;
+        string envToken = (Environment.GetEnvironmentVariable("AI_SERVICE_TOKEN") ?? string.Empty).Trim();
+        if (envToken.Length > 0) token = envToken;
+        AppLogger.Info($"[AiSettings] Debug mode routing ai_service to {url}");
+#endif
         if (url.Length == 0)
             url = (Environment.GetEnvironmentVariable("AI_SERVICE_URL") ?? string.Empty).Trim();
         if (url.Length == 0)

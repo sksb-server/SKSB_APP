@@ -5,7 +5,7 @@
 
   "language.label": "语言",
   "language.screentip": "显示语言",
-  "language.supertip": "选择 SKSB 功能区、对话框和门户使用的语言。您的选择会保存在这台电脑上，门户和 Excel 共用此设置。",
+  "language.supertip": "选择 SKSB 功能区、对话框和门户使用的语言。您的选择会保存在这台电脑上，门户和 Excel 共用此设置。 您也可以用自己喜欢的语言请 SKSB 助手切换语言，并使用词典修正应用中的措辞或翻译。",
 
   "module.schedule.name": "排班管理",
   "module.schedule.desc": "指纹考勤记录、班次与工地人员分配",
@@ -906,6 +906,9 @@
   "aiSearch.paneTitle": "AI 搜索",
   "aiSearch.placeholder": "搜索按钮、列、数据...",
   "aiSearch.askAi": "询问 AI",
+  "aiSearch.askAiToFix": "询问 SKSB AI",
+  "aiSearch.prompt.fixImportErrors": "请帮我修复这些 {0} 导入错误。",
+  "aiSearch.prompt.fixValidationIssues": "请帮我修复此工作簿中的验证问题。",
   "aiSearch.autoDisplay": "自动显示",
   "aiSearch.showInManager": "在管理器中显示",
   "aiSearch.openInManager": "在管理器中打开",
@@ -931,11 +934,13 @@
   "aiSearch.assistantBadge": "AI",
   "aiSearch.newChat": "新对话",
   "aiSearch.send": "发送",
+  "aiSearch.cancel": "取消",
+  "aiSearch.requestCancelled": "请求已取消。",
   "aiSearch.followUpPlaceholder": "继续提问...（Enter 发送，Shift+Enter 换行）",
   "aiSearch.uploadFile": "上传文件",
   "aiSearch.uploadAndOpen": "上传并在管理器中打开",
   "aiSearch.you": "您",
   "aiSearch.relatedRecords": "相关记录（{0}）",
   "aiSearch.openSpecificManager": "打开 {0}",
-  "aiSearch.welcomeMessage": "您好！我是 SKSB 助手。可以问我如何使用本应用，或查询项目和日程。"
+  "aiSearch.welcomeMessage": "您好！我是 SKSB 助手。可以问我如何使用本应用，或查询项目和日程。\n\n💡 提示：可以直接用您喜欢的语言（EN、BM、中文、ID、Manglish）和我交流，也可以让我切换应用语言。发现措辞或翻译不自然？让我打开词典来修正。"
 }

@@ -19,6 +19,9 @@ public static class AiManagerDisplayDispatcher
         public string? SearchTerm { get; set; }
         public DateTime ExpiresUtc { get; set; }
         public PendingSort? Sort { get; set; }
+        public string? CommandId { get; set; }
+        public string? CommandLabel { get; set; }
+        public Dictionary<string, string>? CommandArgs { get; set; }
     }
 
     private sealed class PendingSortCriterion
@@ -60,7 +63,10 @@ public static class AiManagerDisplayDispatcher
                     Criteria = action.Sort.Criteria
                         .Select(c => new PendingSortCriterion { Column = c.ColumnHeader, Descending = c.Direction == SortDirection.Descending })
                         .ToList()
-                }
+                },
+                CommandId = action.Command?.CommandId,
+                CommandLabel = action.Command?.Label,
+                CommandArgs = action.Command?.Args
             };
             File.WriteAllText(path, JsonSerializer.Serialize(intent));
         }
@@ -90,7 +96,10 @@ public static class AiManagerDisplayDispatcher
                 sort = new AiSortSpec(intent.Sort.SheetName, intent.Sort.TableName,
                     pc.Select(c => new TableSortCriterion(c.Column, c.Descending ? SortDirection.Descending : SortDirection.Ascending)).ToList());
             }
-            return new AiDisplayAction(intent.ManagerKey, intent.ProjectIds ?? new(), intent.TargetDate, intent.SearchTerm, sort);
+            AiCommandAction? cmd = string.IsNullOrWhiteSpace(intent.CommandId)
+                ? null
+                : new AiCommandAction(intent.CommandId, intent.CommandLabel ?? intent.CommandId, intent.ManagerKey, "confirm", intent.CommandArgs);
+            return new AiDisplayAction(intent.ManagerKey, intent.ProjectIds ?? new(), intent.TargetDate, intent.SearchTerm, sort, cmd);
         }
         catch (Exception ex)
         {
@@ -171,6 +180,25 @@ public static class AiManagerDisplayDispatcher
                     AppLogger.Warn($"[AiDisplay] ApplyDisplayActionInExcel failed ({ex.GetType().Name}: {ex.Message})");
                 }
             });
+
+            if (action.Command != null && !string.IsNullOrWhiteSpace(action.Command.CommandId))
+            {
+                var cmd = action.Command;
+                ExcelAsyncUtil.QueueAsMacro(() =>
+                {
+                    if (AiCommandRegistry.TryGetTier(cmd.CommandId, out var tier) && tier == AiCommandTier.HighImpact)
+                    {
+                        var confirm = System.Windows.Forms.MessageBox.Show(
+                            $"Run '{cmd.Label}'?",
+                            "SKSB Assistant",
+                            System.Windows.Forms.MessageBoxButtons.YesNo,
+                            System.Windows.Forms.MessageBoxIcon.Question);
+                        if (confirm != System.Windows.Forms.DialogResult.Yes) return;
+                    }
+                    if (!AiCommandRegistry.TryExecute(cmd.CommandId, cmd.Args, out string msg))
+                        AppLogger.Warn($"[AiDisplay] Command '{cmd.CommandId}' did not run: {msg}");
+                });
+            }
         });
     }
 

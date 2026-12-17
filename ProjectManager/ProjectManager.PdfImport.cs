@@ -496,7 +496,7 @@ internal static class ProjectPdfImporter
             {
                 var od = other.ExtractedRecord.ProjectDetails;
                 if (pd.ProjectName.Length == 0 && od.ProjectName.Length > 0) pd.ProjectName = od.ProjectName;
-                if (pd.ReferenceNo.Length == 0 && od.ReferenceNo.Length > 0) pd.ReferenceNo = od.ReferenceNo;
+                if (pd.ReferenceNo.Length == 0 && od.ReferenceNo.Length > 0) { pd.ReferenceNo = od.ReferenceNo; pd.ReferenceNoSource = od.ReferenceNoSource; }
             }
 
             var notes = new List<string>();
@@ -934,6 +934,7 @@ internal static class ProjectPdfImporter
 
         d.ProjectName = GeminiClient.SanitizeExcelText(Str(root, "projectName"), 200);
         d.ReferenceNo = GeminiClient.SanitizeExcelText(Str(root, "referenceNo"), 80);
+        if (d.ReferenceNo.Length > 0) d.ReferenceNoSource = $"AI PDF Import: {fileName}";
         d.Address = GeminiClient.SanitizeExcelText(Str(root, "address"), 300);
         d.Remarks = GeminiClient.SanitizeExcelText(Str(root, "remarks"), 400);
         if (d.ProjectName.Length == 0) warnings.Add("Project Name could not be determined; please fill it in.");
@@ -1080,6 +1081,7 @@ internal static class ProjectPdfImporter
                 && (d.ReferenceNo.Length == 0 || TryNormalizeIJobCaseNo(d.ReferenceNo) == null))
             {
                 d.ReferenceNo = pathCaseNo;
+                d.ReferenceNoSource = $"AI Import (file path): {fileName}";
                 warnings.RemoveAll(x => x.Equals("No client reference number was found on the letter.", StringComparison.OrdinalIgnoreCase));
             }
         }

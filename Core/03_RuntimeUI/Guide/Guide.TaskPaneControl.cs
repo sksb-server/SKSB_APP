@@ -42,6 +42,7 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
     private static readonly (Color Back, Color Fore) BadgeLocked = (Color.FromArgb(232, 234, 237), Color.FromArgb(60, 64, 67));
     private static readonly (Color Back, Color Fore) BadgeDropdown = (Color.FromArgb(232, 240, 254), Color.FromArgb(25, 103, 210));
     private static readonly (Color Back, Color Fore) BadgeSync = (Color.FromArgb(230, 244, 234), Color.FromArgb(19, 115, 51));
+    private static readonly (Color Back, Color Fore) BadgeAutoDefault = (Color.FromArgb(232, 240, 254), Color.FromArgb(29, 78, 216));
     private static readonly (Color Back, Color Fore) BadgeType = (Color.FromArgb(228, 247, 251), Color.FromArgb(0, 113, 140));
 
     private static readonly string[] GeneralTipIds =
@@ -1417,7 +1418,7 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         if (!s.IsLocked && s.IsMultiSelect) AddBadge("guide.badge.multiselect", BadgeDropdown);
         else if (!s.IsLocked && s.HasDropdown) AddBadge("guide.badge.dropdown", BadgeDropdown);
         if (s.SyncedFromSources.Count > 0) AddBadge("guide.badge.autosync", BadgeSync);
-        if (s.HasDefaultValue && !s.IsLocked) AddBadge("guide.badge.default", BadgeSync);
+        if (s.HasDefaultValue && !s.IsLocked) AddBadge("guide.badge.default", BadgeAutoDefault);
         if (s.IsDateColumn) AddBadge("guide.badge.date", BadgeType);
         else if (s.IsNumericColumn) AddBadge("guide.badge.number", BadgeType);
 

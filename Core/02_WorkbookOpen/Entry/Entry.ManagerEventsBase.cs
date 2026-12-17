@@ -77,6 +77,7 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
     public virtual void AutoOpen()
     {
         AutoBugReporter.InstallForExcelAddIn(Contract.ModuleName);
+        try { AiPopupErrorObserver.Start(); } catch { }
 
         ExcelAsyncUtil.QueueAsMacro(() =>
         {
@@ -456,13 +457,15 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
         using (var progress = LoadingOverlay.BeginScope(
             Loc.T("startup.overlay.title", Loc.ModuleDisplayName(contract.ModuleName)),
             Loc.T("startup.overlay.verifyingSession"),
-            operationKey: $"{contract.ModuleName} — Starting Up"))
+            operationKey: $"{contract.ModuleName} — Starting Up",
+            startupManagerKey: managerKey))
         using (var syncScope = SyncHelper.BeginSynchronousScope())
         {
             ResolveSession();
             if (AuthContext.GetAccess(managerKey) == ManagerAccessLevel.None)
             {
                 accessDenied = true;
+                LoadingOverlay.DismissStartupGuide();
             }
             else
             {
@@ -542,7 +545,7 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
                 AppLogger.Warn($"[{contract.ModuleName}] Auto-open File Tree failed: {ex.Message}");
             }
 
-            if (startupResult.ShowDraftIssues) ExcelAsyncUtil.QueueAsMacro(() => SaveEntry.ShowDraftIssues(contract));
+            bool showDraftIssues = startupResult.ShowDraftIssues;
 
             var postLoadDialogs = startupResult.PostLoadDialogs;
             bool hasDialogs = postLoadDialogs != null && postLoadDialogs.Count > 0;
@@ -550,6 +553,23 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
             {
                 ExcelAsyncUtil.QueueAsMacro(() =>
                 {
+                    if (runHook) OfflineSave.RunAfterLoadHook(contract);
+                    ConsumeAndApplyPendingDisplayIntent(managerKey);
+                    try { ManagerRibbonBase.BringStartupGuideToFront(); }
+                    catch (Exception ex) { AppLogger.Warn($"[{contract.ModuleName}] Bring workflow guide to front failed: {ex.Message}"); }
+                });
+            }
+
+            if (showDraftIssues || hasDialogs)
+            {
+                // Modal post-load dialogs wait until the Startup Workflow Guide closes and Excel unlocks.
+                LoadingOverlay.RunAfterStartupGuideClosed(() => ExcelAsyncUtil.QueueAsMacro(() =>
+                {
+                    if (showDraftIssues)
+                    {
+                        try { SaveEntry.ShowDraftIssues(contract); }
+                        catch (Exception ex) { AppLogger.Warn($"[{contract.ModuleName}] Draft issues dialog failed: {ex.Message}"); }
+                    }
                     if (postLoadDialogs != null)
                     {
                         foreach (var show in postLoadDialogs)
@@ -565,17 +585,7 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
                             }
                         }
                     }
-                    if (runHook) OfflineSave.RunAfterLoadHook(contract);
-                    ConsumeAndApplyPendingDisplayIntent(managerKey);
-                    try
-                    {
-                        ManagerRibbonBase.ShowWorkflowGuideIfFirstTime(managerKey);
-                    }
-                    catch (Exception ex)
-                    {
-                        AppLogger.Warn($"[{contract.ModuleName}] First-time workflow guide failed: {ex.Message}");
-                    }
-                });
+                }));
             }
         }
     }

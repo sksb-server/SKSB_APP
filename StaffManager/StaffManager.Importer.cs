@@ -168,6 +168,9 @@ public static class Importer
         var identityByNric = new Dictionary<long, PayrollIdentity>();
         var identityByPassport = new Dictionary<string, PayrollIdentity>(StringComparer.OrdinalIgnoreCase);
 
+        var activeByNric = new Dictionary<long, (int DbIndex, string CompanyName, string Code, string StaffName)>();
+        var activeByPassport = new Dictionary<string, (int DbIndex, string CompanyName, string Code, string StaffName)>(StringComparer.OrdinalIgnoreCase);
+
         PayrollIdentity? FindIdentity(long nricKey, string passportKey)
         {
             if (nricKey > 0 && identityByNric.TryGetValue(nricKey, out var byNric)) return byNric;
@@ -195,6 +198,38 @@ public static class Importer
                 }
                 string passport = (emp.Passport ?? string.Empty).Trim();
                 string passportKey = passport.ToUpperInvariant();
+
+                // 3b. Employment status (strictly driven by Resign Date)
+                //     Inactive with no Resign Date is auto-evaluated as Suspended.
+                ContractStatus status = emp.ResignDate.HasValue && emp.ResignDate.Value <= today
+                    ? ContractStatus.Resigned
+                    : (!emp.IsActive && !emp.ResignDate.HasValue ? ContractStatus.Suspended : ContractStatus.Active);
+
+                // Active in more than one company DB is always an error, even if the code is invalid/mismatched.
+                if (status == ContractStatus.Active && (nric > 0 || passportKey.Length > 0))
+                {
+                    (int DbIndex, string CompanyName, string Code, string StaffName) firstActive = default;
+                    bool found = false;
+                    if (nric > 0 && activeByNric.TryGetValue(nric, out var an)) { firstActive = an; found = true; }
+                    else if (passportKey.Length > 0 && activeByPassport.TryGetValue(passportKey, out var ap)) { firstActive = ap; found = true; }
+
+                    if (found)
+                    {
+                        if (firstActive.DbIndex != emp.DbIndex)
+                        {
+                            Advise(result, CatProfile, "profile.activeInMultipleCompanies", "Error: Staff is Active in multiple SQL Payroll databases",
+                                "A staff member cannot be Active in more than one SQL Payroll database. Enter a Resign Date and untick 'Active' in the company database they no longer work for.",
+                                code, name,
+                                $"ERROR: Active in {firstActive.CompanyName} (Code {firstActive.Code}) and also Active in {company} (Code {code}). Resign the staff in one company database.");
+                        }
+                    }
+                    else
+                    {
+                        var entry = (emp.DbIndex, company, code, name);
+                        if (nric > 0) activeByNric[nric] = entry;
+                        if (passportKey.Length > 0) activeByPassport[passportKey] = entry;
+                    }
+                }
 
                 if (!long.TryParse(code, NumberStyles.Integer, CultureInfo.InvariantCulture, out long staffId) || staffId <= 0)
                 {
@@ -226,12 +261,6 @@ public static class Importer
                     continue;
                 }
 
-                // 3b. Employment status (strictly driven by Resign Date)
-                //     Inactive with no Resign Date is auto-evaluated as Suspended.
-                ContractStatus status = emp.ResignDate.HasValue && emp.ResignDate.Value <= today
-                    ? ContractStatus.Resigned
-                    : (!emp.IsActive && !emp.ResignDate.HasValue ? ContractStatus.Suspended : ContractStatus.Active);
-
                 bool replacing = false;
                 if (importedById.TryGetValue(staffId, out var existing))
                 {
@@ -258,10 +287,14 @@ public static class Importer
                     bool newActive = status == ContractStatus.Active;
                     if (existingActive && newActive)
                     {
-                        Advise(result, CatProfile, "profile.activeInMultipleCompanies", "Staff is Active in multiple SQL Payroll databases",
-                            "Each staff member belongs to one company only. Resign the staff in the company database they no longer work for, or confirm the dual registration is expected.",
-                            code, name,
-                            $"Active in {ed.Company} and also Active in {company} (Code {code}). Kept {ed.Company} record only; verify if secondary DB registration is expected.");
+                        // NRIC / Passport matches are already flagged by the early tracker; only name-only matches land here.
+                        if (nric <= 0 && passportKey.Length == 0)
+                        {
+                            Advise(result, CatProfile, "profile.activeInMultipleCompanies", "Error: Staff is Active in multiple SQL Payroll databases",
+                                "A staff member cannot be Active in more than one SQL Payroll database. Enter a Resign Date and untick 'Active' in the company database they no longer work for.",
+                                code, name,
+                                $"ERROR: Active in {ed.Company} (Code {staffId:0000}) and also Active in {company} (Code {code}). Resign the staff in one company database.");
+                        }
                         continue;
                     }
                     if (existingActive) continue; // never overwrite an Active record with a Resigned/Suspended one

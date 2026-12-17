@@ -2323,6 +2323,7 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
         public string Category { get; init; } = string.Empty;
         public string ProjectName { get; init; } = string.Empty;
         public string ReferenceNo { get; init; } = string.Empty;
+        public string ReferenceNoSource { get; init; } = string.Empty;
         public string VehiclePlate { get; init; } = string.Empty;
         public string ProjectSpecification { get; init; } = string.Empty;
         public string ProjectType { get; init; } = string.Empty;
@@ -2377,7 +2378,7 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
         DateTime? approvedAt = d.ApprovedAt;
         string code = NormalizeProjectCode(p.ProjectCode);
         if (p.Category == ProjectCategory.Internal
-            && !code.StartsWith("VEH-", StringComparison.Ordinal) && !code.StartsWith("DUTY-", StringComparison.Ordinal))
+            && !ProjectStatusRules.IsVehicleInternalProject(code, d.ProjectType) && !code.StartsWith("DUTY-", StringComparison.Ordinal))
         {
             var session = SKSB_App.Core.Integration.Auth.AuthContext.CurrentSession;
             string actor = session?.DisplayName ?? session?.Username ?? "";
@@ -2395,6 +2396,7 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
             Category = p.Category.ToString(),
             ProjectName = d.ProjectName?.Trim() ?? string.Empty,
             ReferenceNo = d.ReferenceNo ?? string.Empty,
+            ReferenceNoSource = d.ReferenceNoSource ?? string.Empty,
             VehiclePlate = NormalizePlate(d.VehiclePlate),
             ProjectSpecification = d.ProjectSpecification?.Trim() ?? string.Empty,
             ProjectType = string.Join(", ", (d.ProjectType ?? new List<ProjectType>()).Select(t => t.ToString())),
@@ -2454,12 +2456,12 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
     // -------------------------------------------------------------------------
     private const string SqlProjectInsert = @"
 INSERT INTO project_master (
-    project_id, category, reference_no, project_type, priority, status, company_id, company_name, staff_id, pic,
+    project_id, category, reference_no, reference_no_source, project_type, priority, status, company_id, company_name, staff_id, pic,
     district, address, start_date, target_end_date, actual_end_date, estimated_cost, promised_return, actual_return,
     remarks, days_worked, total_hours, total_overtime_hours, total_odometer, fuel_cost, labour_cost, claim_cost,
     actual_project_cost, profit_margin, sql_account_project_code, project_name, vehicle_plate, project_specification, premix_holes, status_manual_override, schedule_mode, created_by, approved_by, approved_at, updated_at
 ) VALUES (
-    @ProjectId, @Category, @ReferenceNo, @ProjectType, @Priority, @Status, @CompanyId, @CompanyName, @StaffId, @Pic,
+    @ProjectId, @Category, @ReferenceNo, @ReferenceNoSource, @ProjectType, @Priority, @Status, @CompanyId, @CompanyName, @StaffId, @Pic,
     @District, @Address, @StartDate, @TargetEndDate, @ActualEndDate, @EstimatedCost, @PromisedReturn, @ActualReturn,
     @Remarks, @DaysWorked, @TotalHours, @TotalOvertimeHours, @TotalOdometer, @FuelCost, @LabourCost, @ClaimCost,
     @ActualProjectCost, @ProfitMargin, @SqlAccountProjectCode, @ProjectName, @VehiclePlate, @ProjectSpecification, @PremixHoles, @StatusManualOverride, @ScheduleMode, @CreatedBy, @ApprovedBy, @ApprovedAt, clock_timestamp()
@@ -2469,6 +2471,12 @@ INSERT INTO project_master (
 ON CONFLICT (project_id) DO UPDATE SET
     category            = EXCLUDED.category,
     project_name        = EXCLUDED.project_name,
+    reference_no_source = CASE
+        WHEN COALESCE(TRIM(EXCLUDED.reference_no), '') = '' THEN ''
+        WHEN COALESCE(TRIM(EXCLUDED.reference_no_source), '') <> '' THEN EXCLUDED.reference_no_source
+        WHEN COALESCE(TRIM(EXCLUDED.reference_no), '') IS DISTINCT FROM COALESCE(TRIM(project_master.reference_no), '') THEN 'Manual'
+        ELSE project_master.reference_no_source
+    END,
     reference_no        = EXCLUDED.reference_no,
     project_type        = EXCLUDED.project_type,
     priority            = EXCLUDED.priority,
@@ -2513,6 +2521,12 @@ ON CONFLICT (project_id) DO NOTHING;";
 UPDATE project_master SET
     category            = @Category,
     project_name        = @ProjectName,
+    reference_no_source = CASE
+        WHEN COALESCE(TRIM(@ReferenceNo), '') = '' THEN ''
+        WHEN COALESCE(TRIM(@ReferenceNoSource), '') <> '' THEN @ReferenceNoSource
+        WHEN COALESCE(TRIM(@ReferenceNo), '') IS DISTINCT FROM COALESCE(TRIM(reference_no), '') THEN 'Manual'
+        ELSE reference_no_source
+    END,
     reference_no        = @ReferenceNo,
     project_type        = @ProjectType,
     priority            = @Priority,
@@ -2555,6 +2569,12 @@ UPDATE project_master SET
     project_id          = @ProjectId,
     category            = @Category,
     project_name        = @ProjectName,
+    reference_no_source = CASE
+        WHEN COALESCE(TRIM(@ReferenceNo), '') = '' THEN ''
+        WHEN COALESCE(TRIM(@ReferenceNoSource), '') <> '' THEN @ReferenceNoSource
+        WHEN COALESCE(TRIM(@ReferenceNo), '') IS DISTINCT FROM COALESCE(TRIM(reference_no), '') THEN 'Manual'
+        ELSE reference_no_source
+    END,
     reference_no        = @ReferenceNo,
     project_type        = @ProjectType,
     priority            = @Priority,
@@ -2743,7 +2763,7 @@ WHERE EXISTS (SELECT 1 FROM unnest(dismissed_projects) AS x WHERE UPPER(TRIM(x))
                 if (spec.Length == 0) continue;
                 if (knownPlates.TryGetValue(VehicleGlAccountRecord.NormalizePlateKey(spec), out var canonical))
                     pd.VehiclePlate = canonical;
-                else if (!(NormalizeProjectCode(rec!.ProjectCode).StartsWith("VEH-", StringComparison.Ordinal)
+                else if (!(ProjectStatusRules.IsVehicleInternalProject(NormalizeProjectCode(rec!.ProjectCode), pd.ProjectType)
                            && !string.IsNullOrWhiteSpace(pd.VehiclePlate)))
                     pd.VehiclePlate = string.Empty;
             }
@@ -3109,6 +3129,7 @@ CREATE TABLE IF NOT EXISTS project_master (
 CREATE UNIQUE INDEX IF NOT EXISTS ux_project_master_project_id ON project_master (project_id);
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS category            VARCHAR(16)   DEFAULT 'iJob';
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS reference_no        VARCHAR(128)  DEFAULT '';
+ALTER TABLE project_master ADD COLUMN IF NOT EXISTS reference_no_source TEXT NOT NULL DEFAULT '';
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS vehicle_plate VARCHAR(32) NOT NULL DEFAULT '';
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS project_specification VARCHAR(128) NOT NULL DEFAULT '';
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS priority            VARCHAR(32)   DEFAULT 'Standard';
@@ -3119,6 +3140,10 @@ ALTER TABLE project_master ADD COLUMN IF NOT EXISTS pic                 VARCHAR(
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS district            VARCHAR(128)  DEFAULT 'None';
 ALTER TABLE project_master ALTER COLUMN project_type TYPE VARCHAR(512);
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS address             TEXT          DEFAULT '';
+ALTER TABLE project_master ADD COLUMN IF NOT EXISTS geo_lat             DOUBLE PRECISION;
+ALTER TABLE project_master ADD COLUMN IF NOT EXISTS geo_lng             DOUBLE PRECISION;
+ALTER TABLE project_master ADD COLUMN IF NOT EXISTS geo_address_hash    TEXT;
+ALTER TABLE project_master ADD COLUMN IF NOT EXISTS geo_geocoded_at     TIMESTAMPTZ;
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS actual_end_date     DATE;
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS estimated_cost      NUMERIC(14,2) DEFAULT 0;
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS promised_return     NUMERIC(14,2) DEFAULT 0;

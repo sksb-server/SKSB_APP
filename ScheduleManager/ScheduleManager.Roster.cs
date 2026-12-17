@@ -37,7 +37,8 @@ internal sealed record ProjectInfo(
     string Id, string Name, IReadOnlyList<ProjectType> Types,
     ProjectStatus Status, ProjectCategory Category,
     DateOnly StartDate, DateOnly TargetEndDate, DateOnly? ActualEndDate, int PremixHoles = 0, string CompanyName = "",
-    ProjectScheduleMode ScheduleMode = ProjectScheduleMode.Off);
+    ProjectScheduleMode ScheduleMode = ProjectScheduleMode.Off,
+    double? GeoLat = null, double? GeoLng = null, string Address = "");
 
 /// <summary>
 /// Read-only reference data the board needs while the user types: staff, vehicles and projects.
@@ -116,6 +117,44 @@ internal static class Roster
     public static IReadOnlyList<DailyDispatchRule> DailyDispatchRules { get { EnsureLoaded(); return _dispatchRules; } }
 
     private static List<DailyDispatchRule> _dispatchRules = new();
+
+    private static List<CheckInSite> _checkInSites = new();
+    private static int _defaultProjectRadiusMeters = 250;
+
+    /// <summary>
+    /// Pure GPS → project lookup. Nearest project with coordinates inside the default radius wins;
+    /// otherwise an active Office check-in site containing the point returns "Office"; otherwise null.
+    /// </summary>
+    internal static string? ResolveProjectFromGps(double lat, double lng)
+    {
+        EnsureLoaded();
+        ProjectInfo? best = null;
+        double bestDist = double.MaxValue;
+        foreach (var p in _projects)
+        {
+            if (!p.GeoLat.HasValue || !p.GeoLng.HasValue) continue;
+            double d = HaversineMeters(lat, lng, p.GeoLat.Value, p.GeoLng.Value);
+            if (d <= _defaultProjectRadiusMeters && d < bestDist) { best = p; bestDist = d; }
+        }
+        if (best != null) return AttendanceRollupService.NormalizeProjectId(best.Id);
+
+        foreach (var s in _checkInSites)
+        {
+            if (!s.IsActive || s.SiteType != CheckInSiteType.Office) continue;
+            if (HaversineMeters(lat, lng, s.Latitude, s.Longitude) <= s.RadiusMeters) return "Office";
+        }
+        return null;
+    }
+
+    private static double HaversineMeters(double lat1, double lng1, double lat2, double lng2)
+    {
+        const double R = 6371000.0;
+        static double Rad(double d) => d * Math.PI / 180.0;
+        double dLat = Rad(lat2 - lat1), dLng = Rad(lng2 - lng1);
+        double a = Math.Sin(dLat / 2) * Math.Sin(dLat / 2)
+                 + Math.Cos(Rad(lat1)) * Math.Cos(Rad(lat2)) * Math.Sin(dLng / 2) * Math.Sin(dLng / 2);
+        return 2 * R * Math.Asin(Math.Min(1, Math.Sqrt(a)));
+    }
 
     private static Dictionary<long, string> _predictedHomeStores = new();
     /// <summary>staffId → DISPATCH store project id predicted from the last 30 days of approved check-ins.</summary>
@@ -399,8 +438,45 @@ internal static class Roster
             // project_name comes from the General / Internal Projects migration.
             ServerDispatcher.EnsureProjectSchema();
             _projects = new List<ProjectInfo>();
-            foreach (var r in db.Query<dynamic>("SELECT project_id, project_name, project_type, status, category, start_date, target_end_date, actual_end_date, COALESCE(premix_holes, 0) AS premix_holes, COALESCE(company_name, '') AS company_name, COALESCE(schedule_mode, 'Off') AS schedule_mode FROM project_master ORDER BY project_id;"))
+            const string projCols = "pm.project_id, pm.project_name, pm.project_type, pm.status, pm.category, pm.start_date, pm.target_end_date, pm.actual_end_date, COALESCE(pm.premix_holes, 0) AS premix_holes, COALESCE(pm.company_name, '') AS company_name, COALESCE(pm.schedule_mode, 'Off') AS schedule_mode";
+            IEnumerable<dynamic> projRows;
+            try
             {
+                projRows = db.Query<dynamic>($@"SELECT {projCols},
+    COALESCE(ij.geo_lat, pm.geo_lat) AS geo_lat, COALESCE(ij.geo_lng, pm.geo_lng) AS geo_lng,
+    COALESCE(NULLIF(TRIM(ij.address), ''), pm.address, '') AS geo_address
+FROM project_master pm
+LEFT JOIN (
+    SELECT DISTINCT ON (UPPER(TRIM(linked_project_id))) UPPER(TRIM(linked_project_id)) AS pid, geo_lat, geo_lng, address
+    FROM airselangor_ijobs
+    WHERE linked_project_id IS NOT NULL AND geo_lat IS NOT NULL AND geo_lng IS NOT NULL
+    ORDER BY UPPER(TRIM(linked_project_id)), ctid DESC
+) ij ON ij.pid = UPPER(TRIM(pm.project_id))
+ORDER BY pm.project_id;").ToList();
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn($"[ScheduleManager.Roster] iJobs geo join skipped: {ex.Message}");
+                try
+                {
+                    projRows = db.Query<dynamic>($"SELECT {projCols}, pm.geo_lat AS geo_lat, pm.geo_lng AS geo_lng, COALESCE(pm.address, '') AS geo_address FROM project_master pm ORDER BY pm.project_id;").ToList();
+                }
+                catch (Exception ex2)
+                {
+                    AppLogger.Warn($"[ScheduleManager.Roster] project geo columns skipped: {ex2.Message}");
+                    projRows = db.Query<dynamic>($"SELECT {projCols} FROM project_master pm ORDER BY pm.project_id;").ToList();
+                }
+            }
+            foreach (var r in projRows)
+            {
+                double? geoLat = null, geoLng = null;
+                string geoAddress = string.Empty;
+                if (r is IDictionary<string, object?> rd)
+                {
+                    if (rd.TryGetValue("geo_lat", out var gl) && gl is not (null or DBNull)) geoLat = Convert.ToDouble(gl, CultureInfo.InvariantCulture);
+                    if (rd.TryGetValue("geo_lng", out var gg) && gg is not (null or DBNull)) geoLng = Convert.ToDouble(gg, CultureInfo.InvariantCulture);
+                    if (rd.TryGetValue("geo_address", out var ga) && ga is not (null or DBNull)) geoAddress = Convert.ToString(ga)?.Trim() ?? string.Empty;
+                }
                 string? companyName = r.company_name;
                 string? scheduleModeText = r.schedule_mode;
                 string id = ((string)r.project_id).Trim().ToUpperInvariant();
@@ -420,8 +496,19 @@ internal static class Roster
                     pc,
                     ToDate(start) ?? DateOnly.MinValue, ToDate(target) ?? DateOnly.MaxValue, ToDate(actual), premix,
                     companyName?.Trim() ?? string.Empty,
-                    Enum.TryParse<ProjectScheduleMode>(scheduleModeText, true, out var psm) ? psm : ProjectScheduleMode.Off));
+                    Enum.TryParse<ProjectScheduleMode>(scheduleModeText, true, out var psm) ? psm : ProjectScheduleMode.Off,
+                    geoLat, geoLng, geoAddress));
             }
+
+            _checkInSites = new List<CheckInSite>();
+            _defaultProjectRadiusMeters = 250;
+            try
+            {
+                _checkInSites = ServerDispatcher.FetchCheckInSites().Where(s => s.IsActive).ToList();
+                int radius = ServerDispatcher.FetchCheckInGeofenceSettings().DefaultProjectRadiusMeters;
+                if (radius >= 10) _defaultProjectRadiusMeters = radius;
+            }
+            catch (Exception ex) { AppLogger.Warn($"[ScheduleManager.Roster] check-in sites load skipped: {ex.Message}"); }
 
             _dispatchRules = new List<DailyDispatchRule>();
             try

@@ -24,7 +24,7 @@ public static class FolderRegistry
     public static AppFolder SKSB_App { get; } = new AppFolder(SolutionRoot);
     public static AppFolder Templates { get; } = new AppFolder(ResolveFolder("Templates"));
     public static AppFolder AddIns { get; } = new AppFolder(ResolveFolder("AddIns"));
-    public static AppFolder Data { get; } = new AppFolder(ResolveFolder("Data"));
+    public static AppFolder Data { get; } = new AppFolder(ResolveFolder("Data", ReleaseRootPath));
 #else
     // In Release: Root is strictly the client deployment directory (%LOCALAPPDATA%\SKSB_App)
     public static AppFolder SKSB_App { get; } = new AppFolder(ReleaseRootPath);
@@ -33,7 +33,7 @@ public static class FolderRegistry
     public static AppFolder Data { get; } = new AppFolder(Path.Combine(ReleaseRootPath, "Data"));
 #endif
 
-    private static string ResolveFolder(string subFolder)
+    private static string ResolveFolder(string subFolder, string? fallbackRoot = null)
     {
 #if DEBUG
         if (!string.IsNullOrEmpty(SolutionRoot) && Directory.Exists(SolutionRoot))
@@ -45,7 +45,7 @@ public static class FolderRegistry
         string directCodesPath = Path.Combine(CodesRootPath, subFolder);
         if (Directory.Exists(directCodesPath)) return directCodesPath;
 
-        return Path.Combine(AppContext.BaseDirectory, subFolder);
+        return Path.Combine(fallbackRoot ?? AppContext.BaseDirectory, subFolder);
 #else
         return Path.Combine(ReleaseRootPath, subFolder);
 #endif

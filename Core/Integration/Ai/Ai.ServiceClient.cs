@@ -40,6 +40,26 @@ public static class AiServiceClient
         [JsonPropertyName("session_id")] public string? SessionId { get; set; }
         [JsonPropertyName("turn_index")] public int TurnIndex { get; set; }
         [JsonPropertyName("help_context")] public string? HelpContext { get; set; }
+        [JsonPropertyName("recent_errors_context")] public string? RecentErrorsContext { get; set; }
+        [JsonPropertyName("available_commands")] public List<CommandItemDto>? AvailableCommands { get; set; }
+    }
+
+    private sealed class CommandItemDto
+    {
+        [JsonPropertyName("id")] public string Id { get; set; } = string.Empty;
+        [JsonPropertyName("label")] public string Label { get; set; } = string.Empty;
+        [JsonPropertyName("manager")] public string Manager { get; set; } = string.Empty;
+        [JsonPropertyName("tier")] public string Tier { get; set; } = "safe";
+        [JsonPropertyName("description")] public string Description { get; set; } = string.Empty;
+    }
+
+    private sealed class CommandActionDto
+    {
+        [JsonPropertyName("command_id")] public string? CommandId { get; set; }
+        [JsonPropertyName("label")] public string? Label { get; set; }
+        [JsonPropertyName("manager_key")] public string? ManagerKey { get; set; }
+        [JsonPropertyName("tier")] public string? Tier { get; set; }
+        [JsonPropertyName("args")] public Dictionary<string, string>? Args { get; set; }
     }
 
     private sealed class SortByDto
@@ -72,6 +92,7 @@ public static class AiServiceClient
         [JsonPropertyName("used_ai")] public bool UsedAi { get; set; }
         [JsonPropertyName("error_message")] public string? ErrorMessage { get; set; }
         [JsonPropertyName("pending_action")] public PendingActionDto? PendingAction { get; set; }
+        [JsonPropertyName("command_action")] public CommandActionDto? CommandAction { get; set; }
     }
 
     private sealed class PendingActionDto
@@ -115,7 +136,8 @@ public static class AiServiceClient
     public static async Task<AiSearchResult?> AskAsync(
         int userId, string question, string surface, IReadOnlyList<AiChatTurn>? history,
         string? activeWorkbookContext, Guid sessionId, int turnIndex, string? helpContext,
-        CancellationToken ct = default)
+        CancellationToken ct = default, string? recentErrorsContext = null,
+        IReadOnlyList<AiCommandItem>? availableCommands = null)
     {
         try
         {
@@ -130,7 +152,11 @@ public static class AiServiceClient
                 ActiveWorkbookContext = activeWorkbookContext,
                 SessionId = sessionId.ToString(),
                 TurnIndex = turnIndex,
-                HelpContext = helpContext
+                HelpContext = helpContext,
+                RecentErrorsContext = string.IsNullOrWhiteSpace(recentErrorsContext) ? null : recentErrorsContext,
+                AvailableCommands = availableCommands is { Count: > 0 }
+                    ? availableCommands.Select(c => new CommandItemDto { Id = c.Id, Label = c.Label, Manager = c.Manager, Tier = c.Tier, Description = c.Description }).ToList()
+                    : null
             };
             if (history != null)
                 foreach (var t in history)
@@ -351,7 +377,13 @@ public static class AiServiceClient
                 p.RecordKey ?? string.Empty, p.MentionedUserIds ?? new List<int>(), p.MentionedNames ?? new List<string>(),
                 p.Body ?? string.Empty, string.IsNullOrWhiteSpace(p.Priority) ? "normal" : p.Priority!);
 
+        AiCommandAction? command = null;
+        var c = r.CommandAction;
+        if (c != null && !string.IsNullOrWhiteSpace(c.CommandId))
+            command = new AiCommandAction(c.CommandId.Trim(), c.Label ?? c.CommandId, (c.ManagerKey ?? string.Empty).Trim().ToLowerInvariant(),
+                string.IsNullOrWhiteSpace(c.Tier) ? "confirm" : c.Tier.Trim().ToLowerInvariant(), c.Args);
+
         return new AiSearchResult(r.AnswerText ?? string.Empty, action, new List<GatekeeperQuickSearchHit>(),
-            r.UsedAi, string.IsNullOrEmpty(r.ErrorMessage) ? null : r.ErrorMessage, r.LogId, pending);
+            r.UsedAi, string.IsNullOrEmpty(r.ErrorMessage) ? null : r.ErrorMessage, r.LogId, pending, command);
     }
 }
