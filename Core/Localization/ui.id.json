@@ -220,6 +220,7 @@
   "ribbon.support.dictionary.supertip": "Jelajahi terjemahan, usulkan kata yang lebih baik (termasuk Manglish), dan beri suara pada usulan tim. Usulan dengan 3 suara otomatis aktif di Portal dan Excel.",
 
   "ribbon.custom.grpThumbprintTerminal.label": "Terminal Sidik Jari",
+  "ribbon.custom.grpStaffFiles.label": "File Karyawan",
   "ribbon.custom.btnPushStaffToTerminal.label": "Sinkronkan Nama Karyawan\nke Sidik Jari",
   "ribbon.custom.btnPushStaffToTerminal.screentip": "Sinkronkan Nama Karyawan ke Sidik Jari",
   "ribbon.custom.btnPushStaffToTerminal.supertip": "Membandingkan ID Karyawan di terminal sidik jari dan memperbarui nama pengguna yang cocok (tetap menjaga templat sidik jari dan peran) setelah konfirmasi.",

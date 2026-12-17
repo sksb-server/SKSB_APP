@@ -39,14 +39,15 @@ public static class StaffLookupHelper
     /// </summary>
     public static List<StaffRecord> LoadCachedStaff() =>
         ServerSyncHelper.LookupFromServerOrSnapshot("StaffLookupHelper", "staff_master",
-            db => db.Query<dynamic>("SELECT staff_id, staff_name, short_name FROM staff_master ORDER BY staff_id;")
+            db => db.Query<dynamic>("SELECT staff_id, staff_name, short_name, nickname FROM staff_master ORDER BY staff_id;")
                 .Select(r => new StaffRecord
                 {
                     StaffID = Convert.ToInt64(r.staff_id),
                     StaffDetails = new StaffDetails
                     {
                         StaffName = (string?)(r.staff_name ?? string.Empty) ?? string.Empty,
-                        StaffShortName = (string?)(r.short_name ?? string.Empty) ?? string.Empty
+                        StaffShortName = (string?)(r.short_name ?? string.Empty) ?? string.Empty,
+                        Nickname = (string?)(r.nickname ?? string.Empty) ?? string.Empty
                     }
                 })
                 .ToList(),

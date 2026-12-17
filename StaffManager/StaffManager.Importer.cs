@@ -392,8 +392,10 @@ public static class Importer
                     },
                     VehicleLicenses = pg?.VehicleLicenses ?? new List<VehicleLicense>(),
                     SkillLicenses = pg?.SkillLicenses ?? new List<SkillLicense>(),
+                    WorkPermits = pg?.WorkPermits ?? new List<WorkPermit>(),
                     ServerUpdatedAt = pg?.ServerUpdatedAt
                 };
+                staff.StaffDetails.CopyHrFieldsFrom(pg?.StaffDetails); // HR / Admin fields are not in SQL Payroll
 
                 // 3e. Salaries + reconstructed history (this company DB only)
                 historyByKey.TryGetValue((emp.DbIndex, code.ToUpperInvariant()), out var history);
@@ -569,10 +571,16 @@ public static class Importer
     /// <summary>Maps LV_APP rows to <see cref="StaffLeave"/> (newest first), preserving server <c>updated_at</c> by Leave ID.</summary>
     private static List<StaffLeave> BuildLeaves(List<PayrollLeaveRow>? rows, StaffRecord staff, StaffRecord? pg)
     {
-        if (rows == null || rows.Count == 0) return new List<StaffLeave>();
+        // Manual Staff Manager leaves (no DOCKEY) are not in LV_APP: always keep them from PostgreSQL.
+        var manual = (pg?.Leaves ?? new List<StaffLeave>())
+            .Where(l => l.LeaveID > 0 && l.PayrollDocKey == null)
+            .Select(l => l with { StaffID = staff.StaffID, StaffName = staff.StaffDetails.StaffName })
+            .ToList();
+
+        if (rows == null || rows.Count == 0) return manual.OrderByDescending(l => l.LeaveDate).ThenByDescending(l => l.LeaveID).ToList();
 
         var pgLeaves = (pg?.Leaves ?? new List<StaffLeave>())
-            .Where(l => l.LeaveID > 0)
+            .Where(l => l.LeaveID > 0 && l.PayrollDocKey != null)
             .GroupBy(l => l.LeaveID)
             .ToDictionary(g => g.Key, g => g.First());
 
@@ -583,6 +591,7 @@ public static class Importer
             .Select(r => new StaffLeave
             {
                 LeaveID = r.DocKey,
+                PayrollDocKey = r.DocKey,
                 StaffID = staff.StaffID,
                 StaffName = staff.StaffDetails.StaffName,
                 LeaveDate = r.LeaveDate,
@@ -591,6 +600,7 @@ public static class Importer
                 Description = (r.Description ?? string.Empty).Trim(),
                 ServerUpdatedAt = pgLeaves.TryGetValue(r.DocKey, out var existing) ? existing.ServerUpdatedAt : null
             })
+            .Concat(manual)
             .OrderByDescending(l => l.LeaveDate)
             .ThenByDescending(l => l.LeaveID)
             .ToList();

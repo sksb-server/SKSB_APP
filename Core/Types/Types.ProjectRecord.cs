@@ -97,6 +97,7 @@ public enum ProjectStatus
     Draft,
     Pending_Approval,
     Planned,
+    Scheduled,
     Active,
     Pending,
     On_Hold,
@@ -155,7 +156,7 @@ public static class ProjectStatusRules
         ProjectStatus.Pending_Claim or ProjectStatus.Claimed or ProjectStatus.Completed => true,
         ProjectStatus.Draft or ProjectStatus.Pending_Approval or ProjectStatus.Pending_Proof or ProjectStatus.Pending_Schedule
             or ProjectStatus.Cancelled or ProjectStatus.None => false,
-        ProjectStatus.Active or ProjectStatus.Planned or ProjectStatus.Pending
+        ProjectStatus.Active or ProjectStatus.Planned or ProjectStatus.Scheduled or ProjectStatus.Pending
             or ProjectStatus.On_Hold or ProjectStatus.Work_Done => cat != ProjectCategory.iJob,
         _ => false
     };
@@ -173,7 +174,7 @@ public static class ProjectStatusRules
     /// <summary>Tier-1 schedulable: Active, Pending_Schedule, or Planned whose start date has arrived.</summary>
     public static bool IsSchedulableTier1(ProjectStatus s, DateOnly startDate, DateOnly boardDate) =>
         s is ProjectStatus.Active or ProjectStatus.Pending_Schedule
-        || (s == ProjectStatus.Planned && startDate <= boardDate);
+        || (s is ProjectStatus.Planned or ProjectStatus.Scheduled && startDate <= boardDate);
 
     /// <summary>True when the status may only be held once a proof file has been uploaded.</summary>
     public static bool RequiresUploadedFile(ProjectStatus s) =>

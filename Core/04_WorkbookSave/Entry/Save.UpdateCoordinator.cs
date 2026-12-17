@@ -241,7 +241,6 @@ public static class UpdateSaveCoordinator
                         if (!bestEffort && !focused && sw.Elapsed >= FocusAfter)
                         {
                             focused = true;
-                            FocusWindow(SafeMainWindow(proc));
                             onStatus?.Invoke("Waiting for Excel to finish saving (check any open prompt or cell edit)...");
                         }
                         await Task.Delay(150, ct).ConfigureAwait(false);

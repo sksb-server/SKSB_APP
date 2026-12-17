@@ -974,7 +974,8 @@ public static partial class ServerDispatcher
         int written = 0;
         Db.ExecuteInTransaction((conn, trans) =>
         {
-            conn.Execute("DELETE FROM staff_leaves WHERE leave_date = @D AND payroll_dockey != ALL(@ActiveKeys);",
+            // Manual Staff Manager leaves (payroll_dockey NULL) are user data, not cache: never delete them here.
+            conn.Execute("DELETE FROM staff_leaves WHERE leave_date = @D AND payroll_dockey IS NOT NULL AND payroll_dockey != ALL(@ActiveKeys);",
                 new { D = d, ActiveKeys = activeKeys }, trans);
             if (rows.Count > 0) written = conn.Execute(SqlStaffLeaveUpsert, rows, trans);
         });
@@ -1287,7 +1288,7 @@ public static partial class ServerDispatcher
         {
             var diffs = new List<FieldConflict>();
             var row = QueryRow(conn, trans, @"
-                SELECT t.*, COALESCE(NULLIF(TRIM(s.short_name), ''), s.staff_name, '') AS leader_name
+                SELECT t.*, COALESCE(NULLIF(TRIM(s.nickname), ''), NULLIF(TRIM(s.short_name), ''), s.staff_name, '') AS leader_name
                 FROM teams_master t LEFT JOIN staff_master s ON s.staff_id = t.team_leader_staff_id
                 WHERE LOWER(t.team_name) = LOWER(@Key) LIMIT 1;",
                 new { Key = (local.TeamName ?? string.Empty).Trim() });

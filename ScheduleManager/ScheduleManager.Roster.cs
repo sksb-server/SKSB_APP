@@ -359,7 +359,9 @@ internal static class Roster
 
             _attendanceStaff = new List<StaffInfo>();
             foreach (var r in db.Query<dynamic>(
-                @"SELECT staff_id, staff_name, short_name, contract_status, join_date, resign_date, department FROM staff_master
+                @"SELECT staff_id, staff_name,
+                         COALESCE(NULLIF(TRIM(nickname), ''), NULLIF(TRIM(short_name), ''), staff_name) AS short_name,
+                         contract_status, join_date, resign_date, department FROM staff_master
                   WHERE LOWER(department) = ANY(@Departments)
                   ORDER BY staff_id;",
                 new { Departments = AttendanceDepartmentNames }))
@@ -588,7 +590,7 @@ ORDER BY pm.project_id;").ToList();
         _attendanceStaff = (OfflineSnapshot.Load<List<StaffRecord>>() ?? new())
             .Where(s => s.StaffID > 0 && IsAttendanceDepartment(s.StaffDetails.Department))
             .Select(s => MakeStaff(
-                s.StaffID, s.StaffDetails.StaffName, s.StaffDetails.StaffShortName, s.StaffDetails.ContractStatus.ToString(),
+                s.StaffID, s.StaffDetails.StaffName, s.StaffDetails.PreferredShortName, s.StaffDetails.ContractStatus.ToString(),
                 s.StaffDetails.JoinDate, s.StaffDetails.ResignDate, s.StaffDetails.Department))
             .ToList();
         _vehicles = (OfflineSnapshot.Load<List<VehicleRecord>>() ?? new())

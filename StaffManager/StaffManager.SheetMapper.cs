@@ -18,6 +18,9 @@ public static partial class SheetMapper
     internal static readonly string[] MasterSheetAliases = { "All Staffs", "AllStaffs", "Staff_Master", "Staffs", "All Staff", "All Workers" };
     private static readonly string[] VehicleLicenseAliases = { "Vehicle Licenses", "VehicleLicenses", "Vehicle License", "Staff_Licenses" };
     private static readonly string[] SkillLicenseAliases = { "Skill Licenses", "SkillLicenses", "Skill License", "Staff_Skills" };
+    private static readonly string[] WorkPermitAliases = { "Work Permits", "WorkPermits", "Work Permit", "Permits" };
+    private const string WorkPermitsSheetName = "Work Permits";
+    private const string WorkPermitsTableName = "WorkPermitsTable";
     private static readonly string[] StaffSalaryAliases = { "Staff Salaries", "StaffSalaries", "Salaries" };
     private const string StaffSalariesSheetName = "Staff Salaries";
     private const string StaffSalaryTableName = "StaffSalaryTable";
@@ -74,6 +77,23 @@ public static partial class SheetMapper
                 ValidateForeignKeyExists = true,
                 OrderChildRecords = list => list.OrderByDescending(l => l.RenewDate).ThenByDescending(l => l.SkillLicenseID).ToList()
             },
+            new ChildTableBinding<StaffRecord, WorkPermit, long>
+            {
+                SheetAliases = WorkPermitAliases,
+                DefaultSheetName = WorkPermitsSheetName,
+                TableName = WorkPermitsTableName,
+                ForeignKeySelector = p => p.StaffID,
+                ParentCollectionSelector = s => s.WorkPermits,
+                BackfillFromParent = (s, p) =>
+                {
+                    if (p.StaffID <= 0) p.StaffID = s.StaffID;
+                    if (string.IsNullOrWhiteSpace(p.StaffName)) p.StaffName = s.StaffDetails.StaffName;
+                },
+                ChildPrimaryKeySelector = p => p.PermitID,
+                ChildPrimaryKeyLabel = "Permit ID",
+                ValidateForeignKeyExists = true,
+                OrderChildRecords = list => list.OrderByDescending(p => p.RenewDate).ThenByDescending(p => p.PermitID).ToList()
+            },
             new ChildTableBinding<StaffRecord, StaffSalary, long>
             {
                 SheetAliases = StaffSalaryAliases,
@@ -105,7 +125,7 @@ public static partial class SheetMapper
                 },
                 ChildPrimaryKeySelector = l => l.LeaveID,
                 ChildPrimaryKeyLabel = "Leave ID",
-                ValidateForeignKeyExists = false,
+                ValidateForeignKeyExists = true,
                 OrderChildRecords = list => list.OrderByDescending(l => l.LeaveDate).ThenByDescending(l => l.LeaveID).ToList()
             }
         },
@@ -120,12 +140,37 @@ public static partial class SheetMapper
             PopulateSkillLicenseTypesFromCache((object)wb);
             ApplySalaryRowFormats((object)wb, masters);
             InitializeStaffSummaryContext((object)wb, masters);
+            StyleSourceFileColumns((object)wb);
         },
 
         AuditTitle = "Staff Manager Populate Audit",
         MasterLabel = "Staff Profiles",
-        InspectTables = new[] { "AllStaffsTable", "VehicleLicensesTable", "SkillLicensesTable", "SkillLicenseTypesTable", StaffSalaryTableName, StaffLeavesTableName }
+        InspectTables = new[] { "AllStaffsTable", "VehicleLicensesTable", "SkillLicensesTable", WorkPermitsTableName, "SkillLicenseTypesTable", StaffSalaryTableName, StaffLeavesTableName }
     };
+
+    private static string[] AliasesForTable(string excelTable) => excelTable switch
+    {
+        "VehicleLicensesTable" => VehicleLicenseAliases,
+        "SkillLicensesTable" => SkillLicenseAliases,
+        WorkPermitsTableName => WorkPermitAliases,
+        StaffSalaryTableName => StaffSalaryAliases,
+        _ => StaffLeaveAliases
+    };
+
+    /// <summary>Post-populate: tints every child table's 'Source File' column as Attach / Preview / Pending buttons.</summary>
+    private static void StyleSourceFileColumns(object wbObj)
+    {
+        foreach (var info in StaffFilesCoordinator.Tables)
+        {
+            try
+            {
+                var aliases = AliasesForTable(info.ExcelTable);
+                dynamic? ws = SheetMapperHelper.ResolveSheetSafely(wbObj, aliases, aliases[0]);
+                if (ws != null) StaffFilesCoordinator.StyleSourceFileColumn(ws, info.ExcelTable);
+            }
+            catch (Exception ex) { AppLogger.Warn($"[StaffFiles] {info.ExcelTable} Source File styling skipped: {ex.Message}"); }
+        }
+    }
 
     // =========================================================================
     // 2. MASTER EXTRACTION & POPULATE PIPELINES
@@ -138,7 +183,10 @@ public static partial class SheetMapper
     }
 
     public static void PopulateWorksheet(List<StaffRecord> records)
-        => WorkbookMapper.PopulateMasterAndChildren(Mapping, records);
+    {
+        StaffFilesCoordinator.PrepareForPopulate(records);
+        WorkbookMapper.PopulateMasterAndChildren(Mapping, records);
+    }
 
     // =========================================================================
     // 2b. PER-ROW SALARY NUMBER FORMATS ("/mth" vs "/day")
@@ -307,6 +355,9 @@ public static partial class SheetMapper
     // 3. SKILL LICENSE TYPES (AUXILIARY REFERENCE TABLE)
     // =========================================================================
     /// <summary>Populate-time path: server in Online Mode, local snapshot in Offline Mode (decided inside the fetch).</summary>
+    /// <summary>Leave types users may enter on the editable Staff Leaves sheet (<see cref="AttendanceStatus"/> names).</summary>
+    private static readonly string[] LeaveTypeValues = { "Annual_Leave", "Medical_Leave", "Unpaid_Leave" };
+
     private static void PopulateSkillLicenseTypesFromCache(object wbObj)
     {
         try
@@ -344,6 +395,7 @@ public static partial class SheetMapper
     {
         // Always populate the emoji palette so the 'Display Icon' dropdown works even on an empty table.
         DataList.SyncValues("DisplayIconList", SkillCatalog.DisplayIcons);
+        DataList.SyncValues("LeaveTypeList", LeaveTypeValues);
 
         dynamic? ws = SheetMapperHelper.ResolveSheetSafely(wbObj, SkillLicenseAliases, "Skill Licenses");
         if (types == null || types.Count == 0)

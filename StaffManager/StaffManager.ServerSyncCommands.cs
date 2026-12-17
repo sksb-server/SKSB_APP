@@ -39,6 +39,7 @@ public static class ServerSyncCommands
     private static readonly TableBaseline<long> StaffBaseline = new();
     private static readonly TableBaseline<long> VehicleLicenseBaseline = new();
     private static readonly TableBaseline<long> SkillLicenseBaseline = new();
+    private static readonly TableBaseline<long> WorkPermitBaseline = new();
     private static readonly TableBaseline<long> StaffSalaryBaseline = new();
     private static readonly TableBaseline<long> StaffLeaveBaseline = new();
 
@@ -57,8 +58,29 @@ public static class ServerSyncCommands
             RowDelta.Norm(d.Company),
             RowDelta.Norm(d.JoinDate),
             RowDelta.Norm(d.ResignDate),
-            d.ContractStatus.ToString());
+            d.ContractStatus.ToString(),
+            RowDelta.Norm(d.JobTitle),
+            RowDelta.Norm(d.Nationality),
+            RowDelta.Norm(d.Nickname),
+            RowDelta.Norm(d.PassportExpiryDate),
+            RowDelta.Norm(d.BankName),
+            RowDelta.Norm(d.BankAccount),
+            RowDelta.Norm(d.EpfNo),
+            RowDelta.Norm(d.SocsoNo),
+            RowDelta.Norm(d.TaxNo),
+            RowDelta.Norm(d.AnnualLeaveEntitlement),
+            RowDelta.Norm(d.MedicalLeaveEntitlement));
     }
+
+    private static string WorkPermitFingerprint(WorkPermit p) => RowDelta.JoinFields(
+        RowDelta.Norm(p.PermitID),
+        RowDelta.Norm(p.StaffID),
+        RowDelta.Norm(p.PermitNumber),
+        RowDelta.Norm(p.RenewDate),
+        RowDelta.Norm(p.ExpiryDate),
+        p.Status.ToString(),
+        RowDelta.Norm(p.Cost),
+        RowDelta.Norm(p.Remarks));
 
     private static string VehicleLicenseFingerprint(VehicleLicense l) => RowDelta.JoinFields(
         RowDelta.Norm(l.VehicleLicenseID),
@@ -100,8 +122,39 @@ public static class ServerSyncCommands
         StaffBaseline.Capture(serverList, s => s.StaffID, StaffFingerprint, s => s.ServerUpdatedAt);
         VehicleLicenseBaseline.Capture(serverList.SelectMany(s => s.VehicleLicenses), l => l.VehicleLicenseID, VehicleLicenseFingerprint, l => l.ServerUpdatedAt);
         SkillLicenseBaseline.Capture(serverList.SelectMany(s => s.SkillLicenses), l => l.SkillLicenseID, SkillLicenseFingerprint, l => l.ServerUpdatedAt);
+        WorkPermitBaseline.Capture(serverList.SelectMany(s => s.WorkPermits), p => p.PermitID, WorkPermitFingerprint, p => p.ServerUpdatedAt);
         StaffSalaryBaseline.Capture(serverList.SelectMany(s => s.Salaries), w => w.SalaryID, StaffSalaryFingerprint, w => w.ServerUpdatedAt);
         StaffLeaveBaseline.Capture(serverList.SelectMany(s => s.Leaves), l => l.LeaveID, StaffLeaveFingerprint, l => l.ServerUpdatedAt);
+        RememberPayrollLeaveKeys(serverList);
+    }
+
+    // SQL Payroll DOCKEYs seen on load / payroll resync. The sheet has no DOCKEY column, so extracted rows are
+    // re-tagged from this set before saving (manual rows stay untagged and are keyed by leave_id).
+    private static readonly HashSet<long> _payrollLeaveDocKeys = new();
+    private static readonly object _payrollLeaveSync = new();
+
+    private static void RememberPayrollLeaveKeys(IEnumerable<StaffRecord>? staffList)
+    {
+        if (staffList == null) return;
+        lock (_payrollLeaveSync)
+        {
+            foreach (var l in staffList.SelectMany(s => s.Leaves ?? new List<StaffLeave>()))
+                if (l.PayrollDocKey is > 0 and var k) _payrollLeaveDocKeys.Add(k);
+        }
+    }
+
+    /// <summary>Tags sheet-extracted leaves whose ID is a known SQL Payroll DOCKEY (keeps tags restored from JSON snapshots).</summary>
+    private static void TagPayrollLeaves(IEnumerable<StaffRecord> staffList)
+    {
+        lock (_payrollLeaveSync)
+        {
+            foreach (var l in staffList.SelectMany(s => s.Leaves ?? new List<StaffLeave>()))
+            {
+                bool isPayroll = l.LeaveID > 0 && l.LeaveID < StaffLeave.ManualLeaveIdFloor &&
+                    (l.PayrollDocKey == l.LeaveID || _payrollLeaveDocKeys.Contains(l.LeaveID));
+                l.PayrollDocKey = isPayroll ? l.LeaveID : null;
+            }
+        }
     }
 
     // =========================================================================
@@ -151,10 +204,12 @@ public static class ServerSyncCommands
             {
                 foreach (var l in s.VehicleLicenses) if (l.StaffID == 0) l.StaffID = s.StaffID;
                 foreach (var l in s.SkillLicenses) if (l.StaffID == 0) l.StaffID = s.StaffID;
+                foreach (var p in s.WorkPermits) if (p.StaffID == 0) p.StaffID = s.StaffID;
                 foreach (var w in s.Salaries) if (w.StaffID == 0) w.StaffID = s.StaffID;
                 foreach (var l in s.Leaves) if (l.StaffID == 0) l.StaffID = s.StaffID;
                 s.ResolveSalaryBeforeBases(); // display-only basis is not round-tripped through the sheet
             }
+            TagPayrollLeaves(staffList); // DOCKEY is not a sheet column: mirror vs. manual decides the write path
 
             var payload = new StaffDeltaPayload
             {
@@ -165,6 +220,9 @@ public static class ServerSyncCommands
                 SkillLicenses = SkillLicenseBaseline.Diff(
                     staffList.SelectMany(s => s.SkillLicenses).Where(l => l.StaffID > 0 && !string.IsNullOrWhiteSpace(l.SkillLicenseType)),
                     l => l.SkillLicenseID, SkillLicenseFingerprint),
+                WorkPermits = WorkPermitBaseline.Diff(
+                    staffList.SelectMany(s => s.WorkPermits).Where(p => p.StaffID > 0),
+                    p => p.PermitID, WorkPermitFingerprint),
                 Salaries = StaffSalaryBaseline.Diff(
                     staffList.SelectMany(s => s.Salaries).Where(w => w.StaffID > 0 && w.SalaryRate > 0m && w.SalaryBasis != SalaryBasis.None),
                     w => w.SalaryID, StaffSalaryFingerprint),
@@ -216,6 +274,7 @@ public static class ServerSyncCommands
     public static void SaveStaffOffline(List<StaffRecord> staffList)
     {
         DeriveShortNames(staffList);
+        TagPayrollLeaves(staffList); // persisted in the JSON snapshot so the pending upload routes rows correctly
         var skillTypes = SheetMapper.ExtractSkillLicenseTypes();
         if (skillTypes.Count > 0) OfflineSnapshot.Save(skillTypes, writeToDatabase: false);
         OfflineSnapshot.SaveOfflineSnapshot(staffList);
@@ -245,6 +304,7 @@ public static class ServerSyncCommands
         if (pgRecords != null)
         {
             foreach (var s in pgRecords) s.RefreshCurrentSalary();
+            RememberPayrollLeaveKeys(pgRecords);
         }
 
         if (!syncFromPayroll || !ServerEnvironment.IsOnline)
@@ -291,6 +351,7 @@ public static class ServerSyncCommands
             });
         }
 
+        RememberPayrollLeaveKeys(merged);
         RegisterSalarySchedules(merged);
         return merged;
     }
@@ -359,11 +420,24 @@ public static class ServerSyncCommands
     /// <summary>Assembles every staff profile (master + licenses) from PostgreSQL. An empty server returns an empty list.</summary>
     private static List<StaffRecord> QueryStaffRecords(PostgreSqlService db)
     {
+        // Creates staff_files / staff_work_permits / source_file_id columns before the joined reads below.
+        bool fileJoin = true;
+        try { ServerDispatcher.EnsureStaffSchema(); }
+        catch (Exception ex)
+        {
+            fileJoin = false;
+            AppLogger.Warn($"[StaffManager] Staff schema bootstrap skipped (source files not joined): {ex.Message}");
+        }
+
+        string Child(string table) => fileJoin ? ServerDispatcher.StaffChildSelectWithFile(table) : $"SELECT t.* FROM {table} t";
+
         const string sqlStaffs = "SELECT * FROM staff_master ORDER BY staff_id;";
-        const string sqlVehicleLicenses = "SELECT * FROM staff_vehicle_licenses ORDER BY vehicle_license_id;";
-        const string sqlSkillLicenses = "SELECT * FROM staff_skill_licenses ORDER BY skill_license_id;";
-        const string sqlSalaries = "SELECT * FROM staff_salaries ORDER BY staff_id, effective_date, salary_id;";
-        const string sqlLeaves = "SELECT * FROM staff_leaves WHERE payroll_dockey IS NOT NULL ORDER BY staff_id, leave_date DESC, payroll_dockey DESC;";
+        string sqlVehicleLicenses = Child("staff_vehicle_licenses") + " ORDER BY t.vehicle_license_id;";
+        string sqlSkillLicenses = Child("staff_skill_licenses") + " ORDER BY t.skill_license_id;";
+        string sqlWorkPermits = Child("staff_work_permits") + " ORDER BY t.permit_id;";
+        string sqlSalaries = Child("staff_salaries") + " ORDER BY t.staff_id, t.effective_date, t.salary_id;";
+        // All rows: SQL Payroll mirrors (LeaveID = payroll_dockey) and manual entries (LeaveID = leave_id).
+        string sqlLeaves = Child("staff_leaves") + " ORDER BY t.staff_id, t.leave_date DESC, COALESCE(t.payroll_dockey, t.leave_id) DESC;";
 
         var rawStaffs = db.Query<dynamic>(sqlStaffs)?.ToList();
         if (rawStaffs != null && rawStaffs.Count > 0)
@@ -393,6 +467,26 @@ public static class ServerSyncCommands
                 {
                     staff.SkillLicenses.Add(MapSkillLicenseRow((object)sl, staff.StaffDetails.StaffName));
                 }
+            }
+
+            // staff_work_permits is created lazily (schema bootstrap above): tolerate its absence.
+            int permitCount = 0;
+            try
+            {
+                var permits = db.Query<dynamic>(sqlWorkPermits)?.ToList() ?? new List<dynamic>();
+                foreach (var wp in permits)
+                {
+                    long sid = Convert.ToInt64(wp.staff_id);
+                    if (staffs.TryGetValue(sid, out var staff))
+                    {
+                        staff.WorkPermits.Add(MapWorkPermitRow((object)wp, staff.StaffDetails.StaffName));
+                        permitCount++;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn($"[StaffManager] staff_work_permits not loaded (table may not exist yet): {ex.Message}");
             }
 
             // staff_salaries is created lazily on the first staff save: tolerate its absence on first load.
@@ -446,6 +540,7 @@ public static class ServerSyncCommands
             sb.AppendLine($"Total Staff Profiles   : {assembledList.Count}");
             sb.AppendLine($"Total Vehicle Licenses : {vehicleLicenses.Count}");
             sb.AppendLine($"Total Skill Licenses   : {skillLicenses.Count}");
+            sb.AppendLine($"Total Work Permits     : {permitCount}");
             sb.AppendLine($"Total Salary Rows      : {salaryCount}");
             sb.AppendLine($"Total Staff Leaves     : {leaveCount}");
             sb.AppendLine();
@@ -481,12 +576,14 @@ public static class ServerSyncCommands
             }
 
             CaptureBaselines(assembledList);
+            StaffFilesCoordinator.RememberServerRows(assembledList);
             return assembledList;
         }
 
         // Server reachable but staff_master is empty: the (empty) result is authoritative (empty baseline: all rows are new).
         var empty = new List<StaffRecord>();
         CaptureBaselines(empty);
+        StaffFilesCoordinator.RememberServerRows(empty);
         return empty;
     }
 
@@ -511,8 +608,10 @@ public static class ServerSyncCommands
 
         string email = ((IDictionary<string, object>)w).TryGetValue("email", out var emObj) ? (emObj?.ToString() ?? string.Empty).Trim() : string.Empty;
         string company = ((IDictionary<string, object>)w).TryGetValue("company", out var coObj) ? (coObj?.ToString() ?? string.Empty).Trim() : string.Empty;
+        object raw = w;
+        string Txt(string col) => ServerSyncHelper.ColumnText(raw, col).Trim();
 
-        return new StaffRecord
+        var record = new StaffRecord
         {
             StaffID = staffId,
             StaffDetails = new StaffDetails
@@ -527,15 +626,50 @@ public static class ServerSyncCommands
                 Company = company,
                 JoinDate = w.join_date != null ? DateOnly.FromDateTime((DateTime)w.join_date) : DateOnly.FromDateTime(DateTime.Today),
                 ResignDate = w.resign_date != null ? DateOnly.FromDateTime((DateTime)w.resign_date) : null,
-                ContractStatus = Enum.TryParse<ContractStatus>((string)(w.contract_status ?? "Active"), true, out var cs) ? cs : ContractStatus.Active
+                ContractStatus = Enum.TryParse<ContractStatus>((string)(w.contract_status ?? "Active"), true, out var cs) ? cs : ContractStatus.Active,
+                JobTitle = Txt("job_title"),
+                Nationality = Txt("nationality"),
+                Nickname = Txt("nickname"),
+                PassportExpiryDate = ServerSyncHelper.ValidDate(ServerSyncHelper.Col(raw, "passport_expiry_date")),
+                BankName = Txt("bank_name"),
+                BankAccount = Txt("bank_account"),
+                EpfNo = Txt("epf_no"),
+                SocsoNo = Txt("socso_no"),
+                TaxNo = Txt("tax_no"),
+                AnnualLeaveEntitlement = ServerSyncHelper.DecN(ServerSyncHelper.Col(raw, "al_entitlement")),
+                MedicalLeaveEntitlement = ServerSyncHelper.DecN(ServerSyncHelper.Col(raw, "mc_entitlement"))
             },
             VehicleLicenses = new List<VehicleLicense>(),
             SkillLicenses = new List<SkillLicense>(),
-            ServerUpdatedAt = RowDelta.ReadUpdatedAt((object)w)
+            ServerUpdatedAt = RowDelta.ReadUpdatedAt(raw)
         };
+        return record;
     }
 
-    private static VehicleLicense MapVehicleLicenseRow(dynamic vl, string staffName) => new VehicleLicense
+    /// <summary>Copies <c>source_file_id</c> / joined <c>source_file_name</c> (both optional) onto a mapped child row.</summary>
+    private static T WithSourceFile<T>(T row, object raw) where T : IStaffSourceFileRow
+    {
+        object? id = ServerSyncHelper.Col(raw, "source_file_id");
+        row.SourceFileId = id != null && Convert.ToInt64(id, CultureInfo.InvariantCulture) is > 0 and var fid ? fid : null;
+        row.SourceFileName = ServerSyncHelper.ColumnText(raw, "source_file_name").Trim();
+        return row;
+    }
+
+    private static WorkPermit MapWorkPermitRow(dynamic wp, string staffName) => WithSourceFile(new WorkPermit
+    {
+        PermitID = wp.permit_id != null ? Convert.ToInt64(wp.permit_id) : 0,
+        StaffID = Convert.ToInt64(wp.staff_id),
+        StaffName = staffName,
+        PermitNumber = (string)(wp.permit_number ?? string.Empty),
+        RenewDate = wp.renew_date != null ? DateOnly.FromDateTime((DateTime)wp.renew_date) : DateOnly.FromDateTime(DateTime.Today),
+        ExpiryDate = wp.expiry_date != null ? DateOnly.FromDateTime((DateTime)wp.expiry_date) : DateOnly.FromDateTime(DateTime.Today.AddYears(1)),
+        Status = Enum.TryParse<WorkPermitStatus>((string)(wp.status ?? "Valid"), true, out WorkPermitStatus ps) ? ps : WorkPermitStatus.Valid,
+        Cost = wp.cost != null ? Convert.ToDecimal(wp.cost) : 0.00m,
+        Remarks = (string)(wp.remarks ?? string.Empty),
+        ServerUpdatedAt = RowDelta.ReadUpdatedAt((object)wp)
+    }, (object)wp);
+
+    private static VehicleLicense MapVehicleLicenseRow(dynamic vl, string staffName) => WithSourceFile(new VehicleLicense
     {
         VehicleLicenseID = vl.vehicle_license_id != null ? (long)vl.vehicle_license_id : 0,
         StaffID = (long)vl.staff_id,
@@ -546,9 +680,9 @@ public static class ServerSyncCommands
         VehicleLicenseStatus = Enum.TryParse<VehicleLicenseStatus>((string)(vl.status ?? "Valid"), true, out var ls) ? ls : VehicleLicenseStatus.Valid,
         Cost = vl.cost != null ? Convert.ToDecimal(vl.cost) : 0.00m,
         ServerUpdatedAt = RowDelta.ReadUpdatedAt((object)vl)
-    };
+    }, (object)vl);
 
-    private static SkillLicense MapSkillLicenseRow(dynamic sl, string staffName) => new SkillLicense
+    private static SkillLicense MapSkillLicenseRow(dynamic sl, string staffName) => WithSourceFile(new SkillLicense
     {
         SkillLicenseID = sl.skill_license_id != null ? (long)sl.skill_license_id : 0,
         StaffID = (long)sl.staff_id,
@@ -559,9 +693,9 @@ public static class ServerSyncCommands
         SkillLicenseStatus = Enum.TryParse<SkillLicenseStatus>((string)(sl.status ?? "Valid"), true, out var ls) ? ls : SkillLicenseStatus.Valid,
         Cost = sl.cost != null ? Convert.ToDecimal(sl.cost) : 0.00m,
         ServerUpdatedAt = RowDelta.ReadUpdatedAt((object)sl)
-    };
+    }, (object)sl);
 
-    private static StaffSalary MapStaffSalaryRow(dynamic sr, string staffName) => new StaffSalary
+    private static StaffSalary MapStaffSalaryRow(dynamic sr, string staffName) => WithSourceFile(new StaffSalary
     {
         SalaryID = sr.salary_id != null ? Convert.ToInt64(sr.salary_id) : 0,
         StaffID = Convert.ToInt64(sr.staff_id),
@@ -573,12 +707,16 @@ public static class ServerSyncCommands
         SalaryRate = sr.salary_rate != null ? Convert.ToDecimal(sr.salary_rate) : 0m,
         Remarks = (string)(sr.remarks ?? string.Empty),
         ServerUpdatedAt = RowDelta.ReadUpdatedAt((object)sr)
-    };
+    }, (object)sr);
 
-    /// <summary>Maps a <c>staff_leaves</c> row; <see cref="StaffLeave.LeaveID"/> is the SQL Payroll <c>payroll_dockey</c>.</summary>
-    private static StaffLeave MapStaffLeaveRow(dynamic lr, string staffName) => new StaffLeave
+    /// <summary>
+    /// Maps a <c>staff_leaves</c> row; <see cref="StaffLeave.LeaveID"/> is <c>COALESCE(payroll_dockey, leave_id)</c>
+    /// (SQL Payroll mirror vs. manual entry), and <see cref="StaffLeave.PayrollDocKey"/> marks mirrored rows.
+    /// </summary>
+    private static StaffLeave MapStaffLeaveRow(dynamic lr, string staffName) => WithSourceFile(new StaffLeave
     {
-        LeaveID = lr.payroll_dockey != null ? Convert.ToInt64(lr.payroll_dockey) : 0,
+        LeaveID = lr.payroll_dockey != null ? Convert.ToInt64(lr.payroll_dockey) : (lr.leave_id != null ? Convert.ToInt64(lr.leave_id) : 0),
+        PayrollDocKey = lr.payroll_dockey != null ? Convert.ToInt64(lr.payroll_dockey) : (long?)null,
         StaffID = Convert.ToInt64(lr.staff_id),
         StaffName = staffName,
         LeaveDate = lr.leave_date != null ? DateOnly.FromDateTime((DateTime)lr.leave_date) : DateOnly.FromDateTime(DateTime.Today),
@@ -586,7 +724,43 @@ public static class ServerSyncCommands
         LeaveDay = lr.leave_day != null ? Convert.ToDecimal(lr.leave_day) : 1m,
         Description = (string)(lr.description ?? string.Empty),
         ServerUpdatedAt = RowDelta.ReadUpdatedAt((object)lr)
-    };
+    }, (object)lr);
+
+    /// <summary>
+    /// Links an uploaded source file to a saved staff child row and re-baselines it (the link bumps <c>updated_at</c>).
+    /// False when the row no longer exists; <paramref name="fileName"/> is the File Vault name joined from staff_files.
+    /// </summary>
+    internal static bool AttachSourceFileToSavedRow(string dbTable, long rowId, long fileId, out string fileName)
+    {
+        fileName = string.Empty;
+        var raw = ServerDispatcher.UpdateStaffChildSourceFile(dbTable, rowId, fileId);
+        if (raw == null) return false;
+
+        IStaffSourceFileRow mapped;
+        switch (dbTable)
+        {
+            case "staff_vehicle_licenses":
+                var vl = MapVehicleLicenseRow(raw, string.Empty); mapped = vl;
+                VehicleLicenseBaseline.UpsertEntry(vl.VehicleLicenseID, VehicleLicenseFingerprint(vl), vl.ServerUpdatedAt); break;
+            case "staff_skill_licenses":
+                var sl = MapSkillLicenseRow(raw, string.Empty); mapped = sl;
+                SkillLicenseBaseline.UpsertEntry(sl.SkillLicenseID, SkillLicenseFingerprint(sl), sl.ServerUpdatedAt); break;
+            case "staff_work_permits":
+                var wp = MapWorkPermitRow(raw, string.Empty); mapped = wp;
+                WorkPermitBaseline.UpsertEntry(wp.PermitID, WorkPermitFingerprint(wp), wp.ServerUpdatedAt); break;
+            case "staff_salaries":
+                var sr = MapStaffSalaryRow(raw, string.Empty); mapped = sr;
+                StaffSalaryBaseline.UpsertEntry(sr.SalaryID, StaffSalaryFingerprint(sr), sr.ServerUpdatedAt); break;
+            case "staff_leaves":
+                var lv = MapStaffLeaveRow(raw, string.Empty); mapped = lv;
+                StaffLeaveBaseline.UpsertEntry(lv.LeaveID, StaffLeaveFingerprint(lv), lv.ServerUpdatedAt); break;
+            default:
+                return false;
+        }
+        fileName = mapped.SourceFileName;
+        StaffFilesCoordinator.RememberSingleRow(dbTable, rowId, mapped.SourceFileId, mapped.SourceFileName);
+        return true;
+    }
 
     // =========================================================================
     // 3. CONCURRENCY CONFLICT RESOLUTION ("Keep Server Values")
@@ -615,13 +789,15 @@ public static class ServerSyncCommands
                 r => MapVehicleLicenseRow((object)r, string.Empty), l => l.VehicleLicenseID, VehicleLicenseFingerprint, l => l.ServerUpdatedAt);
             int skill = RowDelta.RefreshByIds(db, conflicts, "staff_skill_licenses", "skill_license_id", SkillLicenseBaseline,
                 r => MapSkillLicenseRow((object)r, string.Empty), l => l.SkillLicenseID, SkillLicenseFingerprint, l => l.ServerUpdatedAt);
+            int permit = RowDelta.RefreshByIds(db, conflicts, "staff_work_permits", "permit_id", WorkPermitBaseline,
+                r => MapWorkPermitRow((object)r, string.Empty), p => p.PermitID, WorkPermitFingerprint, p => p.ServerUpdatedAt);
             int salary = RowDelta.RefreshByIds(db, conflicts, "staff_salaries", "salary_id", StaffSalaryBaseline,
                 r => MapStaffSalaryRow((object)r, string.Empty), s => s.SalaryID, StaffSalaryFingerprint, s => s.ServerUpdatedAt);
-            int leave = RowDelta.RefreshByIds(db, conflicts, "staff_leaves", "payroll_dockey", StaffLeaveBaseline,
+            int leave = RowDelta.RefreshByIds(db, conflicts, "staff_leaves", ServerDispatcher.StaffLeaveKeyExpr, StaffLeaveBaseline,
                 r => MapStaffLeaveRow((object)r, string.Empty), l => l.LeaveID, StaffLeaveFingerprint, l => l.ServerUpdatedAt);
 
-            AppLogger.Info($"[StaffManager] Keep Server Values: refreshed {staff + vehicle + skill + salary + leave} conflict baseline(s) " +
-                $"(staff {staff}, vehicle lic {vehicle}, skill lic {skill}, salaries {salary}, leaves {leave}).");
+            AppLogger.Info($"[StaffManager] Keep Server Values: refreshed {staff + vehicle + skill + permit + salary + leave} conflict baseline(s) " +
+                $"(staff {staff}, vehicle lic {vehicle}, skill lic {skill}, work permits {permit}, salaries {salary}, leaves {leave}).");
         }
         catch (Exception ex)
         {

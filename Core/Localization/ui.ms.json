@@ -220,6 +220,7 @@
   "ribbon.support.dictionary.supertip": "Semak imbas terjemahan, cadangkan perkataan yang lebih baik (termasuk Manglish), dan undi cadangan komuniti. Cadangan dengan 3 undi akan aktif secara automatik di Portal dan Excel.",
 
   "ribbon.custom.grpThumbprintTerminal.label": "Terminal Cap Jari",
+  "ribbon.custom.grpStaffFiles.label": "Fail Kakitangan",
   "ribbon.custom.btnPushStaffToTerminal.label": "Segerak Nama Kakitangan\nke Cap Jari",
   "ribbon.custom.btnPushStaffToTerminal.screentip": "Segerak Nama Kakitangan ke Cap Jari",
   "ribbon.custom.btnPushStaffToTerminal.supertip": "Membandingkan ID Kakitangan pada terminal cap jari dan mengemas kini nama pengguna yang sepadan (mengekalkan templat cap jari dan peranan) selepas pengesahan.",

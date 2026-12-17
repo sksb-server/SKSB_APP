@@ -121,13 +121,11 @@ public class Events : ManagerEventsBase<List<VehicleRecord>>
 
         // 2. StaffShortName into StaffNameList (fallback to StaffName if blank)
         DataList.SyncProperty<StaffRecord, string>(
-            s => !string.IsNullOrWhiteSpace(s.StaffDetails.StaffShortName)
-                ? s.StaffDetails.StaffShortName
-                : s.StaffDetails.StaffName,
+            s => s.StaffDetails.PreferredShortName,
             staff, "StaffNameList");
 
         // 3. Dedicated StaffShortNameList (Staff ID / Staff Name ColumnSync on Odometers and Insurance Claims)
-        DataList.SyncProperty<StaffRecord, string>(s => s.StaffDetails.StaffShortName, staff, "StaffShortNameList");
+        DataList.SyncProperty<StaffRecord, string>(s => s.StaffDetails.PreferredShortName, staff, "StaffShortNameList");
     }
 
     // =========================================================================

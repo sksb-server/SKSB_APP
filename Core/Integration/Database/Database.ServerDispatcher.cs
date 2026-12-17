@@ -803,12 +803,13 @@ WHERE vehicle_plate = @VehiclePlate
         public string? Code { get; set; }
     }
 
-    private static string MapVehicleChildProjectStatus(string? status)
+    private static string MapVehicleChildProjectStatus(string? status, DateTime startDate)
     {
         string s = (status ?? string.Empty).Trim();
         if (s.Equals("Completed", StringComparison.OrdinalIgnoreCase) || s.Equals("Settled", StringComparison.OrdinalIgnoreCase)
             || s.Equals("Expired", StringComparison.OrdinalIgnoreCase)) return "Completed";
         if (s.Equals("Cancelled", StringComparison.OrdinalIgnoreCase) || s.Equals("Rejected", StringComparison.OrdinalIgnoreCase)) return "Cancelled";
+        if (startDate.Date > DateTime.Today) return "Scheduled";
         return "Active";
     }
 
@@ -820,10 +821,12 @@ WHERE vehicle_plate = @VehiclePlate
     {
         const string UpsertProject = @"
 INSERT INTO project_master (project_id, project_name, project_type, category, sql_account_project_code, priority,
-                            vehicle_plate, project_specification, status, start_date, target_end_date)
+                            vehicle_plate, project_specification, status, start_date, target_end_date, pic, staff_id)
 VALUES (@ProjectCode, @ProjectName, @ProjectType, 'Internal', '----', 'Standard',
-        @VehiclePlate, @VehiclePlate, @Status, @StartDate, @TargetEndDate)
+        @VehiclePlate, @VehiclePlate, @Status, @StartDate, @TargetEndDate, 'SITI NURFARHANA HADI', 123)
 ON CONFLICT (project_id) DO UPDATE SET
+    pic             = CASE WHEN COALESCE(project_master.pic, '') = '' THEN 'SITI NURFARHANA HADI' ELSE project_master.pic END,
+    staff_id        = CASE WHEN COALESCE(project_master.pic, '') = '' THEN 123 ELSE project_master.staff_id END,
     vehicle_plate   = EXCLUDED.vehicle_plate,
     project_specification = EXCLUDED.project_specification,
     project_name    = EXCLUDED.project_name,
@@ -862,7 +865,7 @@ WHERE COALESCE(project_code, '') = '' OR updated_at >= CURRENT_TIMESTAMP;", tran
                     ProjectName = $"{plateKey} {k.Abbrev} ({start.ToString("MMM yyyy", CultureInfo.InvariantCulture).ToUpperInvariant()})",
                     ProjectType = k.Type.ToString(),
                     VehiclePlate = plate,
-                    Status = MapVehicleChildProjectStatus(r.Status),
+                    Status = MapVehicleChildProjectStatus(r.Status, start),
                     StartDate = start,
                     TargetEndDate = end
                 });
@@ -1088,6 +1091,7 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
 
         var allVLicenses = staffItems.SelectMany(s => s.VehicleLicenses.Select(l => { if (l.StaffID == 0) l.StaffID = s.StaffID; return l; })).ToList();
         var allSLicenses = staffItems.SelectMany(s => s.SkillLicenses.Select(l => { if (l.StaffID == 0) l.StaffID = s.StaffID; return l; })).ToList();
+        var allPermits = staffItems.SelectMany(s => (s.WorkPermits ?? new List<WorkPermit>()).Select(p => { if (p.StaffID == 0) p.StaffID = s.StaffID; return p; })).ToList();
         var allSalaries = staffItems.SelectMany(s => (s.Salaries ?? new List<StaffSalary>()).Select(w => { if (w.StaffID == 0) w.StaffID = s.StaffID; return w; })).ToList();
         var allLeaves = staffItems.SelectMany(s => (s.Leaves ?? new List<StaffLeave>()).Select(l => { if (l.StaffID == 0) l.StaffID = s.StaffID; return l; })).ToList();
 
@@ -1103,6 +1107,7 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
             UpsertStaffRows(conn, trans, staffItems);
             PersistStaffVehicleLicenses(conn, trans, allVLicenses);
             PersistStaffSkillLicenses(conn, trans, allSLicenses);
+            PersistStaffWorkPermits(conn, trans, allPermits);
             PersistStaffSalaries(conn, trans, allSalaries);
             PersistStaffLeaves(conn, trans, allLeaves);
         });
@@ -1181,7 +1186,163 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
                 updated_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
             CREATE INDEX IF NOT EXISTS ix_staff_leaves_leave_date ON staff_leaves (leave_date);", transaction: trans);
+
+        // Manual (Staff Manager-entered) leaves are keyed by leave_id, payroll mirrors by payroll_dockey: keep manual
+        // leave_ids at/above the floor so COALESCE(payroll_dockey, leave_id) never collides with a DOCKEY.
+        conn.Execute($@"
+            DO $$
+            DECLARE seq text := pg_get_serial_sequence('staff_leaves', 'leave_id'); lv bigint;
+            BEGIN
+                UPDATE staff_leaves SET leave_id = leave_id + {StaffLeave.ManualLeaveIdFloor}
+                WHERE payroll_dockey IS NULL AND leave_id < {StaffLeave.ManualLeaveIdFloor};
+                IF seq IS NOT NULL THEN
+                    EXECUTE format('SELECT last_value FROM %s', seq) INTO lv;
+                    IF lv < {StaffLeave.ManualLeaveIdFloor} THEN
+                        PERFORM setval(seq, GREATEST({StaffLeave.ManualLeaveIdFloor},
+                            COALESCE((SELECT MAX(leave_id) + 1 FROM staff_leaves), 0)), false);
+                    END IF;
+                END IF;
+            END $$;", transaction: trans);
+
+        // HR / Admin profile fields (Staff Manager-owned; never overwritten by the SQL Payroll resync).
+        conn.Execute(@"
+            ALTER TABLE IF EXISTS staff_master ADD COLUMN IF NOT EXISTS job_title            VARCHAR(120) NOT NULL DEFAULT '';
+            ALTER TABLE IF EXISTS staff_master ADD COLUMN IF NOT EXISTS nationality          VARCHAR(80)  NOT NULL DEFAULT '';
+            ALTER TABLE IF EXISTS staff_master ADD COLUMN IF NOT EXISTS nickname             VARCHAR(80) NOT NULL DEFAULT '';
+            ALTER TABLE IF EXISTS staff_master ADD COLUMN IF NOT EXISTS passport_expiry_date DATE NULL;
+            ALTER TABLE IF EXISTS staff_master ADD COLUMN IF NOT EXISTS bank_name            VARCHAR(120) NOT NULL DEFAULT '';
+            ALTER TABLE IF EXISTS staff_master ADD COLUMN IF NOT EXISTS bank_account         VARCHAR(64)  NOT NULL DEFAULT '';
+            ALTER TABLE IF EXISTS staff_master ADD COLUMN IF NOT EXISTS epf_no               VARCHAR(64)  NOT NULL DEFAULT '';
+            ALTER TABLE IF EXISTS staff_master ADD COLUMN IF NOT EXISTS socso_no             VARCHAR(64)  NOT NULL DEFAULT '';
+            ALTER TABLE IF EXISTS staff_master ADD COLUMN IF NOT EXISTS tax_no               VARCHAR(64)  NOT NULL DEFAULT '';
+            ALTER TABLE IF EXISTS staff_master ADD COLUMN IF NOT EXISTS al_entitlement       NUMERIC(6,2) NULL;
+            ALTER TABLE IF EXISTS staff_master ADD COLUMN IF NOT EXISTS mc_entitlement       NUMERIC(6,2) NULL;", transaction: trans);
+
+        // File Vault index for /api/staff-files (mirrors vehicle_files; staff_id instead of vehicle_plate).
+        conn.Execute(@"
+            CREATE TABLE IF NOT EXISTS staff_files (
+                file_id          BIGSERIAL PRIMARY KEY,
+                category         VARCHAR(64)  NOT NULL DEFAULT 'Personal_File',
+                staff_id         BIGINT NULL,
+                display_name     VARCHAR(255) NOT NULL DEFAULT '',
+                original_name    VARCHAR(255) NOT NULL DEFAULT '',
+                content_type     VARCHAR(128) NOT NULL DEFAULT '',
+                file_size        BIGINT NOT NULL DEFAULT 0,
+                sha256_hash      VARCHAR(64)  NOT NULL DEFAULT '',
+                relative_path    TEXT NOT NULL DEFAULT '',
+                source           VARCHAR(64)  NOT NULL DEFAULT 'Manual',
+                description      TEXT NOT NULL DEFAULT '',
+                uploaded_by      VARCHAR(120) NOT NULL DEFAULT '',
+                uploaded_machine VARCHAR(120) NOT NULL DEFAULT '',
+                uploaded_at      TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+                updated_at       TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+                updated_by       VARCHAR(120) NULL,
+                document_date    DATE NULL,
+                is_deleted       BOOLEAN NOT NULL DEFAULT FALSE,
+                eval_status      VARCHAR(32) NULL,
+                eval_result_json JSONB NULL,
+                evaluated_at     TIMESTAMPTZ NULL
+            );
+            CREATE INDEX IF NOT EXISTS ix_staff_files_staff_id ON staff_files (staff_id);", transaction: trans);
+
+        // Work permits (PLKS) as history rows, one per renewal.
+        conn.Execute(@"
+            CREATE TABLE IF NOT EXISTS staff_work_permits (
+                permit_id      BIGSERIAL PRIMARY KEY,
+                staff_id       BIGINT NOT NULL REFERENCES staff_master(staff_id),
+                permit_number  VARCHAR(80) NOT NULL DEFAULT '',
+                renew_date     DATE NOT NULL,
+                expiry_date    DATE NOT NULL,
+                status         VARCHAR(32) NOT NULL DEFAULT 'Valid',
+                cost           NUMERIC(12,2) NOT NULL DEFAULT 0,
+                remarks        TEXT NOT NULL DEFAULT '',
+                source_file_id BIGINT NULL,
+                created_at     TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+                updated_at     TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+            );", transaction: trans);
+
+        // Source file links (File Vault id only; the display name is joined from staff_files on load).
+        conn.Execute(@"
+            ALTER TABLE IF EXISTS staff_vehicle_licenses ADD COLUMN IF NOT EXISTS source_file_id BIGINT NULL;
+            ALTER TABLE IF EXISTS staff_skill_licenses   ADD COLUMN IF NOT EXISTS source_file_id BIGINT NULL;
+            ALTER TABLE IF EXISTS staff_work_permits     ADD COLUMN IF NOT EXISTS source_file_id BIGINT NULL;
+            ALTER TABLE IF EXISTS staff_salaries         ADD COLUMN IF NOT EXISTS source_file_id BIGINT NULL;
+            ALTER TABLE IF EXISTS staff_leaves           ADD COLUMN IF NOT EXISTS source_file_id BIGINT NULL;", transaction: trans);
+
+        // Built-in skill license types for HR folders (CIDB green card, NIOSH safety passport).
+        conn.Execute(@"
+            DO $$
+            BEGIN
+                IF EXISTS (SELECT 1 FROM information_schema.columns
+                           WHERE table_name = 'lookup_skill_license_types' AND column_name = 'skill_license_type') THEN
+                    INSERT INTO lookup_skill_license_types (skill_license_type)
+                    SELECT v.name FROM (VALUES ('CIDB'), ('NIOSH')) AS v(name)
+                    WHERE NOT EXISTS (SELECT 1 FROM lookup_skill_license_types t WHERE UPPER(TRIM(t.skill_license_type)) = v.name)
+                    ON CONFLICT DO NOTHING;
+                END IF;
+            END $$;", transaction: trans);
         return true;
+    }
+
+    /// <summary>
+    /// Load-time schema bootstrap: lets the staff load LEFT JOIN <c>staff_files</c> / read <c>staff_work_permits</c> before
+    /// the first staff save ran the migration in this process.
+    /// </summary>
+    public static void EnsureStaffSchema()
+    {
+        if (_staffHistoryConstraintsEnsured) return;
+        bool ensured = false;
+        Db.ExecuteInTransaction((conn, trans) => ensured = EnsureStaffHistoryConstraints(conn, trans));
+        if (ensured) _staffHistoryConstraintsEnsured = true;
+    }
+
+    // -------------------------------------------------------------------------
+    // 3-0. STAFF SOURCE FILE LINKS (File Vault /api/staff-files; never written by sheet saves)
+    // -------------------------------------------------------------------------
+    private static readonly Dictionary<string, string> StaffFileIdColumns = new(StringComparer.Ordinal)
+    {
+        ["staff_vehicle_licenses"] = "vehicle_license_id",
+        ["staff_skill_licenses"] = "skill_license_id",
+        ["staff_work_permits"] = "permit_id",
+        ["staff_salaries"] = "salary_id",
+        ["staff_leaves"] = StaffLeaveKeyExpr
+    };
+
+    /// <summary>Staff Leaves sheet key: SQL Payroll DOCKEY for mirrored rows, leave_id for manual rows.</summary>
+    public const string StaffLeaveKeyExpr = "COALESCE(payroll_dockey, leave_id)";
+
+    /// <summary>
+    /// <c>SELECT</c> for a staff child table with the linked File Vault name joined in as <c>source_file_name</c>
+    /// (shared by the Staff Manager load and <see cref="UpdateStaffChildSourceFile"/> so both map identically).
+    /// </summary>
+    public static string StaffChildSelectWithFile(string tableName) => $@"
+        SELECT t.*, COALESCE(NULLIF(TRIM(f.display_name), ''), NULLIF(TRIM(f.original_name), ''), '') AS source_file_name
+        FROM {tableName} t
+        LEFT JOIN staff_files f ON f.file_id = t.source_file_id AND f.is_deleted = FALSE";
+
+    /// <summary>Links a source file to one staff child row; returns the refreshed raw row (with source_file_name) or null.</summary>
+    public static object? UpdateStaffChildSourceFile(string tableName, long rowId, long fileId)
+    {
+        if (rowId <= 0 || fileId < 0) return null; // fileId 0 = detach (NULL)
+        if (!StaffFileIdColumns.TryGetValue(tableName ?? string.Empty, out var idCol)) return null;
+
+        object? fresh = null;
+        bool ensured = false;
+        Db.ExecuteInTransaction((conn, trans) =>
+        {
+            ensured = EnsureStaffHistoryConstraints(conn, trans);
+            int n = conn.Execute($@"
+UPDATE {tableName} SET
+    source_file_id = NULLIF(@FileId, 0),
+    updated_at     = GREATEST(CURRENT_TIMESTAMP, updated_at + INTERVAL '1 millisecond')
+WHERE {idCol} = @Id;", new { FileId = fileId, Id = rowId }, trans);
+            if (n == 0) return;
+            // Unqualified: id columns are unique to the child table (staff_files has none of them), and the leave key is an expression.
+            fresh = conn.QueryFirstOrDefault($"{StaffChildSelectWithFile(tableName!)} WHERE {idCol} = @Id;", new { Id = rowId }, trans);
+        });
+        if (ensured) _staffHistoryConstraintsEnsured = true;
+        AppLogger.Info($"[ServerDispatcher] {tableName} {rowId} source file set to {fileId}.");
+        return fresh;
     }
 
     /// <summary>Moves <c>staff_salaries_salary_id_seq</c> forward past MAX(salary_id) (never backwards).</summary>
@@ -1211,6 +1372,30 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
         public DateTime JoinDate { get; init; }
         public DateTime? ResignDate { get; init; }
         public string ContractStatus { get; init; } = string.Empty;
+        public string JobTitle { get; init; } = string.Empty;
+        public string Nationality { get; init; } = string.Empty;
+        public string Nickname { get; init; } = string.Empty;
+        public DateTime? PassportExpiryDate { get; init; }
+        public string BankName { get; init; } = string.Empty;
+        public string BankAccount { get; init; } = string.Empty;
+        public string EpfNo { get; init; } = string.Empty;
+        public string SocsoNo { get; init; } = string.Empty;
+        public string TaxNo { get; init; } = string.Empty;
+        public decimal? AlEntitlement { get; init; }
+        public decimal? McEntitlement { get; init; }
+        public DateTime? ExpectedUpdatedAt { get; init; }
+    }
+
+    private sealed class WorkPermitRow
+    {
+        public long PermitId { get; init; }
+        public long StaffId { get; init; }
+        public string PermitNumber { get; init; } = string.Empty;
+        public DateTime RenewDate { get; init; }
+        public DateTime ExpiryDate { get; init; }
+        public string Status { get; init; } = string.Empty;
+        public decimal Cost { get; init; }
+        public string Remarks { get; init; } = string.Empty;
         public DateTime? ExpectedUpdatedAt { get; init; }
     }
 
@@ -1259,6 +1444,39 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
         JoinDate = s.StaffDetails.JoinDate.ToDateTime(TimeOnly.MinValue),
         ResignDate = s.StaffDetails.ResignDate.HasValue ? s.StaffDetails.ResignDate.Value.ToDateTime(TimeOnly.MinValue) : null,
         ContractStatus = s.StaffDetails.ContractStatus.ToString(),
+        JobTitle = Clip(s.StaffDetails.JobTitle, 120),
+        Nationality = Clip(s.StaffDetails.Nationality, 80),
+        Nickname = Clip(s.StaffDetails.Nickname, 80),
+        PassportExpiryDate = s.StaffDetails.PassportExpiryDate.HasValue ? s.StaffDetails.PassportExpiryDate.Value.ToDateTime(TimeOnly.MinValue) : null,
+        BankName = Clip(s.StaffDetails.BankName, 120),
+        BankAccount = Clip(s.StaffDetails.BankAccount, 64),
+        EpfNo = Clip(s.StaffDetails.EpfNo, 64),
+        SocsoNo = Clip(s.StaffDetails.SocsoNo, 64),
+        TaxNo = Clip(s.StaffDetails.TaxNo, 64),
+        AlEntitlement = RoundEntitlement(s.StaffDetails.AnnualLeaveEntitlement),
+        McEntitlement = RoundEntitlement(s.StaffDetails.MedicalLeaveEntitlement),
+        ExpectedUpdatedAt = ToConcurrencyToken(expectedUpdatedAt)
+    };
+
+    private static string Clip(string? value, int maxLength)
+    {
+        string v = (value ?? string.Empty).Trim();
+        return v.Length > maxLength ? v[..maxLength] : v;
+    }
+
+    private static decimal? RoundEntitlement(decimal? days) =>
+        days.HasValue ? decimal.Round(days.Value, 2, MidpointRounding.AwayFromZero) : null;
+
+    private static WorkPermitRow ToWorkPermitRow(WorkPermit p, DateTime? expectedUpdatedAt = null) => new()
+    {
+        PermitId = p.PermitID,
+        StaffId = p.StaffID,
+        PermitNumber = Clip(p.PermitNumber, 80),
+        RenewDate = p.RenewDate.ToDateTime(TimeOnly.MinValue),
+        ExpiryDate = p.ExpiryDate.ToDateTime(TimeOnly.MinValue),
+        Status = p.Status.ToString(),
+        Cost = p.Cost,
+        Remarks = (p.Remarks ?? string.Empty).Trim(),
         ExpectedUpdatedAt = ToConcurrencyToken(expectedUpdatedAt)
     };
 
@@ -1314,16 +1532,19 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
 
     private static bool IsValidVehicleLicense(VehicleLicense l) => l.StaffID > 0 && l.VehicleLicenseClass != VehicleLicenseClass.None;
     private static bool IsValidSkillLicense(SkillLicense l) => l.StaffID > 0 && !string.IsNullOrWhiteSpace(l.SkillLicenseType);
+    private static bool IsValidWorkPermit(WorkPermit p) => p.StaffID > 0;
 
     // -------------------------------------------------------------------------
     // 3b. SQL (updated_at always strictly increases so concurrency tokens never repeat)
     // -------------------------------------------------------------------------
     private const string SqlStaffInsert = @"
         INSERT INTO staff_master (
-            staff_id, staff_name, short_name, department, nric, passport, phone, email, company, join_date, resign_date, contract_status, updated_at
+            staff_id, staff_name, short_name, department, nric, passport, phone, email, company, join_date, resign_date, contract_status,
+            job_title, nationality, nickname, passport_expiry_date, bank_name, bank_account, epf_no, socso_no, tax_no, al_entitlement, mc_entitlement, updated_at
         )
         VALUES (
-            @StaffId, @StaffName, @ShortName, @Department, @Nric, @Passport, @Phone, @Email, @Company, @JoinDate, @ResignDate, @ContractStatus, clock_timestamp()
+            @StaffId, @StaffName, @ShortName, @Department, @Nric, @Passport, @Phone, @Email, @Company, @JoinDate, @ResignDate, @ContractStatus,
+            @JobTitle, @Nationality, @Nickname, @PassportExpiryDate, @BankName, @BankAccount, @EpfNo, @SocsoNo, @TaxNo, @AlEntitlement, @McEntitlement, clock_timestamp()
         )";
 
     private const string SqlStaffUpsert = SqlStaffInsert + @"
@@ -1339,6 +1560,17 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
             join_date       = EXCLUDED.join_date,
             resign_date     = EXCLUDED.resign_date,
             contract_status = EXCLUDED.contract_status,
+            job_title            = EXCLUDED.job_title,
+            nationality          = EXCLUDED.nationality,
+            nickname             = EXCLUDED.nickname,
+            passport_expiry_date = EXCLUDED.passport_expiry_date,
+            bank_name            = EXCLUDED.bank_name,
+            bank_account         = EXCLUDED.bank_account,
+            epf_no               = EXCLUDED.epf_no,
+            socso_no             = EXCLUDED.socso_no,
+            tax_no               = EXCLUDED.tax_no,
+            al_entitlement       = EXCLUDED.al_entitlement,
+            mc_entitlement       = EXCLUDED.mc_entitlement,
             updated_at      = GREATEST(clock_timestamp(), staff_master.updated_at + INTERVAL '1 millisecond');";
 
     private const string SqlStaffInsertIfAbsent = SqlStaffInsert + @"
@@ -1357,8 +1589,49 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
             join_date       = @JoinDate,
             resign_date     = @ResignDate,
             contract_status = @ContractStatus,
+            job_title            = @JobTitle,
+            nationality          = @Nationality,
+            nickname             = @Nickname,
+            passport_expiry_date = @PassportExpiryDate,
+            bank_name            = @BankName,
+            bank_account         = @BankAccount,
+            epf_no               = @EpfNo,
+            socso_no             = @SocsoNo,
+            tax_no               = @TaxNo,
+            al_entitlement       = @AlEntitlement,
+            mc_entitlement       = @McEntitlement,
             updated_at      = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond')
         WHERE staff_id = @StaffId
+          AND ABS(EXTRACT(EPOCH FROM (updated_at - @ExpectedUpdatedAt))) < 0.001;";
+
+    private const string SqlWorkPermitInsertNewId = @"
+        INSERT INTO staff_work_permits (permit_id, staff_id, permit_number, renew_date, expiry_date, status, cost, remarks, updated_at)
+        VALUES (nextval('staff_work_permits_permit_id_seq'), @StaffId, @PermitNumber, @RenewDate, @ExpiryDate, @Status, @Cost, @Remarks, clock_timestamp());";
+
+    private const string SqlWorkPermitUpsert = @"
+        INSERT INTO staff_work_permits (permit_id, staff_id, permit_number, renew_date, expiry_date, status, cost, remarks, updated_at)
+        VALUES (@PermitId, @StaffId, @PermitNumber, @RenewDate, @ExpiryDate, @Status, @Cost, @Remarks, clock_timestamp())
+        ON CONFLICT (permit_id) DO UPDATE SET
+            staff_id      = EXCLUDED.staff_id,
+            permit_number = EXCLUDED.permit_number,
+            renew_date    = EXCLUDED.renew_date,
+            expiry_date   = EXCLUDED.expiry_date,
+            status        = EXCLUDED.status,
+            cost          = EXCLUDED.cost,
+            remarks       = EXCLUDED.remarks,
+            updated_at    = GREATEST(clock_timestamp(), staff_work_permits.updated_at + INTERVAL '1 millisecond');";
+
+    private const string SqlWorkPermitConditionalUpdate = @"
+        UPDATE staff_work_permits SET
+            staff_id      = @StaffId,
+            permit_number = @PermitNumber,
+            renew_date    = @RenewDate,
+            expiry_date   = @ExpiryDate,
+            status        = @Status,
+            cost          = @Cost,
+            remarks       = @Remarks,
+            updated_at    = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond')
+        WHERE permit_id = @PermitId
           AND ABS(EXTRACT(EPOCH FROM (updated_at - @ExpectedUpdatedAt))) < 0.001;";
 
     private const string SqlVehicleLicenseInsertNewId = @"
@@ -1527,16 +1800,91 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
            OR staff_leaves.leave_day   IS DISTINCT FROM EXCLUDED.leave_day
            OR staff_leaves.description IS DISTINCT FROM EXCLUDED.description;";
 
+    private sealed class StaffLeaveRow
+    {
+        public long LeaveId { get; init; }
+        public long StaffId { get; init; }
+        public DateTime LeaveDate { get; init; }
+        public string LeaveType { get; init; } = string.Empty;
+        public decimal LeaveDay { get; init; }
+        public string Description { get; init; } = string.Empty;
+        public DateTime? ExpectedUpdatedAt { get; init; }
+    }
+
+    private static StaffLeaveRow ToStaffLeaveRow(StaffLeave l, DateTime? expectedUpdatedAt = null) => new()
+    {
+        LeaveId = l.LeaveID,
+        StaffId = l.StaffID,
+        LeaveDate = l.LeaveDate.ToDateTime(TimeOnly.MinValue),
+        LeaveType = Clip(l.LeaveType, 64),
+        LeaveDay = decimal.Round(l.LeaveDay, 2, MidpointRounding.AwayFromZero),
+        Description = (l.Description ?? string.Empty).Trim(),
+        ExpectedUpdatedAt = ToConcurrencyToken(expectedUpdatedAt)
+    };
+
+    private static bool IsPayrollLeave(StaffLeave l) => l.PayrollDocKey is > 0 && l.PayrollDocKey == l.LeaveID;
+    private static bool IsValidManualLeave(StaffLeave l) =>
+        l != null && !IsPayrollLeave(l) && l.StaffID > 0 && l.LeaveDay > 0m && !string.IsNullOrWhiteSpace(l.LeaveType);
+
+    private const string SqlStaffLeaveInsertNewId = @"
+        INSERT INTO staff_leaves (leave_id, payroll_dockey, staff_id, leave_date, leave_type, leave_day, description, updated_at)
+        VALUES (nextval(pg_get_serial_sequence('staff_leaves', 'leave_id')), NULL, @StaffId, @LeaveDate, @LeaveType, @LeaveDay, @Description, clock_timestamp());";
+
+    /// <summary>
+    /// Manual rows only (never touches a payroll-mirrored row sharing the leave_id). Never inserts a client-chosen
+    /// leave_id (that would later collide with the sequence): callers insert a new ID when 0 rows were updated.
+    /// </summary>
+    private const string SqlStaffLeaveUpdateById = @"
+        UPDATE staff_leaves SET
+            staff_id    = @StaffId,
+            leave_date  = @LeaveDate,
+            leave_type  = @LeaveType,
+            leave_day   = @LeaveDay,
+            description = @Description,
+            updated_at  = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond')
+        WHERE leave_id = @LeaveId AND payroll_dockey IS NULL;";
+
+    private static void UpdateOrInsertManualLeave(System.Data.IDbConnection conn, System.Data.IDbTransaction trans, StaffLeaveRow row)
+    {
+        if (row.LeaveId >= StaffLeave.ManualLeaveIdFloor && conn.Execute(SqlStaffLeaveUpdateById, row, trans) > 0) return;
+        conn.Execute(SqlStaffLeaveInsertNewId, row, trans);
+    }
+
+    private const string SqlStaffLeaveConditionalUpdate = @"
+        UPDATE staff_leaves SET
+            staff_id    = @StaffId,
+            leave_date  = @LeaveDate,
+            leave_type  = @LeaveType,
+            leave_day   = @LeaveDay,
+            description = @Description,
+            updated_at  = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond')
+        WHERE leave_id = @LeaveId AND payroll_dockey IS NULL
+          AND ABS(EXTRACT(EPOCH FROM (updated_at - @ExpectedUpdatedAt))) < 0.001;";
+
+    /// <summary>
+    /// Manual leaves (no <see cref="StaffLeave.PayrollDocKey"/>): existing server rows are updated by <c>leave_id</c>,
+    /// everything else takes a new sequence ID. Payroll mirrors go through <see cref="PersistStaffLeaves"/>.
+    /// </summary>
+    private static void PersistManualStaffLeaves(System.Data.IDbConnection conn, System.Data.IDbTransaction trans, IEnumerable<StaffLeave> leaves)
+    {
+        foreach (var row in leaves.Where(IsValidManualLeave).Select(l => ToStaffLeaveRow(l)))
+            UpdateOrInsertManualLeave(conn, trans, row);
+    }
+
     /// <summary>
     /// Upserts leave rows mirrored from SQL Payroll <c>LV_APP</c> by <c>payroll_dockey</c> (= <see cref="StaffLeave.LeaveID"/>)
     /// in chunked <c>UNNEST</c> statements (tens of thousands of rows would otherwise exceed the command timeout).
-    /// SQL Payroll is authoritative, so no concurrency checks and no deletes.
+    /// SQL Payroll is authoritative, so no concurrency checks and no deletes. Manual rows are routed to
+    /// <see cref="PersistManualStaffLeaves"/>.
     /// </summary>
     private static void PersistStaffLeaves(System.Data.IDbConnection conn, System.Data.IDbTransaction trans, IEnumerable<StaffLeave> leaves)
     {
+        var all = leaves.Where(l => l != null).ToList();
+        PersistManualStaffLeaves(conn, trans, all.Where(l => !IsPayrollLeave(l)));
+
         // Deduplicate on payroll_dockey BEFORE chunking so ON CONFLICT never hits the same row twice (SQLSTATE 21000).
-        var rows = leaves
-            .Where(l => l != null && l.LeaveID > 0 && l.StaffID > 0)
+        var rows = all
+            .Where(l => IsPayrollLeave(l) && l.StaffID > 0)
             .GroupBy(l => l.LeaveID)
             .Select(g => g.Last())
             .ToList();
@@ -1581,6 +1929,17 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
 
         if (withId.Count > 0) conn.Execute(SqlSkillLicenseUpsert, withId, trans);
         if (withoutId.Count > 0) conn.Execute(SqlSkillLicenseInsertNewId, withoutId, trans);
+    }
+
+    /// <summary>Upserts by <c>permit_id</c>; rows without an ID get a server sequence ID.</summary>
+    private static void PersistStaffWorkPermits(System.Data.IDbConnection conn, System.Data.IDbTransaction trans, IEnumerable<WorkPermit> permits)
+    {
+        var items = permits.Where(IsValidWorkPermit).Select(p => ToWorkPermitRow(p)).ToList();
+        var withId = items.Where(i => i.PermitId > 0).ToList();
+        var withoutId = items.Where(i => i.PermitId <= 0).ToList();
+
+        if (withId.Count > 0) conn.Execute(SqlWorkPermitUpsert, withId, trans);
+        if (withoutId.Count > 0) conn.Execute(SqlWorkPermitInsertNewId, withoutId, trans);
     }
 
     // -------------------------------------------------------------------------
@@ -1717,15 +2076,75 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
                 }
             }
 
+            // c2. staff_work_permits
+            PersistStaffWorkPermits(conn, trans, delta.WorkPermits.FallbackUpsert);
+
+            var newPermits = delta.WorkPermits.Added.Where(IsValidWorkPermit).Select(p => ToWorkPermitRow(p)).ToList();
+            if (newPermits.Count > 0) conn.Execute(SqlWorkPermitInsertNewId, newPermits, trans);
+
+            foreach (var item in delta.WorkPermits.Modified.Where(m => IsValidWorkPermit(m.Record)))
+            {
+                var p = item.Record;
+                if (!forceOverwrite && item.ExpectedUpdatedAt.HasValue)
+                {
+                    int affected = conn.Execute(SqlWorkPermitConditionalUpdate, ToWorkPermitRow(p, item.ExpectedUpdatedAt), trans);
+                    if (affected == 0)
+                    {
+                        var serverTs = ServerUpdatedAt("SELECT updated_at FROM staff_work_permits WHERE permit_id = @Id;", new { Id = p.PermitID });
+                        conflicts.Add(new ConcurrencyConflict("staff_work_permits", $"Work Permit #{p.PermitID}",
+                            $"Work Permit #{p.PermitID} (Staff #{p.StaffID}, {p.PermitNumber}) was modified on the server.",
+                            item.ExpectedUpdatedAt, serverTs,
+                            ExcelTableName: "WorkPermitsTable",
+                            KeyColumnHeader: "Permit ID",
+                            RawKeyValue: p.PermitID.ToString(CultureInfo.InvariantCulture),
+                            FieldDiffs: ConflictDiff.ForWorkPermit(conn, trans, p)));
+                    }
+                }
+                else
+                {
+                    conn.Execute(SqlWorkPermitUpsert, ToWorkPermitRow(p), trans);
+                }
+            }
+
             // d. staff_salaries: read-only history mirrored from SQL Payroll (the payroll system is authoritative, so
             //    no concurrency checks). New rows ignore any local Excel ID and merge on the natural key.
             PersistStaffSalaries(conn, trans, delta.Salaries.FallbackUpsert);
             PersistStaffSalaries(conn, trans, delta.Salaries.Added, ignoreLocalIds: true);
             PersistStaffSalaries(conn, trans, delta.Salaries.Modified.Select(m => m.Record));
 
-            // e. staff_leaves: read-only LV_APP mirror (SQL Payroll authoritative; upsert by payroll_dockey).
+            // e. staff_leaves, LV_APP mirror rows (SQL Payroll authoritative; upsert by payroll_dockey).
             //    One combined call so dedup spans all buckets and rows are chunked into few UNNEST round-trips.
-            PersistStaffLeaves(conn, trans, delta.Leaves.FallbackUpsert.Concat(delta.Leaves.Added).Concat(delta.Leaves.Modified.Select(m => m.Record)));
+            PersistStaffLeaves(conn, trans, delta.Leaves.FallbackUpsert.Concat(delta.Leaves.Added).Concat(delta.Leaves.Modified.Select(m => m.Record))
+                .Where(IsPayrollLeave));
+
+            // e2. staff_leaves, manual rows (keyed by leave_id; optimistic concurrency like work permits).
+            PersistManualStaffLeaves(conn, trans, delta.Leaves.FallbackUpsert);
+
+            var newLeaves = delta.Leaves.Added.Where(IsValidManualLeave).Select(l => ToStaffLeaveRow(l)).ToList();
+            if (newLeaves.Count > 0) conn.Execute(SqlStaffLeaveInsertNewId, newLeaves, trans);
+
+            foreach (var item in delta.Leaves.Modified.Where(m => IsValidManualLeave(m.Record)))
+            {
+                var l = item.Record;
+                if (!forceOverwrite && item.ExpectedUpdatedAt.HasValue)
+                {
+                    int affected = conn.Execute(SqlStaffLeaveConditionalUpdate, ToStaffLeaveRow(l, item.ExpectedUpdatedAt), trans);
+                    if (affected == 0)
+                    {
+                        var serverTs = ServerUpdatedAt("SELECT updated_at FROM staff_leaves WHERE leave_id = @Id;", new { Id = l.LeaveID });
+                        conflicts.Add(new ConcurrencyConflict("staff_leaves", $"Leave #{l.LeaveID}",
+                            $"Leave #{l.LeaveID} (Staff #{l.StaffID}, {l.LeaveDate:yyyy-MM-dd} {l.LeaveType}) was modified or deleted on the server.",
+                            item.ExpectedUpdatedAt, serverTs,
+                            ExcelTableName: "StaffLeavesTable",
+                            KeyColumnHeader: "Leave ID",
+                            RawKeyValue: l.LeaveID.ToString(CultureInfo.InvariantCulture)));
+                    }
+                }
+                else
+                {
+                    UpdateOrInsertManualLeave(conn, trans, ToStaffLeaveRow(l));
+                }
+            }
 
             // f. Any conflict rolls back the whole batch (ExecuteInTransaction catches, rolls back, rethrows).
             if (conflicts.Count > 0) throw new ConcurrencyConflictException(conflicts);
@@ -1736,6 +2155,7 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
             $"staff +{delta.Staff.Added.Count}/~{delta.Staff.Modified.Count}/fallback {delta.Staff.FallbackUpsert.Count}/={delta.Staff.UnchangedCount}; " +
             $"vehicle lic +{delta.VehicleLicenses.Added.Count}/~{delta.VehicleLicenses.Modified.Count}/fallback {delta.VehicleLicenses.FallbackUpsert.Count}/={delta.VehicleLicenses.UnchangedCount}; " +
             $"skill lic +{delta.SkillLicenses.Added.Count}/~{delta.SkillLicenses.Modified.Count}/fallback {delta.SkillLicenses.FallbackUpsert.Count}/={delta.SkillLicenses.UnchangedCount}; " +
+            $"work permits +{delta.WorkPermits.Added.Count}/~{delta.WorkPermits.Modified.Count}/fallback {delta.WorkPermits.FallbackUpsert.Count}/={delta.WorkPermits.UnchangedCount}; " +
             $"salaries +{delta.Salaries.Added.Count}/~{delta.Salaries.Modified.Count}/fallback {delta.Salaries.FallbackUpsert.Count}/={delta.Salaries.UnchangedCount}; " +
             $"leaves +{delta.Leaves.Added.Count}/~{delta.Leaves.Modified.Count}/fallback {delta.Leaves.FallbackUpsert.Count}/={delta.Leaves.UnchangedCount}.");
     }
@@ -1771,7 +2191,18 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
                 Company = Text(row, "company"),
                 JoinDate = Date(row, "join_date") ?? DateOnly.FromDateTime(DateTime.Today),
                 ResignDate = Date(row, "resign_date"),
-                ContractStatus = Enum.TryParse<ContractStatus>(Text(row, "contract_status"), ignoreCase: true, out var cs) ? cs : ContractStatus.Active
+                ContractStatus = Enum.TryParse<ContractStatus>(Text(row, "contract_status"), ignoreCase: true, out var cs) ? cs : ContractStatus.Active,
+                JobTitle = Text(row, "job_title"),
+                Nationality = Text(row, "nationality"),
+                Nickname = Text(row, "nickname"),
+                PassportExpiryDate = Date(row, "passport_expiry_date"),
+                BankName = Text(row, "bank_name"),
+                BankAccount = Text(row, "bank_account"),
+                EpfNo = Text(row, "epf_no"),
+                SocsoNo = Text(row, "socso_no"),
+                TaxNo = Text(row, "tax_no"),
+                AnnualLeaveEntitlement = DecN(row, "al_entitlement"),
+                MedicalLeaveEntitlement = DecN(row, "mc_entitlement")
             };
             var d = local.StaffDetails ?? new StaffDetails();
 
@@ -1786,6 +2217,45 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
             Add(diffs, "Join Date", ShowDate(server.JoinDate), ShowDate(d.JoinDate), ExcelDate(server.JoinDate));
             Add(diffs, "Resign Date", ShowDate(server.ResignDate), ShowDate(d.ResignDate), ExcelDate(server.ResignDate));
             AddEnum(diffs, "Contract Status", server.ContractStatus, d.ContractStatus);
+            AddText(diffs, "Job Title", server.JobTitle, d.JobTitle);
+            AddText(diffs, "Nationality", server.Nationality, d.Nationality);
+            AddText(diffs, "Nickname", server.Nickname, d.Nickname);
+            AddDate(diffs, "Passport Expiry Date", server.PassportExpiryDate, d.PassportExpiryDate);
+            AddText(diffs, "Bank Name", server.BankName, d.BankName);
+            AddText(diffs, "Bank Account", server.BankAccount, d.BankAccount);
+            AddText(diffs, "EPF No", server.EpfNo, d.EpfNo);
+            AddText(diffs, "SOCSO No", server.SocsoNo, d.SocsoNo);
+            AddText(diffs, "Tax No", server.TaxNo, d.TaxNo);
+            AddNum(diffs, "AL Entitlement", server.AnnualLeaveEntitlement, d.AnnualLeaveEntitlement, 2, money: false);
+            AddNum(diffs, "MC Entitlement", server.MedicalLeaveEntitlement, d.MedicalLeaveEntitlement, 2, money: false);
+            return diffs;
+        }
+
+        public static List<FieldConflict> ForWorkPermit(System.Data.IDbConnection conn, System.Data.IDbTransaction trans, WorkPermit local)
+        {
+            var diffs = new List<FieldConflict>();
+            var row = QueryRow(conn, trans, "SELECT * FROM staff_work_permits WHERE permit_id = @PermitId;", new { PermitId = local.PermitID });
+            if (row == null) return diffs;
+
+            var renew = Date(row, "renew_date") ?? DateOnly.FromDateTime(DateTime.Today);
+            var server = new WorkPermit
+            {
+                PermitID = local.PermitID,
+                StaffID = Long(row, "staff_id"),
+                PermitNumber = Text(row, "permit_number"),
+                RenewDate = renew,
+                ExpiryDate = Date(row, "expiry_date") ?? renew.AddYears(1),
+                Status = Enum.TryParse<WorkPermitStatus>(Text(row, "status"), ignoreCase: true, out var ps) ? ps : WorkPermitStatus.Valid,
+                Cost = Decimal(row, "cost"),
+                Remarks = Text(row, "remarks")
+            };
+
+            Add(diffs, "Staff ID", ShowId(server.StaffID), ShowId(local.StaffID), server.StaffID == 0 ? null : (object)server.StaffID);
+            AddText(diffs, "Permit Number", server.PermitNumber, local.PermitNumber);
+            AddLicenseCommon(diffs, server, local);
+            AddEnum(diffs, "Status", server.Status, local.Status);
+            Add(diffs, "Cost", ShowCost(server.Cost), ShowCost(local.Cost), server.Cost);
+            AddText(diffs, "Remarks", server.Remarks, local.Remarks);
             return diffs;
         }
 

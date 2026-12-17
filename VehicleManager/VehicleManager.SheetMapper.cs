@@ -436,27 +436,27 @@ internal static partial class SheetMapper
                 if (m.MaintenanceStatus == MaintenanceStatus.Completed)
                     CheckClaim(m.ProjectCode, m.ClaimIds, Out, "MaintenancesTable", MaintenanceAliases, "Maintenance ID", m.MaintenanceID, $"Completed maintenance {plate} #{m.MaintenanceID}");
                 CheckDates(m.ProjectCode, m.ClaimIds, Out, "MaintenancesTable", MaintenanceAliases, "Maintenance ID", m.MaintenanceID,
-                    $"Maintenance {plate} #{m.MaintenanceID}", "Date In", m.DateIn, m.DateCompleted ?? m.EstimatedReturn, 7, 7);
+                    $"Maintenance {plate} #{m.MaintenanceID}", "Date In", m.DateIn, m.DateCompleted ?? m.EstimatedReturn, 30, 45);
             }
             foreach (var s in v.Services ?? new List<VehicleService>())
             {
                 if (s.Status == VehicleServiceStatus.Completed)
                     CheckClaim(s.ProjectCode, s.ClaimIds, Out, "ServicesTable", ServiceAliases, "Service ID", s.ServiceID, $"Completed service {plate} #{s.ServiceID}");
                 CheckDates(s.ProjectCode, s.ClaimIds, Out, "ServicesTable", ServiceAliases, "Service ID", s.ServiceID,
-                    $"Service {plate} #{s.ServiceID}", "Service Date", s.ServiceDate, s.ServiceDate, 7, 7);
+                    $"Service {plate} #{s.ServiceID}", "Service Date", s.ServiceDate, s.ServiceDate, 30, 45);
             }
             foreach (var r in v.Insurances ?? new List<VehicleInsurance>())
                 CheckDates(r.ProjectCode, r.ClaimIds, Out, "InsurancesTable", InsuranceAliases, "Insurance Renewal ID", r.InsuranceID,
-                    $"Insurance {plate} #{r.InsuranceID}", "Renewal Date", r.RenewDate, r.RenewDate, 14, 14);
+                    $"Insurance {plate} #{r.InsuranceID}", "Renewal Date", r.RenewDate, r.RenewDate, 30, 45);
             foreach (var r in v.Permits ?? new List<VehiclePermit>())
                 CheckDates(r.ProjectCode, r.ClaimIds, Out, "PermitsTable", PermitAliases, "Permit ID", r.PermitID,
-                    $"Permit {plate} #{r.PermitID}", "Renewal Date", r.RenewDate, r.RenewDate, 14, 14);
+                    $"Permit {plate} #{r.PermitID}", "Renewal Date", r.RenewDate, r.RenewDate, 30, 45);
             foreach (var r in v.RoadTaxes ?? new List<RoadTax>())
                 CheckDates(r.ProjectCode, r.ClaimIds, Out, "RoadTaxesTable", RoadTaxAliases, "Road Tax ID", r.RoadTaxID,
-                    $"Road tax {plate} #{r.RoadTaxID}", "Renewal Date", r.RenewDate, r.RenewDate, 14, 14);
+                    $"Road tax {plate} #{r.RoadTaxID}", "Renewal Date", r.RenewDate, r.RenewDate, 30, 45);
             foreach (var i in v.Inspections ?? new List<Inspection>())
                 CheckDates(i.ProjectCode, i.ClaimIds, Out, "InspectionsTable", InspectionAliases, "Inspection ID", i.InspectionID,
-                    $"Inspection {plate} #{i.InspectionID}", "Schedule Date In", i.ScheduleDateIn, i.DateOut, 7, 7);
+                    $"Inspection {plate} #{i.InspectionID}", "Schedule Date In", i.ScheduleDateIn, i.DateOut, 30, 45);
             foreach (var c in v.InsuranceClaims ?? new List<InsuranceClaim>())
             {
                 if (c.Status == InsuranceClaimStatus.Settled)

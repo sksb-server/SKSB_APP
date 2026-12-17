@@ -732,13 +732,20 @@ internal static class ServerSyncCommands
             });
         }
 
-        // All-time attendance entries are loaded; the Attendance Entries sheet filters its Date column to the selected date.
+        // Windowed load [date-7, date+1] (overnight shifts + 1 week context); older history stays on the server untouched
+        // (SaveSchedule upserts only ModifiedAttendanceEntries). Every date switch re-fetches via FetchSchedule.
         const string sqlEntries = @"
         SELECT entry_id, entry_date, entry_time, staff_id, project_id, entry_type, source, override_reason,
                is_approved, whatsapp_picture, proof_metadata::text AS proof_metadata
         FROM attendance_entries
+        WHERE entry_date >= @EntryStart AND entry_date <= @EntryEnd
         ORDER BY entry_date, entry_time, entry_id;";
-        foreach (var r in db.Query<dynamic>(sqlEntries))
+        var entryWindow = new
+        {
+            EntryStart = date.AddDays(-7).ToDateTime(TimeOnly.MinValue),
+            EntryEnd = date.AddDays(1).ToDateTime(TimeOnly.MinValue)
+        };
+        foreach (var r in db.Query<dynamic>(sqlEntries, entryWindow))
         {
             record.AttendanceEntries.Add(new AttendanceEntry
             {

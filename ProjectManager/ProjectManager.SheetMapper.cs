@@ -324,6 +324,7 @@ internal static partial class SheetMapper
                 TableMapper.PopulateTableSafe<ProjectRecord>((object)ws, sheet.TableName, forSheet);
                 ProjectFilesCoordinator.StyleProjectFileColumns(ws, sheet.TableName);
                 ApplyReferenceNoNotes(ws, sheet.TableName);
+                if (sheet.IsInternal) MarkAutoDefaultedVehiclePic(ws, sheet.TableName);
                 // Sort + filter (saved view or Project Focus default) are reapplied by PopulateTableSafe via TableSortEngine.
 
                 var originals = forSheet.Select(r =>
@@ -337,6 +338,37 @@ internal static partial class SheetMapper
             {
                 AppLogger.Error($"[ProjectManager] Failed populating '{sheet.TableName}'", ex);
             }
+        }
+    }
+
+    private const string VehicleDefaultPic = "SITI NURFARHANA HADI";
+
+    /// <summary>Re-marks the auto-defaulted PIC (blue) on vehicle internal projects after a reload; manual PICs stay untouched.</summary>
+    private static void MarkAutoDefaultedVehiclePic(dynamic ws, string tableName)
+    {
+        try
+        {
+            dynamic? table = TableMapper.ResolveTable(ws, tableName);
+            if (table == null) return;
+            dynamic? body = table.DataBodyRange;
+            if (body == null) return;
+            int rows = (int)body.Rows.Count;
+            int codeCol = (int)table.ListColumns["Project Code"].Index;
+            int picCol = (int)table.ListColumns["PIC"].Index;
+            object[,] codes = TableMapper.GetRange2DValues(table.ListColumns[codeCol].DataBodyRange, rows, 1);
+            object[,] pics = TableMapper.GetRange2DValues(table.ListColumns[picCol].DataBodyRange, rows, 1);
+            for (int i = 1; i <= rows; i++)
+            {
+                string pic = Convert.ToString(pics[i, 1], CultureInfo.InvariantCulture)?.Trim() ?? string.Empty;
+                if (!pic.Equals(VehicleDefaultPic, StringComparison.OrdinalIgnoreCase)) continue;
+                string code = Convert.ToString(codes[i, 1], CultureInfo.InvariantCulture) ?? string.Empty;
+                if (!ProjectStatusRules.IsVehicleInternalProject(code, (string?)null)) continue;
+                RuleEvaluator.MarkAutoDefaulted(body.Cells[i, picCol]);
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ProjectManager] PIC auto-default styling skipped: {ex.Message}");
         }
     }
 

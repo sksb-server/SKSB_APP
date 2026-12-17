@@ -1066,8 +1066,7 @@ _lastSaveOutcome = new SaveOutcome(null, touched, false);
         {
             foreach (var s in StaffLookupHelper.LoadCachedStaff().Where(s => s.StaffID > 0))
             {
-                string shortName = s.StaffDetails?.StaffShortName?.Trim() ?? string.Empty;
-                string name = shortName.Length > 0 ? shortName : s.StaffDetails?.StaffName?.Trim() ?? string.Empty;
+                string name = s.StaffDetails?.PreferredShortName?.Trim() ?? string.Empty;
                 if (name.Length > 0) staffMap[s.StaffID] = name;
             }
         }

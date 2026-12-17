@@ -1308,10 +1308,10 @@ internal static class ScheduleBoardMapper
                 try
                 {
                     dynamic timeBlock = ws.Range[ws.Cells[band.FirstWorkerRow, SlotColumn(slot) + 2], ws.Cells[band.LastWorkerRow, SlotColumn(slot) + 3]];
-                    try { timeBlock.NumberFormat = TimeFormat; } catch { }
+                    SetTimeFormat(timeBlock, TimeFormat, "worker time block");
                     try { timeBlock.Font.ColorIndex = -4105; } catch { }
                 }
-                catch { }
+                catch (Exception ex) { AppLogger.Warn($"[ScheduleBoard] worker time block format failed: {ex.Message}"); }
                 for (int i = 0; i < WorkerRowsPerBand; i++)
                 {
                     if (!string.IsNullOrEmpty(inFormats[i, slot]) || inFallback[i, slot])
@@ -1363,10 +1363,24 @@ internal static class ScheduleBoardMapper
         EnsureConditionalFormats(ws, slotCount, workerCells, headerCells, autoAddedWorkerCells, autoAddedHeaderCells);
     }
 
+    /// <summary>Applies a time NumberFormat; if a custom (icon) format throws, retries plain "hh:mm" then NumberFormatLocal. Logs failures.</summary>
+    private static void SetTimeFormat(dynamic range, string format, string what)
+    {
+        try { range.NumberFormat = format; return; }
+        catch (Exception ex) { AppLogger.Warn($"[ScheduleBoard] NumberFormat '{format}' failed on {what}: {ex.Message}"); }
+        if (format != TimeFormat)
+        {
+            try { range.NumberFormat = TimeFormat; return; }
+            catch (Exception ex) { AppLogger.Warn($"[ScheduleBoard] NumberFormat '{TimeFormat}' fallback failed on {what}: {ex.Message}"); }
+        }
+        try { range.NumberFormatLocal = TimeFormat; }
+        catch (Exception ex) { AppLogger.Warn($"[ScheduleBoard] NumberFormatLocal '{TimeFormat}' failed on {what}: {ex.Message}"); }
+    }
+
     /// <summary>Sets a time cell's NumberFormat (default "hh:mm") and its font: blue when auto-fallback, automatic otherwise.</summary>
     internal static void StyleTimeCell(dynamic cell, string? numberFormat, bool isFallback)
     {
-        try { cell.NumberFormat = string.IsNullOrEmpty(numberFormat) ? TimeFormat : numberFormat; } catch { }
+        SetTimeFormat(cell, string.IsNullOrEmpty(numberFormat) ? TimeFormat : numberFormat, "time cell");
         if (isFallback) { try { cell.Font.Color = AutoFallbackBlueColor; } catch { } }
         else { try { cell.Font.ColorIndex = -4105; } catch { } }
     }
@@ -1839,7 +1853,7 @@ internal static class ScheduleBoardMapper
         if (!TryParseTime(raw, out var t)) return;
         SetManualTime(loc.Shift, projectId, isStart, t);
         cell.Value2 = t.ToTimeSpan().TotalDays;
-        try { cell.NumberFormat = TimeFormat; } catch { }
+        SetTimeFormat(cell, TimeFormat, "manual time cell");
     }
 
     /// <summary>True when (row, col) is a project-header Start / End cell (re-detects the board width when needed).</summary>

@@ -220,6 +220,7 @@
   "ribbon.support.dictionary.supertip": "Browse translations, suggest better wording (including Manglish), and vote on community suggestions. Suggestions with 3 votes go live automatically across Portal and Excel.",
 
   "ribbon.custom.grpThumbprintTerminal.label": "Thumbprint Terminal",
+  "ribbon.custom.grpStaffFiles.label": "Staff Files",
   "ribbon.custom.btnPushStaffToTerminal.label": "Sync Staff Names\nto Thumbprint",
   "ribbon.custom.btnPushStaffToTerminal.screentip": "Sync Staff Names to Thumbprint",
   "ribbon.custom.btnPushStaffToTerminal.supertip": "Compares Staff IDs on the thumbprint terminal and updates matching user names (preserving fingerprint templates and roles) after confirmation.",

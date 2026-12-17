@@ -220,6 +220,7 @@
   "ribbon.support.dictionary.supertip": "Tengok semua translation, cadang ayat yang lagi ngam (termasuk Manglish), dan vote cadangan kawan-kawan. Cukup 3 vote terus auto live kat Portal dan Excel.",
 
   "ribbon.custom.grpThumbprintTerminal.label": "Thumbprint Terminal",
+  "ribbon.custom.grpStaffFiles.label": "Staff Files",
   "ribbon.custom.btnPushStaffToTerminal.label": "Sync Nama Staff\nke Thumbprint",
   "ribbon.custom.btnPushStaffToTerminal.screentip": "Sync Nama Staff ke Thumbprint",
   "ribbon.custom.btnPushStaffToTerminal.supertip": "Compare Staff ID kat thumbprint terminal dan update nama user yang match (template fingerprint & role tak berubah) lepas anda confirm.",

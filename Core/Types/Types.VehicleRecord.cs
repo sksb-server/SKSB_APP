@@ -9,7 +9,7 @@ using System.Text.Json.Serialization;
 
 public enum VehicleType
 {
-    None, Car, Hilux, Van, Lorry, Tipper_Lorry, Roro_Lorry, Crane_Lorry,
+    None, Car, SUV, EV_Car, EV_SUV, Hilux, Van, Lorry, Tipper_Lorry, Roro_Lorry, Crane_Lorry,
     Skylift, Backhoe, Excavator, Roller, Compressor, Generator, Motorcycle, Machinery
 }
 

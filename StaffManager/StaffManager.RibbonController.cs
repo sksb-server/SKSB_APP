@@ -24,12 +24,22 @@ public class RibbonController : ManagerRibbonBase
         groupLabel: "Staff Database Sync",
         loadId: "btnLoadStaff",
         loadScreentip: "Load Staff Records",
-        loadSupertip: "Resyncs staff profiles and salary history from SQL Payroll, loads licenses from PostgreSQL, and checks thumbprint controller mismatches.",
+        loadSupertip: "Loads staff profiles, licenses, work permits, salaries, and leaves from PostgreSQL.",
         saveId: "btnSaveStaff",
         saveScreentip: "Save Staff Records",
         saveSupertip: "Validates and commits employee profiles and licenses.");
 
     protected override string GetCustomGroupsXml() => @"
+                <group id='grpStaffFiles' getLabel='GetCustomLabel'>
+                  <toggleButton id='btnToggleFileTree'
+                                getLabel='GetCustomLabel'
+                                size='large'
+                                imageMso='Folder'
+                                getScreentip='GetCustomScreentip'
+                                getSupertip='GetCustomSupertip'
+                                getPressed='GetFileTreePanelPressed'
+                                onAction='OnToggleFileTreePanelClicked' />
+                </group>
                 <group id='grpThumbprintTerminal' getLabel='GetCustomLabel'>
                   <button id='btnPushStaffToTerminal'
                           getEnabled='GetEditActionEnabled'
@@ -48,6 +58,8 @@ public class RibbonController : ManagerRibbonBase
                           getSupertip='GetCustomSupertip'
                           onAction='OnSendTelegramInviteClicked' />
                 </group>";
+
+    protected override string FileTreeManagerKey => "staff";
 
     // =========================================================================
     // 1a. WORKFLOW GUIDE

@@ -96,7 +96,7 @@ internal static class PayrollExporter
 
         var staffById = new Dictionary<long, StaffRow>();
         foreach (IDictionary<string, object> r in db.Query<dynamic>(
-                     "SELECT staff_id, short_name, department, join_date, resign_date FROM staff_master;"))
+                     "SELECT staff_id, COALESCE(NULLIF(TRIM(nickname), ''), NULLIF(TRIM(short_name), ''), staff_name) AS short_name, department, join_date, resign_date FROM staff_master;"))
         {
             long id = Convert.ToInt64(r["staff_id"]);
             staffById[id] = new StaffRow(id, Text(r["short_name"]).Trim(), Text(r["department"]).Trim(),

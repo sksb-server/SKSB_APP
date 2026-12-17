@@ -531,9 +531,13 @@ internal static partial class SheetMapper
 
     private static bool FuelCompatible(OdometerLog l, OdoCandidate c)
     {
+        // Electric vehicles do not use petrol or diesel.
+        if (c.Type is VehicleType.EV_Car or VehicleType.EV_SUV)
+            return false;
+
         // Subsidised diesel is only sold against road diesel vehicles - never petrol cars or unsubsidised machinery.
         if (l.PriceAtFueling > 0m && l.PriceAtFueling <= 2.50m)
-            return !c.Hour && c.Type is not (VehicleType.Car or VehicleType.Motorcycle);
+            return !c.Hour && c.Type is not (VehicleType.Car or VehicleType.SUV or VehicleType.EV_Car or VehicleType.EV_SUV or VehicleType.Motorcycle);
 
         string ft = l.FuelType ?? string.Empty;
         bool petrol = ft.Contains("RON", StringComparison.OrdinalIgnoreCase)

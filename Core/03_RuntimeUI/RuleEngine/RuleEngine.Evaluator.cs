@@ -209,7 +209,7 @@ public static class RuleEvaluator
 
                     if (string.IsNullOrWhiteSpace(currentTargetVal) || (isMismatch && (targetRule?.IsWarningOnly ?? false)))
                     {
-                        writeCell(targetRelCol, lookedUp!, targetRule, false);
+                        writeCell(targetRelCol, lookedUp!, targetRule, true);
                         rowValues[targetRelCol] = lookedUp!;
                         rawObjects[targetRelCol] = lookedUp;
                         if (isMismatch)

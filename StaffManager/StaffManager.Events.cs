@@ -30,6 +30,7 @@ public class Events : ManagerEventsBase<List<StaffRecord>>
             typeof(VehicleLicenseClass),
             typeof(VehicleLicenseStatus),
             typeof(SkillLicenseStatus),
+            typeof(WorkPermitStatus),
             typeof(SalaryBasis),
             typeof(DateFilterScope)
         },
@@ -46,16 +47,18 @@ public class Events : ManagerEventsBase<List<StaffRecord>>
         SaveToOffline = list => ServerSyncCommands.SaveStaffOffline(list),
         PopulateWorksheet = list => SheetMapper.PopulateWorksheet(list),
         // Authoritative re-fetch after a delta save: brings back server-assigned license IDs and rows added by
-        // other users, and refreshes the delta baselines.
+        // other users, and refreshes the delta baselines. Queued source files are then uploaded and linked to the
+        // now-saved rows (re-fetched so the 'Source File' labels show the linked names).
         RefreshAfterSave = savedList =>
         {
             var fresh = ServerSyncCommands.FetchStaffRecords(syncFromPayroll: false);
+            if (fresh != null && StaffFilesCoordinator.FlushPendingUploads(fresh) > 0)
+                fresh = ServerSyncCommands.FetchStaffRecords(syncFromPayroll: false);
             SheetMapper.PopulateWorksheet(fresh ?? savedList);
+            SKSB_App.Core.RuntimeUI.FileTree.FileTreeTaskPaneManager.RefreshActiveIfVisible();
         },
-        // Startup + "Load from System": PostgreSQL baseline resynced live from SQL Payroll (read-only Firebird).
-        FetchFromServer = () => ServerSyncCommands.FetchAndSyncFromPayroll(),
-        // After the sheets are populated and Excel state restored: show SQL Payroll / thumbprint advisories.
-        OnAfterLoad = () => ServerSyncCommands.ShowPendingPayrollAdvisory(),
+        // Startup + "Load from System": PostgreSQL (+ Staff Files) is the source of truth; no SQL Payroll dependency.
+        FetchFromServer = () => ServerSyncCommands.FetchStaffRecords(syncFromPayroll: false),
         ValidateOfflinePayload = list => list != null && list.Count > 0 && list.TrueForAll(s => s.StaffID > 0),
         FormatConflictSummary = (local, server) =>
         {
@@ -63,9 +66,11 @@ public class Events : ManagerEventsBase<List<StaffRecord>>
             int localSLic = local.Sum(s => s.SkillLicenses?.Count ?? 0);
             int serverVLic = server.Sum(s => s.VehicleLicenses?.Count ?? 0);
             int serverSLic = server.Sum(s => s.SkillLicenses?.Count ?? 0);
+            int localPermits = local.Sum(s => s.WorkPermits?.Count ?? 0);
+            int serverPermits = server.Sum(s => s.WorkPermits?.Count ?? 0);
 
-            return $"  Local Offline : {local.Count} staff(s), {localVLic} vehicle license(s), {localSLic} skill license(s)\n" +
-                   $"  Server Copy   : {server.Count} staff(s), {serverVLic} vehicle license(s), {serverSLic} skill license(s)";
+            return $"  Local Offline : {local.Count} staff(s), {localVLic} vehicle license(s), {localSLic} skill license(s), {localPermits} work permit(s)\n" +
+                   $"  Server Copy   : {server.Count} staff(s), {serverVLic} vehicle license(s), {serverSLic} skill license(s), {serverPermits} work permit(s)";
         }
     };
 
@@ -76,12 +81,14 @@ public class Events : ManagerEventsBase<List<StaffRecord>>
         base.AutoOpen();
         SheetMapper.RegisterSummaryHooks();
         SheetMapper.RegisterSkillTypeCascadeHooks();
+        StaffFileActionOverlay.Register();
     }
 
     public override void AutoClose()
     {
         SheetMapper.UnregisterSummaryHooks();
         SheetMapper.UnregisterSkillTypeCascadeHooks();
+        StaffFileActionOverlay.Unregister();
         CustomDropdowns.Clear();
         base.AutoClose();
     }

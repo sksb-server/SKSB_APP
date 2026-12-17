@@ -59,11 +59,29 @@ public enum SkillLicenseStatus
     Suspended
 }
 
+public enum WorkPermitStatus
+{
+    Valid,
+    Invalid,
+    Suspended
+}
+
 public enum SalaryBasis
 {
     Monthly,
     Daily,
     None
+}
+
+/// <summary>
+/// Staff child rows that carry a File Vault link (<c>source_file_id</c> -> <c>staff_files</c>). The link is server-owned
+/// ([JsonIgnore]); only the read-only 'Source File' label is written to the sheet.
+/// </summary>
+public interface IStaffSourceFileRow
+{
+    string SourceFileDisplay { get; set; }
+    long? SourceFileId { get; set; }
+    string SourceFileName { get; set; }
 }
 
 // =========================================================================
@@ -85,6 +103,7 @@ public record StaffRecord
     // Child Collections
     public List<VehicleLicense> VehicleLicenses { get; set; } = new();
     public List<SkillLicense> SkillLicenses { get; set; } = new();
+    public List<WorkPermit> WorkPermits { get; set; } = new();
     public List<StaffSalary> Salaries { get; set; } = new();
     public List<StaffLeave> Leaves { get; set; } = new();
 
@@ -164,6 +183,18 @@ public record StaffDetails
     }
     private string _staffShortName = string.Empty;
 
+    /// <summary>Manually-entered display nickname (never overwritten by payroll resync).</summary>
+    [ExcelColumn("Nickname")]
+    [ColumnRule(IsRequired = false, Transform = TransformKind.Trim)]
+    public string Nickname { get; set; } = string.Empty;
+
+    /// <summary>Display name preference: Nickname -> Short Name -> Staff Name.</summary>
+    [JsonIgnore]
+    public string PreferredShortName =>
+        !string.IsNullOrWhiteSpace(Nickname) ? Nickname.Trim()
+        : !string.IsNullOrWhiteSpace(StaffShortName) ? StaffShortName.Trim()
+        : StaffName;
+
     [ExcelColumn("Department", isRequired: true)]
     [ColumnRule("DepartmentList", IsRequired = true, IsReadOnly = true)]
     [ColumnDefault(DefaultKind.Literal, literalValue: "Worker")]
@@ -186,6 +217,74 @@ public record StaffDetails
     [ExcelColumn("Phone Number")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
     public string Phone { get; set; } = string.Empty;
+
+    [ExcelColumn("Job Title")]
+    [ColumnRule(IsRequired = false, Transform = TransformKind.Trim)]
+    public string JobTitle { get; set; } = string.Empty;
+
+    [ExcelColumn("Nationality")]
+    [ColumnRule(IsRequired = false, Transform = TransformKind.Trim)]
+    public string Nationality { get; set; } = string.Empty;
+
+    [ExcelColumn("Passport Expiry Date")]
+    [ColumnRule(IsRequired = false)]
+    public DateOnly? PassportExpiryDate { get; set; } = null;
+
+    [ExcelColumn("Bank Name")]
+    [ColumnRule(IsRequired = false, Transform = TransformKind.Trim)]
+    public string BankName { get; set; } = string.Empty;
+
+    [ExcelColumn("Bank Account")]
+    [ColumnRule(IsRequired = false, Transform = TransformKind.Trim)]
+    [ColumnFormat(ColumnFormatKind.Text)]
+    public string BankAccount { get; set; } = string.Empty;
+
+    [ExcelColumn("EPF No")]
+    [ColumnRule(IsRequired = false, Transform = TransformKind.Trim)]
+    [ColumnFormat(ColumnFormatKind.Text)]
+    public string EpfNo { get; set; } = string.Empty;
+
+    [ExcelColumn("SOCSO No")]
+    [ColumnRule(IsRequired = false, Transform = TransformKind.Trim)]
+    [ColumnFormat(ColumnFormatKind.Text)]
+    public string SocsoNo { get; set; } = string.Empty;
+
+    [ExcelColumn("Tax No")]
+    [ColumnRule(IsRequired = false, Transform = TransformKind.Trim)]
+    [ColumnFormat(ColumnFormatKind.Text)]
+    public string TaxNo { get; set; } = string.Empty;
+
+    /// <summary>Annual leave days per year.</summary>
+    [ExcelColumn("AL Entitlement")]
+    [ColumnRule(IsRequired = false)]
+    [ColumnFormat(ColumnFormatKind.Decimal)]
+    public decimal? AnnualLeaveEntitlement { get; set; } = null;
+
+    /// <summary>Medical leave days per year.</summary>
+    [ExcelColumn("MC Entitlement")]
+    [ColumnRule(IsRequired = false)]
+    [ColumnFormat(ColumnFormatKind.Decimal)]
+    public decimal? MedicalLeaveEntitlement { get; set; } = null;
+
+    /// <summary>
+    /// Copies the Staff Manager-owned HR / Admin fields (not present in SQL Payroll) from <paramref name="source"/>, so a
+    /// payroll resync that rebuilds the profile never blanks them.
+    /// </summary>
+    public void CopyHrFieldsFrom(StaffDetails? source)
+    {
+        if (source == null) return;
+        JobTitle = source.JobTitle;
+        Nickname = source.Nickname;
+        Nationality = source.Nationality;
+        PassportExpiryDate = source.PassportExpiryDate;
+        BankName = source.BankName;
+        BankAccount = source.BankAccount;
+        EpfNo = source.EpfNo;
+        SocsoNo = source.SocsoNo;
+        TaxNo = source.TaxNo;
+        AnnualLeaveEntitlement = source.AnnualLeaveEntitlement;
+        MedicalLeaveEntitlement = source.MedicalLeaveEntitlement;
+    }
 
     [ExcelColumn("Join Date", isRequired: true)]
     [ColumnRule(IsRequired = true, IsReadOnly = true)]
@@ -253,7 +352,7 @@ public record StaffDetails
 // =========================================================================
 
 [ExcelTable("StaffSalaryTable")]
-public record StaffSalary
+public record StaffSalary : IStaffSourceFileRow
 {
     [ExcelColumn("Date", isRequired: true)]
     [ColumnRule(IsRequired = true, IsReadOnly = true)]
@@ -311,6 +410,17 @@ public record StaffSalary
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
     public string Remarks { get; set; } = string.Empty;
 
+    [JsonIgnore]
+    [ExcelColumn("Source File")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string SourceFileDisplay { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    public long? SourceFileId { get; set; }
+
+    [JsonIgnore]
+    public string SourceFileName { get; set; } = string.Empty;
+
     /// <summary>staff_salaries.updated_at as last read from the server (optimistic concurrency token).</summary>
     [JsonIgnore]
     public DateTime? ServerUpdatedAt { get; set; }
@@ -321,51 +431,77 @@ public record StaffSalary
 }
 
 // =========================================================================
-// 2c. STAFF LEAVES ("StaffLeavesTable"; synced from SQL Payroll LV_APP, read-only)
+// 2c. STAFF LEAVES ("StaffLeavesTable"; editable input sheet + SQL Payroll LV_APP mirror rows)
 // =========================================================================
 
 [ExcelTable("StaffLeavesTable")]
-public record StaffLeave
+public record StaffLeave : IStaffSourceFileRow
 {
+    /// <summary>Manual <c>staff_leaves.leave_id</c> values start here so they never collide with SQL Payroll DOCKEYs.</summary>
+    public const long ManualLeaveIdFloor = 1_000_000_000_000_000L;
+
     [ExcelColumn("Date", isRequired: true)]
-    [ColumnRule(IsRequired = true, IsReadOnly = true)]
+    [ColumnDefault(DefaultKind.Today)]
+    [ColumnRule(IsRequired = true)]
     public DateOnly LeaveDate { get; set; } = DateOnly.FromDateTime(DateTime.Today);
 
-    /// <summary>SQL Payroll <c>LV_APP.DOCKEY</c> (stored as <c>staff_leaves.payroll_dockey</c>).</summary>
+    /// <summary>
+    /// <c>COALESCE(payroll_dockey, leave_id)</c>: SQL Payroll <c>LV_APP.DOCKEY</c> for mirrored rows, the server
+    /// <c>leave_id</c> (&gt;= <see cref="ManualLeaveIdFloor"/>) for rows entered in Staff Manager.
+    /// </summary>
     [ExcelColumn("Leave ID", isRequired: true)]
-    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnDefault(DefaultKind.AutoIncrement)]
+    [ColumnRule(IsRequired = true, IsReadOnly = true)]
     public long LeaveID { get; set; }
 
+    /// <summary>Set when this row mirrors SQL Payroll <c>LV_APP</c> (= <see cref="LeaveID"/>); null for manual rows.</summary>
+    public long? PayrollDocKey { get; set; }
+
     [ExcelColumn("Staff ID", isRequired: true)]
-    [ColumnRule("AllStaffsTable[Staff ID]", IsRequired = true, IsReadOnly = true)]
+    [ColumnRule("AllStaffsTable[Staff ID]", IsRequired = true)]
+    [ColumnSync("Staff Name", "AllStaffsTable[Staff ID]", "AllStaffsTable[Staff Name]")]
     public long StaffID { get; set; }
 
     [ExcelColumn("Staff Name")]
     [JsonIgnore]
-    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnRule("AllStaffsTable[Staff Name]", IsRequired = false, IsWarningOnly = true)]
+    [ColumnSync("Staff ID", "AllStaffsTable[Staff Name]", "AllStaffsTable[Staff ID]")]
     public string StaffName { get; set; } = string.Empty;
 
-    /// <summary><see cref="AttendanceStatus"/> name (e.g. <c>Annual_Leave</c>) mapped from the raw LV_APP.LEAVETYPE.</summary>
+    /// <summary><see cref="AttendanceStatus"/> name (e.g. <c>Annual_Leave</c>); mirrored rows are mapped from the raw LV_APP.LEAVETYPE.</summary>
     [ExcelColumn("Leave Type", isRequired: true)]
-    [ColumnRule(IsRequired = true, IsReadOnly = true)]
-    public string LeaveType { get; set; } = string.Empty;
+    [ColumnDefault(DefaultKind.Literal, literalValue: "Annual_Leave")]
+    [ColumnRule("LeaveTypeList", IsRequired = true)]
+    public string LeaveType { get; set; } = "Annual_Leave";
 
     [ExcelColumn("Days", isRequired: true)]
-    [ColumnRule(IsRequired = true, IsReadOnly = true, AllowNonNegativeZero = false)]
+    [ColumnDefault(DefaultKind.Literal, literalValue: "1")]
+    [ColumnRule(IsRequired = true, AllowNonNegativeZero = false)]
     [ColumnFormat(ColumnFormatKind.Decimal)]
     public decimal LeaveDay { get; set; } = 1.0m;
 
     [ExcelColumn("Description")]
-    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnRule(IsRequired = false)]
     public string Description { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    [ExcelColumn("Source File")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string SourceFileDisplay { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    public long? SourceFileId { get; set; }
+
+    [JsonIgnore]
+    public string SourceFileName { get; set; } = string.Empty;
 
     /// <summary>staff_leaves.updated_at as last read from the server.</summary>
     [JsonIgnore]
     public DateTime? ServerUpdatedAt { get; set; }
 }
 
-/// <summary>Shared staff-license columns: owning Staff ID / Name (two-way lookup), renew / expiry dates and cost.</summary>
-public abstract record StaffLicenseBase
+/// <summary>Shared staff-license columns: owning Staff ID / Name (two-way lookup), renew / expiry dates, cost and source file.</summary>
+public abstract record StaffLicenseBase : IStaffSourceFileRow
 {
     [ExcelColumn("Staff ID", isRequired: true)]
     [ColumnRule("AllStaffsTable[Staff ID]", IsRequired = true)]
@@ -400,6 +536,17 @@ public abstract record StaffLicenseBase
 
     [ExcelColumn("Cost")]
     public decimal Cost { get; set; } = 0.00m;
+
+    [JsonIgnore]
+    [ExcelColumn("Source File")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string SourceFileDisplay { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    public long? SourceFileId { get; set; }
+
+    [JsonIgnore]
+    public string SourceFileName { get; set; } = string.Empty;
 }
 
 // =========================================================================
@@ -479,6 +626,48 @@ public record SkillLicense : StaffLicenseBase
         set => _status = value;
     }
     private SkillLicenseStatus _status = SkillLicenseStatus.Valid;
+}
+
+// =========================================================================
+// 4b. WORK PERMITS ("WorkPermitsTable"; PLKS / foreign worker permits)
+// =========================================================================
+
+[ExcelTable("WorkPermitsTable")]
+public record WorkPermit : StaffLicenseBase
+{
+    [ExcelColumn("Permit ID", isRequired: true)]
+    [ColumnDefault(DefaultKind.AutoIncrement)]
+    public long PermitID { get; set; } = 0;
+
+    /// <summary>staff_work_permits.updated_at as last read from the server (optimistic concurrency token).</summary>
+    [JsonIgnore]
+    public DateTime? ServerUpdatedAt { get; set; }
+
+    [ExcelColumn("Permit Number")]
+    [ColumnRule(IsRequired = false, Transform = TransformKind.Trim)]
+    public string PermitNumber { get; set; } = string.Empty;
+
+    [ExcelColumn("Status", isRequired: true)]
+    [ColumnRule("WorkPermitStatusList", IsRequired = true)]
+    [ColumnDefault(DefaultKind.Literal, literalValue: "Valid")]
+    [ColumnStateGuard(1, StateConditionKind.DateExpired, "Invalid", "Valid", "Expiry Date")]
+    public WorkPermitStatus Status
+    {
+        get
+        {
+            if (_status == WorkPermitStatus.Suspended)
+                return WorkPermitStatus.Suspended;
+
+            return DateOnly.FromDateTime(DateTime.Today) > ExpiryDate
+                ? WorkPermitStatus.Invalid
+                : _status;
+        }
+        set => _status = value;
+    }
+    private WorkPermitStatus _status = WorkPermitStatus.Valid;
+
+    [ExcelColumn("Remarks")]
+    public string Remarks { get; set; } = string.Empty;
 }
 
 [ExcelTable("SkillLicenseTypesTable")]

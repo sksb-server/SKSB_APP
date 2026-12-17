@@ -263,23 +263,28 @@ static class Program
                 if (!saveResult.AllSucceeded)
                 {
                     Log(form, $"Update paused: {saveResult.FailureMessage}");
-                    MessageBox.Show(form,
-                        $"The update to v{remoteVersion.Version} was paused so no unsaved work is lost.\n\n{saveResult.FailureMessage}\n\nPlease resolve the issue in Excel, then run the update again.",
-                        "System Update - Save Required", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    var saveAction = await form.ShowPromptAsync("System Update - Save Required",
+                        $"The update to v{remoteVersion.Version} was paused so no unsaved work is lost.\n\n{saveResult.FailureMessage}\n\nPlease resolve the issue in Excel, then click Retry.",
+                        false, true, "Close", StartupPromptAction.Close);
+                    if (saveAction == StartupPromptAction.Retry)
+                    {
+                        form.SetIndeterminate();
+                        continue;
+                    }
                     throw new OperationCanceledException();
                 }
 
                 if (Process.GetProcessesByName("excel").Length > 0)
                 {
                     form.AppendLog("Excel is currently open — awaiting confirmation...");
-                    string message =
-                        $"A new system update (v{remoteVersion.Version}) is available.\n\n" +
-                        "IMPORTANT: Excel is currently open. Installing this update requires closing Excel so file locks can be released.\n\n" +
-                        "Please save any open work in your spreadsheets before continuing.\n\n" +
-                        "Would you like to close Excel and install the update now?";
-                    var choice = MessageBox.Show(form, message, "System Update - Excel Open",
-                        MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
-                    if (choice != DialogResult.Yes)
+                    var excelAction = await form.ShowPromptAsync("System Update - Excel Open",
+                        $"A new system update (v{remoteVersion.Version}) is ready.\n\nExcel is still open (you may have other spreadsheets open). Please save and close Excel so file locks can be released, then click Retry.",
+                        false, true, "Close", StartupPromptAction.Close);
+                    if (excelAction == StartupPromptAction.Retry)
+                    {
+                        form.SetIndeterminate();
+                        continue;
+                    }
                     {
                         form.AppendLog("Update skipped (Excel open).");
                         throw new OperationCanceledException();

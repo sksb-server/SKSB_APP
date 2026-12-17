@@ -1,6 +1,17 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.6.4",
+        "date":  "2026-12-17",
+        "notes":  [
+                      "Staff Manager: Added Staff Files vault to upload, link, and browse HR documents",
+                      "Staff Manager: Added Work Permits (PLKS) tracking and expanded HR profile fields",
+                      "Staff Manager: Added Nickname support, used across Schedule, Claim, and Project views",
+                      "Launcher: Added Retry button when Excel is open or needs saving during an update",
+                      "Project \u0026 Schedule: Fixed auto-defaulted vehicle PIC styling and time cell formatting"
+                  ]
+    },
+    {
         "version":  "1.6.3",
         "date":  "2026-12-17",
         "notes":  [

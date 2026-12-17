@@ -220,6 +220,7 @@
   "ribbon.support.dictionary.supertip": "浏览翻译、建议更自然的用词（包括马来西亚 Manglish），并为同事的建议投票。达到 3 票后会自动在门户和 Excel 中生效。",
 
   "ribbon.custom.grpThumbprintTerminal.label": "指纹考勤机",
+  "ribbon.custom.grpStaffFiles.label": "员工文件",
   "ribbon.custom.btnPushStaffToTerminal.label": "同步员工姓名\n到指纹考勤机",
   "ribbon.custom.btnPushStaffToTerminal.screentip": "同步员工姓名到指纹考勤机",
   "ribbon.custom.btnPushStaffToTerminal.supertip": "比对指纹考勤机上的员工编号，经确认后更新匹配用户的姓名（保留指纹模板与权限角色）。",

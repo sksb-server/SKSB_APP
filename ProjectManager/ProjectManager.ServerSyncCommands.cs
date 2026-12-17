@@ -1428,7 +1428,7 @@ internal static class ServerSyncCommands
         var valid = staff
             .Where(s => s.StaffID > 0)
             .Select(s => (Id: s.StaffID,
-                          Short: !string.IsNullOrWhiteSpace(s.StaffDetails.StaffShortName) ? s.StaffDetails.StaffShortName.Trim() : s.StaffDetails.StaffName?.Trim() ?? string.Empty))
+                          Short: s.StaffDetails.PreferredShortName?.Trim() ?? string.Empty))
             .Where(s => s.Short.Length > 0)
             .OrderBy(s => s.Id)
             .ToList();

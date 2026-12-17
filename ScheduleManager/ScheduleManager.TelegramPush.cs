@@ -74,9 +74,9 @@ internal static class TelegramPush
             }
 
             var links = db.Query<LinkRow>(
-                @"SELECT l.staff_id, COALESCE(m.short_name, '') AS short_name, COALESCE(m.staff_name, '') AS staff_name
+                @"SELECT l.staff_id, COALESCE(NULLIF(TRIM(m.nickname), ''), NULLIF(TRIM(m.short_name), ''), m.staff_name, '') AS short_name, COALESCE(m.staff_name, '') AS staff_name
                   FROM public.staff_telegram_links l
-                  JOIN public.staff_master m ON m.staff_id = l.staff_id
+                  JOIN staff_master m ON m.staff_id = l.staff_id
                   WHERE l.is_active AND l.telegram_user_id IS NOT NULL").ToList();
 
             int queued = 0, alreadyPushed = 0;
