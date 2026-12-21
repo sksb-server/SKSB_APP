@@ -1,9 +1,15 @@
 namespace SKSB_App.Core.RuntimeUI.AiSearch;
 
+using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
+using System.Text;
+using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Ai;
 using SKSB_App.Core.Integration.Auth;
+using SKSB_App.Core.Integration.Database;
+using SKSB_App.Core.Integration.Files;
+using SKSB_App.Core.RuntimeUI.FileTree;
 using SKSB_App.Core.Localization;
 using SKSB_App.Core.RuntimeUI.Ribbon;
 using SKSB_App.Core.RuntimeUI.TableSort;
@@ -112,6 +118,26 @@ public class AiSearchTaskPaneControl : UserControl, IAiSearchTaskPaneControl
     private readonly TextBox _txtFollowUp = new();
     private readonly Label _lblFollowPlaceholder = new();
     private Button _btnSend = null!;
+    private readonly Button _btnAttach = new();
+    private readonly ToolTip _tip = new();
+    private UploadCard? _activeUpload;
+
+    private static readonly string[] ManagerChoices = { "project", "claim", "vehicle", "staff", "schedule" };
+
+    private sealed class UploadCard
+    {
+        public string FilePath = string.Empty;
+        public ThreadItem Item = null!;
+        public TextBox Status = null!;
+        public ComboBox Manager = null!;
+        public TextBox Folder = null!;
+        public Button Upload = null!;
+        public readonly StringBuilder Sb = new();
+        public string? EntityId;
+        public string? TargetDate;
+
+        public void SetEnabled(bool on) { Manager.Enabled = on; Folder.Enabled = on; Upload.Enabled = on; }
+    }
 
     private readonly System.Windows.Forms.Timer _debounce = new() { Interval = 250 };
 
@@ -357,9 +383,34 @@ public class AiSearchTaskPaneControl : UserControl, IAiSearchTaskPaneControl
         _composerCard.MouseDown += (s, e) => FocusFollowUp();
         inputHost.Resize += (s, e) => _lblFollowPlaceholder.Bounds = _txtFollowUp.Bounds;
 
+        _btnAttach.Dock = DockStyle.Left;
+        _btnAttach.Width = S(36);
+        _btnAttach.FlatStyle = FlatStyle.Flat;
+        _btnAttach.BackColor = Color.White;
+        _btnAttach.UseVisualStyleBackColor = false;
+        _btnAttach.FlatAppearance.BorderSize = 0;
+        _btnAttach.FlatAppearance.MouseOverBackColor = IndigoSoft;
+        _btnAttach.Cursor = Cursors.Hand;
+        _btnAttach.Paint += (s, e) => DrawPaperclip(e.Graphics, _btnAttach.ClientRectangle, Muted);
+        _btnAttach.Click += (s, e) => PickAndUpload();
+
         _composerCard.Controls.Add(inputHost);
+        _composerCard.Controls.Add(_btnAttach);
         _composerCard.Controls.Add(_btnSend);
         composer.Controls.Add(_composerCard);
+
+        // Drag & drop of files anywhere on the pane (parity with Portal AI Assistant).
+        foreach (var c in new Control[] { this, _shellPanel, _thread, composer, _composerCard, inputHost, _txtFollowUp, _lblFollowPlaceholder })
+        {
+            c.AllowDrop = true;
+            c.DragEnter += (s, e) => e.Effect = e.Data?.GetDataPresent(DataFormats.FileDrop) == true && !_busy ? DragDropEffects.Copy : DragDropEffects.None;
+            c.DragDrop += (s, e) =>
+            {
+                if (_busy || e.Data?.GetData(DataFormats.FileDrop) is not string[] paths) return;
+                string? first = paths.FirstOrDefault(File.Exists);
+                if (first != null) StartFileUpload(first);
+            };
+        }
 
         // Fill first, then Bottom, then Top controls (last added docks first / outermost).
         _shellPanel.Controls.Add(_thread);
@@ -402,6 +453,7 @@ public class AiSearchTaskPaneControl : UserControl, IAiSearchTaskPaneControl
         _lblArmHint.Text = Loc.T("aiSearch.pressEnterAgain");
         _lblFollowPlaceholder.Text = Loc.T("aiSearch.followUpPlaceholder");
         _btnSend.Text = _busy ? Loc.T("aiSearch.cancel") : Loc.T("aiSearch.send");
+        _tip.SetToolTip(_btnAttach, Loc.T("aiSearch.uploadTooltip"));
         if (_shellPanel.Controls.Count > 0 && _shellPanel.Controls[^1] is Control h) LayoutHeader(h);
     }
 
@@ -952,6 +1004,8 @@ public class AiSearchTaskPaneControl : UserControl, IAiSearchTaskPaneControl
         _btnSend.Text = busy ? Loc.T("aiSearch.cancel") : Loc.T("aiSearch.send");
         _btnSend.BackColor = busy ? DangerRed : Indigo;
         _btnSend.FlatAppearance.MouseOverBackColor = busy ? DangerRedDark : IndigoDark;
+        _btnAttach.Enabled = !busy;
+        _activeUpload?.SetEnabled(!busy);
     }
 
     private void CancelActiveRequest()
@@ -1123,10 +1177,267 @@ public class AiSearchTaskPaneControl : UserControl, IAiSearchTaskPaneControl
         }
     }
 
+    // =========================================================================
+    // Upload mode (parity with Portal AI Assistant)
+    // =========================================================================
+    private static void DrawPaperclip(Graphics g, Rectangle b, Color color)
+    {
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        float s = Math.Min(b.Width, b.Height);
+        float u = s / 24f;
+        float ox = (b.Width - s) / 2f, oy = (b.Height - s) / 2f;
+        PointF P(float x, float y) => new(ox + x * u, oy + y * u);
+
+        using var pen = new Pen(color, Math.Max(1.4f, 1.6f * u)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round };
+        using var path = new GraphicsPath();
+        path.AddLine(P(16.5f, 7f), P(16.5f, 15.5f));
+        path.AddArc(ox + 9.5f * u, oy + 12.5f * u, 7f * u, 7f * u, 0, 180);
+        path.AddLine(P(9.5f, 16f), P(9.5f, 7f));
+        path.AddArc(ox + 9.5f * u, oy + 3.5f * u, 4f * u, 7f * u, 180, 180);
+        path.AddLine(P(13.5f, 7f), P(13.5f, 15.5f));
+        g.DrawPath(pen, path);
+    }
+
+    private static string ActiveManagerKey()
+    {
+        try { return (AuthContext.ActiveModuleKey ?? string.Empty).Trim().ToLowerInvariant(); } catch { return string.Empty; }
+    }
+
+    /// <summary>Starts an upload card for <paramref name="filePath"/> (marshals to the UI thread).</summary>
+    public void StartFileUpload(string filePath)
+    {
+        if (IsDisposed || string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return;
+        if (InvokeRequired)
+        {
+            BeginInvoke(new Action(() => StartFileUpload(filePath)));
+            return;
+        }
+        if (_busy) return;
+        RemoveWelcome();
+        var card = BuildUploadCard(filePath);
+        AddItem(card.Item);
+        _ = UploadFileCardAsync(card, classify: true);
+    }
+
+    private void PickAndUpload()
+    {
+        if (_busy) return;
+        using var dlg = new OpenFileDialog
+        {
+            Filter = "Supported Documents|*.pdf;*.jpg;*.jpeg;*.png;*.webp;*.xlsx;*.xlsm;*.xls;*.csv;*.zip|All Files|*.*",
+            CheckFileExists = true
+        };
+        if (dlg.ShowDialog(this) == DialogResult.OK) StartFileUpload(dlg.FileName);
+    }
+
+    private UploadCard BuildUploadCard(string filePath)
+    {
+        var card = new UploadCard { FilePath = filePath };
+        var root = NewCardRoot();
+
+        var badge = new Label
+        {
+            Text = "\U0001F4CE " + Path.GetFileName(filePath),
+            AutoSize = false,
+            AutoEllipsis = true,
+            Font = _fBody,
+            BackColor = IndigoSoft,
+            ForeColor = IndigoDark,
+            Padding = new Padding(S(8), S(4), S(8), S(4)),
+            UseMnemonic = false
+        };
+        var status = NewSelectableText(string.Empty);
+        status.Visible = false;
+        var lblMgr = new Label { Text = Loc.T("aiSearch.targetManager"), AutoSize = true, Font = _fBody, ForeColor = Ink, BackColor = Color.White, UseMnemonic = false };
+        var lblFolder = new Label { Text = Loc.T("aiSearch.destinationFolder"), AutoSize = true, Font = _fBody, ForeColor = Ink, BackColor = Color.White, UseMnemonic = false };
+        var cbo = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Font = _fBody };
+        cbo.Items.AddRange(ManagerChoices);
+        int activeIdx = Array.IndexOf(ManagerChoices, ActiveManagerKey());
+        cbo.SelectedIndex = activeIdx >= 0 ? activeIdx : 0;
+        var folder = new TextBox { Font = _fBody };
+        var btn = MakeButton(Indigo, Color.White, Color.Empty, IndigoDark, bold: true);
+        btn.Text = Loc.T("aiSearch.uploadAndOpen");
+        btn.Height = S(28);
+        btn.Click += (s, e) => { if (!_busy) _ = UploadFileCardAsync(card, classify: false); };
+
+        root.Controls.Add(badge);
+        root.Controls.Add(status);
+        root.Controls.Add(lblMgr);
+        root.Controls.Add(cbo);
+        root.Controls.Add(lblFolder);
+        root.Controls.Add(folder);
+        root.Controls.Add(btn);
+
+        int Layout(int avail)
+        {
+            int pad = S(12);
+            int x0 = S(4) + pad;
+            int w = Math.Max(S(100), avail - x0 - pad);
+            int y = S(10);
+
+            var bp = badge.PreferredSize;
+            badge.SetBounds(x0, y, Math.Min(bp.Width, w), bp.Height);
+            y += badge.Height + S(8);
+
+            if (status.Visible)
+            {
+                status.Location = new Point(x0, y);
+                status.Size = new Size(w, MeasureH(status.Text, _fBody, w - S(8)) + S(6));
+                y += status.Height + S(8);
+            }
+
+            int lblW = Math.Max(lblMgr.PreferredSize.Width, lblFolder.PreferredSize.Width) + S(10);
+            cbo.SetBounds(x0 + lblW, y, Math.Min(S(150), Math.Max(S(80), w - lblW)), cbo.PreferredSize.Height);
+            lblMgr.Location = new Point(x0, y + Math.Max(0, (cbo.Height - lblMgr.PreferredSize.Height) / 2));
+            y += cbo.Height + S(6);
+
+            folder.SetBounds(x0 + lblW, y, Math.Max(S(80), w - lblW), folder.PreferredSize.Height);
+            lblFolder.Location = new Point(x0, y + Math.Max(0, (folder.Height - lblFolder.PreferredSize.Height) / 2));
+            y += folder.Height + S(10);
+
+            btn.SetBounds(x0, y, Math.Min(w, TextRenderer.MeasureText(btn.Text, btn.Font).Width + S(24)), btn.Height);
+            y += btn.Height + S(12);
+            return y;
+        }
+
+        card.Status = status;
+        card.Manager = cbo;
+        card.Folder = folder;
+        card.Upload = btn;
+        card.Item = new ThreadItem(root, Layout);
+        return card;
+    }
+
+    private void SetUploadCardStatus(UploadCard card)
+    {
+        if (IsDisposed || card.Status.IsDisposed) return;
+        string text = card.Sb.ToString().TrimEnd();
+        card.Status.Text = Norm(text);
+        card.Status.Visible = text.Length > 0;
+        RelayoutAll();
+        ScrollTo(card.Item.Root);
+    }
+
+    private async Task UploadFileCardAsync(UploadCard card, bool classify)
+    {
+        if (_busy) return;
+        _askCts?.Cancel();
+        var cts = _askCts = new CancellationTokenSource();
+        var ct = cts.Token;
+        int op = ++_opId;
+        _activeUpload = card;
+        var sb = card.Sb;
+        string filePath = card.FilePath;
+        ShowThinking();
+        SetBusy(true);
+        try
+        {
+            if (classify)
+            {
+                var cls = await FileUploadClassifier.ClassifyAsync(filePath, ct);
+                if (IsDisposed || op != _opId || ct.IsCancellationRequested) return;
+
+                int idx = Array.IndexOf(ManagerChoices, cls.ManagerKey);
+                if (idx >= 0) card.Manager.SelectedIndex = idx;
+                card.Folder.Text = cls.TargetFolder;
+                card.EntityId = cls.EntityId;
+                card.TargetDate = cls.TargetDate;
+                sb.Clear();
+                sb.AppendLine(cls.Summary);
+                sb.AppendLine($"{Loc.T("aiSearch.targetManager")}: {cls.ManagerKey}{(cls.UsedAi ? " (AI)" : string.Empty)}");
+                sb.AppendLine($"{Loc.T("aiSearch.destinationFolder")}: {cls.TargetFolder}");
+                SetUploadCardStatus(card);
+            }
+
+            string managerKey = card.Manager.SelectedItem as string ?? "project";
+            string folder = card.Folder.Text.Trim();
+            string activeKey = ActiveManagerKey();
+            bool isActiveManager = string.Equals(managerKey, activeKey, StringComparison.OrdinalIgnoreCase);
+
+            if (!ServerEnvironment.IsOnline)
+            {
+                sb.AppendLine().AppendLine(Loc.T("aiSearch.offlineNoUpload"));
+                SetUploadCardStatus(card);
+                return;
+            }
+            if (isActiveManager && AuthContext.IsCurrentWorkbookReadOnly)
+            {
+                sb.AppendLine().AppendLine(Loc.T("aiSearch.readOnlyNoUpload"));
+                SetUploadCardStatus(card);
+                return;
+            }
+            if (!AuthContext.CanEdit(managerKey))
+            {
+                sb.AppendLine().AppendLine(Loc.T("aiSearch.noEditAccess"));
+                SetUploadCardStatus(card);
+                return;
+            }
+
+            var resp = await FileTreeClient.UploadFilesAsync(
+                managerKey, new[] { (filePath, Path.GetFileName(filePath)) }, folder, autoEvaluate: true, ct);
+            if (IsDisposed || op != _opId || ct.IsCancellationRequested) return;
+
+            var item = resp.Items.FirstOrDefault();
+            sb.AppendLine().AppendLine(Loc.T("aiSearch.uploadComplete"));
+            if (item != null)
+            {
+                sb.AppendLine($"FileId: {item.FileId}");
+                sb.AppendLine($"RelativePath: {item.RelativePath}");
+                sb.AppendLine($"QueuedForEvalCount: {resp.QueuedForEvalCount}");
+                if (!string.IsNullOrWhiteSpace(item.LinkedEntityId)) sb.AppendLine($"LinkedEntityId: {item.LinkedEntityId}");
+            }
+            else
+            {
+                sb.AppendLine($"QueuedForEvalCount: {resp.QueuedForEvalCount}");
+            }
+            SetUploadCardStatus(card);
+
+            // FileTreeTaskPaneManager resolves the active Excel window via COM: marshal onto the macro context.
+            try { ExcelAsyncUtil.QueueAsMacro(() => FileTreeTaskPaneManager.RefreshActiveIfVisible()); }
+            catch (Exception ex) { AppLogger.Warn($"[AiSearchPane] File tree refresh skipped: {ex.Message}"); }
+
+            string? linked = !string.IsNullOrWhiteSpace(item?.LinkedEntityId) ? item!.LinkedEntityId : card.EntityId;
+            string? searchTerm = !string.IsNullOrWhiteSpace(linked)
+                ? linked
+                : (item != null ? (item.FileId > 0 ? item.FileId.ToString() : item.RelativePath) : null);
+            var ids = !string.IsNullOrWhiteSpace(linked) ? new List<string> { linked! } : new List<string>();
+            var action = new AiDisplayAction(managerKey, ids, card.TargetDate, searchTerm);
+
+            try
+            {
+                if (isActiveManager) AiManagerDisplayDispatcher.ApplyDisplayActionInExcel(action);
+                else AiManagerDisplayDispatcher.WritePendingIntent(action);
+            }
+            catch (Exception ex) { AppLogger.Warn($"[AiSearchPane] Post-upload display failed: {ex.Message}"); }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[AiSearchPane] Upload failed: {ex.Message}");
+            if (!IsDisposed)
+            {
+                sb.AppendLine().AppendLine(ex.Message);
+                SetUploadCardStatus(card);
+            }
+        }
+        finally
+        {
+            if (!IsDisposed && op == _opId)
+            {
+                HideThinking();
+                SetBusy(false);
+                _activeUpload = null;
+                card.SetEnabled(true);
+                try { _txtFollowUp.Focus(); } catch { }
+            }
+        }
+    }
+
     protected override void Dispose(bool disposing)
     {
         if (disposing)
         {
+            _tip.Dispose();
             _debounce.Stop();
             _debounce.Dispose();
             _searchCts?.Cancel();

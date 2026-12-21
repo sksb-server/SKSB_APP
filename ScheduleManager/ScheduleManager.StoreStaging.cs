@@ -70,7 +70,7 @@ internal static class StoreStaging
         {
             foreach (var e in dayEntries)
             {
-                if (e.StaffID != staffId || e.EntryType != AttendanceEntryType.CheckIn || !e.IsApproved) continue;
+                if (e.StaffID != staffId || e.EntryType != AttendanceEntryType.CheckIn || e.ReviewStatus != ReviewStatus.Approved) continue;
                 if (e.Date != date) continue;
                 string? store = DetectStoreFromCheckIn(e);
                 if (store != null) return store;

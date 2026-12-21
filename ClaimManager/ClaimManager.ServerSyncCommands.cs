@@ -503,19 +503,13 @@ internal static class ServerSyncCommands
     /// </summary>
     private static List<ClaimRecord> PartitionAndPersistDrafts(List<ClaimRecord>? claims)
     {
-        var localDrafts = new List<ClaimRecord>();
-        var serverClaims = new List<ClaimRecord>();
-        foreach (var c in claims ?? new List<ClaimRecord>())
+        return PersonalDraftStore.PartitionAndPersist(claims, c =>
         {
-            if (c.Status == ClaimStatus.Draft)
-            {
-                if (c.ClaimId <= 0 && !HasQueuedOrAttachedFiles(c)) { localDrafts.Add(c); continue; }
-                c.Status = ClaimStatus.Pending_Approval;
-            }
-            serverClaims.Add(c);
-        }
-        PersonalDraftStore.Save(localDrafts);
-        return serverClaims;
+            if (c.Status != ClaimStatus.Draft) return false;
+            if (c.ClaimId <= 0 && !HasQueuedOrAttachedFiles(c)) return true;
+            c.Status = ClaimStatus.Pending_Approval;
+            return false;
+        }).Committed;
     }
 
     private static bool HasQueuedOrAttachedFiles(ClaimRecord c)
@@ -535,9 +529,7 @@ internal static class ServerSyncCommands
     internal static bool SaveClaimsWithDelta(List<ClaimRecord> claims, bool forceOverwrite, out string errorMessage,
         out IReadOnlyList<ConcurrencyConflict>? conflicts)
     {
-        errorMessage = string.Empty;
-        conflicts = null;
-        try
+        return ServerSyncHelper.ExecuteDeltaSave(Module, "SaveClaimsWithDelta", out errorMessage, out conflicts, setError =>
         {
             claims = PartitionAndPersistDrafts(claims);
             AppLogger.Info($"[{Module}.SaveClaimsWithDelta] force={forceOverwrite}, Claims={claims.Count}");
@@ -562,8 +554,8 @@ internal static class ServerSyncCommands
             {
                 string list = string.Join("\n", blocked.Take(10).Select(b => $"• Claim {b.Record.ClaimId.ToString(CultureInfo.InvariantCulture)}{FormatPvSuffix(b.Record.PvNo)} — {string.Join(", ", b.Diffs.Select(x => x.ColumnHeader))}"));
                 if (blocked.Count > 10) list += $"\n... and {blocked.Count - 10} more";
-                errorMessage = $"Cannot save edits to {blocked.Count} claim(s) already synced to SQL Accounting:\n\n{list}\n\n" +
-                               "Edit these records directly in SQL Accounting instead (or click 'Load from System' to revert your sheet changes).";
+                setError($"Cannot save edits to {blocked.Count} claim(s) already synced to SQL Accounting:\n\n{list}\n\n" +
+                         "Edit these records directly in SQL Accounting instead (or click 'Load from System' to revert your sheet changes).");
                 return false;
             }
 
@@ -656,20 +648,7 @@ _lastSaveOutcome = new SaveOutcome(null, touched, false);
             }
             catch (Exception ex) { AppLogger.Warn($"[{Module}] Pending-approval admin notification skipped: {ex.Message}"); }
             return true;
-        }
-        catch (ConcurrencyConflictException cex)
-        {
-            conflicts = cex.Conflicts;
-            errorMessage = cex.Message;
-            AppLogger.Warn($"[{Module}] Delta save rolled back: {cex.Conflicts.Count} concurrency conflict(s).");
-            return false;
-        }
-        catch (Exception ex)
-        {
-            errorMessage = ex.Message;
-            AppLogger.Error($"[{Module}] SaveClaimsWithDelta failed", ex);
-            return false;
-        }
+        });
     }
 
     /// <summary>Saved, Approved, unsynced Petty Cash claims (baseline = last server state) ready for a PV.</summary>
@@ -804,24 +783,13 @@ _lastSaveOutcome = new SaveOutcome(null, touched, false);
     // =========================================================================
     internal static void AcceptServerConflictBaselines(IReadOnlyList<ConcurrencyConflict> conflicts)
     {
-        if (conflicts == null || conflicts.Count == 0) return;
-        if (!ServerEnvironment.IsOnline)
+        ServerSyncHelper.RefreshConflictBaselines(Module, conflicts, db =>
         {
-            AppLogger.Warn($"[{Module}] Keep Server Values: server offline, conflict baselines not refreshed.");
-            return;
-        }
-
-        try
-        {
-            int refreshed = RowDelta.RefreshByIds(new PostgreSqlService(), conflicts, "claims_master", "claim_id", ClaimBaseline,
+            int refreshed = RowDelta.RefreshByIds(db, conflicts, "claims_master", "claim_id", ClaimBaseline,
                 r => MapClaimForFingerprint((object)r), c => c.ClaimId, ServerDispatcher.ClaimFingerprint, c => c.ServerUpdatedAt);
             AppLogger.Info($"[{Module}] Keep Server Values: refreshed {refreshed} claim baseline(s).");
             if (refreshed > 0) CaptureBaselineRecords(ServerDispatcher.FetchClaims());
-        }
-        catch (Exception ex)
-        {
-            AppLogger.Error($"[{Module}] AcceptServerConflictBaselines failed", ex);
-        }
+        });
     }
 
     /// <summary>Raw claims_master row -> the fields covered by <see cref="ServerDispatcher.ClaimFingerprint"/>.</summary>

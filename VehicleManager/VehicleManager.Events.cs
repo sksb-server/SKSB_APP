@@ -18,6 +18,7 @@ public class Events : ManagerEventsBase<List<VehicleRecord>>
     {
         ModuleName = "Vehicle Manager",
         ServerTableName = "vehicle_master",
+        ProvenanceTableKeys = new[] { "AllVehiclesTable", "MaintenancesTable", "ServicesTable", "InsurancesTable", "PermitsTable", "RoadTaxesTable", "InspectionsTable", "InsuranceClaimsTable", "OdometersTable", "WorkshopsTable", "InsuranceCompaniesTable", "FuelCardsTable", "FuelCompanyNamesTable" },
         WindowCaption = "Vehicle_Manager",
         MasterSheetAliases = SheetMapper.AllVehicleAliases,
         MasterTableName = "AllVehiclesTable",

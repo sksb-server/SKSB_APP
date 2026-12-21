@@ -133,7 +133,7 @@ public class PortalForm : Form
     }
 
     /// <summary>Result of the pre-Portal login gate (see <see cref="ResolveInitialSession"/>).</summary>
-    public sealed record PortalInitialAuth(AuthSessionSnapshot Session, bool IsOnline, string? DefaultBoundUsername);
+    public sealed record PortalInitialAuth(AuthSessionSnapshot? Session, bool IsOnline, string? DefaultBoundUsername);
 
     private readonly bool _startInBackground;
     private readonly EventWaitHandle? _showEvent;
@@ -318,8 +318,9 @@ public class PortalForm : Form
         void RunOnUi(Action action)
         {
             if (IsDisposed) return;
-            if (InvokeRequired) BeginInvoke(action);
-            else action();
+            void Gated() { if (EnsureFullLogin()) action(); }
+            if (InvokeRequired) BeginInvoke((Action)Gated);
+            else Gated();
         }
 
         AiCommandSpec Cmd(string id, Func<string> label, AiCommandTier tier, string desc, Action run, bool requireOnline = false, bool adminOnly = false)
@@ -367,9 +368,18 @@ public class PortalForm : Form
             BeginInvoke(new Action(() =>
             {
                 if (IsDisposed) return;
-                var item = info.NotificationId != 0
+                // Any toast interaction (incl. dismiss) requires a full login; cancel keeps the quiet tray state.
+                int uidBefore = AuthContext.CurrentSession?.UserId ?? 0;
+                if (!EnsureFullLogin()) return;
+                bool sameUser = (AuthContext.CurrentSession?.UserId ?? 0) == uidBefore;
+                var item = info.NotificationId != 0 && sameUser
                     ? _notificationSnapshot.Items.FirstOrDefault(i => i.NotificationId == info.NotificationId)
                     : null;
+                if (!sameUser)
+                {
+                    RestoreFromTray();
+                    return;
+                }
                 if (info.Action == "dismiss")
                 {
                     if (item != null) DismissNotification(item);
@@ -385,7 +395,7 @@ public class PortalForm : Form
                     }
                     return;
                 }
-                RestoreFromTray();
+                if (!RestoreFromTray()) return;
                 if (info.Action == "open_portal") return;
                 if ((info.Action == "activate" || info.Action == "open") && item != null && item.ActionType != NotificationActions.None)
                     HandleNotificationActivate(item);
@@ -410,7 +420,7 @@ public class PortalForm : Form
     {
         try
         {
-            if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(RestoreFromTray));
+            if (!IsDisposed && IsHandleCreated) BeginInvoke(new Action(() => RestoreFromTray()));
         }
         catch { }
     }
@@ -418,61 +428,162 @@ public class PortalForm : Form
     /// <summary>True when Portal should exit and relaunch the login dialog after the daily auto-logout.</summary>
     public bool RelaunchLoginOnExit { get; private set; }
 
+    private bool _loginPromptOpen;
+
     private static bool IsSessionExpiredForToday(AuthSessionSnapshot? session)
-        => session != null && (session.IssuedAtUtc == default || session.IssuedAtUtc.ToLocalTime().Date < DateTime.Today);
+        => session is { IsSoftLogin: false } && (session.IssuedAtUtc == default || session.IssuedAtUtc.ToLocalTime().Date < DateTime.Today);
 
     private void TriggerDailyAutoLogout(bool portalWasOpen)
     {
         if (_dailyLogoutInProgress || IsDisposed) return;
+        var prev = AuthContext.CurrentSession;
+        if (prev == null || prev.IsSoftLogin) return;
         _dailyLogoutInProgress = true;
+        AuthSessionStore.ClearDailyPasswordAuth();
+        string username = prev.Username;
 
-        _notificationPollTimer?.Stop();
-        DisposeNotificationListener();
-        try { _notificationFlyout?.Close(); } catch { }
-        DisposeSearchUi();
-#if DEBUG
-        try { _officeManagerDialog?.Close(); } catch { }
-#endif
-        try { WindowsToastService.ClearAll(); } catch { }
+        bool hasOpenManagers = false;
+        try { hasOpenManagers = PortalRouter.GetOpenManagerKeys(false).Count > 0 || PortalRouter.GetOpenManagerKeys(true).Count > 0; }
+        catch { }
+        bool hasActiveWorkflow = portalWasOpen || Visible || hasOpenManagers;
 
-        string? username = AuthContext.CurrentSession?.Username;
-        try { Hide(); ShowInTaskbar = false; } catch { }
-
-        _ = Task.Run(async () =>
+        if (hasActiveWorkflow)
         {
+            // Prompt BEFORE closing anything so someone working across midnight keeps their workflow.
+            var fresh = PromptFullLogin(username, out bool online);
+            if (fresh != null)
+            {
+                if (fresh.UserId == prev.UserId)
+                {
+                    ApplySession(fresh, online);
+                    _dailyLogoutInProgress = false;
+                    return;
+                }
+                _ = FinishDailyLogoutAsync(username, fresh, online);
+                return;
+            }
+        }
+        _ = FinishDailyLogoutAsync(username, null, false);
+    }
+
+    /// <summary>Saves/closes managers, then applies <paramref name="fresh"/> (different user) or downgrades in place to Soft Login / tray idle.</summary>
+    private async Task FinishDailyLogoutAsync(string username, AuthSessionSnapshot? fresh, bool freshOnline)
+    {
+        try
+        {
+            if (fresh == null)
+            {
+                try { _notificationFlyout?.Close(); } catch { }
+                try { HideSearchDropdown(); } catch { }
+                try { _searchWindow?.Close(); } catch { }
+#if DEBUG
+                try { _officeManagerDialog?.Close(); } catch { }
+#endif
+                try { WindowsToastService.ClearAll(); } catch { }
+                try { Hide(); ShowInTaskbar = false; } catch { }
+            }
             try
             {
-                await SKSB_App.Core.WorkbookSave.Entry.UpdateSaveCoordinator.SaveAndCloseAllManagersAsync(
-                    reason: SKSB_App.Core.WorkbookSave.Entry.SaveCloseReason.AutoLogout);
+                await Task.Run(async () => await SKSB_App.Core.WorkbookSave.Entry.UpdateSaveCoordinator.SaveAndCloseAllManagersAsync(
+                    reason: SKSB_App.Core.WorkbookSave.Entry.SaveCloseReason.AutoLogout));
             }
             catch { }
-            AuthContext.SetCurrentSession(null, persistToDisk: true);
-            AuthSessionStore.ClearDailyPasswordAuth();
+            if (IsDisposed) return;
+            if (fresh != null)
+            {
+                ApplySession(fresh, freshOnline);
+                return;
+            }
+
+            AuthSessionSnapshot? soft = null;
+            bool online = false;
+            string machine = MachineIdentity.GetMachineGuid();
+            await Task.Run(() =>
+            {
+                try
+                {
+                    online = ServerEnvironment.PingServer(out _);
+                    if (online) soft = AuthRepository.TryResolveSoftLoginForCurrentMachine();
+                }
+                catch { online = false; }
+            });
+            if (!online)
+            {
+                soft = AuthSessionStore.LoadOfflineCache(machine);
+                if (soft != null) soft.IsSoftLogin = true;
+            }
             if (!string.IsNullOrWhiteSpace(username))
             {
                 try { AuthRepository.LogAuditEvent("daily_auto_logout", username, false, null); } catch { }
             }
-            try
-            {
-                BeginInvoke(new Action(() =>
-                {
-                    RelaunchLoginOnExit = portalWasOpen;
-                    _allowExit = true;
-                    Close();
-                }));
-            }
-            catch { }
-        });
+            if (!IsDisposed) ApplySession(soft, online);
+        }
+        finally { _dailyLogoutInProgress = false; }
     }
 
-    private void RestoreFromTray()
+    /// <summary>
+    /// Ensures a full (password-backed, today) session before an explicit action. Shows the login dialog centered on
+    /// screen without showing Portal. Returns false (state untouched) when cancelled/unavailable.
+    /// </summary>
+    private bool EnsureFullLogin()
     {
-        if (IsDisposed) return;
-        if (IsSessionExpiredForToday(AuthContext.CurrentSession))
+        if (IsDisposed) return false;
+        var cur = AuthContext.CurrentSession;
+        if (cur is { IsSoftLogin: false })
         {
-            TriggerDailyAutoLogout(portalWasOpen: true);
-            return;
+            if (!IsSessionExpiredForToday(cur)) return true;
+            TriggerDailyAutoLogout(portalWasOpen: Visible);
+            return false;
         }
+        if (_loginPromptOpen || _dailyLogoutInProgress) return false;
+        _loginPromptOpen = true;
+        try
+        {
+            var session = PromptFullLogin(cur?.Username, out bool online);
+            if (session == null) return false;
+            ApplySession(session, online);
+            return true;
+        }
+        finally { _loginPromptOpen = false; }
+    }
+
+    private AuthSessionSnapshot? PromptFullLogin(string? initialUsername, out bool online)
+    {
+        online = ServerEnvironment.PingServer(out _);
+        string machine = MachineIdentity.GetMachineGuid();
+        if (online)
+        {
+            try
+            {
+                var auto = AuthRepository.TryAutoLoginForCurrentMachine();
+                if (auto != null)
+                    return AuthRepository.NeedsPasswordChange(auto.UserId) && !ShowForcedPasswordChange(auto.UserId) ? null : auto;
+                bool unbound = AuthRepository.GetDeviceBinding(machine) == null;
+                var session = ShowGateLogin(unbound, out bool mustChange,
+                    initialUsername: initialUsername ?? _defaultBoundUsername ?? AuthSessionStore.LoadLastUsername());
+                if (session == null) return null;
+                if (mustChange && !ShowForcedPasswordChange(session.UserId)) return null;
+                return session;
+            }
+            catch (Exception ex) when (ServerEnvironment.IsConnectionException(ex))
+            {
+                online = false;
+            }
+        }
+        var cached = AuthSessionStore.LoadOfflineCache(machine);
+        if (cached == null || !AuthSessionStore.HasValidDailyPasswordAuth(machine, cached.UserId))
+        {
+            MessageBox.Show(Loc.T("portal.user.noAccessOffline"), Loc.T("portal.header"),
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return null;
+        }
+        return cached;
+    }
+
+    private bool RestoreFromTray()
+    {
+        if (IsDisposed) return false;
+        if (!EnsureFullLogin()) return false;
         ShowInTaskbar = true;
         if (!Visible) Show();
         if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
@@ -482,6 +593,7 @@ public class PortalForm : Form
         Activate();
         PortalRouter.FocusWindow(Handle);
         RefreshOpenManagers();
+        return true;
     }
 
     private void RefreshOpenManagers()
@@ -804,8 +916,7 @@ public class PortalForm : Form
         _trayNotifyIcon.BalloonTipClicked += (s, e) =>
         {
             if (IsDisposed) return;
-            RestoreFromTray();
-            ToggleNotificationFlyout(forceOpen: true);
+            if (RestoreFromTray()) ToggleNotificationFlyout(forceOpen: true);
         };
         _trayContextMenu = new ContextMenuStrip();
         _trayContextMenu.Opening += (s, e) => RebuildTrayMenu();
@@ -1131,14 +1242,16 @@ public class PortalForm : Form
         bool online = ServerEnvironment.PingServer(out _);
         if (isBackground)
         {
-            // Silent startup: never show dialogs; exit quietly when no usable session exists.
+            // Silent startup: never show dialogs or exit. Full session if daily auth is valid, else Soft Login,
+            // else Unauthenticated Tray Idle (session == null).
             string bgMachine = MachineIdentity.GetMachineGuid();
             if (online)
             {
                 try
                 {
                     session = AuthRepository.TryAutoLoginForCurrentMachine();
-                    if (session == null || AuthRepository.NeedsPasswordChange(session.UserId)) return null;
+                    if (session != null && AuthRepository.NeedsPasswordChange(session.UserId)) session = null;
+                    session ??= AuthRepository.TryResolveSoftLoginForCurrentMachine();
                     string? bgBound = null;
                     try
                     {
@@ -1155,7 +1268,8 @@ public class PortalForm : Form
                 }
             }
             session = AuthSessionStore.LoadOfflineCache(bgMachine);
-            return session == null ? null : new PortalInitialAuth(session, false, null);
+            if (session != null) session.IsSoftLogin = true;
+            return new PortalInitialAuth(session, false, null);
         }
         if (!online && ServerEnvironment.IsUpdateRequired)
         {
@@ -1249,7 +1363,9 @@ public class PortalForm : Form
     {
         _isOnlineSession = isOnline;
         if (session != null && !isOnline) session.IsOfflineSession = true;
-        AuthContext.SetCurrentSession(session, persistToDisk: true);
+        bool soft = session is { IsSoftLogin: true };
+        // Soft Login is never persisted (SetCurrentSession also wipes auth_session.dat); null clears it too.
+        AuthContext.SetCurrentSession(session, persistToDisk: !soft);
 #if DEBUG
         if (!AuthContext.IsAdmin)
         {
@@ -1257,30 +1373,16 @@ public class PortalForm : Form
         }
 #endif
 
-        if (isOnline && session != null && !session.IsAdmin && !session.IsSwitchedUser)
+        if (isOnline && session != null && !soft && !session.IsAdmin && !session.IsSwitchedUser)
         {
             try { AuthSessionStore.SaveOfflineCache(session); } catch { }
         }
-        ReplaceAvatarImage(session != null ? AvatarHelper.LoadLocalAvatar(session.Username) : null);
-        if (isOnline && session != null)
+        ReplaceAvatarImage(session != null && !soft ? AvatarHelper.LoadLocalAvatar(session.Username) : null);
+        if (isOnline && session != null && !soft)
         {
             int uid = session.UserId;
             string uname = session.Username;
-            _ = Task.Run(() =>
-            {
-                try
-                {
-                    byte[]? png = AuthRepository.EnsureUserAvatarPopulated(uid, uname);
-                    if (png == null) return;
-                    if (!IsDisposed && IsHandleCreated)
-                        BeginInvoke(new Action(() =>
-                        {
-                            if (AuthContext.CurrentSession?.UserId == uid)
-                                ReplaceAvatarImage(AvatarHelper.LoadLocalAvatar(uname));
-                        }));
-                }
-                catch { }
-            });
+            StartReferenceSelfieSync(session);
             _ = Task.Run(() =>
             {
                 try { TemplateSyncService.SyncDownForUser(uid, uname); } catch { }
@@ -1304,6 +1406,8 @@ public class PortalForm : Form
 #endif
         SwitchNotificationUser(session, isOnline);
         RefreshAuthUi();
+        UpdateTrayVisuals();
+        RebuildTrayMenu();
     }
 
     // =========================================================================
@@ -1370,11 +1474,13 @@ public class PortalForm : Form
             TriggerDailyAutoLogout(portalWasOpen: Visible);
             return;
         }
-        if (session == null || IsDisposed || !IsHandleCreated) return;
+        if (IsDisposed || !IsHandleCreated) return;
         if (Interlocked.Exchange(ref _notificationRefreshBusy, 1) != 0) return;
         _lastNotificationRefreshUtc = DateTime.UtcNow;
-        int uid = session.UserId;
+        int uid = session?.UserId ?? 0; // 0 = Unauthenticated Tray Idle: update checks only
         bool online = _isOnlineSession;
+        bool canReplaceSession = session == null || session.IsSoftLogin;
+        bool visibleNow = Visible;
 #if !DEBUG
         bool checkVersion = online && (_versionCheckResult == null || _notificationPollTick % 6 == 0);
         const bool includeDebug = false;
@@ -1397,7 +1503,10 @@ public class PortalForm : Form
                     if (ServerEnvironment.PingServer(out _))
                     {
                         var reconnected = AuthRepository.TryAutoLoginForCurrentMachine();
-                        if (reconnected != null && !AuthRepository.NeedsPasswordChange(reconnected.UserId))
+                        if (reconnected != null && AuthRepository.NeedsPasswordChange(reconnected.UserId)) reconnected = null;
+                        if (reconnected == null && (canReplaceSession || !visibleNow))
+                            reconnected = AuthRepository.TryResolveSoftLoginForCurrentMachine();
+                        if (reconnected != null || canReplaceSession)
                         {
                             try
                             {
@@ -1406,7 +1515,9 @@ public class PortalForm : Form
                                     BeginInvoke(new Action(() =>
                                     {
                                         Interlocked.Exchange(ref _notificationRefreshBusy, 0);
-                                        if (!IsDisposed) ApplySession(reconnected, isOnline: true);
+                                        if (IsDisposed) return;
+                                        if (reconnected != null) ApplySession(reconnected, isOnline: true);
+                                        else _isOnlineSession = true; // still unauthenticated: let update checks run
                                     }));
                                     return;
                                 }
@@ -1419,7 +1530,8 @@ public class PortalForm : Form
             }
             try
             {
-                if (online)
+                if (online && uid <= 0) snap = new NotificationSnapshot();
+                else if (online)
                 {
                     string? latestVer = null;
 #if DEBUG
@@ -1551,7 +1663,7 @@ public class PortalForm : Form
 
     private async Task OpenBugInboxFromPortalAsync()
     {
-        RestoreFromTray();
+        if (!RestoreFromTray()) return;
         if (!EnsureDebugAdmin()) return;
         using (var inbox = new BugReportInboxDialog()) inbox.ShowDialog(this);
         ForceDebugNotificationEvaluation();
@@ -1560,7 +1672,7 @@ public class PortalForm : Form
 
     private void OpenOfficeManagerFromPortal()
     {
-        RestoreFromTray();
+        if (!RestoreFromTray()) return;
         ShowOfficeManagerDialog();
     }
 
@@ -1756,8 +1868,7 @@ public class PortalForm : Form
         }
         else if (item.ActionType == NotificationActions.OpenDictionary)
         {
-            RestoreFromTray();
-            OpenCollectiveDictionaryDialog();
+            if (RestoreFromTray()) OpenCollectiveDictionaryDialog();
         }
 #endif
     }
@@ -1804,7 +1915,10 @@ public class PortalForm : Form
         int u = _notificationSnapshot.UrgentCount;
         try
         {
-            string text = n <= 0 ? Loc.T("portal.tray.tooltipNone")
+            var cur = AuthContext.CurrentSession;
+            string text = cur == null ? Loc.T("portal.tray.tooltipSignedOut")
+                : cur.IsSoftLogin && n <= 0 ? Loc.T("portal.tray.tooltipLocked", cur.Username)
+                : n <= 0 ? Loc.T("portal.tray.tooltipNone")
                 : u > 0 ? Loc.T("portal.tray.tooltipUrgent", n, u)
                 : Loc.T("portal.tray.tooltipCount", n);
 #if DEBUG
@@ -1870,13 +1984,13 @@ public class PortalForm : Form
             _trayContextMenu.Items.Clear();
 
             int n = _notificationSnapshot.UnresolvedCount;
-            var open = new ToolStripMenuItem(Loc.T("portal.tray.open"));
+            var open = new ToolStripMenuItem(AuthContext.IsAuthenticated ? Loc.T("portal.tray.open") : Loc.T("portal.tray.signInAndOpen"));
             open.Font = new Font(open.Font, FontStyle.Bold);
             open.Click += (s, e) => RestoreFromTray();
             _trayContextMenu.Items.Add(open);
 
             var notif = new ToolStripMenuItem(n > 0 ? Loc.T("portal.tray.notificationsCount", n) : Loc.T("portal.tray.notifications"));
-            notif.Click += (s, e) => { RestoreFromTray(); ToggleNotificationFlyout(forceOpen: true); };
+            notif.Click += (s, e) => { if (RestoreFromTray()) ToggleNotificationFlyout(forceOpen: true); };
             _trayContextMenu.Items.Add(notif);
 
             var managers = new (string Key, TemplateAddInPair Pair)[]
@@ -1900,7 +2014,7 @@ public class PortalForm : Form
             else quick.Dispose();
 
             var bug = new ToolStripMenuItem(Loc.T("portal.reportBug"));
-            bug.Click += (s, e) => { RestoreFromTray(); OpenBugReportDialog(); };
+            bug.Click += (s, e) => { if (RestoreFromTray()) OpenBugReportDialog(); };
             _trayContextMenu.Items.Add(bug);
 #if DEBUG
             var bugInbox = new ToolStripMenuItem(_openBugCount > 0 ? Loc.T("portal.bugInboxCount", _openBugCount) : Loc.T("portal.bugInbox"));
@@ -1973,12 +2087,8 @@ public class PortalForm : Form
         {
             using var dlg = new UpdateAvailableDialog(res.LocalVersion, latest, required, fromManualCheck || Visible);
             DialogResult result;
-            if (fromManualCheck)
-            {
-                RestoreFromTray();
-                result = dlg.ShowDialog(this);
-            }
-            else if (!Visible)
+            // No login required for updates: when hidden or not fully signed in, show standalone and keep Portal in the tray.
+            if (!Visible || !AuthContext.IsAuthenticated)
             {
                 dlg.StartPosition = FormStartPosition.CenterScreen;
                 dlg.ShowInTaskbar = true;
@@ -1990,7 +2100,7 @@ public class PortalForm : Form
             if (result == DialogResult.OK)
             {
                 if (!ClientVersionGuard.TryLaunchUpdater(out string? err))
-                    MessageBox.Show(this, err ?? Loc.T("update.err.launcherNotFound"), Loc.T("portal.update.dlgTitle"),
+                    MessageBox.Show(err ?? Loc.T("update.err.launcherNotFound"), Loc.T("portal.update.dlgTitle"),
                         MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
             else if (required) _requiredPromptDismissedFor = latest;
@@ -2196,28 +2306,97 @@ public class PortalForm : Form
             session == null ? "?" : GetDisplayOrUsername(session), ring, _avatarHovered);
     }
 
-    private void OnChangeAvatarClicked()
+    /// <summary>
+    /// Portal avatar = Telegram Reference Selfie (<c>staff_telegram_links.reference_photo_key</c>).
+    /// Re-downloads only when the cached stamp differs; clears to initials when no selfie (or no linked staff).
+    /// </summary>
+    private void StartReferenceSelfieSync(AuthSessionSnapshot session)
+    {
+        if (!_isOnlineSession || session.IsOfflineSession) return;
+        int uid = session.UserId;
+        string uname = session.Username;
+        long? staffId = session.StaffId;
+        _ = Task.Run(async () =>
+        {
+            bool hasAvatar;
+            long? resolvedSid = null;
+            try
+            {
+                resolvedSid = AuthRepository.ResolveStaffIdForUser(uid, staffId);
+                if (resolvedSid is long sid && sid > 0)
+                {
+                    var link = AuthRepository.GetTelegramLinkByStaffId(sid);
+                    hasAvatar = await AvatarHelper.SyncReferenceSelfieAsync(uname, link?.ReferencePhotoKey).ConfigureAwait(false);
+                }
+                else
+                {
+                    AvatarHelper.ClearLocalAvatar(uname);
+                    hasAvatar = false;
+                }
+            }
+            catch
+            {
+                hasAvatar = AvatarHelper.HasLocalAvatar(uname); // server/vault unreachable: keep the cached picture
+            }
+            try
+            {
+                if (!IsDisposed && IsHandleCreated)
+                    BeginInvoke(new Action(() =>
+                    {
+                        if (AuthContext.CurrentSession?.UserId != uid) return;
+                        if (resolvedSid is long rsid && rsid > 0 && AuthContext.CurrentSession.StaffId != rsid)
+                            AuthContext.CurrentSession.StaffId = rsid;
+                        ReplaceAvatarImage(hasAvatar ? AvatarHelper.LoadLocalAvatar(uname) : null);
+                    }));
+            }
+            catch { }
+        });
+    }
+
+    private void OnMyProfileClicked()
     {
         var cur = AuthContext.CurrentSession;
-        if (cur == null || !_isOnlineSession) return;
-        using var ofd = new OpenFileDialog
+        if (cur == null || !_isOnlineSession || cur.IsOfflineSession) return;
+        DialogResult result;
+        bool avatarChanged;
+        string? savedLang;
+        using (var dlg = new MyProfileDialog(cur))
         {
-            Title = Loc.T("portal.user.changeAvatar"),
-            Filter = "Images (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp",
-            CheckFileExists = true
-        };
-        if (ofd.ShowDialog(this) != DialogResult.OK) return;
-        try
-        {
-            byte[] png = AvatarHelper.NormalizeImageFileToAvatarPng(ofd.FileName);
-            AuthRepository.SetUserAvatarPng(cur.UserId, png);
-            AvatarHelper.SaveLocalAvatar(cur.Username, png);
-            ReplaceAvatarImage(AvatarHelper.LoadLocalAvatar(cur.Username));
+            result = dlg.ShowDialog(this);
+            avatarChanged = dlg.AvatarChanged;
+            savedLang = dlg.SavedLanguageCode;
         }
-        catch (Exception ex)
+        if (result != DialogResult.OK && !avatarChanged) return;
+
+        if (result == DialogResult.OK)
         {
-            MessageBox.Show(this, ex.Message, Loc.T("portal.header"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            try
+            {
+                var u = AuthRepository.GetUserById(cur.UserId);
+                if (u != null)
+                {
+                    cur.StaffId = u.StaffId;
+                    cur.DisplayName = string.IsNullOrWhiteSpace(u.DisplayName) ? u.Username : u.DisplayName;
+                    cur.Email = u.Email;
+                    cur.PreferredLanguage = u.PreferredLanguage;
+                    AuthContext.SetCurrentSession(cur, persistToDisk: true);
+                    if (!cur.IsAdmin && !cur.IsSwitchedUser)
+                    {
+                        try { AuthSessionStore.SaveOfflineCache(cur); } catch { }
+                    }
+                }
+            }
+            catch (Exception ex) when (ServerEnvironment.IsConnectionException(ex)) { }
+
+            if (!string.IsNullOrEmpty(savedLang)
+                && !string.Equals(AppLanguageInfo.ToCode(Loc.CurrentLanguage), savedLang, StringComparison.OrdinalIgnoreCase))
+            {
+                Loc.SetLanguage(AppLanguageInfo.FromCode(savedLang));
+                ApplyLanguage();
+            }
         }
+        if (avatarChanged) ReplaceAvatarImage(AvatarHelper.LoadLocalAvatar(cur.Username));
+        RefreshAuthUi(fit: false);
     }
 
     private void OnSignOutClicked()
@@ -2254,6 +2433,8 @@ public class PortalForm : Form
             header.Enabled = false;
             header.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
             menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(Loc.T("portal.user.myProfile"), null, (s, e) => OnMyProfileClicked())
+                .Enabled = _isOnlineSession && !session.IsOfflineSession;
         }
         menu.Items.Add(Loc.T("portal.user.switchUser"), null, (s, e) => OnSwitchUserClicked()).Enabled = _isOnlineSession;
         if (session?.IsSwitchedUser == true && !string.IsNullOrWhiteSpace(session.DefaultUsername))
@@ -2272,8 +2453,6 @@ public class PortalForm : Form
             dlg.ShowDialog(this);
         });
         miDelegateAccess.Enabled = session != null && _isOnlineSession && !session.IsOfflineSession;
-        menu.Items.Add(Loc.T("portal.user.changeAvatar"), null, (s, e) => OnChangeAvatarClicked())
-            .Enabled = session != null && _isOnlineSession && !session.IsOfflineSession;
 #if DEBUG
         if (!AuthContext.IsAdmin)
             menu.Items.Add(Loc.T("portal.user.unlockAdmin"), null, (s, e) => { EnsureDebugAdmin(); });
@@ -2370,6 +2549,7 @@ public class PortalForm : Form
             _ => null
         };
         if (target == null) return false;
+        if (!EnsureFullLogin()) return false;
         if (AuthContext.GetAccess(target.Value.Key) == ManagerAccessLevel.None) return false;
         LaunchModule(target.Value.Pair, target.Value.Key);
         return true;
@@ -2403,13 +2583,13 @@ public class PortalForm : Form
         _searchBar.AskAiRequested += q =>
         {
             HideSearchDropdown();
-            EnsureSearchWindow().StartAiSearch(q);
+            EnsureSearchWindow()?.StartAiSearch(q);
         };
         _searchBar.FilesUploadRequested += files =>
         {
             if (files.Length == 0) return;
             HideSearchDropdown();
-            EnsureSearchWindow().StartFileUpload(files[0]);
+            EnsureSearchWindow()?.StartFileUpload(files[0]);
         };
     }
 
@@ -2539,8 +2719,9 @@ public class PortalForm : Form
         }
     }
 
-    private PortalSearchWindow EnsureSearchWindow()
+    private PortalSearchWindow? EnsureSearchWindow()
     {
+        if (!EnsureFullLogin()) return null;
         if (_searchWindow != null && !_searchWindow.IsDisposed)
         {
             if (_searchWindow.WindowState == FormWindowState.Minimized) _searchWindow.WindowState = FormWindowState.Normal;
@@ -2568,6 +2749,8 @@ public class PortalForm : Form
 
     private void LaunchModule(TemplateAddInPair pair, string managerKey)
     {
+        if (!EnsureFullLogin()) return;
+        if (AuthContext.GetAccess(managerKey) == ManagerAccessLevel.None) return;
         var card = _moduleCards.Find(c => string.Equals(c.ManagerKey, managerKey, StringComparison.OrdinalIgnoreCase));
         if (card != null) LaunchModuleAsync(pair, card.Button, managerKey);
         else PortalRouter.Launch(pair, editTemplate: _editTemplateMode);
@@ -2725,6 +2908,7 @@ public class PortalForm : Form
 
     private void OpenBugReportDialog()
     {
+        if (!EnsureFullLogin()) return;
         try
         {
             // Capture the portal as the user currently sees it, before the dialog covers it.

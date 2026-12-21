@@ -9,6 +9,8 @@ using SKSB_App.Core.Integration.Files;
 using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Sync;
+using SKSB_App.Core.Types.Attributes;
+using SKSB_App.Core.WorkbookSave.Provenance;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
 using SKSB_App.Core.WorkbookSave.Storage;
 using System.Globalization;
@@ -86,9 +88,7 @@ internal static class ServerSyncCommands
     /// </summary>
     internal static bool SaveProjectsWithDelta(List<ProjectRecord> projects, bool forceOverwrite, out string errorMessage, out IReadOnlyList<ConcurrencyConflict>? conflicts, bool allowClearDrafts = true)
     {
-        errorMessage = string.Empty;
-        conflicts = null;
-        try
+        return ServerSyncHelper.ExecuteDeltaSave(Module, "SaveProjectsWithDelta", out errorMessage, out conflicts, setError =>
         {
             projects ??= new List<ProjectRecord>();
 
@@ -108,6 +108,8 @@ internal static class ServerSyncCommands
 
             // 1a. Inline Project Code renames (old saved code -> new code); renamed rows bypass the Added diff.
             var codeRenames = ResolveCodeRenames(projects);
+            foreach (var r in codeRenames)
+                ProvenanceTracker.RemapKey("AllProjectsTable", r.OldProjectCode, r.NewProjectCode);
             var renamedNewCodes = codeRenames.ToDictionary(r => r.NewProjectCode, r => r.OldProjectCode, StringComparer.OrdinalIgnoreCase);
 
             // 1a-2. Personal local Drafts never reach PostgreSQL / OfflineSnapshot; only server rows continue below.
@@ -162,7 +164,7 @@ internal static class ServerSyncCommands
                     "\n\nClick Yes to save and rename, or No to cancel saving.";
                 if (!SheetOperations.ConfirmWarningYesNo(msg, "Confirm Project Code Rename"))
                 {
-                    errorMessage = "Save cancelled: project code rename was not confirmed.";
+                    setError("Save cancelled: project code rename was not confirmed.");
                     return false;
                 }
             }
@@ -183,7 +185,7 @@ internal static class ServerSyncCommands
                     "\n\nClick Yes to save and migrate files, or No to cancel saving.";
                 if (!SheetOperations.ConfirmWarningYesNo(msg, "Confirm Historical Category Change"))
                 {
-                    errorMessage = "Save cancelled: historical project category change was not confirmed.";
+                    setError("Save cancelled: historical project category change was not confirmed.");
                     return false;
                 }
             }
@@ -221,10 +223,8 @@ internal static class ServerSyncCommands
             {
                 foreach (var p in payload.Projects.Added.Concat(payload.Projects.Modified.Select(m => m.Record)))
                 {
-                    bool found = ProjectPdfImporter.TryGetImportedMeta(p.ProjectCode, out string docType, out var initialCat);
-                    bool isCorrection = found && initialCat != p.Category;
-                    AiLearningRepository.RecordProjectPattern(p.ProjectDetails.CompanyID, docType, p.ProjectDetails.ReferenceNo,
-                        p.Category, p.ProjectDetails.ProjectType, isCorrection);
+                    AiLearningRepository.RecordProjectPattern(p.ProjectDetails.CompanyID, string.Empty, p.ProjectDetails.ReferenceNo,
+                        p.Category, p.ProjectDetails.ProjectType, isCorrection: false);
                 }
             }
             catch (Exception ex) { AppLogger.Warn($"[ProjectManager] Project learning skipped: {ex.Message}"); }
@@ -233,20 +233,7 @@ internal static class ServerSyncCommands
             OfflineSnapshot.Save(projects, writeToDatabase: false);
             OfflineSnapshot.Save(companies, writeToDatabase: false);
             return true;
-        }
-        catch (ConcurrencyConflictException cex)
-        {
-            conflicts = cex.Conflicts;
-            errorMessage = cex.Message;
-            AppLogger.Warn($"[{Module}] Delta save rolled back: {cex.Conflicts.Count} concurrency conflict(s).");
-            return false;
-        }
-        catch (Exception ex)
-        {
-            errorMessage = ex.Message;
-            AppLogger.Error($"[{Module}] SaveProjectsWithDelta failed", ex);
-            return false;
-        }
+        });
     }
 
     // =========================================================================
@@ -450,17 +437,8 @@ internal static class ServerSyncCommands
     /// </summary>
     internal static void AcceptServerConflictBaselines(IReadOnlyList<ConcurrencyConflict> conflicts)
     {
-        if (conflicts == null || conflicts.Count == 0) return;
-        if (!ServerEnvironment.IsOnline)
+        ServerSyncHelper.RefreshConflictBaselines(Module, conflicts, db =>
         {
-            AppLogger.Warn($"[{Module}] Keep Server Values: server offline, conflict baselines not refreshed.");
-            return;
-        }
-
-        try
-        {
-            var db = new PostgreSqlService();
-
             int companyRefreshed = RowDelta.RefreshByIds(db, conflicts, "company_master", "company_id", CompanyBaseline,
                 r => MapCompanyRow((object)r), c => c.CompanyID, CompanyFingerprint, c => c.ServerUpdatedAt);
 
@@ -478,11 +456,7 @@ internal static class ServerSyncCommands
 
             AppLogger.Info($"[{Module}] Keep Server Values: refreshed {companyRefreshed + projectRefreshed} conflict baseline(s) " +
                 $"(companies {companyRefreshed}, projects {projectRefreshed}).");
-        }
-        catch (Exception ex)
-        {
-            AppLogger.Error($"[{Module}] AcceptServerConflictBaselines failed", ex);
-        }
+        });
     }
 
     // =========================================================================
@@ -885,6 +859,29 @@ internal static class ServerSyncCommands
     // =========================================================================
     // 2b. DERIVED REFERENCE NO PROVENANCE (hover tooltip)
     // =========================================================================
+    /// <summary>Seeds a non-dirty letter/iJob file provenance entry for "Reference No" when none is stored yet.</summary>
+    private static void SeedReferenceNoFileProvenance(string projectCode, string referenceNoSource)
+    {
+        try
+        {
+            if (referenceNoSource.Length == 0 || referenceNoSource.StartsWith("Manual", StringComparison.OrdinalIgnoreCase)) return;
+            string? rowKey = ProvenanceTracker.NormalizeRowKey(projectCode);
+            if (rowKey == null) return;
+            if (ProvenanceTracker.TryGetField("AllProjectsTable", rowKey, "Reference No", out _)) return;
+
+            ProvenanceTracker.TryGetRow("AllProjectsTable", rowKey, out var row);
+            row ??= new RowProvenanceRecord { TableKey = ProvenanceTracker.ResolveTableKey("AllProjectsTable"), RowKey = rowKey };
+            row.Fields["Reference No"] = new FieldProvenanceEntry
+            {
+                Origin = FieldProvenanceEntry.File,
+                FileName = referenceNoSource,
+                ExternalSystem = FileExtractors.LetterIJob
+            };
+            ProvenanceTracker.LoadBatch(new[] { row });
+        }
+        catch { }
+    }
+
     private static void ApplyDerivedReferenceNoSources(PostgreSqlService db, List<ProjectRecord> projects)
     {
         try
@@ -933,6 +930,7 @@ internal static class ServerSyncCommands
                 if (refNo.Length == 0) continue;
                 string code = project.ProjectCode;
                 string src = (d.ReferenceNoSource ?? string.Empty).Trim();
+                SeedReferenceNoFileProvenance(code, src);
                 bool hasIjob = ijobs.TryGetValue(code, out var ij);
                 var sb = new System.Text.StringBuilder("Reference No Source");
 
@@ -1029,7 +1027,7 @@ internal static class ServerSyncCommands
         object? premixRaw = Col((object)p, "premix_holes");
         int premixHoles = premixRaw is null or DBNull ? 0 : Convert.ToInt32(premixRaw);
 
-        return new ProjectRecord
+        var record = new ProjectRecord
         {
             ProjectCode = Str(p.project_id).Trim().ToUpperInvariant(),
             Category = category,
@@ -1078,6 +1076,7 @@ internal static class ServerSyncCommands
             },
             ServerUpdatedAt = RowDelta.ReadUpdatedAt((object)p)
         };
+        return ServerSyncHelper.ApplyReview(record, (object)p);
     }
 
     // =========================================================================

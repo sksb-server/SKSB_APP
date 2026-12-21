@@ -11,6 +11,10 @@ public static class TelegramInviteHelper
     public static string BuildDeepLink(string linkCode) =>
         $"https://t.me/{BotUsername}?start={Uri.EscapeDataString(linkCode.Trim())}";
 
+    public static string BuildSelfieDeepLink() => $"https://t.me/{BotUsername}?start=selfie";
+
+    public static string BuildProfileDeepLink() => $"https://t.me/{BotUsername}?start=profile";
+
     public static string BuildWhatsAppInviteMessage(string displayName, string linkCode)
     {
         string name = string.IsNullOrWhiteSpace(displayName) ? "there" : displayName.Trim();

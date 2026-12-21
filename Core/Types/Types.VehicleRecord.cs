@@ -81,8 +81,9 @@ public enum InsuranceClaimStatus
 // 2. ROOT VEHICLE RECORD & MASTER TABLE ("AllVehiclesTable")
 // =========================================================================
 
+[TablePolicy(PrimaryKeyHeader = "Vehicle Plate", RequiredFileHeader = "Source File", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
 [ExcelTable("AllVehiclesTable")]
-public record VehicleRecord
+public record VehicleRecord : IReviewableRow
 {
     /// <summary>Heavy machinery tracks engine hours (1 decimal place) instead of kilometres.</summary>
     public static bool IsHourMeterType(VehicleType type) =>
@@ -96,6 +97,12 @@ public record VehicleRecord
 
     [DataDetail]
     public VehicleDetail VehicleDetail { get; set; } = new();
+
+    // Review fields are JSON / DB only on the record (no [ExcelColumn]), like StaffRecord.
+    public ReviewStatus ReviewStatus { get; set; } = ReviewStatus.Approved;
+    public string ReviewReason { get; set; } = string.Empty;
+    public string ReviewedBy { get; set; } = string.Empty;
+    public DateTime? ReviewedAt { get; set; }
 
     [ExcelColumn("Status")]
     [ColumnRule("VehicleStatusList", IsWarningOnly = true)]
@@ -149,6 +156,7 @@ public record VehicleDetail
     /// <summary>Claim-sourced (sum of linked claims) or read-only legacy DB value.</summary>
     [ExcelColumn("Bought Price")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Sum of linked bought claims", AllowManualOverride = false)]
     public decimal? BoughtPrice { get; set; }
 
     [ExcelColumn("Sold Date")]
@@ -161,6 +169,7 @@ public record VehicleDetail
 
     [ExcelColumn("Sold Price")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Sum of linked sold claims", AllowManualOverride = false)]
     public decimal? SoldPrice { get; set; }
 
     [ColumnRollup(nameof(VehicleRecord.Insurances), RollupKind.Max, nameof(VehicleInsurance.ExpiryDate))]
@@ -188,17 +197,20 @@ public record VehicleDetail
     [JsonIgnore]
     [ExcelColumn("Next Service Type")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Next ServicesTable rollup", AllowManualOverride = false)]
     public string NextServiceType { get; set; } = string.Empty;
 
     [JsonIgnore]
     [ExcelColumn("Next Service Odometer")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Next ServicesTable rollup", AllowManualOverride = false)]
     [ColumnFormat(ColumnFormatKind.OdometerDynamic)]
     public decimal? NextServiceOdometer { get; set; }
 
     [JsonIgnore]
     [ExcelColumn("Next Service Date")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Next ServicesTable rollup", AllowManualOverride = false)]
     public DateOnly? NextServiceDate { get; set; }
 
     // ---- UI-only calculated / rollup columns of 'AllVehiclesTable' (never persisted) ----
@@ -254,6 +266,7 @@ public record VehicleDetail
     [JsonIgnore]
     [ExcelColumn("Other Claim Cost")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Unlinked Out claims for this plate", AllowManualOverride = false)]
     [ColumnFormat(ColumnFormatKind.Currency)]
     public decimal? OtherClaimCost { get; set; }
 
@@ -317,10 +330,12 @@ public abstract record VehicleRenewalRecord : VehicleChildRecord
     /// <summary>Server-assigned 1:1 Internal Project (project_master.project_id) whose claims price this row.</summary>
     [ExcelColumn("Project Code")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Server-assigned internal project", AllowManualOverride = false)]
     public string ProjectCode { get; set; } = string.Empty;
 
     [ExcelColumn("Cost")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Sum of linked claims", AllowManualOverride = false)]
     public decimal? Amount { get; set; }
 
     [ExcelColumn("Remarks")]
@@ -342,6 +357,7 @@ public abstract record VehicleRenewalRecord : VehicleChildRecord
 // 3. MAINTENANCE TABLE ("MaintenancesTable")
 // =========================================================================
 
+[TablePolicy(IsAdditive = true, HistoryGuard = true, PrimaryKeyHeader = "Maintenance ID", FileRole = FileAttachmentRole.ProofOnly, ReviewMode = ReviewMode.None)]
 [ExcelTable("MaintenancesTable")]
 public record Maintenance : VehicleChildRecord
 {
@@ -397,11 +413,13 @@ public record Maintenance : VehicleChildRecord
     /// <summary>Server-assigned 1:1 Internal Project (project_master.project_id) whose claims price this row.</summary>
     [ExcelColumn("Project Code")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Server-assigned internal project", AllowManualOverride = false)]
     public string ProjectCode { get; set; } = string.Empty;
 
     /// <summary>Claim-sourced (sum of linked claims) or read-only legacy DB value.</summary>
     [ExcelColumn("Repair Total Cost")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Sum of linked claims", AllowManualOverride = false)]
     public decimal? RepairCost { get; set; }
 
     // ---- Optional manual breakdown notes (no longer summed into Repair Total Cost) ----
@@ -444,6 +462,7 @@ public record Maintenance : VehicleChildRecord
 // 3b. VEHICLE SERVICE TABLE ("ServicesTable") - multi-cycle routine servicing
 // =========================================================================
 
+[TablePolicy(IsAdditive = true, HistoryGuard = true, PrimaryKeyHeader = "Service ID", FileRole = FileAttachmentRole.ProofOnly, ReviewMode = ReviewMode.None)]
 [ExcelTable("ServicesTable")]
 public record VehicleService : VehicleChildRecord
 {
@@ -494,10 +513,12 @@ public record VehicleService : VehicleChildRecord
     /// <summary>Server-assigned 1:1 Internal Project (project_master.project_id) whose claims price this row.</summary>
     [ExcelColumn("Project Code")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Server-assigned internal project", AllowManualOverride = false)]
     public string ProjectCode { get; set; } = string.Empty;
 
     [ExcelColumn("Cost")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Sum of linked claims", AllowManualOverride = false)]
     public decimal? Cost { get; set; }
 
     [ExcelColumn("Remarks")]
@@ -508,6 +529,7 @@ public record VehicleService : VehicleChildRecord
 // 4. WORKSHOPS DIRECTORY TABLE ("WorkshopsTable")
 // =========================================================================
 
+[TablePolicy(PrimaryKeyHeader = "Workshop ID")]
 [ExcelTable("WorkshopsTable")]
 public record Workshop
 {
@@ -559,12 +581,22 @@ public record Workshop
 // 5. VEHICLE INSURANCE & INSURANCE COMPANIES ("InsurancesTable", "InsuranceCompaniesTable")
 // =========================================================================
 
+[TablePolicy(IsAdditive = true, HistoryGuard = true, PrimaryKeyHeader = "Insurance Renewal ID", RequiredFileHeader = "Source File", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
 [ExcelTable("InsurancesTable")]
-public record VehicleInsurance : VehicleRenewalRecord
+public record VehicleInsurance : VehicleRenewalRecord, IReviewableRow
 {
     [ExcelColumn("Insurance Renewal ID", isRequired: true)]
     [ColumnDefault(DefaultKind.AutoIncrement)]
     public long InsuranceID { get; set; }
+
+    /// <summary>Unified review state (<c>review_status</c>); existing rows default to Approved. Optional column: templates without it still bind.</summary>
+    [ExcelColumn("Review Status")]
+    [ColumnRule("ReviewStatusList", IsRequired = false)]
+    public ReviewStatus ReviewStatus { get; set; } = ReviewStatus.Approved;
+
+    public string ReviewReason { get; set; } = string.Empty;
+    public string ReviewedBy { get; set; } = string.Empty;
+    public DateTime? ReviewedAt { get; set; }
 
     // 1. Primary Mapped Column (Stored in Database)
     [ExcelColumn("Insurance Number", isRequired: true)]
@@ -604,6 +636,7 @@ public record VehicleInsurance : VehicleRenewalRecord
     public InsuranceStatus Status { get; set; } = InsuranceStatus.Active;
 }
 
+[TablePolicy(PrimaryKeyHeader = "Insurance Company")]
 [ExcelTable("InsuranceCompaniesTable")]
 public record InsuranceCompanyRecord
 {
@@ -639,6 +672,7 @@ public record InsuranceCompanyRecord
     public DateTime? ServerUpdatedAt { get; set; }
 }
 
+[TablePolicy(IsAdditive = true, HistoryGuard = true, PrimaryKeyHeader = "Insurance Claim ID", FileRole = FileAttachmentRole.ProofOnly, ReviewMode = ReviewMode.WorkflowStatus)]
 [ExcelTable("InsuranceClaimsTable")]
 public record InsuranceClaim : VehicleChildRecord
 {
@@ -693,11 +727,13 @@ public record InsuranceClaim : VehicleChildRecord
     /// <summary>Server-assigned 1:1 Internal Project (project_master.project_id) whose claims price this row.</summary>
     [ExcelColumn("Project Code")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Server-assigned internal project", AllowManualOverride = false)]
     public string ProjectCode { get; set; } = string.Empty;
 
     /// <summary>Claim-sourced (sum of linked "In" claims) or read-only legacy DB value.</summary>
     [ExcelColumn("Claim Amount")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Sum of linked In claims", AllowManualOverride = false)]
     public decimal? ClaimAmount { get; set; }
 
     [ExcelColumn("Remarks")]
@@ -708,12 +744,22 @@ public record InsuranceClaim : VehicleChildRecord
 // 6. PERMITS, ROAD TAXES, AND INSPECTIONS TABLES
 // =========================================================================
 
+[TablePolicy(IsAdditive = true, HistoryGuard = true, PrimaryKeyHeader = "Permit ID", RequiredFileHeader = "Source File", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
 [ExcelTable("PermitsTable")]
-public record VehiclePermit : VehicleRenewalRecord
+public record VehiclePermit : VehicleRenewalRecord, IReviewableRow
 {
     [ExcelColumn("Permit ID", isRequired: true)]
     [ColumnDefault(DefaultKind.AutoIncrement)]
     public long PermitID { get; set; }
+
+    /// <summary>Unified review state (<c>review_status</c>); existing rows default to Approved. Optional column: templates without it still bind.</summary>
+    [ExcelColumn("Review Status")]
+    [ColumnRule("ReviewStatusList", IsRequired = false)]
+    public ReviewStatus ReviewStatus { get; set; } = ReviewStatus.Approved;
+
+    public string ReviewReason { get; set; } = string.Empty;
+    public string ReviewedBy { get; set; } = string.Empty;
+    public DateTime? ReviewedAt { get; set; }
 
     [ExcelColumn("Permit Type")]
     [ColumnRule("VehiclePermitTypeList", IsRequired = false)]
@@ -727,12 +773,22 @@ public record VehiclePermit : VehicleRenewalRecord
     public VehiclePermitStatus Status { get; set; } = VehiclePermitStatus.Active;
 }
 
+[TablePolicy(IsAdditive = true, HistoryGuard = true, PrimaryKeyHeader = "Road Tax ID", RequiredFileHeader = "Source File", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
 [ExcelTable("RoadTaxesTable")]
-public record RoadTax : VehicleRenewalRecord
+public record RoadTax : VehicleRenewalRecord, IReviewableRow
 {
     [ExcelColumn("Road Tax ID", isRequired: true)]
     [ColumnDefault(DefaultKind.AutoIncrement)]
     public long RoadTaxID { get; set; }
+
+    /// <summary>Unified review state (<c>review_status</c>); existing rows default to Approved. Optional column: templates without it still bind.</summary>
+    [ExcelColumn("Review Status")]
+    [ColumnRule("ReviewStatusList", IsRequired = false)]
+    public ReviewStatus ReviewStatus { get; set; } = ReviewStatus.Approved;
+
+    public string ReviewReason { get; set; } = string.Empty;
+    public string ReviewedBy { get; set; } = string.Empty;
+    public DateTime? ReviewedAt { get; set; }
 
     [ExcelColumn("Status", isRequired: true)]
     [ColumnRule("RoadTaxStatusList", IsRequired = true)]
@@ -741,12 +797,22 @@ public record RoadTax : VehicleRenewalRecord
     public RoadTaxStatus Status { get; set; } = RoadTaxStatus.Active;
 }
 
+[TablePolicy(IsAdditive = true, HistoryGuard = true, PrimaryKeyHeader = "Inspection ID", RequiredFileHeader = "Source File", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
 [ExcelTable("InspectionsTable")]
-public record Inspection : VehicleChildRecord
+public record Inspection : VehicleChildRecord, IReviewableRow
 {
     [ExcelColumn("Inspection ID", isRequired: true)]
     [ColumnDefault(DefaultKind.AutoIncrement)]
     public long InspectionID { get; set; }
+
+    /// <summary>Unified review state (<c>review_status</c>); existing rows default to Approved. Optional column: templates without it still bind.</summary>
+    [ExcelColumn("Review Status")]
+    [ColumnRule("ReviewStatusList", IsRequired = false)]
+    public ReviewStatus ReviewStatus { get; set; } = ReviewStatus.Approved;
+
+    public string ReviewReason { get; set; } = string.Empty;
+    public string ReviewedBy { get; set; } = string.Empty;
+    public DateTime? ReviewedAt { get; set; }
 
     [ExcelColumn("Schedule Date In")]
     [ColumnDefault(DefaultKind.Today)]
@@ -767,10 +833,12 @@ public record Inspection : VehicleChildRecord
     /// <summary>Server-assigned 1:1 Internal Project (project_master.project_id) whose claims price this row.</summary>
     [ExcelColumn("Project Code")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Server-assigned internal project", AllowManualOverride = false)]
     public string ProjectCode { get; set; } = string.Empty;
 
     [ExcelColumn("Cost")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Sum of linked claims", AllowManualOverride = false)]
     public decimal? Amount { get; set; }
 
     [ExcelColumn("Status")]
@@ -802,15 +870,26 @@ public record Inspection : VehicleChildRecord
 // 7. ODOMETER LOGS & FUEL CARDS ("OdometersTable", "FuelCardsTable")
 // =========================================================================
 
+[TablePolicy(IsAdditive = true, HistoryGuard = true, PrimaryKeyHeader = "Fuel Transaction ID", RequiredFileHeader = "Source File", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
 [ExcelTable("OdometersTable")]
-public record OdometerLog : VehicleChildRecord
+public record OdometerLog : VehicleChildRecord, IReviewableRow
 {
     [ExcelColumn("Fuel Transaction ID", isRequired: true)]
     [ColumnDefault(DefaultKind.AutoIncrement)]
     public long OdometerID { get; set; }
 
+    /// <summary>Unified review state (<c>review_status</c>); existing rows default to Approved. Optional column: templates without it still bind.</summary>
+    [ExcelColumn("Review Status")]
+    [ColumnRule("ReviewStatusList", IsRequired = false)]
+    public ReviewStatus ReviewStatus { get; set; } = ReviewStatus.Approved;
+
+    public string ReviewReason { get; set; } = string.Empty;
+    public string ReviewedBy { get; set; } = string.Empty;
+    public DateTime? ReviewedAt { get; set; }
+
     [ExcelColumn("Date", isRequired: true)]
     [ColumnDefault(DefaultKind.Today)]
+    [ColumnFromFile("Source File", FileExtractors.FuelStatementImport)]
     public DateOnly Date { get; set; } = DateOnly.FromDateTime(DateTime.Today);
 
     // 1. Stored Primary Foreign Key
@@ -835,6 +914,7 @@ public record OdometerLog : VehicleChildRecord
     public decimal? OdometerBefore { get; set; }
 
     [ExcelColumn("Current Odometer", isRequired: true)]
+    [ColumnFromFile("Source File", FileExtractors.FuelStatementImport)]
     public decimal CurrentOdometer { get; set; } = 0m;
 
     [JsonIgnore]
@@ -846,6 +926,7 @@ public record OdometerLog : VehicleChildRecord
     [ColumnRule("FuelCardsTable[Fuel Card Number]", IsRequired = false, IsWarningOnly = true)]
     [ColumnSync("Fuel Company", "FuelCardsTable[Fuel Card Number]", "FuelCardsTable[Fuel Company Names]")]
     [ColumnSync("Card Owner", "FuelCardsTable[Fuel Card Number]", "FuelCardsTable[Card Owner Name]")]
+    [ColumnFromFile("Source File", FileExtractors.FuelStatementImport)]
     public string FuelCardNumber { get; set; } = string.Empty;
 
     [JsonIgnore]
@@ -858,26 +939,33 @@ public record OdometerLog : VehicleChildRecord
     public string FuelCompany { get; set; } = string.Empty;
 
     [ExcelColumn("Station Name")]
+    [ColumnFromFile("Source File", FileExtractors.FuelStatementImport)]
     public string StationName { get; set; } = string.Empty;
 
     [ExcelColumn("Receipt Number")]
+    [ColumnFromFile("Source File", FileExtractors.FuelStatementImport)]
     public string ReceiptNumber { get; set; } = string.Empty;
 
     [ExcelColumn("Fuel Type")]
+    [ColumnFromFile("Source File", FileExtractors.FuelStatementImport)]
     public string FuelType { get; set; } = string.Empty;
 
     [ExcelColumn("Price at Fueling")]
     [ColumnFormat(ColumnFormatKind.PricePerLiter)]
+    [ColumnFromFile("Source File", FileExtractors.FuelStatementImport)]
     public decimal PriceAtFueling { get; set; } = 0.00m;
 
     [ExcelColumn("Fuel Amount")]
     [ColumnFormat(ColumnFormatKind.Liters)]
+    [ColumnFromFile("Source File", FileExtractors.FuelStatementImport)]
     public decimal FuelAmount { get; set; } = 0.00m;
 
     [ExcelColumn("Transaction Amount")]
+    [ColumnFromFile("Source File", FileExtractors.FuelStatementImport)]
     public decimal Amount { get; set; } = 0.00m;
 
     [ExcelColumn("Time")]
+    [ColumnFromFile("Source File", FileExtractors.FuelStatementImport)]
     public string Time { get; set; } = string.Empty;
 
     [ExcelColumn("Remarks")]
@@ -895,6 +983,7 @@ public record OdometerLog : VehicleChildRecord
     public string SourceFileName { get; set; } = string.Empty;
 }
 
+[TablePolicy(PrimaryKeyHeader = "Fuel Card Number")]
 [ExcelTable("FuelCardsTable")]
 public record FuelCardRecord
 {
@@ -930,6 +1019,7 @@ public record FuelCardRecord
     public DateTime? ServerUpdatedAt { get; set; }
 }
 
+[TablePolicy(PrimaryKeyHeader = "Fuel Company Names")]
 [ExcelTable("FuelCompanyNamesTable")]
 public record FuelCompanyNameRecord
 {
@@ -943,6 +1033,8 @@ public record FuelCompanyNameRecord
 // 8. VEHICLE SUMMARY (read-only "VehicleSummaryTable"; never saved)
 // =========================================================================
 
+[ColumnOrigin(DataOriginKind.Derived, Detail = "VehicleManager summary mapper", AllowManualOverride = false)]
+[TablePolicy(IsPersisted = false)]
 [ExcelTable("VehicleSummaryTable")]
 public record VehicleSummaryRow
 {

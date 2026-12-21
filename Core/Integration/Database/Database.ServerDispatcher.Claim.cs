@@ -866,6 +866,9 @@ WHERE claim_id = @ClaimId
                 conn.Execute(SqlClaimInsertColumns + ";", row, trans);
                 assigned.Add((c, id));
                 touchedIds.Add(id);
+                if (c.ClaimId > 0 && c.ClaimId != id)
+                    SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.RemapKey("ClaimsTable",
+                        c.ClaimId.ToString(CultureInfo.InvariantCulture), id.ToString(CultureInfo.InvariantCulture));
             }
 
             // b. No baseline (offline start): unconditional upsert by id.

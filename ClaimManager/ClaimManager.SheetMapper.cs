@@ -140,7 +140,7 @@ internal static partial class SheetMapper
         if (data != null)
         {
             // SQL Accounting rows were already skipped by RulesExtractor (Mapping.SkipValidationRow).
-            var grids = ReadClaimGrids();
+            var grids = ReadSheetTableGrids();
             // Surface blocked synced-claim edits in the Validation Task Pane (not the "Server Database Offline" dialog).
             var blockedSynced = ServerSyncCommands.FindBlockedSyncedEdits(data);
             if (blockedSynced.Count > 0)
@@ -505,7 +505,7 @@ internal static partial class SheetMapper
     // 4. DOMAIN VALIDATION
     // =========================================================================
     /// <summary>Reads one claims sheet's table as a 2D grid (no freeze: callers own the frozen scope). Null when absent / empty.</summary>
-    private static ClaimGrid? ReadClaimGrid(object wbObj, ClaimSheet sheet)
+    private static SheetTableGrid? ReadSheetTableGrid(object wbObj, ClaimSheet sheet)
     {
         try
         {
@@ -513,7 +513,7 @@ internal static partial class SheetMapper
             if (ws == null) return null;
             object? table = null;
             try { table = ws.ListObjects[sheet.TableName]; } catch { }
-            return table == null ? null : ClaimGrid.Read(table);
+            return table == null ? null : SheetTableGrid.Read(table);
         }
         catch (Exception ex)
         {
@@ -523,16 +523,16 @@ internal static partial class SheetMapper
     }
 
     /// <summary>Both claims grids keyed by Direction ("Out" / "In"); a missing sheet maps to null.</summary>
-    private static Dictionary<string, ClaimGrid?> ReadClaimGrids()
+    private static Dictionary<string, SheetTableGrid?> ReadSheetTableGrids()
     {
-        var grids = new Dictionary<string, ClaimGrid?>(StringComparer.OrdinalIgnoreCase);
+        var grids = new Dictionary<string, SheetTableGrid?>(StringComparer.OrdinalIgnoreCase);
         try
         {
             dynamic xlApp = ExcelDnaUtil.Application;
             dynamic? wb = xlApp.ActiveWorkbook;
             if (wb == null) return grids;
             using var _ = SheetOperations.Freeze((object)xlApp);
-            foreach (var sheet in ClaimSheets) grids[sheet.Direction] = ReadClaimGrid((object)wb, sheet);
+            foreach (var sheet in ClaimSheets) grids[sheet.Direction] = ReadSheetTableGrid((object)wb, sheet);
         }
         catch (Exception ex)
         {
@@ -541,7 +541,7 @@ internal static partial class SheetMapper
         return grids;
     }
 
-    private static void ValidateClaims(List<ClaimRecord> claims, IReadOnlyDictionary<string, ClaimGrid?> grids, List<ValidationIssue> errors, List<ValidationIssue> warnings)
+    private static void ValidateClaims(List<ClaimRecord> claims, IReadOnlyDictionary<string, SheetTableGrid?> grids, List<ValidationIssue> errors, List<ValidationIssue> warnings)
     {
         foreach (var sheet in ClaimSheets)
         {
@@ -596,7 +596,7 @@ internal static partial class SheetMapper
         });
     }
 
-    private static void ValidateSheetClaims(ClaimSheet sheet, List<ClaimRecord> claims, ClaimGrid? grid, List<ValidationIssue> errors, List<ValidationIssue> warnings)
+    private static void ValidateSheetClaims(ClaimSheet sheet, List<ClaimRecord> claims, SheetTableGrid? grid, List<ValidationIssue> errors, List<ValidationIssue> warnings)
     {
         bool hasClaimTypes = ServerSyncCommands.CurrentClaimTypes.Count > 0;
         var vehicleGl = ServerSyncCommands.CurrentVehicleGlAccounts;
@@ -883,7 +883,7 @@ internal static partial class SheetMapper
                 if (table != null) { editedSheet = sheet; break; }
             }
             if (table == null || editedSheet == null) return;
-            ClaimGrid? grid = ClaimGrid.Read(table);
+            SheetTableGrid? grid = SheetTableGrid.Read(table);
             if (grid == null) return;
 
             var changedRows = new SortedSet<int>();
@@ -1173,7 +1173,7 @@ internal static partial class SheetMapper
             summarySource = grid.ToClaims(editedSheet.Direction);
             // The summary always covers both sheets: add the sibling sheet's rows.
             var sibling = ReferenceEquals(editedSheet, InSheet) ? OutSheet : InSheet;
-            ClaimGrid? siblingGrid = ReadClaimGrid(wbObj, sibling);
+            SheetTableGrid? siblingGrid = ReadSheetTableGrid(wbObj, sibling);
             if (siblingGrid != null) summarySource.AddRange(siblingGrid.ToClaims(sibling.Direction));
         }
         catch (Exception ex)
@@ -1241,7 +1241,7 @@ internal static partial class SheetMapper
                     if (!sheetWs.TryGetValue(sheet, out object? wsObj))
                     {
                         // Untouched sibling sheet: only read it for the Claim Summary.
-                        ClaimGrid? siblingGrid = ReadClaimGrid(wb, sheet);
+                        SheetTableGrid? siblingGrid = ReadSheetTableGrid(wb, sheet);
                         if (siblingGrid != null) summaryRows.AddRange(siblingGrid.ToClaims(sheet.Direction));
                         continue;
                     }
@@ -1310,7 +1310,7 @@ internal static partial class SheetMapper
                 return;
             }
 
-            ClaimGrid? grid = ClaimGrid.Read((object)table);
+            SheetTableGrid? grid = SheetTableGrid.Read((object)table);
             int r = grid == null ? 0 : Convert.ToInt32((object)cell.Row) - grid.FirstRow + 1;
             if (grid == null || r < 1 || r > grid.RowCount)
             {
@@ -1484,7 +1484,7 @@ internal static partial class SheetMapper
             object? table = null;
             try { table = ws.ListObjects[sheet.TableName]; } catch { }
             if (table == null) return false;
-            ClaimGrid? grid = ClaimGrid.Read(table);
+            SheetTableGrid? grid = SheetTableGrid.Read(table);
             if (grid == null) return false;
 
             int idCol = grid.Col(HdrClaimId);
@@ -1626,120 +1626,36 @@ internal static partial class SheetMapper
     // =========================================================================
     // 7. BULK 2D GRID OVER CLAIMSTABLE (one read, one write per dirty column span)
     // =========================================================================
-    private sealed class ClaimGrid
+    /// <summary>Lightweight records for the summary (no rule healing / validation); Direction comes from the sheet.</summary>
+    internal static List<ClaimRecord> ToClaims(this SheetTableGrid grid, string direction)
     {
-        private readonly dynamic _body;
-        private readonly object?[,] _data;
-        private readonly Dictionary<int, (int Min, int Max)> _dirty = new();
-
-        public string[] Headers { get; }
-        public int FirstRow { get; }
-        public int FirstCol { get; }
-        public int RowCount { get; }
-        public int ColCount { get; }
-
-        private ClaimGrid(object body, object?[,] data, string[] headers, int firstRow, int firstCol, int rows, int cols)
+        int date = grid.Col("Receipt Date"), proj = grid.Col(HdrProjectId), type = grid.Col(HdrClaimType), glc = grid.Col(HdrGlCode), amt = grid.Col(HdrAmount),
+            tax = grid.Col(HdrTaxAmount), status = grid.Col("Status"), staff = grid.Col("Staff ID"), id = grid.Col("Claim ID"), flowCol = grid.Col(HdrFlowType);
+        var list = new List<ClaimRecord>();
+        for (int r = 1; r <= grid.RowCount; r++)
         {
-            _body = body; _data = data; Headers = headers;
-            FirstRow = firstRow; FirstCol = firstCol; RowCount = rows; ColCount = cols;
-        }
+            string claimType = grid.Text(r, type);
+            string glCode = glc > 0 ? grid.Text(r, glc) : string.Empty;
+            decimal amount = grid.Decimal(r, amt);
+            if (claimType.Length == 0 && glCode.Length == 0 && amount == 0m) continue;
 
-        public static ClaimGrid? Read(object tableObj)
-        {
-            dynamic table = tableObj;
-            object? bodyObj = table.DataBodyRange;
-            if (bodyObj == null) return null;
-            dynamic body = bodyObj;
-            int cols = Convert.ToInt32((object)table.ListColumns.Count);
-            int rows = Convert.ToInt32((object)body.Rows.Count);
-            if (rows == 0 || cols == 0) return null;
-            int firstRow = Convert.ToInt32((object)body.Row);
-            int firstCol = Convert.ToInt32((object)body.Column);
-
-            object headerRange = table.HeaderRowRange;
-            object[,] hdr = TableMapper.GetRange2DValues(headerRange, 1, cols);
-            var headers = new string[cols];
-            for (int c = 1; c <= cols; c++) headers[c - 1] = TableMapper.NormalizeHeader(hdr[1, c]?.ToString() ?? string.Empty);
-            object[,] data = TableMapper.GetRange2DValues(bodyObj, rows, cols);
-            return new ClaimGrid(bodyObj, data, headers, firstRow, firstCol, rows, cols);
-        }
-
-        /// <summary>1-based column index of <paramref name="header"/>; 0 when absent.</summary>
-        public int Col(string header)
-        {
-            string key = TableMapper.NormalizeHeader(header);
-            for (int i = 0; i < Headers.Length; i++)
-                if (string.Equals(Headers[i], key, StringComparison.OrdinalIgnoreCase)) return i + 1;
-            return 0;
-        }
-
-        public object? Raw(int r, int c) => c > 0 ? _data[r, c] : null;
-
-        /// <summary>COM cell of the data body at 1-based grid coordinates.</summary>
-        public object Cell(int r, int c) => _body.Cells[r, c];
-
-        public string Text(int r, int c) => SheetMapperHelper.CleanString(Raw(r, c));
-
-        public decimal Decimal(int r, int c) =>
-            TableMapper.ConvertValue(Raw(r, c), typeof(decimal)) is decimal d ? d : 0m;
-
-        public void Set(int r, int c, object? value)
-        {
-            if (c <= 0) return;
-            object? current = _data[r, c];
-            bool same = value is double dv
-                ? current is double cv && Math.Abs(cv - dv) < 0.0000001
-                : string.Equals(current?.ToString() ?? string.Empty, value?.ToString() ?? string.Empty, StringComparison.Ordinal);
-            if (same) return;
-
-            _data[r, c] = value;
-            _dirty[c] = _dirty.TryGetValue(c, out var span) ? (Math.Min(span.Min, r), Math.Max(span.Max, r)) : (r, r);
-        }
-
-        public void WriteDirtyColumns(object wsObj)
-        {
-            dynamic ws = wsObj;
-            foreach (var (c, (min, max)) in _dirty)
+            var c = new ClaimRecord
             {
-                var block = new object?[max - min + 1, 1];
-                for (int r = min; r <= max; r++) block[r - min, 0] = _data[r, c];
-                dynamic range = ws.Range[_body.Cells[min, c], _body.Cells[max, c]];
-                range.Value2 = block;
-            }
-            _dirty.Clear();
+                ClaimId = TableMapper.ConvertValue(grid.Raw(r, id), typeof(long)) is long l ? l : 0,
+                ReceiptDate = TableMapper.ConvertValue(grid.Raw(r, date), typeof(DateOnly)) is DateOnly d && d.Year > 1900 ? d : null,
+                ProjectId = RowDelta.NormUpperKey(grid.Text(r, proj)),
+                StaffId = TableMapper.ConvertValue(grid.Raw(r, staff), typeof(long)) is long s ? s : 0,
+                ClaimType = claimType,
+                ResolvedGlCode = glCode,
+                Amount = amount,
+                TaxAmount = grid.Decimal(r, tax),
+                Direction = direction,
+                FlowType = grid.Text(r, flowCol),
+                Status = Enum.TryParse<ClaimStatus>(grid.Text(r, status), ignoreCase: true, out var st) ? st : ClaimStatus.Pending_Approval
+            };
+            c.TotalAmount = c.Amount + c.TaxAmount;
+            list.Add(c);
         }
-
-        /// <summary>Lightweight records for the summary (no rule healing / validation); Direction comes from the sheet.</summary>
-        public List<ClaimRecord> ToClaims(string direction)
-        {
-            int date = Col("Receipt Date"), proj = Col(HdrProjectId), type = Col(HdrClaimType), glc = Col(HdrGlCode), amt = Col(HdrAmount),
-                tax = Col(HdrTaxAmount), status = Col("Status"), staff = Col("Staff ID"), id = Col("Claim ID"), flowCol = Col(HdrFlowType);
-            var list = new List<ClaimRecord>();
-            for (int r = 1; r <= RowCount; r++)
-            {
-                string claimType = Text(r, type);
-                string glCode = glc > 0 ? Text(r, glc) : string.Empty;
-                decimal amount = Decimal(r, amt);
-                if (claimType.Length == 0 && glCode.Length == 0 && amount == 0m) continue;
-
-                var c = new ClaimRecord
-                {
-                    ClaimId = TableMapper.ConvertValue(Raw(r, id), typeof(long)) is long l ? l : 0,
-                    ReceiptDate = TableMapper.ConvertValue(Raw(r, date), typeof(DateOnly)) is DateOnly d && d.Year > 1900 ? d : null,
-                    ProjectId = RowDelta.NormUpperKey(Text(r, proj)),
-                    StaffId = TableMapper.ConvertValue(Raw(r, staff), typeof(long)) is long s ? s : 0,
-                    ClaimType = claimType,
-                    ResolvedGlCode = glCode,
-                    Amount = amount,
-                    TaxAmount = Decimal(r, tax),
-                    Direction = direction,
-                    FlowType = Text(r, flowCol),
-                    Status = Enum.TryParse<ClaimStatus>(Text(r, status), ignoreCase: true, out var st) ? st : ClaimStatus.Pending_Approval
-                };
-                c.TotalAmount = c.Amount + c.TaxAmount;
-                list.Add(c);
-            }
-            return list;
-        }
+        return list;
     }
 }

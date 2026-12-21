@@ -190,6 +190,7 @@ public record ScheduleRecord
     public bool HasPublicHolidaysSheet { get; set; }
 }
 
+[TablePolicy(PrimaryKeyHeader = "Holiday Date")]
 [ExcelTable("PublicHolidaysTable")]
 public record PublicHolidayRecord
 {
@@ -207,8 +208,9 @@ public record PublicHolidayRecord
 // 3. ATTENDANCE ENTRIES ("AttendanceEntriesTable") - APPEND-ONLY EVENT LOG
 // =========================================================================
 
+[TablePolicy(IsAdditive = true, HistoryGuard = true, FileRole = FileAttachmentRole.ProofOnly, ReviewMode = ReviewMode.ApprovableRejectable)]
 [ExcelTable("AttendanceEntriesTable")]
-public record AttendanceEntry
+public record AttendanceEntry : IReviewableRow
 {
     /// <summary>Database surrogate key; never shown in Excel.</summary>
     public long EntryId { get; set; }
@@ -253,10 +255,28 @@ public record AttendanceEntry
     [ColumnRule(IsRequired = false)]
     public string OverrideReason { get; set; } = string.Empty;
 
-    /// <summary>Thumbprint / Manual / SKSB_App / Admin rows default to approved; WhatsApp and Telegram rows wait for an admin.</summary>
-    [ExcelColumn("Is Approved")]
-    [ColumnRule(IsRequired = false)]
-    public bool IsApproved { get; set; } = true;
+    private ReviewStatus _reviewStatus = ReviewStatus.Approved;
+
+    /// <summary>Unified review state. Thumbprint rows are always <see cref="ReviewStatus.Approved"/> (auto-approved).</summary>
+    [ExcelColumn("Review Status")]
+    [ColumnRule("ReviewStatusList", IsRequired = false)]
+    public ReviewStatus ReviewStatus
+    {
+        get => ReviewPolicy.IsAutoApprovedSource(Source) ? ReviewStatus.Approved : _reviewStatus;
+        set => _reviewStatus = ReviewPolicy.Normalize(value, ReviewMode.ApprovableRejectable, ReviewPolicy.IsAutoApprovedSource(Source));
+    }
+
+    public string ReviewReason { get; set; } = string.Empty;
+    public string ReviewedBy { get; set; } = string.Empty;
+    public DateTime? ReviewedAt { get; set; }
+
+    /// <summary>Legacy compat (DMZ_Bots <c>is_approved</c>): true only when <see cref="ReviewStatus"/> is Approved.</summary>
+    [JsonIgnore]
+    public bool IsApproved
+    {
+        get => ReviewStatus == ReviewStatus.Approved;
+        set => ReviewStatus = value ? ReviewStatus.Approved : (ReviewStatus == ReviewStatus.Rejected ? ReviewStatus.Rejected : ReviewStatus.Pending_Review);
+    }
 
     [ExcelColumn("Photo / Proof", aliases: new[] { "WhatsApp Picture" })]
     [ColumnRule(IsRequired = false)]
@@ -388,6 +408,8 @@ public sealed class AttendanceProofEval
 // 4. DAILY WORKER ATTENDANCE ("DailyAttendanceTable") - ONE ROW PER WORKER PER DAY
 // =========================================================================
 
+[ColumnOrigin(DataOriginKind.Derived, Detail = "Attendance rollup", AllowManualOverride = false)]
+[TablePolicy(IsPersisted = false)]
 [ExcelTable("DailyAttendanceTable")]
 public record DailyWorkerAttendance
 {
@@ -550,6 +572,7 @@ public record DailyProjectSchedule
 /// <summary>General project category (iJob/MWO/PVT/Other) = lazily promoted to a Draft project; Duty = daily non-project duty that stays a <c>DISPATCH:&lt;NAME&gt;</c> slot.</summary>
 public enum DailyDispatchCategory { iJob, MWO, PVT, Other, Duty, None }
 
+[TablePolicy(PrimaryKeyHeader = "Order")]
 [ExcelTable("DailyDispatchTable")]
 public record DailyDispatchRule
 {
@@ -604,6 +627,7 @@ public static class DailyDispatchTokens
 // 6. WORKER PREFERENCE TABLE ("WorkerPreferencesTable")
 // =========================================================================
 
+[TablePolicy(PrimaryKeyHeader = "Staff ID")]
 [ExcelTable("WorkerPreferencesTable")]
 public record WorkerPreference
 {
@@ -631,6 +655,7 @@ public record WorkerPreference
     /// <summary>Read-only: derived from StaffManager's valid vehicle / skill licenses on every load.</summary>
     [ExcelColumn("Licensed Skills")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Valid staff licenses (StaffManager)", AllowManualOverride = false)]
     public List<string> LicensedSkills { get; set; } = new();
 
     [ExcelColumn("Other Skills")]
@@ -674,6 +699,7 @@ public record WorkerPreference
 // 7. TEAM TABLE ("TeamTable" on the Preference sheet)
 // =========================================================================
 
+[TablePolicy(PrimaryKeyHeader = "Team Name")]
 [ExcelTable("TeamTable")]
 public record TeamRecord
 {
@@ -702,6 +728,7 @@ public record TeamRecord
 // 7b. SKILLS TABLE ("SkillsTable" on the Preference sheet)
 // =========================================================================
 
+[TablePolicy(PrimaryKeyHeader = "Skills")]
 [ExcelTable("SkillsTable")]
 public record ScheduleSkillRecord
 {
@@ -723,6 +750,7 @@ public record ScheduleSkillRecord
 // 7c. PROJECT SKILL REQUIREMENTS TABLE ("ProjectRequirementsTable" on Preference)
 // =========================================================================
 
+[TablePolicy(PrimaryKeyHeader = "Project Type")]
 [ExcelTable("ProjectRequirementsTable")]
 public record ProjectSkillRequirement
 {
@@ -747,6 +775,7 @@ public record ProjectSkillRequirement
 // 8. PROJECT-TYPE REQUIREMENTS (editable mapping on 'Lookups')
 // =========================================================================
 
+[TablePolicy(PrimaryKeyHeader = "Project Type")]
 [ExcelTable("ProjectTypeRequirementsTable")]
 public record ProjectTypeRequirement
 {
@@ -767,6 +796,7 @@ public record ProjectTypeRequirement
 // 9. ICON LEGEND (editable mapping on 'Lookups')
 // =========================================================================
 
+[TablePolicy(PrimaryKeyHeader = "Skill / Vehicle Type")]
 [ExcelTable("SkillIconsTable")]
 public record SkillIcon
 {

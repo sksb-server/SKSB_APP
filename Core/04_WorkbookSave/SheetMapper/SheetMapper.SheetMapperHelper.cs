@@ -255,6 +255,88 @@ public static class SheetMapperHelper
         return null;
     }
 
+    // =========================================================================
+    // OPTIONAL TABLE / SHEET HELPERS
+    // =========================================================================
+
+    /// <summary>True when <paramref name="ws"/> holds a ListObject named <paramref name="tableName"/>.</summary>
+    public static bool HasListObject(dynamic? ws, string tableName)
+    {
+        if (ws == null) return false;
+        try { _ = ws.ListObjects[tableName]; return true; }
+        catch { return false; }
+    }
+
+    /// <summary>First worksheet matching any alias (case-insensitive exact lookup); null when none exist.</summary>
+    public static dynamic? TryGetWorksheet(dynamic? wb, params string[] sheetAliases)
+    {
+        if (wb == null) return null;
+        foreach (var alias in sheetAliases)
+        {
+            try { dynamic ws = wb.Sheets[alias]; if (ws != null) return ws; } catch { }
+        }
+        return null;
+    }
+
+    /// <summary>Reads an optional table; empty list when the sheet/table is absent or the read fails (logged).</summary>
+    public static List<T> ExtractOptionalTable<T>(dynamic? wb, string sheetName, string tableName, string logTag) where T : new()
+    {
+        try
+        {
+            dynamic? ws = TryGetWorksheet(wb, sheetName);
+            if (ws == null || !HasListObject(ws, tableName)) return new List<T>();
+            return TableMapper.ExtractFromTable<T>((object)ws, tableName);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error($"[{logTag}] Failed reading optional table '{tableName}'", ex);
+            return new List<T>();
+        }
+    }
+
+    /// <summary>Writes an optional table; no-op when the sheet/table is absent, failures are logged.</summary>
+    public static void PopulateOptionalTable<T>(dynamic? wb, string sheetName, string tableName, IReadOnlyList<T> data, string logTag) where T : new()
+    {
+        try
+        {
+            dynamic? ws = TryGetWorksheet(wb, sheetName);
+            if (ws == null || !HasListObject(ws, tableName)) return;
+            TableMapper.PopulateTableSafe<T>((object)ws, tableName, data.ToList());
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error($"[{logTag}] Failed populating optional table '{tableName}'", ex);
+        }
+    }
+
+    /// <summary>
+    /// Applies per-row number formats to <paramref name="valueBody"/> (single-column body), one COM write per contiguous run of
+    /// identical formats. A null format leaves the row untouched.
+    /// </summary>
+    public static void ApplyColumnNumberFormats(object wsObj, object valueBodyObj, int rows, Func<int, string?> formatAt)
+    {
+        dynamic ws = wsObj, valueBody = valueBodyObj;
+        int runStart = -1;
+        string? runFmt = null;
+        for (int i = 0; i <= rows; i++)
+        {
+            string? fmt = i < rows ? formatAt(i) : null;
+            if (fmt == runFmt && i < rows) continue;
+
+            if (runFmt != null && runStart >= 0)
+            {
+                try
+                {
+                    dynamic runRange = ws.Range[valueBody.Cells[runStart + 1, 1], valueBody.Cells[i, 1]];
+                    runRange.NumberFormat = runFmt;
+                }
+                catch { }
+            }
+            runStart = i;
+            runFmt = fmt;
+        }
+    }
+
     /// <summary>
     /// DEBUG-only audit listing the location and dimensions of each inspected table after a populate pass.
     /// Written to the runtime log via <see cref="AppLogger"/> (no popup); compiles to a no-op in Release builds.

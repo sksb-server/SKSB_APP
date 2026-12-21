@@ -21,6 +21,7 @@ public class Events : ManagerEventsBase<ScheduleRecord>
     {
         ModuleName = "Schedule Manager",
         ServerTableName = "daily_project_schedules",
+        ProvenanceTableKeys = new[] { "DailyProjectSchedule", "AttendanceEntriesTable", "WorkerPreferencesTable", "PublicHolidaysTable", "TeamTable", "SkillsTable", "ProjectRequirementsTable", "DailyDispatchTable" },
         WindowCaption = "Schedule_Manager",
         MasterSheetAliases = SheetMapper.MasterSheetAliases,
         MasterTableName = SheetMapper.MasterTableName,
@@ -64,6 +65,17 @@ public class Events : ManagerEventsBase<ScheduleRecord>
         // Startup / "Load from System": bundled best-effort thumbprint terminal sync (online + editable only), then the
         // schedule; also refreshes the SQL Payroll public holiday calendar for the session.
         FetchFromServer = () => ServerSyncCommands.FetchSchedule(CurrentDate(), refreshPayrollCalendar: true),
+        HydrateProvenance = sched =>
+        {
+            foreach (var e in sched.AttendanceEntries ?? new())
+            {
+                if (e.EntryId <= 0 || e.Source == AttendanceSource.Manual) continue;
+                string ext = e.Source == AttendanceSource.Thumbprint ? SKSB_App.Core.Types.Attributes.ExternalSystems.ZkTeco
+                    : SKSB_App.Core.Types.Attributes.ExternalSystems.Telegram;
+                SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.SeedRowSource("AttendanceEntriesTable",
+                    e.EntryId.ToString(System.Globalization.CultureInfo.InvariantCulture), ext);
+            }
+        },
         // Ribbon status label: unsaved board slots / dismissals / entries + local draft & pending-upload extras (cached).
         CountUnsavedDrafts = SheetMapper.CountUnsavedDrafts,
         // "Load from System" keeps drafts and only offers to discard the ones that conflict with the server copy.

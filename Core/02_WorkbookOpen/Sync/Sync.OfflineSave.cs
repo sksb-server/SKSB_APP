@@ -181,6 +181,7 @@ public static class OfflineSave
                         var (success, dbError) = contract.SaveToServer(pendingData!);
                         if (success)
                         {
+                            contract.FlushProvenance();
                             OfflineSnapshot.ClearPendingSnapshot<T>();
                             AppLogger.Info("Committed pending snapshot to server successfully. Calling PopulateWorksheet...");
 

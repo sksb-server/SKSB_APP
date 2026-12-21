@@ -31,6 +31,7 @@ git rev-parse --abbrev-ref HEAD; git status --short; git log -n 5 --oneline; git
   - They are not on `main` / `master`.
   - There are unexpected untracked/temporary files (never commit `SKSB_Release_Package.zip`, `publish_staging/`, `*.log`, or `*.tmp`).
 - **Pre-flight DB Ownership Check (`sksb-db` MCP `query`):** Confirm no function or table in `app` or `debug` is owned by a role other than `sksb_server` (`pg_proc` + `pg_tables` where owner `<> 'sksb_server'`). If any mismatch is found, warn or fix it before publishing so Release clients' `EnsureSchema()` cannot fail with `42501`.
+- **Check Sibling `DMZ_Bots` Repo (read-only):** Run `git -C C:\Users\sksb-\Documents\Codes\DMZ_Bots status --short; git -C C:\Users\sksb-\Documents\Codes\DMZ_Bots log -n 3 --oneline` so you can report in Step 3 whether `DMZ_Bots` (`dmz_bot`, `db_gatekeeper`, `ai_service`) should also be deployed live during this release.
 
 ### 2. Draft Update Details & Git Commit Description
 Prepare two clear outputs based on the actual diff:
@@ -48,6 +49,7 @@ Present the following summary to the user and ask for confirmation (skip only if
 - **Update Details (`release_notes.json`):** bullet list
 - **Git Commit Message:** subject + body
 - **Files to Commit:** summary of modified/new files (plus `version.json` and `release_notes.json` updated by `publish.ps1`)
+- **`DMZ_Bots` Live Deploy:** `Skip` or `Deploy (Target: all|gatekeeper|ai|dmz_bot)` — explicitly confirm before running `DMZ_Bots\scripts\publish.ps1 -ConfirmLive`.
 
 ### 4. Publish via `publish.ps1`
 Run `publish.ps1` **before** committing so the updated `version.json` and `release_notes.json` are included in the same release commit:
@@ -82,6 +84,13 @@ Once `publish.ps1` reports `DEPLOYMENT SUCCESS!`:
    git push
    ```
    *(If the branch has no upstream yet, use `git push -u origin <branch>`.)*
+
+### 5b. Deploy `DMZ_Bots` Live (Only If Confirmed in Step 3)
+If the user explicitly confirmed deploying `DMZ_Bots` as part of this `SKSB_App` release:
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File "C:\Users\sksb-\Documents\Codes\DMZ_Bots\scripts\publish.ps1" -Target all -ConfirmLive
+```
+*(Or narrow `-Target` to `gatekeeper`, `ai`, or `dmz_bot` if only one service changed. Commit/push any `DMZ_Bots` changes separately in that repo per `cross-repo-routing.md`. Skip this step completely if the user did not confirm a live `DMZ_Bots` deploy.)*
 
 ### 6. Report Result
 Reply concisely with:

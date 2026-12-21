@@ -49,7 +49,7 @@ public static class AiAppHelpIndex
     {
         "common.", "loading.", "tableMapper.", "startup.", "save.overlay.", "saveNotify.", "auth.", "netDiag.", "update.",
         "exitConflict.", "validation.", "valPane.", "dict.", "bugReport.", "comments.", "notifications.", "sortDialog.",
-        "import.", "staff.import.", "vehicle.fuelImport.", "schedule.drafts.", "sheet.status."
+        "import.", "staff.import.", "schedule.drafts.", "sheet.status."
     };
 
     private static readonly string[] _uiIncludePrefixes = { "module.", "ribbon.", "report.ribbon.", "portal.", "aiSearch." };

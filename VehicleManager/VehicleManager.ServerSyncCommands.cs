@@ -57,6 +57,8 @@ internal static class ServerSyncCommands
         SaveAuxiliarySnapshots(workshops, insuranceCompanies, fuelCards, fuelCompanies);
         var (localDrafts, serverVehicles) = PartitionPersonalDrafts(vehicleList ?? new List<VehicleRecord>());
         PersonalDraftStore.Save(localDrafts);
+        InheritChildPlates(serverVehicles);
+        SheetMapper.PartitionAndPersistChildDrafts(serverVehicles, allowClearDrafts: true);
         OfflineSnapshot.SaveOfflineSnapshot(serverVehicles);
     }
 
@@ -159,6 +161,44 @@ internal static class ServerSyncCommands
         RowDelta.Norm(o.ReceiptNumber), RowDelta.Norm(o.FuelType), RowDelta.Norm(o.PriceAtFueling, FuelDecimals), RowDelta.Norm(o.FuelAmount, FuelDecimals),
         RowDelta.Norm(o.Amount), RowDelta.Norm(o.Time), RowDelta.Norm(o.Remarks));
 
+    // Core fingerprints (Remarks / note-only fields excluded): a saved row without proof may still take Remarks-only
+    // edits, while any core edit requires a Source File (SourceFilePolicy).
+    private static string RenewalCoreFingerprint(VehicleRenewalRecord r) => RowDelta.JoinFields(
+        RowDelta.NormUpperKey(r.VehiclePlate), RowDelta.Norm(r.RenewDate), RowDelta.Norm(r.ExpiryDate), ClaimIdLinkHelper.NormalizeIds(r.ClaimIds));
+
+    private static string RoadTaxCoreFingerprint(RoadTax r) => RowDelta.JoinFields(
+        RowDelta.Norm(r.RoadTaxID), RenewalCoreFingerprint(r), r.Status.ToString());
+
+    private static string PermitCoreFingerprint(VehiclePermit p) => RowDelta.JoinFields(
+        RowDelta.Norm(p.PermitID), RenewalCoreFingerprint(p), p.PermitType.ToString(), p.Status.ToString());
+
+    private static string InsuranceCoreFingerprint(VehicleInsurance i) => RowDelta.JoinFields(
+        RowDelta.Norm(i.InsuranceID), RenewalCoreFingerprint(i), RowDelta.Norm(i.InsuranceNumber), RowDelta.Norm(i.InsuranceCompany),
+        i.InsuranceType.ToString(), i.Status.ToString());
+
+    private static string InspectionCoreFingerprint(Inspection i) => RowDelta.JoinFields(
+        RowDelta.Norm(i.InspectionID), RowDelta.NormUpperKey(i.VehiclePlate), RowDelta.Norm(i.ScheduleDateIn), RowDelta.Norm(i.DateOut), RowDelta.Norm(i.ExpiryDate),
+        ClaimIdLinkHelper.NormalizeIds(i.ClaimIds), i.Status.ToString(), RowDelta.Norm(i.Address));
+
+    private static string OdometerCoreFingerprint(OdometerLog o) => RowDelta.JoinFields(
+        RowDelta.Norm(o.OdometerID), RowDelta.NormUpperKey(o.VehiclePlate), RowDelta.Norm(o.Date), RowDelta.Norm(o.StaffID), RowDelta.Norm(o.Project),
+        RowDelta.Norm(o.CurrentOdometer, OdoDecimals), RowDelta.Norm(o.FuelCardNumber), RowDelta.Norm(o.FuelCompany), RowDelta.Norm(o.StationName),
+        RowDelta.Norm(o.ReceiptNumber), RowDelta.Norm(o.FuelType), RowDelta.Norm(o.PriceAtFueling, FuelDecimals), RowDelta.Norm(o.FuelAmount, FuelDecimals),
+        RowDelta.Norm(o.Amount), RowDelta.Norm(o.Time));
+
+    // Saved-row / core-modified probes used by SheetMapper's ChildSourceFileRule definitions.
+    internal static bool IsSavedRoadTax(long id) => id > 0 && RoadTaxBaseline.ContainsKey(id);
+    internal static bool IsSavedPermit(long id) => id > 0 && PermitBaseline.ContainsKey(id);
+    internal static bool IsSavedInsurance(long id) => id > 0 && InsuranceBaseline.ContainsKey(id);
+    internal static bool IsSavedInspection(long id) => id > 0 && InspectionBaseline.ContainsKey(id);
+    internal static bool IsSavedOdometerRow(long id) => id > 0 && OdometerBaseline.ContainsKey(id);
+
+    internal static bool IsRoadTaxCoreModified(RoadTax r) => RoadTaxBaseline.IsCoreModified(r.RoadTaxID, r, RoadTaxCoreFingerprint);
+    internal static bool IsPermitCoreModified(VehiclePermit p) => PermitBaseline.IsCoreModified(p.PermitID, p, PermitCoreFingerprint);
+    internal static bool IsInsuranceCoreModified(VehicleInsurance i) => InsuranceBaseline.IsCoreModified(i.InsuranceID, i, InsuranceCoreFingerprint);
+    internal static bool IsInspectionCoreModified(Inspection i) => InspectionBaseline.IsCoreModified(i.InspectionID, i, InspectionCoreFingerprint);
+    internal static bool IsOdometerCoreModified(OdometerLog o) => OdometerBaseline.IsCoreModified(o.OdometerID, o, OdometerCoreFingerprint);
+
     private static string WorkshopFingerprint(Workshop w) => RowDelta.JoinFields(
         RowDelta.Norm(w.WorkshopID), RowDelta.Norm(w.WorkshopName), RowDelta.Norm(w.WorkshopAddress), RowDelta.Norm(w.WorkshopOwner),
         RowDelta.Norm(w.PrimaryContact), RowDelta.Norm(w.SecondaryContact));
@@ -179,20 +219,60 @@ internal static class ServerSyncCommands
         // A child query that failed must not become an (incomplete) baseline: its rows would look "Added" and be
         // re-inserted with new IDs. Without a baseline the next save upserts them by their existing IDs instead.
         void CaptureChild<T>(TableBaseline<long> baseline, string table, Func<VehicleRecord, IEnumerable<T>?> selector,
-            Func<T, long> key, Func<T, string> fingerprint) where T : VehicleChildRecord
+            Func<T, long> key, Func<T, string> fingerprint, Func<T, string>? coreFingerprint = null) where T : VehicleChildRecord
         {
             if (failedChildTables.Contains(table)) { baseline.Clear(); return; }
-            baseline.Capture(serverList.SelectMany(v => selector(v) ?? Enumerable.Empty<T>()), key, fingerprint, r => r.ServerUpdatedAt);
+            baseline.Capture(serverList.SelectMany(v => selector(v) ?? Enumerable.Empty<T>()), key, fingerprint, r => r.ServerUpdatedAt, coreFingerprint);
         }
 
         CaptureChild(MaintenanceBaseline, "vehicle_maintenance", v => v.Maintenances, m => m.MaintenanceID, MaintenanceFingerprint);
         CaptureChild(ServiceBaseline, "vehicle_services", v => v.Services, s => s.ServiceID, ServiceFingerprint);
-        CaptureChild(RoadTaxBaseline, "vehicle_road_taxes", v => v.RoadTaxes, r => r.RoadTaxID, RoadTaxFingerprint);
-        CaptureChild(InspectionBaseline, "vehicle_inspections", v => v.Inspections, i => i.InspectionID, InspectionFingerprint);
-        CaptureChild(PermitBaseline, "vehicle_permits", v => v.Permits, p => p.PermitID, PermitFingerprint);
-        CaptureChild(InsuranceBaseline, "vehicle_insurances", v => v.Insurances, i => i.InsuranceID, InsuranceFingerprint);
+        CaptureChild(RoadTaxBaseline, "vehicle_road_taxes", v => v.RoadTaxes, r => r.RoadTaxID, RoadTaxFingerprint, RoadTaxCoreFingerprint);
+        CaptureChild(InspectionBaseline, "vehicle_inspections", v => v.Inspections, i => i.InspectionID, InspectionFingerprint, InspectionCoreFingerprint);
+        CaptureChild(PermitBaseline, "vehicle_permits", v => v.Permits, p => p.PermitID, PermitFingerprint, PermitCoreFingerprint);
+        CaptureChild(InsuranceBaseline, "vehicle_insurances", v => v.Insurances, i => i.InsuranceID, InsuranceFingerprint, InsuranceCoreFingerprint);
         CaptureChild(InsuranceClaimBaseline, "vehicle_insurance_claims", v => v.InsuranceClaims, c => c.ClaimID, InsuranceClaimFingerprint);
-        CaptureChild(OdometerBaseline, "vehicle_odometers", v => v.OdometerLogs, o => o.OdometerID, OdometerFingerprint);
+        CaptureChild(OdometerBaseline, "vehicle_odometers", v => v.OdometerLogs, o => o.OdometerID, OdometerFingerprint, OdometerCoreFingerprint);
+
+        CaptureReviewBaselines(serverList, failedChildTables);
+    }
+
+    // -------------------------------------------------------------------------
+    // Baseline review status (lets SheetMapper stamp ReviewedBy / ReviewedAt only when the status actually changed)
+    // -------------------------------------------------------------------------
+    private static readonly Dictionary<(string Table, long Id), ReviewStatus> _baselineReviews = new();
+    private static readonly object _reviewSync = new();
+
+    private static void CaptureReviewBaselines(List<VehicleRecord> serverList, ISet<string> failedChildTables)
+    {
+        lock (_reviewSync)
+        {
+            _baselineReviews.Clear();
+            foreach (var v in serverList)
+            {
+                if (v == null) continue;
+                if (!failedChildTables.Contains("vehicle_permits"))
+                    foreach (var p in v.Permits ?? new()) if (p.PermitID > 0) _baselineReviews[("permit", p.PermitID)] = p.ReviewStatus;
+                if (!failedChildTables.Contains("vehicle_road_taxes"))
+                    foreach (var r in v.RoadTaxes ?? new()) if (r.RoadTaxID > 0) _baselineReviews[("road_tax", r.RoadTaxID)] = r.ReviewStatus;
+                if (!failedChildTables.Contains("vehicle_inspections"))
+                    foreach (var i in v.Inspections ?? new()) if (i.InspectionID > 0) _baselineReviews[("inspection", i.InspectionID)] = i.ReviewStatus;
+                if (!failedChildTables.Contains("vehicle_insurances"))
+                    foreach (var i in v.Insurances ?? new()) if (i.InsuranceID > 0) _baselineReviews[("insurance", i.InsuranceID)] = i.ReviewStatus;
+                if (!failedChildTables.Contains("vehicle_odometers"))
+                    foreach (var o in v.OdometerLogs ?? new()) if (o.OdometerID > 0) _baselineReviews[("odometer", o.OdometerID)] = o.ReviewStatus;
+            }
+        }
+    }
+
+    internal static bool TryGetBaselineReview(string table, long id, out ReviewStatus status)
+    {
+        lock (_reviewSync)
+        {
+            if (id > 0 && _baselineReviews.TryGetValue((table, id), out status)) return true;
+        }
+        status = default;
+        return false;
     }
 
     // =========================================================================
@@ -213,15 +293,17 @@ internal static class ServerSyncCommands
     /// </summary>
     internal static bool SaveVehiclesWithDelta(List<VehicleRecord> vehicleList, bool forceOverwrite, out string errorMessage, out IReadOnlyList<ConcurrencyConflict>? conflicts, bool allowClearDrafts = true)
     {
-        errorMessage = string.Empty;
-        conflicts = null;
         vehicleList ??= new List<VehicleRecord>();
-        try
+        return ServerSyncHelper.ExecuteDeltaSave(Module, "SaveVehiclesWithDelta", out errorMessage, out conflicts, setError =>
         {
             // 0. Personal local Drafts never reach PostgreSQL / OfflineSnapshot; only server rows continue below.
             var (localDrafts, serverVehicles) = PartitionPersonalDrafts(vehicleList);
             if (localDrafts.Count > 0 || allowClearDrafts) PersonalDraftStore.Save(localDrafts);
             vehicleList = serverVehicles;
+
+            // 0b. File-less new compliance / odometer child rows stay as personal local child Drafts.
+            InheritChildPlates(vehicleList);
+            SheetMapper.PartitionAndPersistChildDrafts(vehicleList, allowClearDrafts);
 
             // 1. Auxiliary tables from the active workbook. Startup pending-upload commit runs before
             //    PopulateWorksheet: empty sheets must not hide the auxiliary rows saved offline.
@@ -286,20 +368,7 @@ internal static class ServerSyncCommands
             SaveAuxiliarySnapshots(workshops, insuranceCompanies, fuelCards, fuelCompanies);
             OfflineSnapshot.Save(vehicleList, writeToDatabase: false);
             return true;
-        }
-        catch (ConcurrencyConflictException cex)
-        {
-            conflicts = cex.Conflicts;
-            errorMessage = cex.Message;
-            AppLogger.Warn($"[{Module}] Delta save rolled back: {cex.Conflicts.Count} concurrency conflict(s).");
-            return false;
-        }
-        catch (Exception ex)
-        {
-            errorMessage = ex.Message;
-            AppLogger.Error($"[{Module}] SaveVehiclesWithDelta failed", ex);
-            return false;
-        }
+        });
     }
 
     // =========================================================================
@@ -312,22 +381,14 @@ internal static class ServerSyncCommands
     /// </summary>
     internal static void AcceptServerConflictBaselines(IReadOnlyList<ConcurrencyConflict> conflicts)
     {
-        if (conflicts == null || conflicts.Count == 0) return;
-        if (!ServerEnvironment.IsOnline)
+        ServerSyncHelper.RefreshConflictBaselines(Module, conflicts, db =>
         {
-            AppLogger.Warn($"[{Module}] Keep Server Values: server offline, conflict baselines not refreshed.");
-            return;
-        }
-
-        int refreshed = 0;
-        try
-        {
-            var db = new PostgreSqlService();
+            int refreshed = 0;
 
             void RefreshChild<T>(string table, string idColumn, TableBaseline<long> baseline,
-                Func<object, string, T> map, Func<T, long> key, Func<T, string> fingerprint) where T : VehicleChildRecord =>
+                Func<object, string, T> map, Func<T, long> key, Func<T, string> fingerprint, Func<T, string>? coreFingerprint = null) where T : VehicleChildRecord =>
                 refreshed += RowDelta.RefreshByIds(db, conflicts, table, idColumn, baseline,
-                    r => map((object)r, ServerSyncHelper.ColumnText((object)r, "vehicle_plate")), key, fingerprint, rec => rec.ServerUpdatedAt);
+                    r => map((object)r, ServerSyncHelper.ColumnText((object)r, "vehicle_plate")), key, fingerprint, rec => rec.ServerUpdatedAt, coreFingerprint);
 
             refreshed += RowDelta.RefreshByStringKeys(db, conflicts, "vehicle_master",
                 "SELECT * FROM vehicle_master WHERE vehicle_plate = ANY(@Keys);", upperCaseKeys: true, VehicleBaseline,
@@ -335,12 +396,12 @@ internal static class ServerSyncCommands
 
             RefreshChild("vehicle_maintenance", "maintenance_id", MaintenanceBaseline, MapMaintenanceRow, m => m.MaintenanceID, MaintenanceFingerprint);
             RefreshChild("vehicle_services", "service_id", ServiceBaseline, MapServiceRow, s => s.ServiceID, ServiceFingerprint);
-            RefreshChild("vehicle_road_taxes", "road_tax_id", RoadTaxBaseline, MapRoadTaxRow, r => r.RoadTaxID, RoadTaxFingerprint);
-            RefreshChild("vehicle_inspections", "inspection_id", InspectionBaseline, MapInspectionRow, i => i.InspectionID, InspectionFingerprint);
-            RefreshChild("vehicle_permits", "permit_id", PermitBaseline, MapPermitRow, p => p.PermitID, PermitFingerprint);
-            RefreshChild("vehicle_insurances", "insurance_id", InsuranceBaseline, MapInsuranceRow, i => i.InsuranceID, InsuranceFingerprint);
+            RefreshChild("vehicle_road_taxes", "road_tax_id", RoadTaxBaseline, MapRoadTaxRow, r => r.RoadTaxID, RoadTaxFingerprint, RoadTaxCoreFingerprint);
+            RefreshChild("vehicle_inspections", "inspection_id", InspectionBaseline, MapInspectionRow, i => i.InspectionID, InspectionFingerprint, InspectionCoreFingerprint);
+            RefreshChild("vehicle_permits", "permit_id", PermitBaseline, MapPermitRow, p => p.PermitID, PermitFingerprint, PermitCoreFingerprint);
+            RefreshChild("vehicle_insurances", "insurance_id", InsuranceBaseline, MapInsuranceRow, i => i.InsuranceID, InsuranceFingerprint, InsuranceCoreFingerprint);
             RefreshChild("vehicle_insurance_claims", "claim_id", InsuranceClaimBaseline, MapInsuranceClaimRow, c => c.ClaimID, InsuranceClaimFingerprint);
-            RefreshChild("vehicle_odometers", "odometer_id", OdometerBaseline, MapOdometerRow, o => o.OdometerID, OdometerFingerprint);
+            RefreshChild("vehicle_odometers", "odometer_id", OdometerBaseline, MapOdometerRow, o => o.OdometerID, OdometerFingerprint, OdometerCoreFingerprint);
 
             long[] workshopIds = RowDelta.ConflictIdsFor(conflicts, "vehicle_workshops");
             if (workshopIds.Length > 0)
@@ -373,16 +434,30 @@ internal static class ServerSyncCommands
             }
 
             AppLogger.Info($"[{Module}] Keep Server Values: refreshed {refreshed} conflict baseline(s) for {conflicts.Count} conflict(s).");
-        }
-        catch (Exception ex)
+        });
+    }
+
+    /// <summary>Child rows inherit the owning plate when the sheet left it blank.</summary>
+    private static void InheritChildPlates(List<VehicleRecord> vehicles)
+    {
+        foreach (var v in vehicles)
         {
-            AppLogger.Error($"[{Module}] AcceptServerConflictBaselines failed", ex);
+            if (v == null) continue;
+            void Inherit(IEnumerable<VehicleChildRecord>? rows)
+            {
+                foreach (var c in rows ?? Enumerable.Empty<VehicleChildRecord>())
+                    if (c != null && string.IsNullOrWhiteSpace(c.VehiclePlate)) c.VehiclePlate = v.VehiclePlate;
+            }
+            Inherit(v.RoadTaxes); Inherit(v.Inspections); Inherit(v.Permits); Inherit(v.Insurances); Inherit(v.OdometerLogs);
         }
     }
 
     internal static List<VehicleRecord> FetchVehicleRecords()
     {
         var list = ServerSyncHelper.FetchAuthoritativeList(Module, "VehicleRecord (all vehicle tables)", QueryVehicleRecords);
+        // Personal local child Drafts (file-less new compliance / odometer rows) merge back after baselines and
+        // server file caches were captured, under temporary IDs that never match a server row.
+        if (list != null) SheetMapper.MergePersistedChildDrafts(list);
         // Offline fallback (server query never ran): claim cache comes from its snapshot.
         VehicleClaimLink.EnsureCacheLoaded();
         return list;
@@ -480,16 +555,16 @@ internal static class ServerSyncCommands
     // -------------------------------------------------------------------------
     private static string Txt(object row, string col) => ServerSyncHelper.ColumnText(row, col);
     private static DateOnly DateOr(object row, string col, DateOnly fallback) => ServerSyncHelper.DateOrDefault(ServerSyncHelper.Col(row, col), fallback);
-    private static DateOnly? DateN(object row, string col) => ServerSyncHelper.Col(row, col) is { } raw ? DateOnly.FromDateTime(Convert.ToDateTime(raw)) : null;
-    private static decimal? DecN(object row, string col) => ServerSyncHelper.DecN(ServerSyncHelper.Col(row, col));
-    private static decimal Dec(object row, string col) => ServerSyncHelper.Dec(ServerSyncHelper.Col(row, col));
+    private static DateOnly? DateN(object row, string col) => ServerSyncHelper.DateN(row, col);
+    private static decimal? DecN(object row, string col) => ServerSyncHelper.DecN(row, col);
+    private static decimal Dec(object row, string col) => ServerSyncHelper.Dec(row, col);
     private static decimal? OdoN(object row, string col) => DecN(row, col) is decimal d ? Math.Round(d, 1) : null;
-    private static long Lng(object row, string col) => long.TryParse(Txt(row, col), NumberStyles.Integer, CultureInfo.InvariantCulture, out long v) ? v : 0;
+    private static long Lng(object row, string col) => ServerSyncHelper.Long(row, col);
     private static TEnum ParseEnum<TEnum>(object row, string col, TEnum fallback) where TEnum : struct, Enum =>
-        Enum.TryParse<TEnum>(Txt(row, col), ignoreCase: true, out var e) ? e : fallback;
+        ServerSyncHelper.ParseEnum(row, col, fallback);
     private static DateOnly Today => DateOnly.FromDateTime(DateTime.Today);
 
-    private static VehicleRecord MapVehicleRow(object v) => new()
+    private static VehicleRecord MapVehicleRow(object v) => ServerSyncHelper.ApplyReview(new VehicleRecord
     {
         VehiclePlate = Txt(v, "vehicle_plate"),
         VehicleStatus = ParseEnum(v, "status", VehicleStatus.Active),
@@ -520,7 +595,7 @@ internal static class ServerSyncCommands
         InsuranceClaims = new List<InsuranceClaim>(),
         OdometerLogs = new List<OdometerLog>(),
         ServerUpdatedAt = RowDelta.ReadUpdatedAt(v)
-    };
+    }, v);
 
     private static Maintenance MapMaintenanceRow(object m, string plate) => new()
     {
@@ -571,7 +646,7 @@ internal static class ServerSyncCommands
         ServerUpdatedAt = RowDelta.ReadUpdatedAt(s)
     };
 
-    private static RoadTax MapRoadTaxRow(object r, string plate) => new()
+    private static RoadTax MapRoadTaxRow(object r, string plate) => ServerSyncHelper.ApplyReview(new RoadTax
     {
         RoadTaxID = Lng(r, "road_tax_id"),
         VehiclePlate = plate,
@@ -585,9 +660,9 @@ internal static class ServerSyncCommands
         SourceFileId = ServerSyncHelper.Col(r, "source_file_id") != null && Lng(r, "source_file_id") is > 0 and var sfid ? sfid : null,
         SourceFileName = Txt(r, "source_file_name"),
         ServerUpdatedAt = RowDelta.ReadUpdatedAt(r)
-    };
+    }, r);
 
-    private static Inspection MapInspectionRow(object i, string plate) => new()
+    private static Inspection MapInspectionRow(object i, string plate) => ServerSyncHelper.ApplyReview(new Inspection
     {
         InspectionID = Lng(i, "inspection_id"),
         VehiclePlate = plate,
@@ -603,9 +678,9 @@ internal static class ServerSyncCommands
         SourceFileId = ServerSyncHelper.Col(i, "source_file_id") != null && Lng(i, "source_file_id") is > 0 and var sfid ? sfid : null,
         SourceFileName = Txt(i, "source_file_name"),
         ServerUpdatedAt = RowDelta.ReadUpdatedAt(i)
-    };
+    }, i);
 
-    private static VehiclePermit MapPermitRow(object p, string plate) => new()
+    private static VehiclePermit MapPermitRow(object p, string plate) => ServerSyncHelper.ApplyReview(new VehiclePermit
     {
         PermitID = Lng(p, "permit_id"),
         VehiclePlate = plate,
@@ -620,9 +695,9 @@ internal static class ServerSyncCommands
         SourceFileId = ServerSyncHelper.Col(p, "source_file_id") != null && Lng(p, "source_file_id") is > 0 and var sfid ? sfid : null,
         SourceFileName = Txt(p, "source_file_name"),
         ServerUpdatedAt = RowDelta.ReadUpdatedAt(p)
-    };
+    }, p);
 
-    private static VehicleInsurance MapInsuranceRow(object ins, string plate) => new()
+    private static VehicleInsurance MapInsuranceRow(object ins, string plate) => ServerSyncHelper.ApplyReview(new VehicleInsurance
     {
         InsuranceID = Lng(ins, "insurance_id"),
         VehiclePlate = plate,
@@ -639,13 +714,13 @@ internal static class ServerSyncCommands
         SourceFileId = ServerSyncHelper.Col(ins, "source_file_id") != null && Lng(ins, "source_file_id") is > 0 and var sfid ? sfid : null,
         SourceFileName = Txt(ins, "source_file_name"),
         ServerUpdatedAt = RowDelta.ReadUpdatedAt(ins)
-    };
+    }, ins);
 
     private static OdometerLog MapOdometerRow(object o, string plate)
     {
         // staff_id, with the legacy driven_by column as fallback
         long staffId = ServerSyncHelper.Col(o, "staff_id") != null ? Lng(o, "staff_id") : Lng(o, "driven_by");
-        return new OdometerLog
+        return ServerSyncHelper.ApplyReview(new OdometerLog
         {
             OdometerID = Lng(o, "odometer_id"),
             Date = DateOr(o, "date", Today),
@@ -667,7 +742,7 @@ internal static class ServerSyncCommands
             SourceFileId = ServerSyncHelper.Col(o, "source_file_id") != null && Lng(o, "source_file_id") is > 0 and var sfid ? sfid : null,
             SourceFileName = Txt(o, "source_file_name"),
             ServerUpdatedAt = RowDelta.ReadUpdatedAt(o)
-        };
+        }, o);
     }
 
     /// <summary>Links an uploaded source file to a saved odometer row and re-baselines it. False when the row no longer exists.</summary>
@@ -677,7 +752,7 @@ internal static class ServerSyncCommands
         if (raw == null) return false;
         var mapped = MapOdometerRow(raw, ServerSyncHelper.ColumnText(raw, "vehicle_plate"));
         OdometerFilesCoordinator.RememberSingleRow(mapped.OdometerID, mapped.SourceFileId, mapped.SourceFileName);
-        OdometerBaseline.UpsertEntry(mapped.OdometerID, OdometerFingerprint(mapped), mapped.ServerUpdatedAt);
+        OdometerBaseline.UpsertEntry(mapped.OdometerID, OdometerFingerprint(mapped), mapped.ServerUpdatedAt, OdometerCoreFingerprint(mapped));
         return true;
     }
 
@@ -703,16 +778,16 @@ internal static class ServerSyncCommands
         {
             case "vehicle_road_taxes":
                 var rt = MapRoadTaxRow(raw, plate); sfId = rt.SourceFileId; sfName = rt.SourceFileName;
-                RoadTaxBaseline.UpsertEntry(rt.RoadTaxID, RoadTaxFingerprint(rt), rt.ServerUpdatedAt); break;
+                RoadTaxBaseline.UpsertEntry(rt.RoadTaxID, RoadTaxFingerprint(rt), rt.ServerUpdatedAt, RoadTaxCoreFingerprint(rt)); break;
             case "vehicle_inspections":
                 var ins = MapInspectionRow(raw, plate); sfId = ins.SourceFileId; sfName = ins.SourceFileName;
-                InspectionBaseline.UpsertEntry(ins.InspectionID, InspectionFingerprint(ins), ins.ServerUpdatedAt); break;
+                InspectionBaseline.UpsertEntry(ins.InspectionID, InspectionFingerprint(ins), ins.ServerUpdatedAt, InspectionCoreFingerprint(ins)); break;
             case "vehicle_permits":
                 var pm = MapPermitRow(raw, plate); sfId = pm.SourceFileId; sfName = pm.SourceFileName;
-                PermitBaseline.UpsertEntry(pm.PermitID, PermitFingerprint(pm), pm.ServerUpdatedAt); break;
+                PermitBaseline.UpsertEntry(pm.PermitID, PermitFingerprint(pm), pm.ServerUpdatedAt, PermitCoreFingerprint(pm)); break;
             case "vehicle_insurances":
                 var iu = MapInsuranceRow(raw, plate); sfId = iu.SourceFileId; sfName = iu.SourceFileName;
-                InsuranceBaseline.UpsertEntry(iu.InsuranceID, InsuranceFingerprint(iu), iu.ServerUpdatedAt); break;
+                InsuranceBaseline.UpsertEntry(iu.InsuranceID, InsuranceFingerprint(iu), iu.ServerUpdatedAt, InsuranceCoreFingerprint(iu)); break;
             default: return false;
         }
         ComplianceFilesCoordinator.RememberSingleRow(dbTable, rowId, sfId, sfName);

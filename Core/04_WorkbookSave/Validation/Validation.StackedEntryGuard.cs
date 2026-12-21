@@ -43,6 +43,8 @@ public static class StackedEntryGuard
         ["InspectionsTable"] = "Vehicle Inspection",
         ["OdometersTable"] = "Odometer Log",
         ["AttendanceEntriesTable"] = "Attendance Entry",
+        ["WorkPermitsTable"] = "Work Permit",
+        ["StaffSalaryTable"] = "Staff Salary",
     };
 
     public static bool IsStackedTable(string? tableName) =>

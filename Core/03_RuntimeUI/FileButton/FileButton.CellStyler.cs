@@ -1,9 +1,10 @@
 namespace SKSB_App.Core.RuntimeUI.FileButton;
 
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
 
-public enum FileButtonState { Empty, Upload, Preview, Pending, Offline }
+public enum FileButtonState { Empty, Upload, Preview, Pending, Offline, Draft }
 
 // =========================================================================
 // SOFT-TINTED "BUTTON" CELL STYLING FOR FILE-ACTION COLUMNS
@@ -15,6 +16,52 @@ public static class FileButtonCellStyler
     private static readonly int[] Edges = { 7, 8, 9, 10, 12 }; // left, top, bottom, right, inside-horizontal
     private const int MaxAddressChars = 240;               // keep each multi-area address below Excel's 255-char limit
 
+    /// <summary>Label shown in the Source File cell of a personal local Draft row (no file attached yet).</summary>
+    public const string DraftAttachLabel = "✎ Draft · ↑ Attach";
+
+    public static bool IsDraftLabel(string? text)
+    {
+        string t = (text ?? string.Empty).Trim();
+        return t.StartsWith("✎", StringComparison.Ordinal) || t.Contains("Draft ·", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Label of a file cell with a local file queued for upload.</summary>
+    public const string PendingLabel = "◷ Pending Upload";
+
+    /// <summary>Label of an empty, attachable file cell on a saved row.</summary>
+    public const string AttachLabel = "↑ Attach";
+
+    public static bool IsPendingLabel(string? text)
+    {
+        string t = (text ?? string.Empty).Trim();
+        return t.StartsWith("◷", StringComparison.Ordinal)
+            || t.Equals(PendingLabel, StringComparison.OrdinalIgnoreCase)
+            || t.Equals("Pending Upload", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Default label classifier shared by all file-button columns.</summary>
+    public static FileButtonState ClassifyDefault(string? raw, string? emptyUploadLabel = null)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return FileButtonState.Empty;
+        string t = raw.Trim();
+        if (IsDraftLabel(t)) return FileButtonState.Draft;
+        if (IsPendingLabel(t)) return FileButtonState.Pending;
+        if (t.StartsWith("↑", StringComparison.Ordinal)
+            || t.Contains("Attach", StringComparison.OrdinalIgnoreCase)
+            || (!string.IsNullOrEmpty(emptyUploadLabel) && string.Equals(t, emptyUploadLabel, StringComparison.OrdinalIgnoreCase)))
+            return FileButtonState.Upload;
+        if (t.StartsWith("(", StringComparison.Ordinal)) return FileButtonState.Offline;
+        return FileButtonState.Preview;
+    }
+
+    /// <summary>Writes <paramref name="label"/> into one cell (frozen) and applies the matching button style.</summary>
+    public static void WriteAndStyleCell(dynamic ws, int row, int col, string label, Func<string, FileButtonState>? classify = null)
+    {
+        dynamic cell = ws.Cells[row, col];
+        SheetOperations.RunFrozen(() => { cell.Value2 = label; });
+        StyleSingleCell(cell, (classify ?? (s => ClassifyDefault(s)))(label));
+    }
+
     private readonly record struct Palette(int Fill, int Font, int Border, bool Bold);
 
     // Excel colours are BGR.
@@ -25,7 +72,8 @@ public static class FileButtonCellStyler
         FileButtonState.Upload  => new Palette(Bgr(0xDBEAFE), Bgr(0x1D4ED8), Bgr(0x93C5FD), true),
         FileButtonState.Preview => new Palette(Bgr(0xCCFBF1), Bgr(0x0F766E), Bgr(0x5EEAD4), true),
         FileButtonState.Pending => new Palette(Bgr(0xFEF3C7), Bgr(0xB45309), Bgr(0xFCD34D), true),
-        _                       => new Palette(Bgr(0xF1F5F9), Bgr(0x64748B), Bgr(0xCBD5E1), false)
+        FileButtonState.Draft   => new Palette(Bgr(0xEDE9FE), Bgr(0x6D28D9), Bgr(0xC4B5FD), true),
+        _                      => new Palette(Bgr(0xF1F5F9), Bgr(0x64748B), Bgr(0xCBD5E1), false)
     };
 
     // =========================================================================
@@ -35,6 +83,8 @@ public static class FileButtonCellStyler
     {
         try { ApplyStyle(cell, state); }
         catch (Exception ex) { AppLogger.Warn($"[FileButton] Style failed: {ex.Message}"); }
+        // Attaching / removing a file changes the row's Purple/Amber approval colours.
+        try { SKSB_App.Core.WorkbookSave.Provenance.ProvenanceApprovalStyler.RefreshRowForCell(cell); } catch { }
     }
 
     private static void ApplyStyle(dynamic range, FileButtonState state)

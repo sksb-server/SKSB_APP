@@ -115,18 +115,139 @@ public static class ServerSyncCommands
         RowDelta.Norm(l.LeaveDate),
         RowDelta.Norm(l.LeaveType),
         RowDelta.Norm(l.LeaveDay),
-        RowDelta.Norm(l.Description));
+        RowDelta.Norm(l.Description),
+        l.Status.ToString(),
+        RowDelta.Norm(l.ApprovedBy),
+        RowDelta.Norm(l.ApprovedDate));
+
+    // -------------------------------------------------------------------------
+    // Core fingerprints (Source File policy): Remarks / Description-only edits never require proof, and computed
+    // SalaryBefore is excluded so auto-chain shifts never flag untouched legacy salary rows as user-edited.
+    // -------------------------------------------------------------------------
+    private static string VehicleLicenseCoreFingerprint(VehicleLicense l) => VehicleLicenseFingerprint(l);
+
+    private static string SkillLicenseCoreFingerprint(SkillLicense l) => SkillLicenseFingerprint(l);
+
+    private static string WorkPermitCoreFingerprint(WorkPermit p) => RowDelta.JoinFields(
+        RowDelta.Norm(p.PermitID),
+        RowDelta.Norm(p.StaffID),
+        RowDelta.Norm(p.PermitNumber),
+        RowDelta.Norm(p.RenewDate),
+        RowDelta.Norm(p.ExpiryDate),
+        p.Status.ToString(),
+        RowDelta.Norm(p.Cost));
+
+    private static string StaffSalaryCoreFingerprint(StaffSalary w) => RowDelta.JoinFields(
+        w.StaffID.ToString(CultureInfo.InvariantCulture),
+        RowDelta.Norm(w.EffectiveDate),
+        w.SalaryBasis.ToString(),
+        RowDelta.Norm(w.SalaryRate));
+
+    private static string StaffLeaveCoreFingerprint(StaffLeave l) => RowDelta.JoinFields(
+        RowDelta.Norm(l.StaffID),
+        RowDelta.Norm(l.LeaveDate),
+        RowDelta.Norm(l.LeaveType),
+        RowDelta.Norm(l.LeaveDay),
+        l.Status.ToString());
 
     private static void CaptureBaselines(List<StaffRecord> serverList)
     {
         StaffBaseline.Capture(serverList, s => s.StaffID, StaffFingerprint, s => s.ServerUpdatedAt);
-        VehicleLicenseBaseline.Capture(serverList.SelectMany(s => s.VehicleLicenses), l => l.VehicleLicenseID, VehicleLicenseFingerprint, l => l.ServerUpdatedAt);
-        SkillLicenseBaseline.Capture(serverList.SelectMany(s => s.SkillLicenses), l => l.SkillLicenseID, SkillLicenseFingerprint, l => l.ServerUpdatedAt);
-        WorkPermitBaseline.Capture(serverList.SelectMany(s => s.WorkPermits), p => p.PermitID, WorkPermitFingerprint, p => p.ServerUpdatedAt);
-        StaffSalaryBaseline.Capture(serverList.SelectMany(s => s.Salaries), w => w.SalaryID, StaffSalaryFingerprint, w => w.ServerUpdatedAt);
-        StaffLeaveBaseline.Capture(serverList.SelectMany(s => s.Leaves), l => l.LeaveID, StaffLeaveFingerprint, l => l.ServerUpdatedAt);
+        VehicleLicenseBaseline.Capture(serverList.SelectMany(s => s.VehicleLicenses), l => l.VehicleLicenseID, VehicleLicenseFingerprint, l => l.ServerUpdatedAt, VehicleLicenseCoreFingerprint);
+        SkillLicenseBaseline.Capture(serverList.SelectMany(s => s.SkillLicenses), l => l.SkillLicenseID, SkillLicenseFingerprint, l => l.ServerUpdatedAt, SkillLicenseCoreFingerprint);
+        WorkPermitBaseline.Capture(serverList.SelectMany(s => s.WorkPermits), p => p.PermitID, WorkPermitFingerprint, p => p.ServerUpdatedAt, WorkPermitCoreFingerprint);
+        StaffSalaryBaseline.Capture(serverList.SelectMany(s => s.Salaries), w => w.SalaryID, StaffSalaryFingerprint, w => w.ServerUpdatedAt, StaffSalaryCoreFingerprint);
+        StaffLeaveBaseline.Capture(serverList.SelectMany(s => s.Leaves), l => l.LeaveID, StaffLeaveFingerprint, l => l.ServerUpdatedAt, StaffLeaveCoreFingerprint);
+        CaptureLeaveApprovals(serverList.SelectMany(s => s.Leaves ?? new List<StaffLeave>()));
+        CaptureReviewBaselines(serverList);
         RememberPayrollLeaveKeys(serverList);
     }
+
+    // -------------------------------------------------------------------------
+    // Baseline review status (lets SheetMapper stamp ReviewedBy / ReviewedAt only when the status actually changed)
+    // -------------------------------------------------------------------------
+    private static readonly Dictionary<(string Table, long Id), ReviewStatus> _baselineReviews = new();
+    private static readonly object _reviewSync = new();
+
+    private static void CaptureReviewBaselines(List<StaffRecord> serverList)
+    {
+        lock (_reviewSync)
+        {
+            _baselineReviews.Clear();
+            foreach (var s in serverList)
+            {
+                if (s == null) continue;
+                foreach (var l in s.VehicleLicenses ?? new()) if (l.VehicleLicenseID > 0) _baselineReviews[("vehicle", l.VehicleLicenseID)] = l.ReviewStatus;
+                foreach (var l in s.SkillLicenses ?? new()) if (l.SkillLicenseID > 0) _baselineReviews[("skill", l.SkillLicenseID)] = l.ReviewStatus;
+                foreach (var p in s.WorkPermits ?? new()) if (p.PermitID > 0) _baselineReviews[("permit", p.PermitID)] = p.ReviewStatus;
+                foreach (var w in s.Salaries ?? new()) if (w.SalaryID > 0) _baselineReviews[("salary", w.SalaryID)] = w.ReviewStatus;
+            }
+        }
+    }
+
+    internal static bool TryGetBaselineReview(string table, long id, out ReviewStatus status)
+    {
+        lock (_reviewSync)
+        {
+            if (id > 0 && _baselineReviews.TryGetValue((table, id), out status)) return true;
+        }
+        status = default;
+        return false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Baseline leave approval trail (lets SheetMapper keep Approved By / Date and handle sheets without 'Status')
+    // -------------------------------------------------------------------------
+    private static readonly Dictionary<long, (StaffLeaveStatus Status, string ApprovedBy, DateOnly? ApprovedDate)> _baselineLeaveApprovals = new();
+    private static readonly object _leaveApprovalSync = new();
+
+    private static void CaptureLeaveApprovals(IEnumerable<StaffLeave> leaves)
+    {
+        lock (_leaveApprovalSync)
+        {
+            _baselineLeaveApprovals.Clear();
+            foreach (var l in leaves)
+                if (l != null && l.LeaveID > 0) _baselineLeaveApprovals[l.LeaveID] = (l.Status, l.ApprovedBy ?? string.Empty, l.ApprovedDate);
+        }
+    }
+
+    private static void RememberLeaveApproval(StaffLeave l)
+    {
+        if (l == null || l.LeaveID <= 0) return;
+        lock (_leaveApprovalSync) _baselineLeaveApprovals[l.LeaveID] = (l.Status, l.ApprovedBy ?? string.Empty, l.ApprovedDate);
+    }
+
+    internal static bool TryGetBaselineLeaveApproval(long leaveId, out (StaffLeaveStatus Status, string ApprovedBy, DateOnly? ApprovedDate) info)
+    {
+        lock (_leaveApprovalSync)
+        {
+            if (leaveId > 0 && _baselineLeaveApprovals.TryGetValue(leaveId, out info)) return true;
+        }
+        info = default;
+        return false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Saved-row / core-modified probes (SourceFilePolicy rules)
+    // -------------------------------------------------------------------------
+    /// <summary>True once a server load captured the staff baselines (Draft partitioning is unsafe before that).</summary>
+    internal static bool HasServerBaseline => StaffBaseline.HasBaseline;
+
+    internal static bool IsSavedVehicleLicense(long id) => id > 0 && VehicleLicenseBaseline.ContainsKey(id);
+    internal static bool IsSavedSkillLicense(long id) => id > 0 && SkillLicenseBaseline.ContainsKey(id);
+    internal static bool IsSavedWorkPermit(long id) => id > 0 && WorkPermitBaseline.ContainsKey(id);
+    internal static bool IsSavedSalary(long id) => id > 0 && StaffSalaryBaseline.ContainsKey(id);
+    internal static bool IsSavedLeave(long id) => id > 0 && StaffLeaveBaseline.ContainsKey(id);
+
+    internal static bool IsVehicleLicenseCoreModified(VehicleLicense l) => VehicleLicenseBaseline.IsCoreModified(l.VehicleLicenseID, l, VehicleLicenseCoreFingerprint);
+    internal static bool IsSkillLicenseCoreModified(SkillLicense l) => SkillLicenseBaseline.IsCoreModified(l.SkillLicenseID, l, SkillLicenseCoreFingerprint);
+    internal static bool IsWorkPermitCoreModified(WorkPermit p) => WorkPermitBaseline.IsCoreModified(p.PermitID, p, WorkPermitCoreFingerprint);
+    internal static bool IsSalaryCoreModified(StaffSalary w) => StaffSalaryBaseline.IsCoreModified(w.SalaryID, w, StaffSalaryCoreFingerprint);
+    internal static bool IsLeaveCoreModified(StaffLeave l) => StaffLeaveBaseline.IsCoreModified(l.LeaveID, l, StaffLeaveCoreFingerprint);
+
+    /// <summary>True when the leave is new or any persisted field (incl. approval trail / Description) differs from the baseline.</summary>
+    internal static bool IsLeaveModified(StaffLeave l) =>
+        !StaffLeaveBaseline.TryGetFingerprint(l.LeaveID, out var fp) || !string.Equals(fp, StaffLeaveFingerprint(l), StringComparison.Ordinal);
 
     // SQL Payroll DOCKEYs seen on load / payroll resync. The sheet has no DOCKEY column, so extracted rows are
     // re-tagged from this set before saving (manual rows stay untagged and are keyed by leave_id).
@@ -165,18 +286,17 @@ public static class ServerSyncCommands
     /// baseline every row is upserted; with a baseline only changed rows are written, overwriting the server.
     /// </summary>
     public static bool SaveStaffSilent(List<StaffRecord> staffList, out string errorMessage) =>
-        SaveStaffWithDelta(staffList, forceOverwrite: true, out errorMessage, out _);
+        SaveStaffWithDelta(staffList, forceOverwrite: true, out errorMessage, out _, allowClearDrafts: false);
 
     /// <summary>
     /// Delta save: only rows that differ from the last server load are written (no hard deletes). Modified rows
     /// are checked against their server <c>updated_at</c>; on conflict nothing is saved and
     /// <paramref name="conflicts"/> lists the affected rows.
     /// </summary>
-    public static bool SaveStaffWithDelta(List<StaffRecord> staffList, bool forceOverwrite, out string errorMessage, out IReadOnlyList<ConcurrencyConflict>? conflicts)
+    public static bool SaveStaffWithDelta(List<StaffRecord> staffList, bool forceOverwrite, out string errorMessage, out IReadOnlyList<ConcurrencyConflict>? conflicts,
+        bool allowClearDrafts = true)
     {
-        errorMessage = string.Empty;
-        conflicts = null;
-        try
+        return ServerSyncHelper.ExecuteDeltaSave("StaffManager", "SaveStaffWithDelta", out errorMessage, out conflicts, setError =>
         {
             DeriveShortNames(staffList);
 
@@ -207,8 +327,12 @@ public static class ServerSyncCommands
                 foreach (var p in s.WorkPermits) if (p.StaffID == 0) p.StaffID = s.StaffID;
                 foreach (var w in s.Salaries) if (w.StaffID == 0) w.StaffID = s.StaffID;
                 foreach (var l in s.Leaves) if (l.StaffID == 0) l.StaffID = s.StaffID;
-                s.ResolveSalaryBeforeBases(); // display-only basis is not round-tripped through the sheet
             }
+
+            // File-less new child rows stay on this PC as personal Drafts; the salary chain is re-derived from
+            // the server-bound rows only (so a Draft revision never shifts a saved row's "Salary Before").
+            SheetMapper.PartitionAndPersistChildDrafts(staffList, allowClearDrafts);
+            foreach (var s in staffList) s.RecomputeSalaryChain();
             TagPayrollLeaves(staffList); // DOCKEY is not a sheet column: mirror vs. manual decides the write path
 
             var payload = new StaffDeltaPayload
@@ -241,7 +365,8 @@ public static class ServerSyncCommands
                 SKSB_App.Core.Integration.Auth.AuthRepository.SyncStaffProfilesFromStaffManager(
                     staffList.Where(s => s.StaffID > 0).Select(s => (
                         s.StaffID,
-                        s.StaffDetails.StaffShortName,
+                        // Display name priority: Nickname -> Short Name (app.users.display_name).
+                        !string.IsNullOrWhiteSpace(s.StaffDetails.Nickname) ? s.StaffDetails.Nickname.Trim() : s.StaffDetails.StaffShortName,
                         s.StaffDetails.AppUsername,
                         s.StaffDetails.Email,
                         s.StaffDetails.FallbackAccess)));
@@ -254,26 +379,23 @@ public static class ServerSyncCommands
             if (skillTypes.Count > 0) OfflineSnapshot.Save(skillTypes, writeToDatabase: false);
             OfflineSnapshot.Save(staffList, writeToDatabase: false);
             return true;
-        }
-        catch (ConcurrencyConflictException cex)
-        {
-            conflicts = cex.Conflicts;
-            errorMessage = cex.Message;
-            AppLogger.Warn($"[StaffManager] Delta save rolled back: {cex.Conflicts.Count} concurrency conflict(s).");
-            return false;
-        }
-        catch (Exception ex)
-        {
-            errorMessage = ex.Message;
-            AppLogger.Error("[StaffManager] SaveStaffWithDelta failed", ex);
-            return false;
-        }
+        });
     }
 
     /// <summary>Offline save: snapshots the staff list AND the skill license types, and queues the pending upload.</summary>
     public static void SaveStaffOffline(List<StaffRecord> staffList)
     {
         DeriveShortNames(staffList);
+        foreach (var s in staffList)
+        {
+            foreach (var l in s.VehicleLicenses) if (l.StaffID == 0) l.StaffID = s.StaffID;
+            foreach (var l in s.SkillLicenses) if (l.StaffID == 0) l.StaffID = s.StaffID;
+            foreach (var p in s.WorkPermits) if (p.StaffID == 0) p.StaffID = s.StaffID;
+            foreach (var w in s.Salaries) if (w.StaffID == 0) w.StaffID = s.StaffID;
+            foreach (var l in s.Leaves) if (l.StaffID == 0) l.StaffID = s.StaffID;
+        }
+        SheetMapper.PartitionAndPersistChildDrafts(staffList, allowClearDrafts: true);
+        foreach (var s in staffList) s.RecomputeSalaryChain();
         TagPayrollLeaves(staffList); // persisted in the JSON snapshot so the pending upload routes rows correctly
         var skillTypes = SheetMapper.ExtractSkillLicenseTypes();
         if (skillTypes.Count > 0) OfflineSnapshot.Save(skillTypes, writeToDatabase: false);
@@ -284,110 +406,22 @@ public static class ServerSyncCommands
         ServerSyncHelper.FetchAuthoritativeList("StaffManager", "SkillLicenseTypesTable", ServerSyncHelper.QuerySkillLicenseTypes);
 
     // =========================================================================
-    // 2b. LOAD (PostgreSQL baseline + optional SQL Payroll resync)
+    // 2b. LOAD (PostgreSQL / offline snapshot + personal local child Drafts)
     // =========================================================================
-    /// <summary>Advisory report of the last SQL Payroll sync, shown once after the sheets were populated.</summary>
-    private static ImportSummaryReport? _pendingPayrollReport;
-    private static readonly object _reportSync = new();
-
-    /// <summary>Startup / "Load from System" entry point: PostgreSQL baseline merged with a live SQL Payroll resync.</summary>
-    public static List<StaffRecord>? FetchAndSyncFromPayroll() => FetchStaffRecords(syncFromPayroll: true);
-
     /// <summary>
-    /// Loads staff from PostgreSQL (or the offline snapshot). With <paramref name="syncFromPayroll"/> and Online Mode,
-    /// profiles and salary history are then rebuilt from SQL Payroll (licenses / IDs / concurrency tokens kept from
-    /// PostgreSQL); if SQL Payroll is unreachable the PostgreSQL copy is returned with an advisory queued.
+    /// Loads staff from PostgreSQL (or the offline snapshot); PostgreSQL + Staff Files is the single source of truth
+    /// (no live SQL Payroll importer). Personal local child Drafts are merged back after baselines are captured.
     /// </summary>
-    public static List<StaffRecord>? FetchStaffRecords(bool syncFromPayroll = false)
+    public static List<StaffRecord>? FetchStaffRecords()
     {
         var pgRecords = ServerSyncHelper.FetchAuthoritativeList("StaffManager", "StaffRecord (all staff tables)", QueryStaffRecords);
-        if (pgRecords != null)
-        {
-            foreach (var s in pgRecords) s.RefreshCurrentSalary();
-            RememberPayrollLeaveKeys(pgRecords);
-        }
+        if (pgRecords == null) return null;
 
-        if (!syncFromPayroll || !ServerEnvironment.IsOnline)
-        {
-            if (pgRecords != null) RegisterSalarySchedules(pgRecords);
-            return pgRecords;
-        }
-
-        List<StaffRecord> merged;
-        try
-        {
-            LoadingOverlay.Report("Reading SQL Payroll (HR_EMP & salary history)...");
-            var sync = Importer.SyncFromSqlPayroll(pgRecords);
-            merged = sync.ImportedStaffs;
-            SetPendingReport(sync.ToGenericReport());
-        }
-        catch (Exception ex)
-        {
-            AppLogger.Error("[StaffManager] SQL Payroll sync failed; falling back to PostgreSQL records", ex);
-            merged = pgRecords ?? new List<StaffRecord>();
-            SetPendingReport(new ImportSummaryReport
-            {
-                SourceSystemName = "SQL Payroll",
-                EntityLabel = "staff profile(s) (from PostgreSQL)",
-                SuccessfullyImportedCount = merged.Count,
-                FilterRuleDescription = "SQL Payroll was unreachable; showing the last records saved in PostgreSQL.",
-                AdvisoryBanner = StaffImportResult.AdvisoryBannerText,
-                SkippedSectionTitle = "Advisories (Warnings)",
-                Title = "SQL Payroll Unreachable",
-                FooterHint = "Check that the SQL Payroll PC is on and reachable, then click 'Load from System' to resync.",
-                SkippedErrors = new List<ImportSkippedRecord>
-                {
-                    new()
-                    {
-                        Category = "SQL Payroll",
-                        GroupKey = "payroll.unreachable",
-                        SummaryTitle = "SQL Payroll PC could not be reached",
-                        FixGuidance = "Check that the SQL Payroll PC is powered on and reachable on the network, then click 'Load from System' to resync.",
-                        Identifier = FirebirdPayrollService.PrimaryHost,
-                        NameOrTitle = "SQL Payroll Database",
-                        Reason = $"SQL Payroll could not be reached, so staff profiles and salaries were NOT resynced and may be out of date. ({ex.Message})"
-                    }
-                }
-            });
-        }
-
-        RememberPayrollLeaveKeys(merged);
-        RegisterSalarySchedules(merged);
-        return merged;
-    }
-
-    private static void SetPendingReport(ImportSummaryReport? report)
-    {
-        lock (_reportSync) _pendingPayrollReport = report;
-    }
-
-    /// <summary>
-    /// After-load hook (macro thread, Excel state already restored): consumes the pending SQL Payroll report and shows
-    /// it when it carries any warnings / errors.
-    /// </summary>
-    public static void ShowPendingPayrollAdvisory()
-    {
-        ImportSummaryReport? report;
-        lock (_reportSync)
-        {
-            report = _pendingPayrollReport;
-            _pendingPayrollReport = null;
-        }
-        if (report == null || report.SkippedErrors.Count == 0) return;
-
-        try
-        {
-            // Modal dialog exception (CLAUDE.md Rule 5.2): Excel must repaint & respond while the dialog is open.
-            SheetOperations.UnfreezeForModal();
-
-            using var dialog = new ImportResultDialog(report, "SQL Payroll (PAY-0003.FDB) + Thumbprint Controller");
-            IWin32Window? owner = ExcelOwnerWindow.TryCreate();
-            if (owner != null) dialog.ShowDialog(owner); else dialog.ShowDialog();
-        }
-        catch (Exception ex)
-        {
-            AppLogger.Warn($"[StaffManager] Payroll advisory dialog failed: {ex.Message}");
-        }
+        RememberPayrollLeaveKeys(pgRecords);
+        SheetMapper.MergePersistedChildDrafts(pgRecords);
+        foreach (var s in pgRecords) s.RecomputeSalaryChain();
+        RegisterSalarySchedules(pgRecords);
+        return pgRecords;
     }
 
     /// <summary>
@@ -643,6 +677,7 @@ public static class ServerSyncCommands
             SkillLicenses = new List<SkillLicense>(),
             ServerUpdatedAt = RowDelta.ReadUpdatedAt(raw)
         };
+        ApplyReview(record, raw);
         return record;
     }
 
@@ -652,8 +687,15 @@ public static class ServerSyncCommands
         object? id = ServerSyncHelper.Col(raw, "source_file_id");
         row.SourceFileId = id != null && Convert.ToInt64(id, CultureInfo.InvariantCulture) is > 0 and var fid ? fid : null;
         row.SourceFileName = ServerSyncHelper.ColumnText(raw, "source_file_name").Trim();
+        if (row is IReviewableRow reviewable) ApplyReview(reviewable, raw);
         return row;
     }
+
+    /// <summary>
+    /// Copies <c>review_status</c> / <c>review_reason</c> / <c>reviewed_by</c> / <c>reviewed_at</c> when the server row has them
+    /// (pre-migration rows keep the record defaults; <see cref="StaffLeave"/> keeps its status-derived value).
+    /// </summary>
+    private static void ApplyReview(IReviewableRow row, object raw) => ServerSyncHelper.ApplyReview(row, raw);
 
     private static WorkPermit MapWorkPermitRow(dynamic wp, string staffName) => WithSourceFile(new WorkPermit
     {
@@ -713,7 +755,17 @@ public static class ServerSyncCommands
     /// Maps a <c>staff_leaves</c> row; <see cref="StaffLeave.LeaveID"/> is <c>COALESCE(payroll_dockey, leave_id)</c>
     /// (SQL Payroll mirror vs. manual entry), and <see cref="StaffLeave.PayrollDocKey"/> marks mirrored rows.
     /// </summary>
-    private static StaffLeave MapStaffLeaveRow(dynamic lr, string staffName) => WithSourceFile(new StaffLeave
+    private static StaffLeave MapStaffLeaveRow(dynamic lr, string staffName)
+    {
+        string statusText = ServerSyncHelper.ColumnText((object)lr, "status").Trim();
+        string leaveTypeText = PayrollLeaveMapper.MapStatus((string)(lr.leave_type ?? string.Empty)).ToString();
+        StaffLeaveStatus st;
+        if (statusText.Equals("Pending_Approval", StringComparison.OrdinalIgnoreCase))
+            st = !StaffLeave.IsFileExemptLeaveType(leaveTypeText) && ServerSyncHelper.Col((object)lr, "source_file_id") == null
+                ? StaffLeaveStatus.Pending_Claims : StaffLeaveStatus.Unapproved;
+        else if (!Enum.TryParse<StaffLeaveStatus>(statusText, true, out st))
+            st = StaffLeaveStatus.Approved;
+        return WithSourceFile(new StaffLeave
     {
         LeaveID = lr.payroll_dockey != null ? Convert.ToInt64(lr.payroll_dockey) : (lr.leave_id != null ? Convert.ToInt64(lr.leave_id) : 0),
         PayrollDocKey = lr.payroll_dockey != null ? Convert.ToInt64(lr.payroll_dockey) : (long?)null,
@@ -723,8 +775,22 @@ public static class ServerSyncCommands
         LeaveType = PayrollLeaveMapper.MapStatus((string)(lr.leave_type ?? string.Empty)).ToString(),
         LeaveDay = lr.leave_day != null ? Convert.ToDecimal(lr.leave_day) : 1m,
         Description = (string)(lr.description ?? string.Empty),
+        Status = st,
+        ReviewStatus = ReviewPolicy.MapLeaveStatus(st),
+        ApprovedBy = ServerSyncHelper.ColumnText((object)lr, "approved_by").Trim(),
+        ApprovedDate = ToNullableDateOnly(ServerSyncHelper.Col((object)lr, "approved_date")),
         ServerUpdatedAt = RowDelta.ReadUpdatedAt((object)lr)
     }, (object)lr);
+    }
+
+    private static DateOnly? ToNullableDateOnly(object? v) => v switch
+    {
+        DateOnly d => d,
+        DateTime dt => DateOnly.FromDateTime(dt),
+        DateTimeOffset dto => DateOnly.FromDateTime(dto.Date),
+        string s when DateTime.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.None, out var p) => DateOnly.FromDateTime(p),
+        _ => null
+    };
 
     /// <summary>
     /// Links an uploaded source file to a saved staff child row and re-baselines it (the link bumps <c>updated_at</c>).
@@ -741,19 +807,20 @@ public static class ServerSyncCommands
         {
             case "staff_vehicle_licenses":
                 var vl = MapVehicleLicenseRow(raw, string.Empty); mapped = vl;
-                VehicleLicenseBaseline.UpsertEntry(vl.VehicleLicenseID, VehicleLicenseFingerprint(vl), vl.ServerUpdatedAt); break;
+                VehicleLicenseBaseline.UpsertEntry(vl.VehicleLicenseID, VehicleLicenseFingerprint(vl), vl.ServerUpdatedAt, VehicleLicenseCoreFingerprint(vl)); break;
             case "staff_skill_licenses":
                 var sl = MapSkillLicenseRow(raw, string.Empty); mapped = sl;
-                SkillLicenseBaseline.UpsertEntry(sl.SkillLicenseID, SkillLicenseFingerprint(sl), sl.ServerUpdatedAt); break;
+                SkillLicenseBaseline.UpsertEntry(sl.SkillLicenseID, SkillLicenseFingerprint(sl), sl.ServerUpdatedAt, SkillLicenseCoreFingerprint(sl)); break;
             case "staff_work_permits":
                 var wp = MapWorkPermitRow(raw, string.Empty); mapped = wp;
-                WorkPermitBaseline.UpsertEntry(wp.PermitID, WorkPermitFingerprint(wp), wp.ServerUpdatedAt); break;
+                WorkPermitBaseline.UpsertEntry(wp.PermitID, WorkPermitFingerprint(wp), wp.ServerUpdatedAt, WorkPermitCoreFingerprint(wp)); break;
             case "staff_salaries":
                 var sr = MapStaffSalaryRow(raw, string.Empty); mapped = sr;
-                StaffSalaryBaseline.UpsertEntry(sr.SalaryID, StaffSalaryFingerprint(sr), sr.ServerUpdatedAt); break;
+                StaffSalaryBaseline.UpsertEntry(sr.SalaryID, StaffSalaryFingerprint(sr), sr.ServerUpdatedAt, StaffSalaryCoreFingerprint(sr)); break;
             case "staff_leaves":
                 var lv = MapStaffLeaveRow(raw, string.Empty); mapped = lv;
-                StaffLeaveBaseline.UpsertEntry(lv.LeaveID, StaffLeaveFingerprint(lv), lv.ServerUpdatedAt); break;
+                StaffLeaveBaseline.UpsertEntry(lv.LeaveID, StaffLeaveFingerprint(lv), lv.ServerUpdatedAt, StaffLeaveCoreFingerprint(lv));
+                RememberLeaveApproval(lv); break;
             default:
                 return false;
         }
@@ -772,37 +839,29 @@ public static class ServerSyncCommands
     /// </summary>
     public static void AcceptServerConflictBaselines(IReadOnlyList<ConcurrencyConflict> conflicts)
     {
-        if (conflicts == null || conflicts.Count == 0) return;
-        if (!ServerEnvironment.IsOnline)
+        ServerSyncHelper.RefreshConflictBaselines("StaffManager", conflicts, db =>
         {
-            AppLogger.Warn("[StaffManager] Keep Server Values: server offline, conflict baselines not refreshed.");
-            return;
-        }
-
-        try
-        {
-            var db = new PostgreSqlService();
-
             int staff = RowDelta.RefreshByIds(db, conflicts, "staff_master", "staff_id", StaffBaseline,
                 r => MapStaffRow((object)r), s => s.StaffID, StaffFingerprint, s => s.ServerUpdatedAt);
             int vehicle = RowDelta.RefreshByIds(db, conflicts, "staff_vehicle_licenses", "vehicle_license_id", VehicleLicenseBaseline,
-                r => MapVehicleLicenseRow((object)r, string.Empty), l => l.VehicleLicenseID, VehicleLicenseFingerprint, l => l.ServerUpdatedAt);
+                r => MapVehicleLicenseRow((object)r, string.Empty), l => l.VehicleLicenseID, VehicleLicenseFingerprint, l => l.ServerUpdatedAt, VehicleLicenseCoreFingerprint);
             int skill = RowDelta.RefreshByIds(db, conflicts, "staff_skill_licenses", "skill_license_id", SkillLicenseBaseline,
-                r => MapSkillLicenseRow((object)r, string.Empty), l => l.SkillLicenseID, SkillLicenseFingerprint, l => l.ServerUpdatedAt);
+                r => MapSkillLicenseRow((object)r, string.Empty), l => l.SkillLicenseID, SkillLicenseFingerprint, l => l.ServerUpdatedAt, SkillLicenseCoreFingerprint);
             int permit = RowDelta.RefreshByIds(db, conflicts, "staff_work_permits", "permit_id", WorkPermitBaseline,
-                r => MapWorkPermitRow((object)r, string.Empty), p => p.PermitID, WorkPermitFingerprint, p => p.ServerUpdatedAt);
+                r => MapWorkPermitRow((object)r, string.Empty), p => p.PermitID, WorkPermitFingerprint, p => p.ServerUpdatedAt, WorkPermitCoreFingerprint);
             int salary = RowDelta.RefreshByIds(db, conflicts, "staff_salaries", "salary_id", StaffSalaryBaseline,
-                r => MapStaffSalaryRow((object)r, string.Empty), s => s.SalaryID, StaffSalaryFingerprint, s => s.ServerUpdatedAt);
+                r => MapStaffSalaryRow((object)r, string.Empty), s => s.SalaryID, StaffSalaryFingerprint, s => s.ServerUpdatedAt, StaffSalaryCoreFingerprint);
             int leave = RowDelta.RefreshByIds(db, conflicts, "staff_leaves", ServerDispatcher.StaffLeaveKeyExpr, StaffLeaveBaseline,
-                r => MapStaffLeaveRow((object)r, string.Empty), l => l.LeaveID, StaffLeaveFingerprint, l => l.ServerUpdatedAt);
+                r =>
+                {
+                    var lv = MapStaffLeaveRow((object)r, string.Empty);
+                    RememberLeaveApproval(lv);
+                    return lv;
+                }, l => l.LeaveID, StaffLeaveFingerprint, l => l.ServerUpdatedAt, StaffLeaveCoreFingerprint);
 
             AppLogger.Info($"[StaffManager] Keep Server Values: refreshed {staff + vehicle + skill + permit + salary + leave} conflict baseline(s) " +
                 $"(staff {staff}, vehicle lic {vehicle}, skill lic {skill}, work permits {permit}, salaries {salary}, leaves {leave}).");
-        }
-        catch (Exception ex)
-        {
-            AppLogger.Error("[StaffManager] AcceptServerConflictBaselines failed", ex);
-        }
+        });
     }
 
     // =========================================================================

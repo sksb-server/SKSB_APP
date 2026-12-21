@@ -297,7 +297,7 @@ internal static class AttendanceRollupService
         punchDate.ToDateTime(punchTime) - workingDate.ToDateTime(dayStart);
 
     internal static List<AttendanceEntry> ApprovedFor(IEnumerable<AttendanceEntry> entries, DateOnly date, TimeOnly dayStartTime, TimeOnly? nextDayStartTime = null) =>
-        entries.Where(e => e.IsApproved && e.StaffID > 0 && DeviceSyncManager.IsInWorkingDay(e.Date, e.Time, date, dayStartTime, nextDayStartTime))
+        entries.Where(e => e.ReviewStatus == ReviewStatus.Approved && e.StaffID > 0 && DeviceSyncManager.IsInWorkingDay(e.Date, e.Time, date, dayStartTime, nextDayStartTime))
                .OrderBy(e => e.Date).ThenBy(e => e.Time).ToList();
 
     /// <summary>An approved Manual entry with a non-empty Override Reason: an intentional, audited override.</summary>
@@ -713,7 +713,7 @@ internal static class AttendanceRollupService
         EntryType = type,
         Source = AttendanceSource.Admin,
         OverrideReason = string.Empty,
-        IsApproved = true,
+        ReviewStatus = ReviewStatus.Approved,
         WhatsAppPicture = string.Empty
     };
 
@@ -760,7 +760,7 @@ internal static class AttendanceRollupService
         {
             foreach (var workerName in slot.Workers)
             {
-                var staff = Roster.FindStaff(workerName);
+                var staff = Roster.FindStaff(workerName, date);
                 if (staff == null) continue;
                 if (!scheduled.TryGetValue(staff.Id, out var list)) scheduled[staff.Id] = list = new List<DailyProjectSchedule>();
                 list.Add(slot);

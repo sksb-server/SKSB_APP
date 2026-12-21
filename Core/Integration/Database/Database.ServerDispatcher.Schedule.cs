@@ -636,7 +636,33 @@ public static partial class ServerDispatcher
 
         if (slots.Count > 0) conn.Execute(SqlSlotUpsert, slots, trans);
         if (attendances.Count > 0) conn.Execute(SqlDailyAttendanceUpsert, attendances, trans);
+        SyncScheduleSlotProvenance(schedule.DailyScheduleDate, slots.Select(s => (s.ProjectId, s.SlotIndex)));
         return (slots.Count, attendances.Count);
+    }
+
+    /// <summary>Records slot-level row provenance <c>{yyyy-MM-dd}|{ProjectID}|{SlotIndex}</c> and prunes removed slots of that date. Never throws.</summary>
+    private static void SyncScheduleSlotProvenance(DateOnly date, IEnumerable<(string ProjectId, int SlotIndex)> slots)
+    {
+        try
+        {
+            const string table = SKSB_App.Core.WorkbookSave.Provenance.ProvenanceRepository.ScheduleTableKey;
+            string user = SKSB_App.Core.Integration.Auth.AuthContext.ResolvedUsername;
+            string now = DateTimeOffset.UtcNow.ToString("o", System.Globalization.CultureInfo.InvariantCulture);
+            var rows = new List<SKSB_App.Core.WorkbookSave.Provenance.RowProvenanceRecord>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (projectId, slotIndex) in slots)
+            {
+                string key = SKSB_App.Core.WorkbookSave.Provenance.ProvenanceRepository.ScheduleRowKey(date, projectId, slotIndex);
+                if (!seen.Add(key)) continue;
+                if (!SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.TryGetRow(table, key, out var rec))
+                    rec = new SKSB_App.Core.WorkbookSave.Provenance.RowProvenanceRecord { TableKey = table, RowKey = key, CreatedBy = user, CreatedAt = now };
+                rec.UpdatedBy = user;
+                rec.UpdatedAt = now;
+                rows.Add(rec);
+            }
+            SKSB_App.Core.WorkbookSave.Provenance.ProvenanceRepository.UpsertAndPruneScheduleDate(date, rows);
+        }
+        catch (Exception ex) { AppLogger.Warn($"[ServerDispatcher] Schedule slot provenance skipped: {ex.Message}"); }
     }
 
     // =========================================================================
@@ -1367,7 +1393,7 @@ public static partial class ServerDispatcher
             @Sources::text[], @OverrideReasons::text[], @IsApproveds::boolean[], @WhatsappPictures::text[])
             AS t(entry_date, entry_time, staff_id, project_id, entry_type, source, override_reason, is_approved, whatsapp_picture)";
 
-    private const string SqlEntryBulkUpsert = SqlEntryBulkInsertSelect + @"
+    private const string SqlEntryBulkUpsertLegacy = SqlEntryBulkInsertSelect + @"
         ON CONFLICT (entry_date, entry_time, staff_id, entry_type, source) DO UPDATE SET
             project_id       = EXCLUDED.project_id,
             override_reason  = EXCLUDED.override_reason,
@@ -1379,9 +1405,63 @@ public static partial class ServerDispatcher
            OR attendance_entries.is_approved      IS DISTINCT FROM EXCLUDED.is_approved
            OR attendance_entries.whatsapp_picture IS DISTINCT FROM EXCLUDED.whatsapp_picture;";
 
+    // Post-migration variant (review_status_migration.sql). is_approved stays = (review_status = 'Approved') for DMZ_Bots.
+    private const string SqlEntryBulkInsertSelectReview = @"
+        INSERT INTO attendance_entries (entry_date, entry_time, staff_id, project_id, entry_type, source, override_reason, is_approved, whatsapp_picture,
+                                        review_status, review_reason, reviewed_by, reviewed_at)
+        SELECT t.entry_date::date, t.entry_time::time, t.staff_id, t.project_id, t.entry_type, t.source, t.override_reason, t.is_approved, t.whatsapp_picture,
+               t.review_status, NULLIF(t.review_reason, ''), NULLIF(t.reviewed_by, ''), NULLIF(t.reviewed_at, '')::timestamptz
+        FROM UNNEST(
+            @EntryDates::text[], @EntryTimes::text[], @StaffIds::bigint[], @ProjectIds::text[], @EntryTypes::text[],
+            @Sources::text[], @OverrideReasons::text[], @IsApproveds::boolean[], @WhatsappPictures::text[],
+            @ReviewStatuses::text[], @ReviewReasons::text[], @ReviewedBys::text[], @ReviewedAts::text[])
+            AS t(entry_date, entry_time, staff_id, project_id, entry_type, source, override_reason, is_approved, whatsapp_picture,
+                 review_status, review_reason, reviewed_by, reviewed_at)";
+
+    private const string SqlEntryBulkUpsertReview = SqlEntryBulkInsertSelectReview + @"
+        ON CONFLICT (entry_date, entry_time, staff_id, entry_type, source) DO UPDATE SET
+            project_id       = EXCLUDED.project_id,
+            override_reason  = EXCLUDED.override_reason,
+            is_approved      = EXCLUDED.is_approved,
+            whatsapp_picture = EXCLUDED.whatsapp_picture,
+            review_status    = EXCLUDED.review_status,
+            review_reason    = EXCLUDED.review_reason,
+            reviewed_by      = EXCLUDED.reviewed_by,
+            reviewed_at      = EXCLUDED.reviewed_at,
+            updated_at       = CURRENT_TIMESTAMP
+        WHERE attendance_entries.project_id       IS DISTINCT FROM EXCLUDED.project_id
+           OR attendance_entries.override_reason  IS DISTINCT FROM EXCLUDED.override_reason
+           OR attendance_entries.is_approved      IS DISTINCT FROM EXCLUDED.is_approved
+           OR attendance_entries.whatsapp_picture IS DISTINCT FROM EXCLUDED.whatsapp_picture
+           OR attendance_entries.review_status    IS DISTINCT FROM EXCLUDED.review_status
+           OR attendance_entries.review_reason    IS DISTINCT FROM EXCLUDED.review_reason
+           OR attendance_entries.reviewed_by      IS DISTINCT FROM EXCLUDED.reviewed_by;";
+
     // DO NOTHING: terminal sync never overwrites manual is_approved / override_reason / project_id edits on stored punches.
-    private const string SqlEntryBulkInsertIgnore = SqlEntryBulkInsertSelect + @"
+    private const string SqlEntryBulkInsertIgnoreLegacy = SqlEntryBulkInsertSelect + @"
         ON CONFLICT (entry_date, entry_time, staff_id, entry_type, source) DO NOTHING;";
+    private const string SqlEntryBulkInsertIgnoreReview = SqlEntryBulkInsertSelectReview + @"
+        ON CONFLICT (entry_date, entry_time, staff_id, entry_type, source) DO NOTHING;";
+
+    private static bool _attendanceReviewColumnsKnown;
+
+    /// <summary>True once <c>attendance_entries.review_status</c> exists (migration applied). Only a positive result is cached.</summary>
+    private static bool AttendanceReviewColumnsAvailable()
+    {
+        if (_attendanceReviewColumnsKnown) return true;
+        try
+        {
+            bool has = new PostgreSqlService().Query<dynamic>(
+                "SELECT 1 AS x FROM information_schema.columns WHERE table_name = 'attendance_entries' AND column_name = 'review_status' LIMIT 1;").Any();
+            _attendanceReviewColumnsKnown = has;
+            return has;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ScheduleDispatcher] review_status probe failed, using is_approved only: {ex.Message}");
+            return false;
+        }
+    }
 
     /// <summary>Inserts new attendance entries across any dates, skipping rows that already exist. Returns rows actually inserted.</summary>
     public static int InsertAttendanceEntries(IEnumerable<AttendanceEntry> entries)
@@ -1391,9 +1471,10 @@ public static partial class ServerDispatcher
         if (arrays == null) return 0;
 
         int inserted = 0;
+        bool reviewCols = AttendanceReviewColumnsAvailable();
         Db.ExecuteInTransaction((conn, trans) =>
         {
-            inserted = conn.Execute(SqlEntryBulkInsertIgnore, arrays, trans);
+            inserted = conn.Execute(reviewCols ? SqlEntryBulkInsertIgnoreReview : SqlEntryBulkInsertIgnoreLegacy, arrays, trans);
         });
         AppLogger.Info($"[PostgreSQL Upload - Terminal Sync] inserted={inserted}, attempted={arrays.EntryDates.Length}");
         return inserted;
@@ -1406,7 +1487,7 @@ public static partial class ServerDispatcher
     private static int UpsertAttendanceEntriesBulk(IDbConnection conn, IDbTransaction trans, IEnumerable<AttendanceEntry> entries)
     {
         var arrays = BuildEntryArrays(entries);
-        return arrays == null ? 0 : conn.Execute(SqlEntryBulkUpsert, arrays, trans);
+        return arrays == null ? 0 : conn.Execute(AttendanceReviewColumnsAvailable() ? SqlEntryBulkUpsertReview : SqlEntryBulkUpsertLegacy, arrays, trans);
     }
 
     private sealed class EntryArrays
@@ -1420,6 +1501,10 @@ public static partial class ServerDispatcher
         public string[] OverrideReasons { get; init; } = Array.Empty<string>();
         public bool[] IsApproveds { get; init; } = Array.Empty<bool>();
         public string[] WhatsappPictures { get; init; } = Array.Empty<string>();
+        public string[] ReviewStatuses { get; init; } = Array.Empty<string>();
+        public string[] ReviewReasons { get; init; } = Array.Empty<string>();
+        public string[] ReviewedBys { get; init; } = Array.Empty<string>();
+        public string[] ReviewedAts { get; init; } = Array.Empty<string>();
     }
 
     /// <summary>
@@ -1430,7 +1515,7 @@ public static partial class ServerDispatcher
     private static EntryArrays? BuildEntryArrays(IEnumerable<AttendanceEntry> entries)
     {
         var byKey = new Dictionary<(string Date, string Time, long StaffId, string EntryType, string Source), int>();
-        var rows = new List<(string Date, string Time, long StaffId, string ProjectId, string EntryType, string Source, string OverrideReason, bool IsApproved, string WhatsappPicture)>();
+        var rows = new List<(string Date, string Time, long StaffId, string ProjectId, string EntryType, string Source, string OverrideReason, bool IsApproved, string WhatsappPicture, string ReviewStatus, string ReviewReason, string ReviewedBy, string ReviewedAt)>();
 
         foreach (var e in entries)
         {
@@ -1445,8 +1530,12 @@ public static partial class ServerDispatcher
                 EntryType: e.EntryType.ToString(),
                 Source: e.Source.ToString(),
                 OverrideReason: e.OverrideReason ?? string.Empty,
-                IsApproved: e.IsApproved,
-                WhatsappPicture: e.WhatsAppPicture ?? string.Empty);
+                IsApproved: e.ReviewStatus == ReviewStatus.Approved,   // keeps is_approved in sync for DMZ_Bots
+                WhatsappPicture: e.WhatsAppPicture ?? string.Empty,
+                ReviewStatus: e.ReviewStatus.ToString(),
+                ReviewReason: e.ReviewReason ?? string.Empty,
+                ReviewedBy: e.ReviewedBy ?? string.Empty,
+                ReviewedAt: e.ReviewedAt?.ToString("o", CultureInfo.InvariantCulture) ?? string.Empty);
 
             var key = (row.Date, row.Time, row.StaffId, row.EntryType, row.Source);
             if (byKey.TryGetValue(key, out int idx)) rows[idx] = row; // keep last occurrence
@@ -1469,7 +1558,11 @@ public static partial class ServerDispatcher
             Sources = rows.Select(r => r.Source).ToArray(),
             OverrideReasons = rows.Select(r => r.OverrideReason).ToArray(),
             IsApproveds = rows.Select(r => r.IsApproved).ToArray(),
-            WhatsappPictures = rows.Select(r => r.WhatsappPicture).ToArray()
+            WhatsappPictures = rows.Select(r => r.WhatsappPicture).ToArray(),
+            ReviewStatuses = rows.Select(r => r.ReviewStatus).ToArray(),
+            ReviewReasons = rows.Select(r => r.ReviewReason).ToArray(),
+            ReviewedBys = rows.Select(r => r.ReviewedBy).ToArray(),
+            ReviewedAts = rows.Select(r => r.ReviewedAt).ToArray()
         };
     }
 }

@@ -5,6 +5,7 @@ using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.Security.Principal;
 using Microsoft.Win32;
+using SKSB_App.Core.Integration.Files;
 
 /// <summary>Profile-picture helpers: Windows account picture import, normalization, local cache and circular rendering.</summary>
 public static class AvatarHelper
@@ -55,10 +56,42 @@ public static class AvatarHelper
 
     /// <summary>Loads PNG/JPG/BMP, center-crops to a square and resizes to 128x128 PNG bytes.</summary>
     public static byte[] NormalizeImageFileToAvatarPng(string imagePath)
+        => NormalizeImageBytesToAvatarPng(File.ReadAllBytes(imagePath));
+
+    /// <summary>Applies JPEG EXIF orientation (0x0112) to the image in place; never throws.</summary>
+    public static void ApplyExifOrientation(Image img)
     {
-        byte[] raw = File.ReadAllBytes(imagePath);
-        using var ms = new MemoryStream(raw);
+        const int ExifOrientationId = 0x0112;
+        try
+        {
+            if (Array.IndexOf(img.PropertyIdList, ExifOrientationId) < 0) return;
+            var val = img.GetPropertyItem(ExifOrientationId)?.Value;
+            if (val == null || val.Length < 2) return;
+            ushort orient = BitConverter.ToUInt16(val, 0);
+            var rf = orient switch
+            {
+                2 => RotateFlipType.RotateNoneFlipX,
+                3 => RotateFlipType.Rotate180FlipNone,
+                4 => RotateFlipType.Rotate180FlipX,
+                5 => RotateFlipType.Rotate90FlipX,
+                6 => RotateFlipType.Rotate90FlipNone,
+                7 => RotateFlipType.Rotate270FlipX,
+                8 => RotateFlipType.Rotate270FlipNone,
+                _ => RotateFlipType.RotateNoneFlipNone
+            };
+            if (rf != RotateFlipType.RotateNoneFlipNone) img.RotateFlip(rf);
+            try { img.RemovePropertyItem(ExifOrientationId); } catch { }
+        }
+        catch { }
+    }
+
+    /// <summary>Decodes PNG/JPG/BMP bytes, center-crops to a square and resizes to 128x128 PNG bytes.</summary>
+    public static byte[] NormalizeImageBytesToAvatarPng(byte[] rawBytes)
+    {
+        ArgumentNullException.ThrowIfNull(rawBytes);
+        using var ms = new MemoryStream(rawBytes);
         using var src = new Bitmap(ms);
+        ApplyExifOrientation(src);
         int side = Math.Min(src.Width, src.Height);
         var crop = new Rectangle((src.Width - side) / 2, (src.Height - side) / 2, side, side);
         using var dst = new Bitmap(AvatarSize, AvatarSize, PixelFormat.Format32bppArgb);
@@ -87,15 +120,67 @@ public static class AvatarHelper
         return Path.Combine(dir, $"avatar_{safe}.png");
     }
 
-    public static void SaveLocalAvatar(string username, byte[] pngBytes)
+    /// <summary>File Vault path of a Telegram reference selfie (<c>staff_telegram_links.reference_photo_key</c>); empty when unset.</summary>
+    public static string NormalizeProfileVaultPath(string? referencePhotoKey)
+    {
+        string key = (referencePhotoKey ?? string.Empty).Trim().Replace('\\', '/').TrimStart('/');
+        if (key.Length == 0) return string.Empty;
+        return key.StartsWith("StaffProfiles/", StringComparison.OrdinalIgnoreCase) ? key : "StaffProfiles/" + key;
+    }
+
+    private static string GetLocalAvatarStampPath(string username) => Path.ChangeExtension(GetLocalAvatarPath(username), ".stamp");
+
+    /// <summary>Saves the cached avatar; <paramref name="photoKeyStamp"/> records which reference photo it came from (null = no stamp).</summary>
+    public static void SaveLocalAvatar(string username, byte[] pngBytes, string? photoKeyStamp = null)
     {
         try
         {
             string path = GetLocalAvatarPath(username);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             File.WriteAllBytes(path, pngBytes);
+            string stampPath = GetLocalAvatarStampPath(username);
+            if (string.IsNullOrWhiteSpace(photoKeyStamp)) { if (File.Exists(stampPath)) File.Delete(stampPath); }
+            else File.WriteAllText(stampPath, photoKeyStamp.Trim());
         }
         catch { }
+    }
+
+    /// <summary>Reference photo key the cached avatar was built from, or null when missing/unstamped.</summary>
+    public static string? LoadLocalAvatarStamp(string username)
+    {
+        try
+        {
+            string stampPath = GetLocalAvatarStampPath(username);
+            if (!File.Exists(stampPath) || !File.Exists(GetLocalAvatarPath(username))) return null;
+            string s = File.ReadAllText(stampPath).Trim();
+            return s.Length == 0 ? null : s;
+        }
+        catch { return null; }
+    }
+
+    /// <summary>
+    /// Makes the local avatar cache match the Telegram reference selfie. Empty key clears the cache (initials fallback).
+    /// Downloads only when the stamp differs or the file is missing (or <paramref name="force"/>). Returns true when a cached avatar exists.
+    /// </summary>
+    public static async Task<bool> SyncReferenceSelfieAsync(string username, string? referencePhotoKey, bool force = false, CancellationToken ct = default)
+    {
+        string key = (referencePhotoKey ?? string.Empty).Trim();
+        if (key.Length == 0) { ClearLocalAvatar(username); return false; }
+        if (!force && HasLocalAvatar(username) && string.Equals(LoadLocalAvatarStamp(username), key, StringComparison.Ordinal)) return true;
+        byte[] raw = await FileTreeClient.DownloadBytesAsync(NormalizeProfileVaultPath(key), ct).ConfigureAwait(false);
+        SaveLocalAvatar(username, NormalizeImageBytesToAvatarPng(raw), key);
+        return true;
+    }
+
+    public static bool HasLocalAvatar(string username)
+    {
+        try { return File.Exists(GetLocalAvatarPath(username)); } catch { return false; }
+    }
+
+    public static void ClearLocalAvatar(string username)
+    {
+        try { File.Delete(GetLocalAvatarPath(username)); } catch { }
+        try { File.Delete(GetLocalAvatarStampPath(username)); } catch { }
     }
 
     /// <summary>Returns a detached Image (no file lock), or null when no cached avatar exists.</summary>

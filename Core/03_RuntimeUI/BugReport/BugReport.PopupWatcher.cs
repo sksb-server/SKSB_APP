@@ -187,7 +187,7 @@ internal static class ExcelPopupWatcher
         "Open", "Save As", "Confirm Save As", "Print", "Page Setup", "Find and Replace", "Format Cells", "Go To",
         "Paste Special", "Insert", "Delete", "Sort", "Filter", "Create Table", "Name Manager", "Data Validation",
         "Protect Sheet", "Unprotect Sheet", "Excel Options", "Options", "Publish", "Export", "About Microsoft Excel",
-        "Font", "Color", "Browse", "Select", "Choose", "Report a Bug"
+        "Font", "Color", "Browse", "Select", "Choose", "Report a Bug", "How to Use "
     };
 
     private static readonly string[] IgnoredBodyPhrases =

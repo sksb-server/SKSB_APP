@@ -93,6 +93,7 @@ public static class ClaimTaxCodes
 // 2. CLAIM TYPE (SQL Accounting GL_ACC 'CO' / 'EP' accounts, "ClaimTypesTable")
 // =========================================================================
 
+[TablePolicy(PrimaryKeyHeader = "GL Code")]
 [ExcelTable("ClaimTypesTable")]
 public record ClaimTypeRecord
 {
@@ -187,6 +188,7 @@ public record VehicleGlAccountRecord
 // 4. CLAIM RECORD ("ClaimsOutTable" on "Claims Out" / "ClaimsInTable" on "Claims In")
 // =========================================================================
 
+[TablePolicy(IsAdditive = true, PrimaryKeyHeader = "Claim ID", CanonicalTableKey = "ClaimsTable", RequiredFileHeader = "Claim Files", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.WorkflowStatus)]
 [ExcelTable("ClaimsOutTable")]
 [ExcelTable("ClaimsInTable")]
 public record ClaimRecord
@@ -388,6 +390,8 @@ public record ClaimRecord
 // 5. CLAIM SUMMARY ROW ("ClaimSummaryTable", derived view; not persisted)
 // =========================================================================
 
+[ColumnOrigin(DataOriginKind.Derived, Detail = "ClaimManager summary mapper", AllowManualOverride = false)]
+[TablePolicy(IsPersisted = false)]
 [ExcelTable("ClaimSummaryTable")]
 public record ClaimSummaryRow
 {

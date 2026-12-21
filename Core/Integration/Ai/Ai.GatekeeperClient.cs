@@ -6,6 +6,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
 
 // =========================================================================
@@ -204,6 +205,25 @@ public static class AiGatekeeperClient
         }
         _tokenCache[userId] = (dto.SignatureToken, DateTime.UtcNow + _tokenTtl);
         return dto.SignatureToken;
+    }
+
+    /// <summary>Signed <c>X-User-Signature</c> for the current session user; null when offline, signed out, unconfigured, or on failure.</summary>
+    public static async Task<string?> TryGetCurrentSignedTokenAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            if (ServerEnvironment.IsOffline) return null;
+            int userId = AuthContext.CurrentSession?.UserId ?? 0;
+            if (userId <= 0) return null;
+            var (baseUrl, token) = AiSettingsRepository.GetGatekeeperConfig();
+            if (string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(token)) return null;
+            return await GetSignedTokenAsync(userId, baseUrl, token, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[AiGatekeeper] signed token unavailable: {ex.Message}");
+            return null;
+        }
     }
 
     private static async Task<T?> GetAsync<T>(int userId, string path, IEnumerable<(string Key, string? Value)> query, CancellationToken ct) where T : class

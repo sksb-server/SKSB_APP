@@ -1,4 +1,4 @@
-namespace SKSB_App.Core.RuntimeUI.Guide;
+﻿namespace SKSB_App.Core.RuntimeUI.Guide;
 
 using System.Runtime.InteropServices;
 using System.Text;
@@ -26,24 +26,24 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
     // =========================================================================
     // 1. THEME
     // =========================================================================
-    private static readonly Color PaneBack = Color.FromArgb(248, 249, 251);
+    private static readonly Color PaneBack = Color.FromArgb(248, 250, 252);
     private static readonly Color CardBack = Color.White;
     private static readonly Color CardBorder = Color.FromArgb(222, 226, 232);
-    private static readonly Color TextPrimary = Color.FromArgb(32, 33, 36);
+    private static readonly Color TextPrimary = Color.FromArgb(15, 23, 42);
     private static readonly Color TextMuted = Color.FromArgb(95, 99, 104);
     private static readonly Color Accent = Color.FromArgb(26, 115, 232);
     private static readonly Color TipCardBack = Color.FromArgb(254, 249, 231);
     private static readonly Color TipCardBorder = Color.FromArgb(245, 224, 163);
     private static readonly Color TipCardAccent = Color.FromArgb(146, 94, 0);
 
-    private static readonly (Color Back, Color Fore) BadgeRequired = (Color.FromArgb(252, 232, 230), Color.FromArgb(197, 34, 31));
-    private static readonly (Color Back, Color Fore) BadgeWarning = (Color.FromArgb(254, 247, 224), Color.FromArgb(176, 96, 0));
-    private static readonly (Color Back, Color Fore) BadgeOptional = (Color.FromArgb(241, 243, 244), Color.FromArgb(95, 99, 104));
-    private static readonly (Color Back, Color Fore) BadgeLocked = (Color.FromArgb(232, 234, 237), Color.FromArgb(60, 64, 67));
-    private static readonly (Color Back, Color Fore) BadgeDropdown = (Color.FromArgb(232, 240, 254), Color.FromArgb(25, 103, 210));
-    private static readonly (Color Back, Color Fore) BadgeSync = (Color.FromArgb(230, 244, 234), Color.FromArgb(19, 115, 51));
-    private static readonly (Color Back, Color Fore) BadgeAutoDefault = (Color.FromArgb(232, 240, 254), Color.FromArgb(29, 78, 216));
-    private static readonly (Color Back, Color Fore) BadgeType = (Color.FromArgb(228, 247, 251), Color.FromArgb(0, 113, 140));
+    private static readonly (Color Back, Color Fore) BadgeRequired = (Color.FromArgb(0xF6, 0xE9, 0xED), Color.FromArgb(0x7C, 0x35, 0x4D));
+    private static readonly (Color Back, Color Fore) BadgeWarning = (Color.FromArgb(0xFD, 0xED, 0xDA), Color.FromArgb(0x93, 0x54, 0x0A));
+    private static readonly (Color Back, Color Fore) BadgeOptional = (Color.FromArgb(0xF2, 0xF2, 0xF2), Color.FromArgb(0x66, 0x66, 0x66));
+    private static readonly (Color Back, Color Fore) BadgeLocked = (Color.FromArgb(0xE6, 0xE6, 0xE6), Color.FromArgb(0x33, 0x33, 0x33));
+    private static readonly (Color Back, Color Fore) BadgeDropdown = (Color.FromArgb(0xE6, 0xEC, 0xF3), Color.FromArgb(0x34, 0x4E, 0x6D));
+    private static readonly (Color Back, Color Fore) BadgeSync = (Color.FromArgb(0xED, 0xF0, 0xE9), Color.FromArgb(0x53, 0x61, 0x42));
+    private static readonly (Color Back, Color Fore) BadgeAutoDefault = (Color.FromArgb(0xE6, 0xEC, 0xF3), Color.FromArgb(0x34, 0x4E, 0x6D));
+    private static readonly (Color Back, Color Fore) BadgeType = (Color.FromArgb(0xEF, 0xF2, 0xE5), Color.FromArgb(0x33, 0x3A, 0x1C));
 
     private static readonly string[] GeneralTipIds =
     [
@@ -225,7 +225,7 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         string normalized = NormalizeModuleId(moduleName);
         if (string.Equals(normalized, _moduleId, StringComparison.Ordinal)) return;
         _moduleId = normalized;
-        if (!_tipDismissed) Render();
+        Render();
     }
 
     private static string NormalizeModuleId(string? moduleName)
@@ -241,6 +241,24 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
     /// Owning manager id ("schedule", "project", "staff", "vehicle"). Uses the module set via
     /// <see cref="SetModuleName"/>, falling back to the snapshot's table / sheet when unset.
     /// </summary>
+    private GuideManagerPalette CurrentPalette => GuideManagerPalette.ForManager(ResolveActiveManagerId());
+
+    private static readonly HashSet<string> ProjectSheets = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "General Projects", "Internal Projects", "Project Summary", "Companies"
+    };
+
+    private static readonly HashSet<string> StaffSheets = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "All Staffs", "Staff Salaries", "Staff Leaves", "Staff Summary", "Vehicle Licenses", "Skill Licenses", "Skill License Types"
+    };
+
+    private static readonly HashSet<string> VehicleSheets = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "All Vehicles", "Vehicle Summary", "Odometers", "Services", "Maintenances", "Permits", "Road Taxes", "Inspections",
+        "Insurances", "Insurance Claims", "Workshops", "Fuel Cards", "Fuel Company Names", "Insurance Companies"
+    };
+
     private string ResolveActiveManagerId()
     {
         if (!string.IsNullOrEmpty(_moduleId)) return _moduleId;
@@ -253,6 +271,9 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         if (StaffTables.Contains(table)) return "staff";
         if (VehicleTables.Contains(table)) return "vehicle";
         if (ClaimTables.Contains(table) || ClaimSheets.Contains(sheet)) return "claim";
+        if (ProjectSheets.Contains(sheet)) return "project";
+        if (StaffSheets.Contains(sheet)) return "staff";
+        if (VehicleSheets.Contains(sheet)) return "vehicle";
         return string.Empty;
     }
 
@@ -507,12 +528,12 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         if (s.SelectedCellCount > 1)
             AddRow(MakeLabel(Loc.Tip("guide.banner.multi", s.SelectedCellCount, s.CellAddress), width, TextMuted, italic: true));
 
-        int inner = CardInner(width);
+        int inner = CardInner(width, striped: true);
 
         // ---- Row workflow guidance (module-provided, e.g. Claim Manager Money Flow) ----
         if (s.Zone == CellZone.Data && !string.IsNullOrWhiteSpace(s.WorkflowGuidanceBody))
         {
-            var wf = NewCard(width);
+            var wf = NewCard(width, showAccentStripe: true);
             if (!string.IsNullOrWhiteSpace(s.WorkflowGuidanceTitle))
                 wf.Controls.Add(MakeLabel(s.WorkflowGuidanceTitle!, inner, TextPrimary, size: 11.5F, bold: true));
             wf.Controls.Add(MakeLabel(s.WorkflowGuidanceBody!, inner, TextPrimary));
@@ -523,7 +544,7 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         string title = displayName ?? header;
 
         // ---- Main field card (friendly, actionable) ----
-        var card = NewCard(width);
+        var card = NewCard(width, showAccentStripe: true);
 
         var headerRow = new FlowLayoutPanel
         {
@@ -569,8 +590,30 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         card.Controls.Add(BuildInspectToggle(inner, CardBack, topMargin: 6));
         AddRow(card);
 
+        if ((s.Zone == CellZone.Header || s.Zone == CellZone.Data) &&
+            (!string.IsNullOrWhiteSpace(s.ProvenanceHeadline) || !string.IsNullOrWhiteSpace(s.ProvenanceRuleLine)))
+            AddRow(BuildProvenanceCard(s, width));
+
         if (_showDetailedInspect)
             BuildDetailSections(s, width, header, title);
+    }
+
+    /// <summary>Where-this-value-comes-from card (pure managed strings from the snapshot; zero COM calls).</summary>
+    private Control BuildProvenanceCard(CellGuideSnapshot s, int width)
+    {
+        int inner = CardInner(width, striped: true);
+        var card = NewCard(width, showAccentStripe: true);
+        card.Controls.Add(MakeLabel(Loc.Tip("guide.prov.card.title"), inner, TextPrimary, size: 11.5F, bold: true));
+
+        if (!string.IsNullOrWhiteSpace(s.ProvenanceHeadline))
+            card.Controls.Add(MakeLabel(s.ProvenanceHeadline!, inner, TextPrimary));
+        if (!string.IsNullOrWhiteSpace(s.ProvenanceDetail))
+            card.Controls.Add(MakeLabel(s.ProvenanceDetail!, inner, TextMuted));
+        if (!string.IsNullOrWhiteSpace(s.ProvenanceRuleLine))
+            card.Controls.Add(MakeLabel(s.ProvenanceRuleLine!, inner, TextMuted, italic: !string.IsNullOrWhiteSpace(s.ProvenanceHeadline)));
+        if (!string.IsNullOrWhiteSpace(s.RowProvenanceLine))
+            card.Controls.Add(MakeLabel(s.RowProvenanceLine!, inner, TextMuted, size: 9F));
+        return card;
     }
 
     /// <summary>Concise "How it's calculated / filled / to enter" + "What it affects" lines for a data cell.</summary>
@@ -742,13 +785,13 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         AddRow(BuildInspectToggle(width, PaneBack, topMargin: 0));
     }
 
-    private static Label BuildRolePill(CellGuideSnapshot s)
+    private Label BuildRolePill(CellGuideSnapshot s)
     {
         string key;
         (Color Back, Color Fore) colors;
         if (s.IsStrictlyCalculated || s.IsReadOnly || s.HasExcelFormula) { key = "guide.role.readonly"; colors = BadgeLocked; }
         else if (s.IsRequired) { key = "guide.role.required"; colors = BadgeRequired; }
-        else { key = "guide.role.input"; colors = BadgeDropdown; }
+        else { key = "guide.role.input"; var pal = CurrentPalette; colors = (pal.Tint80, pal.Dark50); }
 
         var pill = MakeBadge(Loc.Tip(key), colors);
         pill.Tag = TooltipTag(key);
@@ -763,8 +806,8 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
             AutoSize = true,
             MaximumSize = new Size(width, 0),
             BackColor = back,
-            LinkColor = Accent,
-            ActiveLinkColor = Accent,
+            LinkColor = CurrentPalette.Dark50,
+            ActiveLinkColor = CurrentPalette.Dark50,
             LinkBehavior = LinkBehavior.HoverUnderline,
             Font = new Font("Segoe UI", 8.5F, FontStyle.Regular, GraphicsUnit.Point),
             Margin = new Padding(0, topMargin, 0, 4),
@@ -962,10 +1005,11 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         _content.Controls.Add(control, 0, _content.RowStyles.Count - 1);
     }
 
-    private static int CardInner(int width) => Math.Max(120, width - 26);
+    private static int CardInner(int width, bool striped = false) => Math.Max(120, width - (striped ? 29 : 26));
 
-    private static FlowLayoutPanel NewCard(int width)
+    private FlowLayoutPanel NewCard(int width, bool showAccentStripe = false)
     {
+        var palette = CurrentPalette;
         var card = new FlowLayoutPanel
         {
             FlowDirection = FlowDirection.TopDown,
@@ -973,12 +1017,20 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
             BackColor = CardBack,
-            Padding = new Padding(10, 8, 10, 8),
+            Padding = showAccentStripe ? new Padding(13, 8, 10, 8) : new Padding(10, 8, 10, 8),
             Margin = new Padding(0, 0, 0, 8),
             MinimumSize = new Size(width, 0),
             MaximumSize = new Size(width, 0),
             Tag = PickerCardTag
         };
+        if (showAccentStripe)
+        {
+            card.Paint += (_, e) =>
+            {
+                using var bar = new SolidBrush(palette.Base);
+                e.Graphics.FillRectangle(bar, 0, 0, 4, card.Height);
+            };
+        }
         card.Paint += PaintCardBorder;
         return card;
     }
@@ -990,10 +1042,11 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         e.Graphics.DrawRectangle(pen, 0, 0, c.Width - 1, c.Height - 1);
     }
 
-    private static void PaintTipCardBorder(object? sender, PaintEventArgs e)
+    private static void PaintAccentCard(Control c, PaintEventArgs e, GuideManagerPalette palette)
     {
-        if (sender is not Control c) return;
-        using var pen = new Pen(TipCardBorder);
+        using (var bar = new SolidBrush(palette.Base))
+            e.Graphics.FillRectangle(bar, 0, 0, 4, c.Height);
+        using var pen = new Pen(palette.SubTopic40);
         e.Graphics.DrawRectangle(pen, 0, 0, c.Width - 1, c.Height - 1);
     }
 
@@ -1173,6 +1226,7 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
     {
         var (tipKey, isContextual) = ResolveSpotlightTip();
         CurrentSpotlightTipKey = tipKey;
+        var palette = CurrentPalette;
 
         var card = new FlowLayoutPanel
         {
@@ -1180,23 +1234,23 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
             WrapContents = false,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            BackColor = TipCardBack,
-            Padding = new Padding(10, 7, 10, 7),
+            BackColor = palette.Tint80,
+            Padding = new Padding(13, 7, 10, 7),
             Margin = new Padding(0, 0, 0, 8),
             MinimumSize = new Size(width, 0),
             MaximumSize = new Size(width, 0),
             Tag = PickerCardTag
         };
-        card.Paint += PaintTipCardBorder;
+        card.Paint += (_, e) => PaintAccentCard(card, e, palette);
 
         string headerKey = isContextual ? "guide.spotlight.headerContext" : "guide.spotlight.headerTip";
         var header = MakeLabel(Loc.Tip(headerKey).ToUpperInvariant(),
-            CardInner(width), TipCardAccent, size: 8F, bold: true);
+            CardInner(width, striped: true), palette.Dark50, size: 8F, bold: true);
         header.Margin = new Padding(0, 0, 0, 3);
         header.Tag = TooltipTag(headerKey);
         card.Controls.Add(header);
 
-        var tipBody = MakeLabel(Loc.Tip(tipKey), CardInner(width), TextPrimary);
+        var tipBody = MakeLabel(Loc.Tip(tipKey), CardInner(width, striped: true), TextPrimary);
         tipBody.Tag = TooltipTag(tipKey);
         card.Controls.Add(tipBody);
 
@@ -1206,7 +1260,7 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
             WrapContents = false,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            BackColor = TipCardBack,
+            BackColor = palette.Tint80,
             Margin = new Padding(0, 2, 0, 0),
             Padding = Padding.Empty
         };
@@ -1215,8 +1269,8 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         {
             Text = Loc.Tip("guide.spotlight.next"),
             AutoSize = true,
-            LinkColor = TipCardAccent,
-            ActiveLinkColor = TipCardAccent,
+            LinkColor = palette.Dark50,
+            ActiveLinkColor = palette.Dark50,
             LinkBehavior = LinkBehavior.HoverUnderline,
             Font = new Font("Segoe UI", 8.5F, FontStyle.Regular, GraphicsUnit.Point),
             Margin = Padding.Empty,
@@ -1252,8 +1306,8 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
             Text = Loc.Tip("guide.spotlight.show"),
             AutoSize = true,
             MaximumSize = new Size(width, 0),
-            LinkColor = TipCardAccent,
-            ActiveLinkColor = TipCardAccent,
+            LinkColor = CurrentPalette.Dark50,
+            ActiveLinkColor = CurrentPalette.Dark50,
             LinkBehavior = LinkBehavior.HoverUnderline,
             Font = new Font("Segoe UI", 8.5F, FontStyle.Regular, GraphicsUnit.Point),
             Margin = new Padding(0, 0, 0, 6),
@@ -1303,31 +1357,32 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         };
     }
 
-    private static Label MakeSectionHeader(string text, int width)
+    private Label MakeSectionHeader(string text, int width)
     {
-        var label = MakeLabel(text.ToUpperInvariant(), width, Accent, size: 8F, bold: true);
+        var label = MakeLabel(text.ToUpperInvariant(), width, CurrentPalette.Dark50, size: 8F, bold: true);
         label.Margin = new Padding(0, 0, 0, 4);
         return label;
     }
 
-    private static readonly Color BannerBack = Color.FromArgb(232, 240, 254);
-    private static readonly Color BannerFore = Color.FromArgb(23, 78, 166);
-
     private Control BuildBannerCard(string bannerKey, int width)
     {
+        var palette = CurrentPalette;
         var card = NewCard(width);
-        card.BackColor = BannerBack;
-        var label = MakeLabel(Loc.Tip(bannerKey), CardInner(width), BannerFore);
+        card.BackColor = palette.Tint80;
+        card.Paint += (_, e) => PaintAccentCard(card, e, palette);
+        var label = MakeLabel(Loc.Tip(bannerKey), CardInner(width), palette.Dark50);
+        label.BackColor = palette.Tint80;
         label.Tag = TooltipTag(bannerKey);
         card.Controls.Add(label);
         return card;
     }
 
     /// <summary>Tinted in-card banner line (header / total zones inside the main field card).</summary>
-    private static Label MakeBannerLine(string bannerKey, int width)
+    private Label MakeBannerLine(string bannerKey, int width)
     {
-        var label = MakeLabel(Loc.Tip(bannerKey), width, BannerFore);
-        label.BackColor = BannerBack;
+        var palette = CurrentPalette;
+        var label = MakeLabel(Loc.Tip(bannerKey), width, palette.Dark50);
+        label.BackColor = palette.Tint80;
         label.Padding = new Padding(6, 4, 6, 4);
         label.Margin = new Padding(0, 6, 0, 2);
         label.Tag = TooltipTag(bannerKey);

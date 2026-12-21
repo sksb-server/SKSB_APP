@@ -15,7 +15,7 @@ public static class FileTreeTaskPaneManager
     // 1. PANE REGISTRY
     // =========================================================================
     private const int DefaultPaneWidth = 350;
-    private const string PaneTitle = "New Entry & Files";
+    private const string PaneTitle = "Server Files";
 
     private sealed class PaneEntry
     {

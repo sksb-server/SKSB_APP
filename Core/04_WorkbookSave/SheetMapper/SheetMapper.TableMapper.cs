@@ -8,6 +8,7 @@ using SKSB_App.Core.RuntimeUI.TableRowManager;
 using SKSB_App.Core.RuntimeUI.TableSort;
 using SKSB_App.Core.Types.Attributes;
 using SKSB_App.Core.WorkbookOpen.Sheet;
+using SKSB_App.Core.WorkbookSave.Provenance;
 using SKSB_App.Core.WorkbookSave.Validation;
 using System.Collections;
 using System.Globalization;
@@ -173,6 +174,7 @@ public static class TableMapper
         string tName = table.Name?.ToString() ?? "Table";
         int recordCount = records!.Count;
         using var _ = AppLogger.Scope($"PopulateTableSafe<{typeof(T).Name}>({tName}, count={recordCount})");
+        using var _provSuppress = SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.SuppressScope(includeDefaults: true);
         LoadingOverlay.Report(
             Loc.T("tableMapper.overlay.populating", Loc.TableDisplayName(tName), recordCount),
             Loc.T("tableMapper.overlay.writing"));
@@ -316,6 +318,15 @@ public static class TableMapper
                     }
                 }
 
+                // Read-Only users never see sensitive values (Edit users keep real values so saves can't overwrite the DB with "****").
+                string? maskMgrKey = TableColumnPolicy.ResolveManagerKey(tName);
+                if (TableColumnPolicy.IsColumnRestricted(tName, colHeader)
+                    && !SKSB_App.Core.Integration.Auth.AuthContext.CanEdit(maskMgrKey ?? string.Empty))
+                {
+                    for (int r = 0; r < recordCount; r++) colData[r, 0] = TableColumnPolicy.Mask;
+                    isTextFormattedCell = true;
+                }
+
                 dynamic colRange = worksheet.Range[
                     worksheet.Cells[headerRow + 1, binding.ColumnIndex],
                     worksheet.Cells[headerRow + effectiveRows, binding.ColumnIndex]
@@ -380,6 +391,12 @@ public static class TableMapper
                 try { RuleEvaluator.EvaluateAndHealTable(worksheet, table); }
                 catch (Exception healEx) { AppLogger.Warn($"[{tName}] Post-populate EvaluateAndHealTable skipped: {healEx.Message}"); }
             }
+            try
+            {
+                ProvenanceApprovalStyler.EnsureAndPopulateApprovalColumn(worksheet, table);
+                ProvenanceApprovalStyler.ApplyTableColors(worksheet, table);
+            }
+            catch (Exception apprEx) { AppLogger.Warn($"[{tName}] Approval styling skipped: {apprEx.Message}"); }
             StackedEntryGuard.CaptureTableSnapshot(worksheet, table);
         }
         catch (Exception ex)
@@ -642,9 +659,77 @@ public static class TableMapper
         return Convert.ChangeType(rawValue, underlyingType);
     }
 
+    /// <summary>
+    /// Resolves a single clicked cell to its table data cell (one header-row 2D read). Returns false when the target is
+    /// not a single data-body cell, the table fails <paramref name="tableFilter"/>, or the header fails <paramref name="headerFilter"/>.
+    /// </summary>
+    public static bool TryResolveDataCell(dynamic target, Func<string, bool>? tableFilter, Func<string, bool>? headerFilter, out ResolvedTableCell resolved)
+    {
+        resolved = default;
+        try
+        {
+            if (Convert.ToInt64((object)target.CountLarge) != 1) return false;
+
+            dynamic lo;
+            try { lo = target.ListObject; } catch { return false; }
+            if (lo == null) return false;
+            string tableName = (string)lo.Name;
+            if (tableFilter != null && !tableFilter(tableName)) return false;
+
+            dynamic? body = lo.DataBodyRange;
+            if (body == null) return false;
+            int row = (int)target.Row, col = (int)target.Column;
+            int bodyTop = (int)body.Row;
+            if (row < bodyTop || row >= bodyTop + (int)body.Rows.Count) return false;
+
+            dynamic range = lo.Range;
+            int firstCol = (int)range.Column;
+            int colCount = (int)range.Columns.Count;
+            int colIdx = col - firstCol + 1;
+            if (colIdx < 1 || colIdx > colCount) return false;
+
+            object[,] hdr = GetRange2DValues((object)lo.HeaderRowRange, 1, colCount);
+            var headers = new string[colCount];
+            for (int c = 1; c <= colCount; c++) headers[c - 1] = NormalizeHeader(hdr[1, c]?.ToString() ?? string.Empty);
+            if (headerFilter != null && !headerFilter(headers[colIdx - 1])) return false;
+
+            dynamic ws = target.Worksheet;
+            resolved = new ResolvedTableCell(ws, lo, (string)ws.Name, tableName, row, col, firstCol, colIdx, headers);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[TableMapper] TryResolveDataCell failed: {ex.Message}");
+            return false;
+        }
+    }
+
     public static string NormalizeHeader(string header) =>
         RuleRegistry.NormalizeIdentifier(
             (header ?? string.Empty).Replace("reciept", "receipt", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Lenient cell -> DateOnly (OA double, DateTime, DateOnly, parsable text); <paramref name="fallback"/> when unparsable.</summary>
+    public static DateOnly? ParseDateOnly(object? raw, DateOnly? fallback = null) => raw switch
+    {
+        DateOnly d => d,
+        double oa => DateOnly.FromDateTime(DateTime.FromOADate(oa)),
+        DateTime dt => DateOnly.FromDateTime(dt),
+        string s when DateTime.TryParse(s, out var parsed) => DateOnly.FromDateTime(parsed),
+        _ => fallback
+    };
+
+    /// <summary>Lenient cell -> long (double / long / int / parsable text); <paramref name="fallback"/> when unparsable.</summary>
+    public static long ParseLong(object? raw, long fallback = 0) => raw switch
+    {
+        double d => (long)d,
+        long l => l,
+        int i => i,
+        _ => long.TryParse(Convert.ToString(raw)?.Trim(), out long n) ? n : fallback
+    };
+
+    /// <summary>DateOnly -> OA date for a Value2 write; null clears the cell.</summary>
+    public static object? ToCellDateValue(DateOnly? date) =>
+        date.HasValue ? date.Value.ToDateTime(TimeOnly.MinValue).ToOADate() : null;
 
     /// <summary>Removes unit text ("RM", "km", "hrs", "/L", "shifts", "yrs", "days"...) and thousands separators from a typed number.</summary>
     private static string StripUnits(string text) => Regex.Replace(text, @"[^\d\.\-]", string.Empty);
@@ -799,5 +884,34 @@ public static class TableMapper
         }
 
         return bindings;
+    }
+}
+
+// =========================================================================
+// RESOLVED TABLE CELL (clicked data-body cell + normalized headers)
+// =========================================================================
+public readonly record struct ResolvedTableCell(dynamic Worksheet, dynamic ListObject, string SheetName, string TableName,
+    int Row, int Col, int FirstCol, int ColIndex, string[] NormalizedHeaders)
+{
+    /// <summary>Reads one cell of the clicked row by header (single COM call); null when the header is absent.</summary>
+    public object? ReadRowCell(string header)
+    {
+        string key = TableMapper.NormalizeHeader(header);
+        int idx = Array.FindIndex(NormalizedHeaders, h => string.Equals(h, key, StringComparison.OrdinalIgnoreCase));
+        return idx >= 0 ? (object?)Worksheet.Cells[Row, FirstCol + idx].Value2 : null;
+    }
+
+    /// <summary>Reads the whole clicked row slice in ONE 2D call and returns a header lookup (null when absent).</summary>
+    public Func<string, object?> ReadRow()
+    {
+        int n = NormalizedHeaders.Length;
+        object[,] vals = TableMapper.GetRange2DValues((object)Worksheet.Range[Worksheet.Cells[Row, FirstCol], Worksheet.Cells[Row, FirstCol + n - 1]], 1, n);
+        var headers = NormalizedHeaders;
+        return header =>
+        {
+            string key = TableMapper.NormalizeHeader(header);
+            int idx = Array.FindIndex(headers, h => string.Equals(h, key, StringComparison.OrdinalIgnoreCase));
+            return idx >= 0 ? vals[1, idx + 1] : null;
+        };
     }
 }

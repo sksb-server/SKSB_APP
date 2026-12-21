@@ -81,6 +81,7 @@ public static class AiServiceClient
         [JsonPropertyName("project_ids")] public List<string>? ProjectIds { get; set; }
         [JsonPropertyName("target_date")] public string? TargetDate { get; set; }
         [JsonPropertyName("sort")] public SortDto? Sort { get; set; }
+        [JsonPropertyName("hidden_columns")] public List<string>? HiddenColumns { get; set; }
     }
 
     private sealed class AskResponseDto
@@ -367,7 +368,9 @@ public static class AiServiceClient
                 }
             }
             string? date = string.IsNullOrWhiteSpace(d.TargetDate) ? null : d.TargetDate.Trim();
-            action = new AiDisplayAction(d.Manager.Trim().ToLowerInvariant(), d.ProjectIds ?? new List<string>(), date, null, sort);
+            var hidden = d.HiddenColumns?.Select(h => (h ?? string.Empty).Trim()).Where(h => h.Length > 0).ToList();
+            action = new AiDisplayAction(d.Manager.Trim().ToLowerInvariant(), d.ProjectIds ?? new List<string>(), date, null, sort,
+                HiddenColumns: hidden is { Count: > 0 } ? hidden : null);
         }
 
         AiPendingAction? pending = null;

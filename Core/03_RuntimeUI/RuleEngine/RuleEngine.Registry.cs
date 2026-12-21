@@ -38,6 +38,9 @@ public sealed class PropertyRuleDescriptor
     public ZeroBehavior EffectiveZeroBehavior { get; init; }
     public string? ExcelNumberFormat { get; init; }
 
+    /// <summary>Resolved static data origin (Layer 1 provenance); populated by <c>RuleRegistry</c> after the table scan.</summary>
+    public ColumnOriginInfo Origin { get; internal set; } = ColumnOriginInfo.Unspecified;
+
     public ColumnCalculateAttribute? CalculateRule { get; init; }
     public IReadOnlyList<ColumnRollupAttribute> RollupRules { get; init; } = Array.Empty<ColumnRollupAttribute>();
 
@@ -113,10 +116,14 @@ public static partial class RuleRegistry
                     }
 
                     ScanTypeProperties(rootType, tableAttr.TableName, colDict);
+                    ResolveOriginsForTable(rootType, colDict);
+                    RegisterTablePolicy(rootType, tableAttr.TableName);
                 }
             }
 
+            RegisterSyntheticApprovalColumns();
             _isInitialized = true;
+            RunStartupOriginAudit();
         }
     }
 

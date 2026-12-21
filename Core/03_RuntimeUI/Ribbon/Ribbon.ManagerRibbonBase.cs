@@ -1231,16 +1231,19 @@ public abstract class ManagerRibbonBase : ExcelRibbon
     {
         var state = TableSortEngine.GetActiveTableSortState();
         if (!state.HasTable) return Loc.T("ribbon.sort.statusDefault");
-        bool filtered = TableSortEngine.IsTableFiltered(TableSortEngine.ResolveActiveTable());
+        dynamic? activeTable = TableSortEngine.ResolveActiveTable();
+        bool filtered = TableSortEngine.IsTableFiltered(activeTable);
+        int hiddenCount = TableSortEngine.GetHiddenColumns(activeTable).Count;
+        string hiddenSuffix = hiddenCount > 0 ? $" • {Loc.T("ribbon.sort.hiddenCount", hiddenCount)}" : string.Empty;
         if (state.Criteria.Count == 0)
         {
-            if (!filtered) return Loc.T("ribbon.sort.statusDefault");
-            return TableSortEngine.HasDefaultFilter(state.TableName)
+            if (!filtered) return Loc.T("ribbon.sort.statusDefault") + hiddenSuffix;
+            return (TableSortEngine.HasDefaultFilter(state.TableName)
                 ? Loc.T("ribbon.sort.focusActive")
-                : Loc.T("ribbon.sort.filterActive", FilterSummaryOrDots(state.TableName));
+                : Loc.T("ribbon.sort.filterActive", FilterSummaryOrDots(state.TableName))) + hiddenSuffix;
         }
         string sortText = TableSortEngine.FormatSortSummary(state.Criteria);
-        return filtered ? $"{sortText} • {Loc.T("ribbon.sort.filterActive", FilterSummaryOrDots(state.TableName))}" : sortText;
+        return (filtered ? $"{sortText} • {Loc.T("ribbon.sort.filterActive", FilterSummaryOrDots(state.TableName))}" : sortText) + hiddenSuffix;
     }
 
     private static string FilterSummaryOrDots(string? tableName)
@@ -1260,6 +1263,8 @@ public abstract class ManagerRibbonBase : ExcelRibbon
         if (!state.HasTable) return false;
         if (state.Criteria.Count > 0 || (!string.IsNullOrWhiteSpace(state.TableName) && TableSortPreferences.HasSavedView(state.TableName)))
             return true;
+        if (TableSortEngine.GetHiddenColumns(TableSortEngine.ResolveActiveTable()).Count > 0)
+            return true;
         // Default Project Focus not currently applied (user showed all) => Reset can restore it.
         return TableSortEngine.HasDefaultFilter(state.TableName)
             && !TableSortEngine.IsTableFiltered(TableSortEngine.ResolveActiveTable());
@@ -1270,7 +1275,9 @@ public abstract class ManagerRibbonBase : ExcelRibbon
         try
         {
             dynamic? table = TableSortEngine.ResolveActiveTable();
-            return table != null && TableSortEngine.IsTableFiltered(table);
+            if (table == null) return false;
+            if (AuthContext.IsProjectFocusHardGated && TableSortEngine.HasDefaultFilter(Convert.ToString(table.Name))) return false;
+            return TableSortEngine.IsTableFiltered(table);
         }
         catch { return false; }
     }
@@ -1284,6 +1291,7 @@ public abstract class ManagerRibbonBase : ExcelRibbon
                 dynamic? table = TableSortEngine.ResolveActiveTable();
                 if (table == null) return;
                 string name = Convert.ToString(table.Name) ?? string.Empty;
+                if (AuthContext.IsProjectFocusHardGated && TableSortEngine.HasDefaultFilter(name)) return;
                 TableSortEngine.ClearFilter(table, persist: true);
                 SheetOperations.ShowStatusConfirmation(Loc.T("ribbon.sort.showAllDone", name));
             }
@@ -1331,6 +1339,11 @@ public abstract class ManagerRibbonBase : ExcelRibbon
                 {
                     try { return TableSortEngine.GetColumnDistinctValues(FindTableOnActiveSheet(name)); }
                     catch { return new Dictionary<string, List<string>>(); }
+                },
+                name =>
+                {
+                    try { return TableSortEngine.GetHiddenColumns(FindTableOnActiveSheet(name)); }
+                    catch { return new List<string>(); }
                 }))
                 {
                     var owner = ExcelOwnerWindow.TryCreate();
@@ -1359,7 +1372,7 @@ public abstract class ManagerRibbonBase : ExcelRibbon
                         SheetOperations.ShowStatusConfirmation(Loc.T("ribbon.sort.noTable"));
                         return;
                     }
-                    TableSortResult result = TableSortEngine.ApplyView(viewTarget, dlg.SelectedCriteria, dlg.SelectedFilter, persist: true);
+                    TableSortResult result = TableSortEngine.ApplyView(viewTarget, dlg.SelectedCriteria, dlg.SelectedFilter, persist: true, hiddenColumns: dlg.SelectedHiddenColumns);
                     SheetOperations.ShowStatusConfirmation(result.Success
                         ? Loc.T("ribbon.sort.viewApplied", result.TableName ?? string.Empty, TableSortEngine.FormatSortSummary(result.AppliedCriteria, 5))
                         : (result.ErrorMessage ?? Loc.T("ribbon.sort.noColumns")));

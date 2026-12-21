@@ -7,7 +7,7 @@ using System.Text.Json.Serialization;
 // ENUMS & MANAGER KEYS
 // =========================================================================
 
-public enum ManagerAccessLevel { None = 0, ReadOnly = 1, Edit = 2 }
+public enum ManagerAccessLevel { None = 0, ReadOnly = 1, ReadFull = 2, Edit = 3, EditFull = 4 }
 
 public static class ManagerKeys
 {
@@ -107,6 +107,8 @@ public sealed class ProjectFocusConfig
     public List<string> General { get; set; } = new();
     /// <summary>Entries from <c>Vehicle</c>, <c>Office</c>, <c>Other</c>, or <c>*</c>.</summary>
     public List<string> Internal { get; set; } = new();
+    /// <summary>When true, non-admin users cannot bypass the focus (Show All / Sort &amp; Filter locked).</summary>
+    public bool HardGate { get; set; }
 
     [JsonIgnore] public bool HasGeneralFocus => General is { Count: > 0 };
     [JsonIgnore] public bool HasInternalFocus => Internal is { Count: > 0 };
@@ -296,6 +298,65 @@ public sealed class StaffTelegramDirectoryRow
     public bool IsActiveContract => string.Equals(ContractStatus?.Trim(), "Active", StringComparison.OrdinalIgnoreCase);
 }
 
+/// <summary>Read-only expiry row for My Profile (work permits / driving licenses / skill licenses). Never carries numbers or costs.</summary>
+public sealed class ProfileComplianceItem
+{
+    public string Category { get; set; } = string.Empty;
+    public string Label { get; set; } = string.Empty;
+    public DateTime? ExpiryDate { get; set; }
+    public string Status { get; set; } = string.Empty;
+}
+
+/// <summary>Self-service My Profile view. STRICT PRIVACY: no NRIC, passport number, salary, bank, EPF/SOCSO/tax or permit numbers/costs.</summary>
+public sealed class MyProfileSnapshot
+{
+    // Account
+    public int UserId { get; set; }
+    public long? StaffId { get; set; }
+    public string Username { get; set; } = string.Empty;
+    public string DisplayName { get; set; } = string.Empty;
+    public string Email { get; set; } = string.Empty;
+    public string? PreferredLanguage { get; set; }
+
+    // Staff (read-only)
+    public string StaffName { get; set; } = string.Empty;
+    public string ShortName { get; set; } = string.Empty;
+    public string JobTitle { get; set; } = string.Empty;
+    public string Department { get; set; } = string.Empty;
+    public string Company { get; set; } = string.Empty;
+    public DateTime? JoinDate { get; set; }
+    public string ContractStatus { get; set; } = string.Empty;
+    public DateTime? PassportExpiryDate { get; set; }
+    public List<ProfileComplianceItem> ComplianceItems { get; set; } = new();
+
+    // Editable
+    public string Nickname { get; set; } = string.Empty;
+    public string Phone { get; set; } = string.Empty;
+    public string PreferredShift { get; set; } = "None";
+    public string RestDayPreference { get; set; } = "None";
+
+    // Telegram & selfie (profile_photo_status: 'Unset' | 'PendingApproval' | 'Active')
+    public bool IsTelegramLinked { get; set; }
+    public long? TelegramUserId { get; set; }
+    public string ReferencePhotoKey { get; set; } = string.Empty;
+    public string ProfilePhotoStatus { get; set; } = "Unset";
+    public bool LanguageLocked { get; set; }
+    public string? ActiveLinkCode { get; set; }
+    public DateTime? LinkCodeExpiresAt { get; set; }
+}
+
+public sealed class MyProfileUpdateRequest
+{
+    public string Nickname { get; set; } = string.Empty;
+    public string Phone { get; set; } = string.Empty;
+    public string Email { get; set; } = string.Empty;
+    public string? PreferredLanguage { get; set; }
+    public string PreferredShift { get; set; } = "None";
+    public string RestDayPreference { get; set; } = "None";
+    /// <summary>Used only for accounts not linked to staff (<c>StaffId == null</c>).</summary>
+    public string? NonStaffDisplayName { get; set; }
+}
+
 public sealed class UserPermissionRow
 {
     public int UserId { get; set; }
@@ -373,6 +434,8 @@ public sealed class AuthSessionSnapshot
     public bool IsSwitchedUser { get; set; }
     public string? DefaultUsername { get; set; }
     public bool IsOfflineSession { get; set; }
+    /// <summary>Restricted tray-only session (notifications + updates); never persisted, no manager access.</summary>
+    public bool IsSoftLogin { get; set; }
     public string? PreferredLanguage { get; set; }
     public string MachineGuid { get; set; } = string.Empty;
     public Dictionary<string, ManagerAccessLevel> Permissions { get; set; } = new(StringComparer.OrdinalIgnoreCase);

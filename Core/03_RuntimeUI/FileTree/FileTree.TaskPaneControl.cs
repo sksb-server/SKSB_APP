@@ -5,6 +5,7 @@ using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using SKSB_App.Core.Bootstrap.Environment;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Ai;
 using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Integration.Files;
@@ -560,11 +561,12 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
     {
         string header = (_managerKey ?? string.Empty).ToLowerInvariant() switch
         {
-            "project" => "+ Add New Project (Upload First)",
-            "claim" => "+ Add New Claim (Upload Receipt)",
-            "vehicle" => "+ Add Fuel / Compliance (Upload)",
-            "schedule" => "+ Upload Schedule Sheet / Proof",
-            _ => "+ Add New Entry (Upload First)"
+            "project" => "AI Import: Project / PO / LOA",
+            "claim" => "AI Import: Claim Receipt / Invoice",
+            "vehicle" => "AI Import: Fuel & Compliance",
+            "staff" => "AI Import: Staff ID / Permit / Leave",
+            "schedule" => "Upload: Schedule Sheet & Proof",
+            _ => "AI Import & Upload"
         };
         _chevronButton.Text = (_uploadExpanded ? "▾  " : "▸  ") + header;
     }
@@ -583,7 +585,8 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
             "project" => "Drop PO / LOA / Project Folder (.zip) here\nto create a new project",
             "claim" => "Drop Receipt / Invoice here to create a new claim\n(or drop onto a project folder below → 05_Claims)",
             "vehicle" => "Drop Fuel Statement / Compliance PDF here\nto add new odometer or compliance entries",
-            "schedule" => "Drop Manual Schedule Sheet or Proof Photo here\nto upload to the server",
+            "staff" => "Drop IC, Passport, Work Permit, License, or MC/Leave here\nto auto-extract and file under Staff Profile",
+            "schedule" => "Drop Manual Schedule Sheet or Proof Photo here\n(auto-filed into YYYY / YYYY-MM / YYYY-MM-DD)",
             _ => "Drop files, folders, or .zip here\nto create a new entry"
         };
     }
@@ -633,7 +636,14 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         _dropZone.AllowDrop = !ro;
         _dropLabel.AllowDrop = !ro;
         _tree.AllowDrop = !ro;
-        _searchBox.PlaceholderText = IsScheduleMode() ? "Search date, staff ID or file…" : "Search project or file…";
+        _searchBox.PlaceholderText = (_managerKey ?? string.Empty).ToLowerInvariant() switch
+        {
+            "schedule" => "Search date, staff ID or file…",
+            "vehicle" => "Search plate, category or file…",
+            "staff" => "Search staff ID, name or file…",
+            "claim" => "Search claim ID, PV or file…",
+            _ => "Search project code or file…"
+        };
         UpdateDropLabel();
         UpdateChevron();
         _uploadCard.Visible = !ro;
@@ -676,8 +686,10 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
             _targetLabel.Text = "Rule: Upload comes first — statements & certs are auto-parsed and filed by AI.";
         else if (IsClaimMode())
             _targetLabel.Text = "Rule: Upload comes first. Rows typed without a receipt stay Draft (uncommitted).";
+        else if (string.Equals(_managerKey, "staff", StringComparison.OrdinalIgnoreCase))
+            _targetLabel.Text = "Master profiles sync from SQL Payroll — uploaded permits, licenses & leave docs are auto-parsed by AI.";
         else if (IsScheduleMode())
-            _targetLabel.Text = "Browse Attendance Proofs & Schedule Sheets (or drop onto a date folder).";
+            _targetLabel.Text = "Auto-filed by date (0 AI tokens) under ScheduleSheets or AttendanceProofs.";
         else
             _targetLabel.Text = "Rule: Upload comes first. Rows typed without a file stay Draft (uncommitted).";
     }
@@ -693,7 +705,7 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         try
         {
             SetStatus("Loading…");
-            var tree = await FileTreeClient.GetTreeAsync(_managerKey, refresh);
+            var tree = await FileTreeClient.GetTreeAsync(_managerKey, refresh, CanSeeDuplicates());
             if (IsDisposed) return;
             _lastTree = tree;
             _offlineNotice = null;
@@ -1009,8 +1021,8 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
                 "   Telegram / WhatsApp check-in photos and manually attached proofs are filed under AttendanceProofs / <Year> / <Month> / <Date>/ (files prefixed with the Staff ID). Schedule sheets go under ScheduleSheets / <Year> / <Month> / <Date>/. Newest dates are listed first.\n\n" +
                 "2. VIEW OR ATTACH PROOF FROM EXCEL\n" +
                 "   Double-click (or use the ▾ dropdown on) a 'Proof' cell in Daily Attendances or a 'Photo / Proof' cell in Attendance Entries to view the photo, AI verification and GPS pin, approve the entry, or attach a missing proof. Selecting the cell highlights its folder here.\n\n" +
-                "3. MANUAL SCHEDULE SHEETS\n" +
-                "   Drop hand-written or printed schedule sheets (PDF / images) into the dropzone above or onto a ScheduleSheets date folder to archive them on the server.\n\n" +
+                "3. SCHEDULE SHEETS\n" +
+                "   Clicking Print Schedule or Push Schedule (Telegram) automatically saves a combined historical PDF copy (Schedule_<Date>.pdf) under ScheduleSheets / <Year> / <Month> / <Date>/ while keeping database records as the source of truth. You can also drop hand-written or scanned schedule sheets here.\n\n" +
                 "4. BROWSING FILES\n" +
                 "   Double-click any file to open it read-only, or right-click → 'Jump to Row in Excel' to switch the board to that date and select the worker's row.",
                 "How to Use Server Files — Schedule Manager", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -1027,11 +1039,25 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
                 "   If a file shows [Eval Failed], hover over it for details, then right-click → 'Re-evaluate File with AI'.\n\n" +
                 "4. BROWSING FILES\n" +
                 "   Double-click any file to open it read-only, or right-click → 'Jump to Row in Excel'.",
-                "How to Use New Entry & Files — Vehicle Manager", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                "How to Use Server Files — Vehicle Manager", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        if (string.Equals(_managerKey, "staff", StringComparison.OrdinalIgnoreCase))
+        {
+            MessageBox.Show(this,
+                "1. MASTER PROFILES SYNC FROM SQL PAYROLL\n" +
+                "   Staff master records (name, IC, position, company) are synced from SQL Payroll — you do not create staff by uploading.\n\n" +
+                "2. AI IMPORT: STAFF DOCUMENTS\n" +
+                "   Drag & drop IC / MyKad, Passport, Work Permit (PLKS / FOMEMA), Driving or Skill Licenses, and MC / Leave forms into the AI Import & Upload drawer above. AI extracts the document number, expiry and details, then links the file under StaffProfiles / <StaffID>/.\n\n" +
+                "3. FAILED FILES\n" +
+                "   If a file shows [Eval Failed], hover over it for details, then right-click → 'Re-evaluate File with AI'.\n\n" +
+                "4. BROWSING FILES\n" +
+                "   Double-click any file to open it read-only, or right-click → 'Jump to Row in Excel'.",
+                "How to Use Server Files — Staff Manager", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
         bool project = !string.Equals(_managerKey, "claim", StringComparison.OrdinalIgnoreCase);
-        string title = project ? "How to Use New Entry & Files — Project Manager" : "How to Use New Entry & Files — Claim Manager";
+        string title = project ? "How to Use Server Files — Project Manager" : "How to Use Server Files — Claim Manager";
         string body = project
             ? "1. NEW ENTRIES START WITH AN UPLOAD (REQUIRED)\n   To create a new project, drag & drop its PO/LOA PDF, project folder (with CLAIM & GAMBAR photos), or OneDrive .zip into the dropzone above. AI reads the document, creates the project row automatically, and files all sibling documents and photos into the right subfolders.\n\n" +
               "2. NO UPLOAD = DRAFT (UNCOMMITTED)\n   Typing a project directly in Excel without a file only saves a local Draft on your PC (not committed to the server). Upload the PO/LOA via the dropzone or right-click → 'Upload File(s) Here' to commit it and unlock Active status.\n\n" +
@@ -1064,6 +1090,7 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
             "Linked" => (!string.IsNullOrWhiteSpace(dto.LinkedEntityId) ? $"  [{dto.LinkedEntityId}]" : string.Empty, TextPrimary),
             "PreExisting" => (string.Empty, TextMuted),
             "Failed" => ("  [Eval Failed]", DangerFore),
+            "Duplicate" => ("  [Duplicate]", Color.FromArgb(180, 100, 0)),
             _ => (string.Empty, TextPrimary)
         };
 
@@ -1202,8 +1229,16 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
             string assignLabel = IsUnassignedFile(dto) ? $"Assign to {targetNoun}..." : $"Reassign to {targetNoun}...";
             var assignItem = menu.Items.Add(assignLabel, null, async (_, _) => await AssignFileAsync(dto));
             assignItem.Enabled = !ro && !_busy;
-            var reeval = menu.Items.Add("Re-evaluate File with AI", null, async (_, _) => await EvaluateAsync(dto));
-            reeval.Enabled = !ro;
+            if (dto.TrackingState == "Duplicate")
+            {
+                if (!ro && CanSeeDuplicates() && dto.FileId.HasValue)
+                    menu.Items.Add("Restore && Re-evaluate with AI", null, async (_, _) => await RestoreDuplicateAsync(dto));
+            }
+            else
+            {
+                var reeval = menu.Items.Add("Re-evaluate File with AI", null, async (_, _) => await EvaluateAsync(dto));
+                reeval.Enabled = !ro;
+            }
             if (!string.IsNullOrWhiteSpace(dto.LinkedEntityId))
             {
                 string id = dto.LinkedEntityId!;
@@ -1403,10 +1438,31 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
     {
         string rootName = new DirectoryInfo(root).Name;
         var list = new List<(string, string)>();
-        foreach (var f in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+        var pending = new Stack<string>();
+        pending.Push(root);
+        while (pending.Count > 0)
         {
-            string rel = Path.GetRelativePath(root, f).Replace('\\', '/');
-            list.Add((f, $"{rootName}/{rel}"));
+            string dir = pending.Pop();
+            try
+            {
+                foreach (var f in Directory.EnumerateFiles(dir))
+                {
+                    string rel = Path.GetRelativePath(root, f).Replace('\\', '/');
+                    list.Add((f, $"{rootName}/{rel}"));
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn($"[FileTree] Cannot read files in '{dir}': {ex.Message}");
+            }
+            try
+            {
+                foreach (var d in Directory.EnumerateDirectories(dir)) pending.Push(d);
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn($"[FileTree] Cannot read subfolders of '{dir}': {ex.Message}");
+            }
         }
         return list;
     }
@@ -1423,17 +1479,102 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         await UploadAsync(files, folder);
     }
 
+    private bool CanSeeDuplicates() =>
+        AuthContext.CurrentSession?.IsAdmin == true || AuthContext.GetAccess(_managerKey) >= ManagerAccessLevel.EditFull;
+
+    private async Task RestoreDuplicateAsync(FileTreeNodeDto dto)
+    {
+        if (_busy || !dto.FileId.HasValue || string.IsNullOrEmpty(_managerKey)) return;
+        SetBusy(true);
+        try
+        {
+            SetStatus($"Restoring {dto.Name}…");
+            var res = await FileTreeClient.RestoreDuplicateAsync(_managerKey, dto.FileId.Value);
+            SetStatus(res.Ok ? $"Restored {res.DisplayName}; queued for AI re-evaluation." : "Restore failed.");
+            await LoadTreeAsync(true);
+            _pendingReloadBanner = res.Ok;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[FileTree] Restore duplicate failed: {ex.Message}");
+            SetStatus("Restore failed: " + ex.Message);
+        }
+        finally { SetBusy(false); }
+    }
+
+    private static string FormatUploadSummary(FileTreeUploadResponse res, string? routedDisplayName = null)
+    {
+        int dupCount = res.Items.Count(i => i.TrackingState == "Duplicate");
+        string head = routedDisplayName != null
+            ? $"Routed {res.UploadedCount} file(s) to {routedDisplayName}"
+            : $"Uploaded {res.UploadedCount} file(s)";
+        string tail = dupCount > 0 && routedDisplayName == null
+            ? $"{dupCount} duplicate(s) flagged in _Duplicates"
+            : $"{res.QueuedForEvalCount} queued for AI";
+        string s = $"{head}; {tail}";
+        if (res.Failures.Count > 0) s += $"; {res.Failures.Count} skipped/failed";
+        return s + ".";
+    }
+
+    private void ReportUploadFailures(FileTreeUploadResponse res)
+    {
+        if (res.Failures.Count == 0) return;
+        foreach (var f in res.Failures)
+            AppLogger.Warn($"[FileTree] Upload skipped/failed '{f.FileName}': {f.Reason}");
+        var lines = res.Failures.Take(10).Select(f => $"• {f.FileName}: {f.Reason}").ToList();
+        if (res.Failures.Count > 10) lines.Add($"...and {res.Failures.Count - 10} more");
+        MessageBox.Show(this, string.Join("\n", lines), "Some Files Could Not Be Uploaded",
+            MessageBoxButtons.OK, MessageBoxIcon.Warning);
+    }
+
     private async Task UploadAsync(IReadOnlyList<(string LocalPath, string RelativePath)> files, string? targetFolder)
     {
         if (files.Count == 0 || _busy || string.IsNullOrEmpty(_managerKey)) return;
+
+        if (string.IsNullOrWhiteSpace(targetFolder))
+        {
+            var mismatch = FileUploadClassifier.TryDetectManagerMismatch(_managerKey, files.Select(f => f.LocalPath));
+            if (mismatch is { } mm && AuthContext.CanEdit(mm.TargetManager))
+            {
+                var choice = MessageBox.Show(this,
+                    $"Selected file(s) look like {mm.DisplayName} documents ({mm.Reason}).\n\nRoute this upload to {mm.DisplayName} instead?\n• Yes = Upload to {mm.DisplayName}\n• No = Keep in current manager",
+                    $"Route to {mm.DisplayName}?", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+                if (choice == DialogResult.Cancel) return;
+                if (choice == DialogResult.Yes)
+                {
+                    SetBusy(true);
+                    try
+                    {
+                        SetStatus($"Uploading {files.Count} file(s) to {mm.DisplayName}…");
+                        var routed = await FileTreeClient.UploadFilesAsync(mm.TargetManager, files, null);
+                        SetStatus(FormatUploadSummary(routed, mm.DisplayName));
+                        if ((routed.UploadedCount > 0 || routed.Items.Count > 0)
+                            && string.Equals(mm.TargetManager, _managerKey, StringComparison.OrdinalIgnoreCase))
+                            await LoadTreeAsync(true);
+                        _pendingReloadBanner = routed.QueuedForEvalCount > 0;
+                        ReportUploadFailures(routed);
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLogger.Warn($"[FileTree] Routed upload failed: {ex.Message}");
+                        SetStatus("Upload failed: " + ex.Message);
+                    }
+                    finally { SetBusy(false); }
+                    return;
+                }
+            }
+        }
+
         SetBusy(true);
         try
         {
             SetStatus($"Uploading {files.Count} file(s)…");
             var res = await FileTreeClient.UploadFilesAsync(_managerKey, files, targetFolder);
-            SetStatus($"Uploaded {res.UploadedCount} file(s); {res.QueuedForEvalCount} queued for AI.");
-            await LoadTreeAsync(true);
+            SetStatus(FormatUploadSummary(res));
+            if (res.UploadedCount > 0 || res.Items.Count > 0)
+                await LoadTreeAsync(true);
             _pendingReloadBanner = res.QueuedForEvalCount > 0;
+            ReportUploadFailures(res);
         }
         catch (Exception ex)
         {

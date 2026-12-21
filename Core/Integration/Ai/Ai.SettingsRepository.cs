@@ -13,7 +13,9 @@ using SKSB_App.Core.Integration.Database;
 /// </summary>
 public static class AiSettingsRepository
 {
-    public const string DefaultGeminiModel = "gemini-4-hydrogen";
+    public const string DefaultGeminiModel = "gemini-4-helium";
+    public const string DefaultGeminiFallbackModels = "gemini-3.8-flash,gemini-3.5-flash-lite";
+    public const string DefaultGeminiLiteModel = "gemini-3.5-flash-lite";
     public const string DefaultGatekeeperUrl = "http://192.168.30.20:5001";
     public const string DefaultAiServiceUrl = "http://192.168.30.20:5002";
     public const string DebugLocalGatekeeperUrl = "http://127.0.0.1:5011";
@@ -24,11 +26,15 @@ public static class AiSettingsRepository
     private const string KeyGatekeeperToken = "gatekeeper_service_token";
     private const string KeyApiKey = "gemini_api_key";
     private const string KeyModel = "gemini_model";
+    private const string KeyFallbackModels = "gemini_fallback_models";
+    private const string KeyLiteModel = "gemini_lite_model";
 
     private static readonly object _schemaLock = new();
     private static readonly object _cacheLock = new();
     private static bool _schemaEnsured;
     private static (string ApiKey, string Model)? _cachedGemini;
+    private static IReadOnlyList<string>? _cachedFallbackModels;
+    private static string? _cachedLiteModel;
     private static (string BaseUrl, string ServiceToken)? _cachedGatekeeper;
     private static (string BaseUrl, string ServiceToken)? _cachedAiService;
 
@@ -128,6 +134,79 @@ public static class AiSettingsRepository
             lock (_cacheLock) _cachedGemini = result;
         }
         return result;
+    }
+
+    /// <summary>Ordered fallback Gemini models: <c>app.settings.gemini_fallback_models</c> (comma-separated), then <c>GEMINI_FALLBACK_MODELS</c>, then the default list.</summary>
+    public static IReadOnlyList<string> GetGeminiFallbackModels()
+    {
+        lock (_cacheLock)
+        {
+            if (_cachedFallbackModels != null) return _cachedFallbackModels;
+        }
+
+        string raw = string.Empty;
+        bool fromDb = false;
+        try
+        {
+            EnsureSchema();
+            using var conn = OpenConnection();
+            raw = (conn.QueryFirstOrDefault<string>(
+                "SELECT setting_value FROM app.settings WHERE setting_key = @K;", new { K = KeyFallbackModels }) ?? string.Empty).Trim();
+            fromDb = true;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[AiSettings] Could not read fallback models ({ex.GetType().Name}: {ex.Message}); using environment/default.");
+        }
+
+        if (raw.Length == 0)
+            raw = (Environment.GetEnvironmentVariable("GEMINI_FALLBACK_MODELS") ?? string.Empty).Trim();
+        if (raw.Length == 0)
+            raw = DefaultGeminiFallbackModels;
+
+        IReadOnlyList<string> result = raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+        if (fromDb)
+        {
+            lock (_cacheLock) _cachedFallbackModels = result;
+        }
+        return result;
+    }
+
+    /// <summary>Lightweight Gemini model for cheap classification: <c>app.settings.gemini_lite_model</c>, then <c>GEMINI_LITE_MODEL</c>, then the default.</summary>
+    public static string GetGeminiLiteModel()
+    {
+        lock (_cacheLock)
+        {
+            if (_cachedLiteModel != null) return _cachedLiteModel;
+        }
+
+        string raw = string.Empty;
+        bool fromDb = false;
+        try
+        {
+            EnsureSchema();
+            using var conn = OpenConnection();
+            raw = (conn.QueryFirstOrDefault<string>(
+                "SELECT setting_value FROM app.settings WHERE setting_key = @k;", new { k = KeyLiteModel }) ?? string.Empty).Trim();
+            fromDb = true;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[AiSettings] Could not read lite model ({ex.GetType().Name}: {ex.Message}); using environment/default.");
+        }
+
+        if (raw.Length == 0)
+            raw = (Environment.GetEnvironmentVariable("GEMINI_LITE_MODEL") ?? string.Empty).Trim();
+        if (raw.Length == 0)
+            raw = DefaultGeminiLiteModel;
+
+        if (fromDb)
+        {
+            lock (_cacheLock) _cachedLiteModel = raw;
+        }
+        return raw;
     }
 
     // =========================================================================
@@ -248,6 +327,6 @@ public static class AiSettingsRepository
 
     public static void ClearCache()
     {
-        lock (_cacheLock) { _cachedGemini = null; _cachedGatekeeper = null; _cachedAiService = null; }
+        lock (_cacheLock) { _cachedGemini = null; _cachedFallbackModels = null; _cachedLiteModel = null; _cachedGatekeeper = null; _cachedAiService = null; }
     }
 }

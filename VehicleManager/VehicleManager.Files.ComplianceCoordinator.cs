@@ -40,9 +40,8 @@ internal static class ComplianceFilesCoordinator
     private sealed record ServerSourceFile(long? FileId, string FileName);
     private readonly record struct RowView(string Db, long Id, string Plate, DateOnly Date, string TypeKey, long? FileId, string FileName);
 
-    private static readonly object _sync = new();
-    private static readonly List<PendingSourceFile> _pending = new();
-    private static readonly Dictionary<(string Db, long Id), ServerSourceFile> _server = new();
+    // Saved rows keyed (db table, row id); unsaved rows keyed (db table, signature).
+    private static readonly PendingFileMap<(string Db, long Id), ServerSourceFile, (string Db, string Signature), PendingSourceFile> _files = new();
 
     private static bool TryView(object? row, out RowView v)
     {
@@ -93,44 +92,34 @@ internal static class ComplianceFilesCoordinator
     internal static void RememberServerRows(IEnumerable<VehicleRecord>? vehicles)
     {
         RememberMasterRows(vehicles);
-        lock (_sync)
-        {
-            _server.Clear();
-            foreach (var veh in vehicles ?? Enumerable.Empty<VehicleRecord>())
-                foreach (var row in AllRows(veh))
-                {
-                    if (!TryView(row, out var v) || v.Id <= 0) continue;
-                    _server[(v.Db, v.Id)] = v.FileId is > 0
-                        ? new ServerSourceFile(v.FileId, v.FileName ?? string.Empty)
-                        : new ServerSourceFile(null, string.Empty);
-                }
-        }
+        var rows = new List<KeyValuePair<(string Db, long Id), ServerSourceFile>>();
+        foreach (var veh in vehicles ?? Enumerable.Empty<VehicleRecord>())
+            foreach (var row in AllRows(veh))
+            {
+                if (!TryView(row, out var v) || v.Id <= 0) continue;
+                rows.Add(new((v.Db, v.Id), v.FileId is > 0
+                    ? new ServerSourceFile(v.FileId, v.FileName ?? string.Empty)
+                    : new ServerSourceFile(null, string.Empty)));
+            }
+        _files.ReplaceServer(rows);
     }
 
     internal static void RememberSingleRow(string dbTable, long rowId, long? fileId, string fileName)
     {
         if (rowId <= 0) return;
-        lock (_sync)
-            _server[(dbTable, rowId)] = fileId is > 0 ? new ServerSourceFile(fileId, fileName ?? string.Empty) : new ServerSourceFile(null, string.Empty);
+        _files.RememberSavedRow((dbTable, rowId), fileId is > 0 ? new ServerSourceFile(fileId, fileName ?? string.Empty) : new ServerSourceFile(null, string.Empty));
     }
 
-    internal static bool IsSavedRow(string dbTable, long rowId)
-    {
-        lock (_sync) return rowId > 0 && _server.ContainsKey((dbTable, rowId));
-    }
+    internal static bool IsSavedRow(string dbTable, long rowId) => rowId > 0 && _files.IsSavedRow((dbTable, rowId));
 
     internal static (long? FileId, string FileName) GetServerFile(string dbTable, long rowId)
-    {
-        lock (_sync)
-            return rowId > 0 && _server.TryGetValue((dbTable, rowId), out var s) ? (s.FileId, s.FileName) : (null, string.Empty);
-    }
+        => rowId > 0 && _files.TryGetServer((dbTable, rowId), out var s) ? (s.FileId, s.FileName) : (null, string.Empty);
 
     /// <summary>Restores the [JsonIgnore] file link onto rows coming from the sheet / offline snapshot.</summary>
     internal static void RestoreServerFields(object row)
     {
         if (!TryView(row, out var v) || v.Id <= 0) return;
-        ServerSourceFile? s;
-        lock (_sync) _server.TryGetValue((v.Db, v.Id), out s);
+        _files.TryGetServer((v.Db, v.Id), out ServerSourceFile? s);
         if (s?.FileId is > 0 && v.FileId is not > 0) Apply(row, s.FileId, s.FileName);
     }
 
@@ -141,44 +130,36 @@ internal static class ComplianceFilesCoordinator
     internal const string MasterDescription = "VOC / Geran";
 
     private sealed record PendingMaster(string LocalPath, string Source);
-    private static readonly Dictionary<string, ServerSourceFile> _master = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly Dictionary<string, PendingMaster> _pendingMaster = new(StringComparer.OrdinalIgnoreCase);
+    // Master files keyed by normalized plate (saved-row queue only; the new-row queue is unused).
+    private static readonly PendingFileMap<string, ServerSourceFile, string, PendingMaster> _masters
+        = new(StringComparer.OrdinalIgnoreCase, StringComparer.OrdinalIgnoreCase);
 
     internal static void RememberMasterRows(IEnumerable<VehicleRecord>? vehicles)
     {
-        lock (_sync)
+        var rows = new List<KeyValuePair<string, ServerSourceFile>>();
+        foreach (var veh in vehicles ?? Enumerable.Empty<VehicleRecord>())
         {
-            _master.Clear();
-            foreach (var veh in vehicles ?? Enumerable.Empty<VehicleRecord>())
-            {
-                string plate = VehiclePlateHelper.NormalizePlate(veh.VehiclePlate);
-                if (plate.Length == 0) continue;
-                var d = veh.VehicleDetail;
-                _master[plate] = d?.SourceFileId is > 0
-                    ? new ServerSourceFile(d.SourceFileId, d.SourceFileName ?? string.Empty)
-                    : new ServerSourceFile(null, string.Empty);
-            }
+            string plate = VehiclePlateHelper.NormalizePlate(veh.VehiclePlate);
+            if (plate.Length == 0) continue;
+            var d = veh.VehicleDetail;
+            rows.Add(new(plate, d?.SourceFileId is > 0
+                ? new ServerSourceFile(d.SourceFileId, d.SourceFileName ?? string.Empty)
+                : new ServerSourceFile(null, string.Empty)));
         }
+        _masters.ReplaceServer(rows);
     }
 
     internal static void RememberMasterRow(string? plate, long? fileId, string? fileName)
     {
         string key = VehiclePlateHelper.NormalizePlate(plate);
         if (key.Length == 0) return;
-        lock (_sync)
-            _master[key] = fileId is > 0 ? new ServerSourceFile(fileId, fileName ?? string.Empty) : new ServerSourceFile(null, string.Empty);
+        _masters.RememberSavedRow(key, fileId is > 0 ? new ServerSourceFile(fileId, fileName ?? string.Empty) : new ServerSourceFile(null, string.Empty));
     }
 
-    internal static bool IsSavedMaster(string? plate)
-    {
-        lock (_sync) return _master.ContainsKey(VehiclePlateHelper.NormalizePlate(plate));
-    }
+    internal static bool IsSavedMaster(string? plate) => _masters.IsSavedRow(VehiclePlateHelper.NormalizePlate(plate));
 
     internal static (long? FileId, string FileName) GetMasterServerFile(string? plate)
-    {
-        lock (_sync)
-            return _master.TryGetValue(VehiclePlateHelper.NormalizePlate(plate), out var s) ? (s.FileId, s.FileName) : (null, string.Empty);
-    }
+        => _masters.TryGetServer(VehiclePlateHelper.NormalizePlate(plate), out var s) ? (s.FileId, s.FileName) : (null, string.Empty);
 
     internal static void RestoreMasterServerFields(VehicleRecord v)
     {
@@ -190,10 +171,7 @@ internal static class ComplianceFilesCoordinator
         }
     }
 
-    internal static bool HasPendingMaster(string? plate)
-    {
-        lock (_sync) return _pendingMaster.ContainsKey(VehiclePlateHelper.NormalizePlate(plate));
-    }
+    internal static bool HasPendingMaster(string? plate) => _masters.HasPendingForSaved(VehiclePlateHelper.NormalizePlate(plate));
 
     internal static string DisplayForMaster(VehicleRecord v)
     {
@@ -208,18 +186,14 @@ internal static class ComplianceFilesCoordinator
     {
         string key = VehiclePlateHelper.NormalizePlate(plate);
         if (key.Length == 0) return;
-        lock (_sync) _pendingMaster[key] = new PendingMaster(localPath, source);
+        _masters.QueueForSaved(key, new PendingMaster(localPath, source));
         AppLogger.Info($"[ComplianceFiles] Queued '{Path.GetFileName(localPath)}' for vehicle master {key} ({source}).");
     }
 
     private static int FlushPendingMaster(IEnumerable<VehicleRecord>? serverVehicles, List<string> failures)
     {
-        List<KeyValuePair<string, PendingMaster>> snapshot;
-        lock (_sync)
-        {
-            if (_pendingMaster.Count == 0) return 0;
-            snapshot = _pendingMaster.ToList();
-        }
+        var snapshot = _masters.SnapshotSaved();
+        if (snapshot.Count == 0) return 0;
         var saved = new HashSet<string>(
             (serverVehicles ?? Enumerable.Empty<VehicleRecord>()).Select(v => VehiclePlateHelper.NormalizePlate(v.VehiclePlate)),
             StringComparer.OrdinalIgnoreCase);
@@ -233,7 +207,7 @@ internal static class ComplianceFilesCoordinator
             {
                 if (!File.Exists(kv.Value.LocalPath))
                 {
-                    lock (_sync) _pendingMaster.Remove(kv.Key);
+                    _masters.RemovePendingForSaved(kv.Key);
                     failures.Add($"'{fileName}' no longer exists on this PC (vehicle {kv.Key}).");
                     continue;
                 }
@@ -243,7 +217,7 @@ internal static class ComplianceFilesCoordinator
                     : !string.IsNullOrWhiteSpace(rec.OriginalName) ? rec.OriginalName : fileName;
                 if (ServerSyncCommands.AttachSourceFileToSavedVehicle(kv.Key, rec.FileId, name))
                 {
-                    lock (_sync) _pendingMaster.Remove(kv.Key);
+                    _masters.RemovePendingForSaved(kv.Key);
                     linked++;
                 }
                 else failures.Add($"Vehicle {kv.Key} no longer exists on the server.");
@@ -288,7 +262,7 @@ internal static class ComplianceFilesCoordinator
             error = $"vehicle '{plate}' was not found on the server (file uploaded as #{rec.FileId}).";
             return false;
         }
-        lock (_sync) _pendingMaster.Remove(plate);
+        _masters.RemovePendingForSaved(plate);
         return true;
     }
 
@@ -302,7 +276,32 @@ internal static class ComplianceFilesCoordinator
             return "▸ " + (string.IsNullOrWhiteSpace(v.FileName) ? $"File #{v.FileId}" : v.FileName);
         if (HasPendingFor(row)) return OdometerFilesCoordinator.PendingLabel;
         bool hasData = v.Id > 0 || !string.IsNullOrWhiteSpace(v.Plate);
-        return hasData ? OdometerFilesCoordinator.AttachLabel : string.Empty;
+        if (!hasData) return string.Empty;
+        // Unsaved, proof-requiring rows without a file are kept as personal local Drafts on save.
+        if (!IsSavedRow(v.Db, v.Id) && !IsExemptRow(row)) return FileButtonCellStyler.DraftAttachLabel;
+        return OdometerFilesCoordinator.AttachLabel;
+    }
+
+    /// <summary>
+    /// True when a compliance row does not require a Source File (forecast / open states): insurance, permit and
+    /// road tax require proof only when Active / Expired; inspections only when Completed / Expired.
+    /// </summary>
+    internal static bool IsExemptRow(object row) => row switch
+    {
+        VehicleInsurance i => i.Status is not (InsuranceStatus.Active or InsuranceStatus.Expired),
+        VehiclePermit p => p.Status is not (VehiclePermitStatus.Active or VehiclePermitStatus.Expired),
+        RoadTax r => r.Status is not (RoadTaxStatus.Active or RoadTaxStatus.Expired),
+        Inspection i => i.Status is not (InspectionStatus.Completed or InspectionStatus.Expired),
+        _ => true
+    };
+
+    /// <summary>True when the row has a linked Source File, a server file-cache hit, or a queued pending upload.</summary>
+    internal static bool HasProofFor(object row)
+    {
+        if (!TryView(row, out var v)) return false;
+        return v.FileId is > 0
+            || GetServerFile(v.Db, v.Id).FileId is > 0
+            || HasPendingFor(v.Db, v.Id, BuildSignature(v.Db, v.Plate, v.Date, v.TypeKey));
     }
 
     internal static void StyleSourceFileColumn(dynamic ws, string tableName)
@@ -314,30 +313,17 @@ internal static class ComplianceFilesCoordinator
     internal static void QueueForNewRow(string dbTable, string? plate, DateOnly date, string? typeKey, string localPath, string source)
     {
         string sig = BuildSignature(dbTable, plate, date, typeKey);
-        lock (_sync)
-        {
-            _pending.RemoveAll(p => p.RowId <= 0 && p.Signature == sig);
-            _pending.Add(new PendingSourceFile(localPath, source, dbTable, sig, 0));
-        }
+        _files.QueueForNew((dbTable, sig), new PendingSourceFile(localPath, source, dbTable, sig, 0));
     }
 
     internal static void QueueForSavedRow(string dbTable, long rowId, string localPath, string source)
     {
-        lock (_sync)
-        {
-            _pending.RemoveAll(p => p.DbTable == dbTable && p.RowId == rowId);
-            _pending.Add(new PendingSourceFile(localPath, source, dbTable, string.Empty, rowId));
-        }
+        _files.QueueForSaved((dbTable, rowId), new PendingSourceFile(localPath, source, dbTable, string.Empty, rowId));
         AppLogger.Info($"[ComplianceFiles] Queued '{Path.GetFileName(localPath)}' for {dbTable} {rowId} ({source}).");
     }
 
     internal static bool HasPendingFor(string dbTable, long rowId, string signature)
-    {
-        lock (_sync)
-            return IsSavedRow(dbTable, rowId)
-                ? _pending.Any(p => p.DbTable == dbTable && p.RowId == rowId)
-                : _pending.Any(p => p.DbTable == dbTable && p.RowId <= 0 && p.Signature == signature);
-    }
+        => IsSavedRow(dbTable, rowId) ? _files.HasPendingForSaved((dbTable, rowId)) : _files.HasPendingForNew((dbTable, signature));
 
     /// <summary>Exposes a compliance row's db table and linked file id for proof validation.</summary>
     internal static bool TryDescribeForProof(object row, out long? fileId, out string dbTable)
@@ -361,11 +347,8 @@ internal static class ComplianceFilesCoordinator
         int linked = FlushPendingMaster(serverList, failures);
         serverVehicles = serverList;
 
-        List<PendingSourceFile> snapshot;
-        lock (_sync)
-        {
-            snapshot = _pending.ToList();
-        }
+        var snapshot = _files.SnapshotSaved().Select(kv => kv.Value)
+            .Concat(_files.SnapshotNew().Select(kv => kv.Value)).ToList();
         if (snapshot.Count == 0)
         {
             if (failures.Count > 0) NotifyFlush(linked, failures, 0);
@@ -460,7 +443,8 @@ internal static class ComplianceFilesCoordinator
 
     private static void Remove(PendingSourceFile item)
     {
-        lock (_sync) _pending.Remove(item);
+        if (item.RowId > 0) _files.RemovePendingForSaved((item.DbTable, item.RowId), item);
+        else _files.RemovePendingForNew((item.DbTable, item.Signature), item);
     }
 
     // =========================================================================

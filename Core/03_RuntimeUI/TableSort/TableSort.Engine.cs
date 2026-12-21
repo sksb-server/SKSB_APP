@@ -3,6 +3,7 @@ namespace SKSB_App.Core.RuntimeUI.TableSort;
 using System.Text;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Localization;
 using SKSB_App.Core.RuntimeUI.Ribbon;
 using SKSB_App.Core.RuntimeUI.TableRowManager;
@@ -125,7 +126,8 @@ public static class TableSortEngine
 
             foreach (var info in GetWorkbookTables())
             {
-                string line = $"{info.SheetName} / {info.TableName}: [{string.Join(", ", info.Columns.Select(c => c.HeaderName))}]\n";
+                var visibleCols = info.Columns.Where(c => !TableColumnPolicy.IsColumnRestricted(info.TableName, c.HeaderName)).Select(c => c.HeaderName);
+                string line = $"{info.SheetName} / {info.TableName}: [{string.Join(", ", visibleCols)}]\n";
                 if (sb.Length + line.Length > MaxContextChars) break;
                 sb.Append(line);
             }
@@ -240,6 +242,7 @@ public static class TableSortEngine
             foreach (var c in criteria)
             {
                 if (resolved.Count >= MaxLevels) break;
+                if (TableColumnPolicy.IsColumnRestricted(tableName, c.ColumnHeader)) continue;
                 int idx = ResolveColumnIndex(table, c.ColumnHeader);
                 if (idx <= 0 || resolved.Any(r => r.Col == idx)) continue;
                 resolved.Add((idx, c.Direction));
@@ -291,6 +294,79 @@ public static class TableSortEngine
         {
             AppLogger.Warn($"[TableSort] ApplySort failed on '{tableName}' ({ex.GetType().Name}: {ex.Message})");
             return new TableSortResult(false, sheetName, tableName, applied, ex.Message);
+        }
+    }
+
+    public static bool ApplyHiddenColumnsByName(string? sheetName, string? tableName, IReadOnlyList<string>? hiddenColumns,
+        bool persist = false, bool activateSheet = false)
+    {
+        try
+        {
+            dynamic app = ExcelDnaUtil.Application;
+            dynamic? wb = app.ActiveWorkbook;
+            if (wb is null) return false;
+
+            dynamic? targetTable = null;
+            dynamic? targetSheet = null;
+            string tn = (tableName ?? string.Empty).Trim();
+            string sn = (sheetName ?? string.Empty).Trim();
+            string tnNorm = TableMapper.NormalizeHeader(tn);
+
+            if (tn.Length > 0)
+            {
+                for (int pass = 0; pass < 2 && targetTable is null; pass++)
+                {
+                    int n = (int)wb.Worksheets.Count;
+                    for (int i = 1; i <= n && targetTable is null; i++)
+                    {
+                        dynamic ws = wb.Worksheets[i];
+                        string wsName = Convert.ToString(ws.Name) ?? string.Empty;
+                        if (IsAuxiliarySheet(wsName)) continue;
+                        if (pass == 0 && (sn.Length == 0 || !string.Equals(wsName, sn, StringComparison.OrdinalIgnoreCase))) continue;
+                        int lc = (int)ws.ListObjects.Count;
+                        for (int j = 1; j <= lc; j++)
+                        {
+                            dynamic lo = ws.ListObjects[j];
+                            string loName = Convert.ToString(lo.Name) ?? string.Empty;
+                            if (string.Equals(loName, tn, StringComparison.OrdinalIgnoreCase)
+                                || (tnNorm.Length > 0 && TableMapper.NormalizeHeader(loName) == tnNorm))
+                            {
+                                targetTable = lo;
+                                targetSheet = ws;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            else if (sn.Length > 0)
+            {
+                int n = (int)wb.Worksheets.Count;
+                for (int i = 1; i <= n; i++)
+                {
+                    dynamic ws = wb.Worksheets[i];
+                    if (!string.Equals(Convert.ToString(ws.Name) ?? string.Empty, sn, StringComparison.OrdinalIgnoreCase)) continue;
+                    if ((int)ws.ListObjects.Count > 0) { targetTable = ws.ListObjects[1]; targetSheet = ws; }
+                    break;
+                }
+            }
+            else
+            {
+                targetTable = ResolveActiveTable(app);
+                try { targetSheet = targetTable?.Parent; } catch { }
+            }
+
+            if (targetTable is null) return false;
+            if (activateSheet && targetSheet is not null)
+            {
+                try { targetSheet.Activate(); } catch { }
+            }
+            return ApplyHiddenColumns(targetTable, hiddenColumns, persist);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[TableSort] ApplyHiddenColumnsByName failed ({ex.GetType().Name}: {ex.Message})");
+            return false;
         }
     }
 
@@ -585,6 +661,7 @@ public static class TableSortEngine
                 foreach (var cond in g.Conditions)
                 {
                     if (cond == null) continue;
+                    if (TableColumnPolicy.IsColumnRestricted(tableName, cond.ColumnHeader)) continue;
                     int idx = (int)ResolveColumnIndex(table, cond.ColumnHeader);
                     if (idx > 0) conds.Add((idx, cond));
                 }
@@ -592,7 +669,7 @@ public static class TableSortEngine
             }
             if (resolvedGroups.Count == 0)
             {
-                ClearFilter(table, false);
+                ClearFilterCore(table, false);
                 return false;
             }
 
@@ -675,6 +752,20 @@ public static class TableSortEngine
     public static bool ClearFilter(dynamic? table, bool persist = false)
     {
         if (table is null) return false;
+        string? gateName = null;
+        try { gateName = Convert.ToString(table.Name); } catch { }
+        if (AuthContext.IsProjectFocusHardGated && HasDefaultFilter(gateName))
+        {
+            // Hard-gated Project Focus: "clear" falls back to the mandatory default filter.
+            ApplyFilter(table, GetDefaultFilter(gateName), false);
+            return false;
+        }
+        return ClearFilterCore(table, persist);
+    }
+
+    private static bool ClearFilterCore(dynamic? table, bool persist)
+    {
+        if (table is null) return false;
         string? tableName = null;
         try { tableName = Convert.ToString(table.Name); } catch { }
         try
@@ -696,7 +787,82 @@ public static class TableSortEngine
         }
     }
 
-    public static TableSortResult ApplyView(dynamic table, IReadOnlyList<TableSortCriterion>? sortCriteria, TableFilterSpec? filter, bool persist = true)
+    public static List<string> GetHiddenColumns(dynamic? table)
+    {
+        var hidden = new List<string>();
+        if (table is null) return hidden;
+        try
+        {
+            int n = (int)table.ListColumns.Count;
+            for (int i = 1; i <= n; i++)
+            {
+                try
+                {
+                    dynamic col = table.ListColumns[i];
+                    if ((bool)col.Range.EntireColumn.Hidden)
+                        hidden.Add((Convert.ToString(col.Name) ?? string.Empty).Trim());
+                }
+                catch { }
+            }
+        }
+        catch { hidden.Clear(); }
+        return hidden;
+    }
+
+    public static bool ApplyHiddenColumns(dynamic table, IReadOnlyList<string>? hiddenColumns, bool persist = false)
+    {
+        if (table is null) return false;
+        string? tableName = null;
+        try { tableName = Convert.ToString(table.Name); } catch { }
+        try
+        {
+            var toHide = new HashSet<int>();
+            IEnumerable<string> effectiveHidden = (hiddenColumns ?? Array.Empty<string>())
+                .Concat(TableColumnPolicy.GetRestrictedColumns(tableName));
+            {
+                foreach (var h in effectiveHidden)
+                {
+                    if (string.IsNullOrWhiteSpace(h)) continue;
+                    int idx = 0;
+                    try { idx = ResolveColumnIndex(table, h); } catch { }
+                    if (idx > 0) toHide.Add(idx);
+                }
+            }
+
+            bool changed = false;
+            using (var _ = SheetOperations.Freeze())
+            {
+                int n = (int)table.ListColumns.Count;
+                for (int i = 1; i <= n; i++)
+                {
+                    try
+                    {
+                        dynamic colRange = table.ListColumns[i].Range.EntireColumn;
+                        bool shouldHide = toHide.Contains(i);
+                        bool currentlyHidden = (bool)colRange.Hidden;
+                        if (currentlyHidden != shouldHide)
+                        {
+                            colRange.Hidden = shouldHide;
+                            changed = true;
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            if (persist && !string.IsNullOrWhiteSpace(tableName))
+                TableSortPreferences.SaveHiddenColumns(tableName!, hiddenColumns);
+            try { ManagerRibbonBase.InvalidateSortControls(); } catch { }
+            return changed;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[TableSort] ApplyHiddenColumns failed on '{tableName}' ({ex.GetType().Name}: {ex.Message})");
+            return false;
+        }
+    }
+
+    public static TableSortResult ApplyView(dynamic table, IReadOnlyList<TableSortCriterion>? sortCriteria, TableFilterSpec? filter, bool persist = true, IReadOnlyList<string>? hiddenColumns = null)
     {
         string? sheetName = null, tableName = null;
         try { sheetName = Convert.ToString(table.Parent.Name); } catch { }
@@ -707,7 +873,7 @@ public static class TableSortEngine
         try
         {
             // Sorting an unfiltered table is safer / faster through Excel COM.
-            if ((bool)IsTableFiltered(table)) ClearFilter(table, false);
+            if ((bool)IsTableFiltered(table)) ClearFilterCore(table, false);
 
             IReadOnlyList<TableSortCriterion> appliedSort = Array.Empty<TableSortCriterion>();
             string? error = null;
@@ -724,12 +890,16 @@ public static class TableSortEngine
                 ClearSort(table, false);
             }
 
+            if (filter is not { IsEmpty: false } && AuthContext.IsProjectFocusHardGated && HasDefaultFilter(tableName))
+                filter = GetDefaultFilter(tableName);
             bool hasFilter = filter is { IsEmpty: false };
             if (hasFilter) ApplyFilter(table, filter, false);
             else SetActiveFilter(tableName, null);
 
+            ApplyHiddenColumns(table, hiddenColumns, persist: false);
+
             if (persist && !string.IsNullOrWhiteSpace(tableName))
-                TableSortPreferences.SaveView(tableName!, appliedSort, hasFilter ? filter : null, filterOverridden: true);
+                TableSortPreferences.SaveView(tableName!, appliedSort, hasFilter ? filter : null, filterOverridden: true, hiddenColumns);
 
             try { ManagerRibbonBase.InvalidateSortControls(); } catch { }
             return new TableSortResult(ok, sheetName, tableName, appliedSort, error);
@@ -752,6 +922,8 @@ public static class TableSortEngine
         TableFilterSpec? defaultFilter = GetDefaultFilter(tableName);
         if (defaultFilter is { IsEmpty: false }) ApplyFilter(table, defaultFilter, false);
         else ClearFilter(table, false);
+
+        ApplyHiddenColumns(table, TableColumnPolicy.GetSoftHideColumns(tableName), persist: false);
 
         try { ManagerRibbonBase.InvalidateSortControls(); } catch { }
         return true;
@@ -788,6 +960,23 @@ public static class TableSortEngine
                     TableSortResult sr = ApplySort(table, saved, false);
                     changed |= sr.Success;
                 }
+            }
+
+            if (view?.HiddenColumns is { Count: > 0 } savedHidden)
+            {
+                bool sameHidden = false;
+                if (skipIfMatching)
+                {
+                    var currentHidden = GetHiddenColumns(table);
+                    sameHidden = currentHidden.Count == savedHidden.Count
+                        && savedHidden.All(h => currentHidden.Contains(h, StringComparer.OrdinalIgnoreCase));
+                }
+                if (!sameHidden) changed |= ApplyHiddenColumns(table, savedHidden, persist: false);
+            }
+            else if (!TableSortPreferences.HasSavedView(name!)
+                     && (TableColumnPolicy.GetSoftHideColumns(name).Count > 0 || TableColumnPolicy.GetRestrictedColumns(name).Count > 0))
+            {
+                changed |= ApplyHiddenColumns(table, TableColumnPolicy.GetSoftHideColumns(name), persist: false);
             }
 
             TableFilterSpec? effective = view?.FilterOverridden == true ? view.Filter : GetDefaultFilter(name);

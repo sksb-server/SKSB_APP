@@ -295,8 +295,7 @@ public sealed class TelegramEnrollmentPanel : UserControl
         return link.HasActiveLinkCode ? "Code Ready" : "Not Linked";
     }
 
-    private static string NormalizeProfilePath(string key) =>
-        key.StartsWith("StaffProfiles/", StringComparison.OrdinalIgnoreCase) ? key : "StaffProfiles/" + key;
+    private static string NormalizeProfilePath(string key) => AvatarHelper.NormalizeProfileVaultPath(key);
 
     private void ApplyFilter()
     {
@@ -443,6 +442,7 @@ public sealed class TelegramEnrollmentPanel : UserControl
             if (cts.IsCancellationRequested || IsDisposed || _current?.StaffId != staffId) return;
             using var ms = new MemoryStream(bytes);
             using var src = Image.FromStream(ms);
+            AvatarHelper.ApplyExifOrientation(src);
             SetPhotoImage(new Bitmap(src));
         }
         catch (OperationCanceledException) { }

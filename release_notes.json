@@ -1,6 +1,18 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.6.5",
+        "date":  "2026-12-21",
+        "notes":  [
+                      "Added My Profile dialog to view and update personal details and preferences",
+                      "Added unified Review Status approval workflow across all manager tables",
+                      "Added 5-tier access permissions with masked column controls and self-delegation",
+                      "Added row/cell data provenance tracking and inline file attachment overlays",
+                      "Updated AI extraction to Gemini 4 Helium with automatic fallback models",
+                      "Consolidated document import into AI file upload; updated 4 workbook templates"
+                  ]
+    },
+    {
         "version":  "1.6.4",
         "date":  "2026-12-17",
         "notes":  [

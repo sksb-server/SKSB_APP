@@ -210,11 +210,18 @@ public enum GeneralProjectCategory
 // 2. PROJECT RECORD (GeneralProjectsTable / InternalProjectsTable)
 // =========================================================================
 
+[TablePolicy(PrimaryKeyHeader = "Project Code", CanonicalTableKey = "AllProjectsTable", RequiredFileHeader = "Files", ReviewMode = ReviewMode.ApprovableRejectable)]
 [ExcelTable("GeneralProjectsTable")]
 [ExcelTable("InternalProjectsTable")]
 [ExcelTable("AllProjectsTable")]
-public record ProjectRecord
+public record ProjectRecord : IReviewableRow
 {
+    // Review fields are JSON / DB only on the record (no [ExcelColumn]), like StaffRecord.
+    public ReviewStatus ReviewStatus { get; set; } = ReviewStatus.Approved;
+    public string ReviewReason { get; set; } = string.Empty;
+    public string ReviewedBy { get; set; } = string.Empty;
+    public DateTime? ReviewedAt { get; set; }
+
     [DataList("ProjectIDList")]
     [ExcelColumn("Project Code", isRequired: true)]
     [ColumnRule(IsRequired = true, IsUnique = true, UniqueAcrossTables = new[] { "GeneralProjectsTable", "InternalProjectsTable" }, Transform = TransformKind.UpperCase)]
@@ -240,6 +247,7 @@ public record ProjectDetails
     public string ProjectName { get; set; } = string.Empty;
 
     [ExcelColumn("Reference No")]
+    [ColumnFromFile("Files", FileExtractors.LetterIJob)]
     public string ReferenceNo { get; set; } = string.Empty;
 
     /// <summary>Server-side provenance of <see cref="ReferenceNo"/> (project_master.reference_no_source).</summary>
@@ -353,6 +361,7 @@ public record ProjectDetails
 
     [ExcelColumn("Actual Return")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Approved/Paid/Receivable inbound claims (ClaimsInTable)", AllowManualOverride = false)]
     public decimal ActualReturn { get; set; }
 
     [ExcelColumn("Remarks")]
@@ -379,30 +388,37 @@ public record ProjectDetails
     // ---- Work / cost totals (plain columns; Actual Project Cost and Profit / Margin are calculated below) ----
     [ExcelColumn("Days Worked")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Schedule / attendance rollup", AllowManualOverride = false)]
     public int? DaysWorked { get; set; }
 
     [ExcelColumn("Total Hours")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Schedule / attendance rollup", AllowManualOverride = false)]
     public decimal? TotalHours { get; set; }
 
     [ExcelColumn("Total Overtime Hours")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Schedule / attendance rollup", AllowManualOverride = false)]
     public decimal? TotalOvertimeHours { get; set; }
 
     [ExcelColumn("Total Odometer")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Vehicle odometer rollup", AllowManualOverride = false)]
     public decimal? TotalOdometer { get; set; }
 
     [ExcelColumn("Fuel Cost")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Vehicle fuel rollup", AllowManualOverride = false)]
     public decimal? FuelCost { get; set; }
 
     [ExcelColumn("Labour Cost")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Attendance salary rollup", AllowManualOverride = false)]
     public decimal? LabourCost { get; set; }
 
     [ExcelColumn("Claim Cost")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Linked outbound claims", AllowManualOverride = false)]
     public decimal? ClaimCost { get; set; }
 
     // ---- Excel formula columns (Z:AA): never written by PopulateTableSafe; mirrored in C# for the database ----
@@ -425,6 +441,7 @@ public record ProjectDetails
 // 3. COMPANY RECORD ("CompaniesTable", "AllCompaniesTable")
 // =========================================================================
 
+[TablePolicy(PrimaryKeyHeader = "Company ID", CanonicalTableKey = "CompaniesTable")]
 [ExcelTable("CompaniesTable")]
 [ExcelTable("AllCompaniesTable")]
 public record CompanyRecord
@@ -462,6 +479,8 @@ public record CompanyRecord
 // so RuleRegistry.ApplyCalculatedColumnLock auto-applies the '=FALSE' DV lock (and OnSheetChange guards paste/Delete).
 // =========================================================================
 
+[ColumnOrigin(DataOriginKind.Derived, Detail = "ProjectManager summary mapper", AllowManualOverride = false)]
+[TablePolicy(IsPersisted = false)]
 [ExcelTable("ProjectSummaryTable")]
 public record ProjectSummaryRow
 {

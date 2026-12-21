@@ -13,7 +13,7 @@ internal sealed class AttendanceProofDialog : Form
 {
     private AttendanceEntry _entry;
     private readonly Action<string> _onProofUploaded;
-    private readonly Action<bool, string?> _onApprovalToggled;
+    private readonly Action<ReviewStatus, string?> _onApprovalToggled;
 
     private readonly Button _prevPhoto = new() { Text = "◀ Prev", AutoSize = true };
     private readonly Button _nextPhoto = new() { Text = "Next ▶", AutoSize = true };
@@ -33,6 +33,7 @@ internal sealed class AttendanceProofDialog : Form
     private readonly Button _saveCopy = new() { Text = "Save Copy...", AutoSize = true, Enabled = false };
     private readonly Button _upload = new() { Text = "↑ Upload / Replace Proof Photo...", AutoSize = true };
     private readonly Button _toggleApproval = new() { AutoSize = true };
+    private readonly Button _reject = new() { Text = "✕ Reject Entry", AutoSize = true };
     private readonly Button _close = new() { Text = "Close", AutoSize = true, DialogResult = DialogResult.Cancel };
     private readonly Label _approvalBadge = new() { AutoSize = true, Padding = new Padding(8, 2, 8, 2) };
     private readonly Label _proofKeyValue = new() { AutoSize = true };
@@ -44,7 +45,7 @@ internal sealed class AttendanceProofDialog : Form
     private string _relativePath = string.Empty;
     private int _loadVersion;
 
-    public AttendanceProofDialog(AttendanceEntry entry, Action<string> onProofUploaded, Action<bool, string?> onApprovalToggled)
+    public AttendanceProofDialog(AttendanceEntry entry, Action<string> onProofUploaded, Action<ReviewStatus, string?> onApprovalToggled)
     {
         _entry = entry;
         _onProofUploaded = onProofUploaded;
@@ -103,7 +104,7 @@ internal sealed class AttendanceProofDialog : Form
         {
             Dock = DockStyle.Fill, AutoSize = true, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(8)
         };
-        bar.Controls.AddRange(new Control[] { _close, _toggleApproval, _upload });
+        bar.Controls.AddRange(new Control[] { _close, _reject, _toggleApproval, _upload });
 
         root.Controls.Add(left, 0, 0);
         root.Controls.Add(right, 1, 0);
@@ -114,29 +115,64 @@ internal sealed class AttendanceProofDialog : Form
         bool locked = AuthContext.IsCurrentWorkbookReadOnly;
         _upload.Enabled = !locked && !ServerEnvironment.IsOffline;
         _toggleApproval.Enabled = !locked;
+        _reject.Enabled = !locked;
 
         _upload.Click += async (_, _) => await UploadAsync().ConfigureAwait(true);
         _toggleApproval.Click += (_, _) =>
         {
-            bool next = !_entry.IsApproved;
+            // Approved -> back to Pending Review; Pending Review / Rejected -> Approved.
+            bool approve = _entry.ReviewStatus != ReviewStatus.Approved;
             string? reason = null;
             var gpsEval = ScheduleFilesCoordinator.TryGetMetadata(_entry)?.Eval;
-            if (next && gpsEval?.HasGpsException() == true)
+            if (approve && gpsEval?.HasGpsException() == true)
             {
                 reason = PromptOverrideReason(gpsEval);
                 if (reason == null) return;   // cancelled
-                _entry = _entry with { IsApproved = true, OverrideReason = reason };
+                _entry = _entry with { OverrideReason = reason };
             }
-            else
-            {
-                _entry = _entry with { IsApproved = next };
-            }
-            try { _onApprovalToggled(next, reason); }
-            catch (Exception ex) { AppLogger.Warn($"[ScheduleFiles] Approval callback failed: {ex.Message}"); }
-            RefreshDetails();
+            ApplyReview(approve ? ReviewStatus.Approved : ReviewStatus.Pending_Review, reason);
+        };
+        _reject.Click += (_, _) =>
+        {
+            string? reason = PromptRejectReason();
+            if (reason == null) return;   // cancelled
+            ApplyReview(ReviewStatus.Rejected, reason);
         };
         _openExternal.Click += async (_, _) => await OpenExternalAsync().ConfigureAwait(true);
         _saveCopy.Click += async (_, _) => await SaveCopyAsync().ConfigureAwait(true);
+    }
+
+    private void ApplyReview(ReviewStatus status, string? reason)
+    {
+        _entry = _entry with
+        {
+            ReviewStatus = status,
+            ReviewReason = reason ?? string.Empty,
+            ReviewedBy = AuthContext.ResolvedUsername,
+            ReviewedAt = DateTime.Now,
+            OverrideReason = status == ReviewStatus.Rejected && reason != null ? reason : _entry.OverrideReason
+        };
+        try { _onApprovalToggled(status, reason); }
+        catch (Exception ex) { AppLogger.Warn($"[ScheduleFiles] Approval callback failed: {ex.Message}"); }
+        RefreshDetails();
+    }
+
+    private string? PromptRejectReason()
+    {
+        using var dlg = new Form
+        {
+            AutoScaleMode = AutoScaleMode.Dpi, Text = "Reject Entry", StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false,
+            ClientSize = new Size(440, 190)
+        };
+        var lbl = new Label { Text = "Optional reason for rejecting this entry (excluded from attendance rollups):", Left = 12, Top = 12, Width = 416, Height = 36 };
+        var txt = new TextBox { Left = 12, Top = 52, Width = 416, Height = 80, Multiline = true, ScrollBars = ScrollBars.Vertical };
+        var ok = new Button { Text = "Reject", Left = 256, Top = 148, Width = 84, DialogResult = DialogResult.OK };
+        var cancel = new Button { Text = "Cancel", Left = 346, Top = 148, Width = 82, DialogResult = DialogResult.Cancel };
+        dlg.Controls.AddRange(new Control[] { lbl, txt, ok, cancel });
+        dlg.AcceptButton = null;
+        dlg.CancelButton = cancel;
+        return dlg.ShowDialog(this) == DialogResult.OK ? txt.Text.Trim() : null;
     }
 
     // =========================================================================
@@ -156,10 +192,17 @@ internal sealed class AttendanceProofDialog : Form
         AddRow("Source", $"{SourceIcon(_entry.Source)} {_entry.Source}");
         AddRow("Project ID", string.IsNullOrWhiteSpace(_entry.ProjectID) ? "—" : _entry.ProjectID);
 
-        _approvalBadge.Text = _entry.IsApproved ? "Approved" : "Pending Approval";
-        _approvalBadge.BackColor = _entry.IsApproved ? Color.FromArgb(0xD1, 0xFA, 0xE5) : Color.FromArgb(0xFE, 0xF3, 0xC7);
-        _approvalBadge.ForeColor = _entry.IsApproved ? Color.FromArgb(0x06, 0x5F, 0x46) : Color.FromArgb(0x92, 0x40, 0x0E);
-        AddRow("Approval", _approvalBadge);
+        bool auto = ReviewPolicy.IsAutoApprovedSource(_entry.Source);
+        (_approvalBadge.Text, _approvalBadge.BackColor, _approvalBadge.ForeColor) = _entry.ReviewStatus switch
+        {
+            ReviewStatus.Approved => (auto ? "Approved (Auto)" : "Approved", Color.FromArgb(0xD1, 0xFA, 0xE5), Color.FromArgb(0x06, 0x5F, 0x46)),
+            ReviewStatus.Rejected => ("Rejected", Color.FromArgb(0xFE, 0xE2, 0xE2), Color.FromArgb(0x99, 0x1B, 0x1B)),
+            _ => ("Pending Review", Color.FromArgb(0xFE, 0xF3, 0xC7), Color.FromArgb(0x92, 0x40, 0x0E))
+        };
+        AddRow("Review", _approvalBadge);
+        if (!string.IsNullOrWhiteSpace(_entry.ReviewReason)) AddRow("Review Reason", _entry.ReviewReason);
+        if (!string.IsNullOrWhiteSpace(_entry.ReviewedBy))
+            AddRow("Reviewed By", _entry.ReviewedAt is DateTime ra ? $"{_entry.ReviewedBy} ({ra:dd/MM/yyyy HH:mm})" : _entry.ReviewedBy);
         AddRow("Override / Summary", string.IsNullOrWhiteSpace(_entry.OverrideReason) ? "—" : _entry.OverrideReason);
 
         ResolvePhotos();
@@ -167,7 +210,12 @@ internal sealed class AttendanceProofDialog : Form
         _proofKeyValue.MaximumSize = new Size(300, 0);
         AddRow("Proof Key", _proofKeyValue);
 
-        _toggleApproval.Text = _entry.IsApproved ? "✕ Mark Unapproved" : "✓ Approve Entry";
+        _toggleApproval.Text = _entry.ReviewStatus == ReviewStatus.Approved ? "↺ Back to Pending Review" : "✓ Approve Entry";
+        bool lockedNow = AuthContext.IsCurrentWorkbookReadOnly;
+        _toggleApproval.Enabled = !lockedNow && !auto;
+        _reject.Enabled = !lockedNow && !auto;
+        _toggleApproval.Visible = !auto;
+        _reject.Visible = !auto;
 
         AddHeading("AI & Verification Details");
         var eval = ScheduleFilesCoordinator.TryGetMetadata(_entry)?.Eval;
@@ -425,7 +473,7 @@ internal sealed class AttendanceProofDialog : Form
         {
             string path = _relativePath;
             string local = await Task.Run(() => FileTreeClient.DownloadToTempReadOnlyAsync(path)).ConfigureAwait(true);
-            Process.Start(new ProcessStartInfo(local) { UseShellExecute = true });
+            FileShellHelper.OpenWithShell(local);
         }
         catch (Exception ex) { ShowError("Could not open the proof", ex); }
     }

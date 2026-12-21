@@ -294,7 +294,7 @@ public static class DeviceSyncManager
                         ? AttendanceEntryType.CheckOut
                         : AttendanceEntryType.CheckIn,
                     Source = AttendanceSource.Thumbprint,
-                    IsApproved = true
+                    ReviewStatus = ReviewStatus.Approved   // Thumbprint punches are always auto-approved
                 };
                 timeline.Add(entry);
                 timeline.Sort((a, b) => a.Date.ToDateTime(a.Time).CompareTo(b.Date.ToDateTime(b.Time)));

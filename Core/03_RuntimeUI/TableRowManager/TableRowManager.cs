@@ -46,6 +46,16 @@ public static partial class TableRowManager
             "ClaimsOutTable", "ClaimsInTable", "ClaimsTable", "ClaimTypesTable"
         };
 
+    /// <summary>ERP-mirrored / derived / read-only master &amp; mirror tables whose rows must never be auto-deleted as duplicates (natural-key dedupe only).</summary>
+    private static readonly HashSet<string> SkipAutoDedupeTables =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            "AllStaffsTable", "StaffMasterTable", "AllWorkersTable",
+            "StaffSalaryTable",
+            "DailyAttendanceTable",
+            "ClaimTypesTable"
+        };
+
     /// <summary>Per-table guidance shown when row deletion is blocked on a history-preserving master table.</summary>
     private static string NoHardDeleteGuidance(string tableName)
     {
@@ -1089,6 +1099,15 @@ public static partial class TableRowManager
     {
         if (table == null) return 0;
 
+        if (keyColumnIndices == null)
+        {
+            string earlyName = string.Empty;
+            try { earlyName = table.Name?.ToString() ?? string.Empty; } catch { }
+            if (SkipAutoDedupeTables.Contains(earlyName) ||
+                earlyName.EndsWith("SummaryTable", StringComparison.OrdinalIgnoreCase))
+                return 0;
+        }
+
         dynamic? currentBody = null;
         try { currentBody = table.DataBodyRange; } catch { }
         if (currentBody == null) return 0;
@@ -1128,7 +1147,10 @@ public static partial class TableRowManager
             {
                 headers[c] = headerGrid[1, c]?.ToString()?.Trim() ?? string.Empty;
                 var colRule = RuleRegistry.GetRule(tableName, headers[c]);
-                ignoreCol[c] = colRule?.IsLocked == true;
+                // Required non-AutoIncrement read-only identity columns (e.g. Staff ID) must stay in the signature.
+                ignoreCol[c] = colRule != null && (
+                    colRule.IsStrictlyCalculated ||
+                    (colRule.IsReadOnly && (!colRule.IsRequired || colRule.DefaultRule?.Kind == DefaultKind.AutoIncrement)));
                 isTimeCol[c] = colRule?.EffectiveFormatKind == ColumnFormatKind.Time
                     || headers[c].Equals("Time", StringComparison.OrdinalIgnoreCase)
                     || headers[c].Equals("Clock-In Time", StringComparison.OrdinalIgnoreCase)
@@ -1153,6 +1175,9 @@ public static partial class TableRowManager
 
             // AttendanceEntriesTable: natural key + Thumbprint double-scan detection (even if Entry Type was flipped).
             bool isEntries = tableName.Equals("AttendanceEntriesTable", StringComparison.OrdinalIgnoreCase);
+            // StaffLeavesTable: SQL Payroll LV_APP mirror rows are keyed by their authoritative DOCKEY (Leave ID).
+            bool isStaffLeaves = tableName.Equals("StaffLeavesTable", StringComparison.OrdinalIgnoreCase);
+            int leaveIdCol = isStaffLeaves ? ColOf("Leave ID") : -1;
             int[]? effectiveKeys = keyColumnIndices;
             int sourceCol = -1, staffCol = -1, dateCol = -1, timeCol = -1;
             if (isEntries || warningDateFilter != null)
@@ -1203,6 +1228,12 @@ public static partial class TableRowManager
                     if (isFormulaCol[c] || ignoreCol[c]) continue; // Skip calculated columns
 
                     sigParts.Add(CellText(r, c));
+                }
+                if (leaveIdCol > 0 &&
+                    long.TryParse(CellText(r, leaveIdCol), NumberStyles.Integer, CultureInfo.InvariantCulture, out long leaveId) &&
+                    leaveId > 0 && leaveId < SKSB_App.Core.Types.StaffLeave.ManualLeaveIdFloor)
+                {
+                    sigParts.Add($"DOCKEY:{leaveId}");
                 }
 
                 string signature = string.Join("|", sigParts);

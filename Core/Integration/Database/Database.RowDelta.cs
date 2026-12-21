@@ -84,6 +84,7 @@ public sealed class TableBaseline<TKey> where TKey : notnull
 {
     private readonly object _sync = new();
     private readonly Dictionary<TKey, (string Fingerprint, DateTime? UpdatedAt)> _rows = new();
+    private readonly Dictionary<TKey, string> _coreFingerprints = new();
 
     public bool HasBaseline { get; private set; }
 
@@ -91,17 +92,62 @@ public sealed class TableBaseline<TKey> where TKey : notnull
         IEnumerable<TRecord> rows,
         Func<TRecord, TKey> keySelector,
         Func<TRecord, string> fingerprintSelector,
-        Func<TRecord, DateTime?> updatedAtSelector)
+        Func<TRecord, DateTime?> updatedAtSelector,
+        Func<TRecord, string>? coreFingerprintSelector = null)
     {
         var snapshot = new Dictionary<TKey, (string, DateTime?)>();
+        var cores = new Dictionary<TKey, string>();
         foreach (var row in rows)
-            snapshot[keySelector(row)] = (fingerprintSelector(row), updatedAtSelector(row));
+        {
+            TKey key = keySelector(row);
+            snapshot[key] = (fingerprintSelector(row), updatedAtSelector(row));
+            if (coreFingerprintSelector != null) cores[key] = coreFingerprintSelector(row);
+        }
 
         lock (_sync)
         {
             _rows.Clear();
+            _coreFingerprints.Clear();
             foreach (var kv in snapshot) _rows[kv.Key] = kv.Value;
+            foreach (var kv in cores) _coreFingerprints[kv.Key] = kv.Value;
             HasBaseline = true;
+        }
+    }
+
+    /// <summary>True when <paramref name="key"/> is part of the captured server baseline.</summary>
+    public bool ContainsKey(TKey key)
+    {
+        lock (_sync) { return _rows.ContainsKey(key); }
+    }
+
+    /// <summary>Returns the baseline (full) fingerprint for <paramref name="key"/>, if present.</summary>
+    public bool TryGetFingerprint(TKey key, out string fingerprint)
+    {
+        lock (_sync)
+        {
+            if (_rows.TryGetValue(key, out var entry))
+            {
+                fingerprint = entry.Fingerprint;
+                return true;
+            }
+            fingerprint = string.Empty;
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// True when a baseline row's core (e.g. non-Remarks) fields changed. Uses the captured core fingerprint when
+    /// available, otherwise compares against the full baseline fingerprint. Rows absent from the baseline return false.
+    /// </summary>
+    public bool IsCoreModified<TRecord>(TKey key, TRecord row, Func<TRecord, string> coreFingerprintSelector)
+    {
+        lock (_sync)
+        {
+            if (!_rows.TryGetValue(key, out var entry)) return false;
+            string current = coreFingerprintSelector(row);
+            if (_coreFingerprints.TryGetValue(key, out var baseCore))
+                return !string.Equals(baseCore, current, StringComparison.Ordinal);
+            return !string.Equals(entry.Fingerprint, current, StringComparison.Ordinal);
         }
     }
 
@@ -155,11 +201,13 @@ public sealed class TableBaseline<TKey> where TKey : notnull
     }
 
     /// <summary>Replaces (or adds) a single row's baseline, e.g. after the user accepted the server's copy of it.</summary>
-    public void UpsertEntry(TKey key, string fingerprint, DateTime? updatedAt)
+    public void UpsertEntry(TKey key, string fingerprint, DateTime? updatedAt, string? coreFingerprint = null)
     {
         lock (_sync)
         {
             _rows[key] = (fingerprint, updatedAt);
+            if (coreFingerprint != null) _coreFingerprints[key] = coreFingerprint;
+            else _coreFingerprints.Remove(key); // stale core entry would mis-classify Remarks-only edits
             HasBaseline = true;
         }
     }
@@ -169,6 +217,7 @@ public sealed class TableBaseline<TKey> where TKey : notnull
         lock (_sync)
         {
             _rows.Clear();
+            _coreFingerprints.Clear();
             HasBaseline = false;
         }
     }
@@ -259,7 +308,8 @@ public static class RowDelta
         Func<dynamic, TRecord> mapRow,
         Func<TRecord, long> keySelector,
         Func<TRecord, string> fingerprintSelector,
-        Func<TRecord, DateTime?> updatedAtSelector)
+        Func<TRecord, DateTime?> updatedAtSelector,
+        Func<TRecord, string>? coreFingerprintSelector = null)
     {
         long[] ids = ConflictIdsFor(conflicts, tableName);
         if (ids.Length == 0) return 0;
@@ -268,7 +318,7 @@ public static class RowDelta
         foreach (var row in db.Query<dynamic>($"SELECT * FROM {tableName} WHERE {idColumn} = ANY(@Ids);", new { Ids = ids }))
         {
             TRecord rec = mapRow((object)row);
-            baseline.UpsertEntry(keySelector(rec), fingerprintSelector(rec), updatedAtSelector(rec));
+            baseline.UpsertEntry(keySelector(rec), fingerprintSelector(rec), updatedAtSelector(rec), coreFingerprintSelector?.Invoke(rec));
             refreshed++;
         }
         return refreshed;
@@ -289,7 +339,8 @@ public static class RowDelta
         Func<dynamic, TRecord> mapRow,
         Func<TRecord, string> keySelector,
         Func<TRecord, string> fingerprintSelector,
-        Func<TRecord, DateTime?> updatedAtSelector)
+        Func<TRecord, DateTime?> updatedAtSelector,
+        Func<TRecord, string>? coreFingerprintSelector = null)
     {
         string[] keys = ConflictKeysFor(conflicts, tableName, upperCaseKeys);
         if (keys.Length == 0) return 0;
@@ -298,7 +349,35 @@ public static class RowDelta
         foreach (var row in db.Query<dynamic>(selectWhereKeysSql, new { Keys = keys }))
         {
             TRecord rec = mapRow((object)row);
-            baseline.UpsertEntry(keySelector(rec), fingerprintSelector(rec), updatedAtSelector(rec));
+            baseline.UpsertEntry(keySelector(rec), fingerprintSelector(rec), updatedAtSelector(rec), coreFingerprintSelector?.Invoke(rec));
+            refreshed++;
+        }
+        return refreshed;
+    }
+
+    /// <summary>
+    /// Re-reads the conflicting rows of a compound-key (or otherwise custom-keyed) table. <paramref name="keys"/> are
+    /// passed as <c>@Keys</c> to <paramref name="selectSql"/>; the baseline key comes from <paramref name="keySelector"/>.
+    /// </summary>
+    public static int RefreshByQuery<TKey, TRecord>(
+        PostgreSqlService db,
+        string[] keys,
+        string selectSql,
+        TableBaseline<TKey> baseline,
+        Func<dynamic, TRecord?> mapRow,
+        Func<TRecord, TKey> keySelector,
+        Func<TRecord, string> fingerprintSelector,
+        Func<TRecord, DateTime?> updatedAtSelector,
+        Func<TRecord, string>? coreFingerprintSelector = null) where TKey : notnull where TRecord : class
+    {
+        if (keys.Length == 0) return 0;
+
+        int refreshed = 0;
+        foreach (var row in db.Query<dynamic>(selectSql, new { Keys = keys }))
+        {
+            TRecord? rec = mapRow((object)row);
+            if (rec == null) continue;
+            baseline.UpsertEntry(keySelector(rec), fingerprintSelector(rec), updatedAtSelector(rec), coreFingerprintSelector?.Invoke(rec));
             refreshed++;
         }
         return refreshed;

@@ -199,8 +199,8 @@ internal static partial class SheetMapper
 
     private static void ClearSummary(dynamic ws, bool clearPlate, bool clearType)
     {
-        if (clearPlate) { try { ws.Range[SummaryPlateCell].ClearContents(); } catch { } }
-        if (clearType) { try { ws.Range[SummaryTypeCell].ClearContents(); } catch { } }
+        if (clearPlate) SummaryCellHelper.ClearCells(ws, SummaryPlateCell);
+        if (clearType) SummaryCellHelper.ClearCells(ws, SummaryTypeCell);
         TableMapper.PopulateTableSafe<VehicleSummaryRow>((object)ws, new List<VehicleSummaryRow>(), SummaryTableFallbackNames);
     }
 }

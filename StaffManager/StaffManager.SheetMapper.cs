@@ -2,7 +2,9 @@ namespace SKSB_App.StaffManager;
 
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.RuntimeUI.DropDown;
+using SKSB_App.Core.RuntimeUI.FileButton;
 using SKSB_App.Core.RuntimeUI.RuleEngine;
 using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Sheet;
@@ -143,6 +145,8 @@ public static partial class SheetMapper
             StyleSourceFileColumns((object)wb);
         },
 
+        ExcludeValidationTables = new[] { "StaffSummaryTable" },
+
         AuditTitle = "Staff Manager Populate Audit",
         MasterLabel = "Staff Profiles",
         InspectTables = new[] { "AllStaffsTable", "VehicleLicensesTable", "SkillLicensesTable", WorkPermitsTableName, "SkillLicenseTypesTable", StaffSalaryTableName, StaffLeavesTableName }
@@ -178,8 +182,353 @@ public static partial class SheetMapper
     public static (List<StaffRecord>? Data, List<ValidationIssue> Errors, List<ValidationIssue> Warnings) ExtractStaffRecordsWithDiagnostics()
     {
         var result = WorkbookMapper.ExtractMasterAndChildrenWithDiagnostics(Mapping);
-        if (result.Data != null) ServerSyncCommands.DeriveShortNames(result.Data); // blank Short Name -> first 2 + last word of Staff Name
+        if (result.Data == null) return result;
+
+        ServerSyncCommands.DeriveShortNames(result.Data); // blank Short Name -> first 2 + last word of Staff Name
+
+        bool hasLeaveStatusColumn = TableHasHeader(StaffLeavesTableName, StaffLeaveAliases, "Status");
+        // Legacy .xltx workbooks only have 'Status' (+ the retired 'Is Approved' tick, no longer mapped): 'Status' drives them.
+        bool hasIsApprovedColumn = TableHasHeader(StaffLeavesTableName, StaffLeaveAliases, "Review Status");
+        foreach (var s in result.Data)
+        {
+            if (s == null) continue;
+            BackfillChildren(s);
+            StampReviewChanges(s);
+            foreach (var l in s.Leaves ?? new List<StaffLeave>()) NormalizeLeaveApproval(l, hasLeaveStatusColumn, hasIsApprovedColumn);
+            s.RecomputeSalaryChain();
+        }
+
+        var locator = ProofLocator.CreateForActiveWorkbook();
+        bool offline = ServerEnvironment.IsOffline;
+
+        // a. One salary revision per (Staff ID, Date).
+        foreach (var s in result.Data)
+        {
+            if (s?.Salaries == null) continue;
+            foreach (var g in s.Salaries.Where(w => w != null && w.StaffID > 0 && w.SalaryRate > 0m).GroupBy(w => w.EffectiveDate).Where(g => g.Count() > 1))
+            {
+                foreach (var w in g)
+                {
+                    var (sheet, row, col) = locator.Locate(StaffSalaryTableName, StaffSalaryAliases, "Salary ID", w.SalaryID, "Date");
+                    result.Errors.Add(new ValidationIssue(ValidationSeverity.Error, sheet, StaffSalaryTableName, row, col, "Date",
+                        $"Staff #{s.StaffID} ({s.StaffDetails.StaffName}) has multiple salary entries on {g.Key:dd/MM/yyyy} — keep only one salary revision per date."));
+                }
+            }
+        }
+
+        // b. Approved non-exempt leaves need a Leave / MC Source File (new or core-edited rows only).
+        if (!offline)
+        {
+            foreach (var s in result.Data)
+            {
+                foreach (var l in s?.Leaves ?? new List<StaffLeave>())
+                {
+                    if (l == null || l.Status != StaffLeaveStatus.Approved || StaffLeave.IsFileExemptLeaveType(l.LeaveType)) continue;
+                    if (StaffFilesCoordinator.HasProofFor(l)) continue;
+                    if (ServerSyncCommands.IsSavedLeave(l.LeaveID) && !ServerSyncCommands.IsLeaveCoreModified(l)) continue;
+
+                    var (sheet, row, col) = locator.Locate(StaffLeavesTableName, StaffLeaveAliases, "Leave ID", l.LeaveID,
+                        hasIsApprovedColumn ? "Review Status" : hasLeaveStatusColumn ? "Status" : "Source File");
+                    result.Errors.Add(new ValidationIssue(ValidationSeverity.Error, sheet, StaffLeavesTableName, row, col,
+                        hasIsApprovedColumn ? "Review Status" : hasLeaveStatusColumn ? "Status" : "Source File",
+                        $"Leave #{l.LeaveID} ({l.LeaveType} on {l.LeaveDate:dd/MM/yyyy}) cannot be Approved without attaching a Leave / MC Source File."));
+                }
+            }
+        }
+
+        // c. Unified Source File policy across the 5 child tables.
+        SourceFilePolicy.ValidateTable(result.Data, VehicleLicenseFileRule, locator, result.Errors, result.Warnings, offline);
+        SourceFilePolicy.ValidateTable(result.Data, SkillLicenseFileRule, locator, result.Errors, result.Warnings, offline);
+        SourceFilePolicy.ValidateTable(result.Data, WorkPermitFileRule, locator, result.Errors, result.Warnings, offline);
+        SourceFilePolicy.ValidateTable(result.Data, SalaryFileRule, locator, result.Errors, result.Warnings, offline);
+        SourceFilePolicy.ValidateTable(result.Data, LeaveFileRule, locator, result.Errors, result.Warnings, offline);
         return result;
+    }
+
+    private static void BackfillChildren(StaffRecord s)
+    {
+        string name = s.StaffDetails?.StaffName ?? string.Empty;
+        foreach (var l in s.VehicleLicenses ?? new()) { if (l.StaffID <= 0) l.StaffID = s.StaffID; if (string.IsNullOrWhiteSpace(l.StaffName)) l.StaffName = name; }
+        foreach (var l in s.SkillLicenses ?? new()) { if (l.StaffID <= 0) l.StaffID = s.StaffID; if (string.IsNullOrWhiteSpace(l.StaffName)) l.StaffName = name; }
+        foreach (var p in s.WorkPermits ?? new()) { if (p.StaffID <= 0) p.StaffID = s.StaffID; if (string.IsNullOrWhiteSpace(p.StaffName)) p.StaffName = name; }
+        foreach (var w in s.Salaries ?? new()) { if (w.StaffID <= 0) w.StaffID = s.StaffID; if (string.IsNullOrWhiteSpace(w.StaffName)) w.StaffName = name; }
+        foreach (var l in s.Leaves ?? new()) { if (l.StaffID <= 0) l.StaffID = s.StaffID; if (string.IsNullOrWhiteSpace(l.StaffName)) l.StaffName = name; }
+    }
+
+    /// <summary>
+    /// Keeps the server approval trail: sheets without a 'Status' column restore it from the baseline; an already
+    /// Approved row keeps its original approver; newly Approved rows are stamped with the current user / today;
+    /// Unapproved / Pending_Claims / Rejected rows clear the trail. 'Review Status' (when present) and 'Status' are kept
+    /// consistent: if they disagree, the one the user edited (differs from the server baseline) wins, else 'Review Status'.
+    /// </summary>
+    private static void NormalizeLeaveApproval(StaffLeave l, bool hasLeaveStatusColumn, bool hasReviewStatusColumn)
+    {
+        if (l == null) return;
+        bool hasBaseline = ServerSyncCommands.TryGetBaselineLeaveApproval(l.LeaveID, out var bl);
+        if (!hasLeaveStatusColumn && !hasReviewStatusColumn)
+        {
+            if (hasBaseline)
+            {
+                l.Status = bl.Status;
+                l.ApprovedBy = bl.ApprovedBy;
+                l.ApprovedDate = bl.ApprovedDate;
+            }
+        }
+        else if (hasReviewStatusColumn && (!hasLeaveStatusColumn || l.ReviewStatus != ReviewPolicy.MapLeaveStatus(l.Status)))
+        {
+            bool statusEdited = hasLeaveStatusColumn && hasBaseline && ReviewPolicy.MapLeaveStatus(bl.Status) == l.ReviewStatus;
+            if (!statusEdited)
+            {
+                if (l.ReviewStatus == ReviewStatus.Approved) l.Status = StaffLeaveStatus.Approved;
+                else if (l.ReviewStatus == ReviewStatus.Rejected) l.Status = StaffLeaveStatus.Rejected;
+                else if (l.Status is StaffLeaveStatus.Approved or StaffLeaveStatus.Rejected) l.Status = StaffLeaveStatus.Unapproved;
+            }
+        }
+
+        if (!hasLeaveStatusColumn && !hasReviewStatusColumn)
+        {
+            // baseline restored above
+        }
+        else if (l.Status == StaffLeaveStatus.Rejected)
+        {
+            l.ApprovedBy = string.Empty;
+            l.ApprovedDate = null;
+        }
+        else if (l.Status == StaffLeaveStatus.Approved)
+        {
+            if (ServerSyncCommands.TryGetBaselineLeaveApproval(l.LeaveID, out var prev)
+                && prev.Status == StaffLeaveStatus.Approved && !string.IsNullOrWhiteSpace(prev.ApprovedBy))
+            {
+                l.ApprovedBy = prev.ApprovedBy;
+                l.ApprovedDate = prev.ApprovedDate ?? DateOnly.FromDateTime(DateTime.Today);
+            }
+            else
+            {
+                if (string.IsNullOrWhiteSpace(l.ApprovedBy)) l.ApprovedBy = SKSB_App.Core.Integration.Auth.AuthContext.ResolvedUsername;
+                l.ApprovedDate ??= DateOnly.FromDateTime(DateTime.Today);
+            }
+        }
+        else
+        {
+            l.ApprovedBy = string.Empty;
+            l.ApprovedDate = null;
+            l.Status = !StaffLeave.IsFileExemptLeaveType(l.LeaveType) && !StaffFilesCoordinator.HasProofFor(l)
+                ? StaffLeaveStatus.Pending_Claims
+                : StaffLeaveStatus.Unapproved;
+        }
+
+        // Keep ReviewStatus (and the IsApproved compat flag) consistent with Status; stamp the reviewer on a decision change.
+        var mapped = ReviewPolicy.MapLeaveStatus(l.Status);
+        if (mapped != ReviewStatus.Pending_Review && (!hasBaseline || ReviewPolicy.MapLeaveStatus(bl.Status) != mapped))
+        {
+            l.ReviewedBy = SKSB_App.Core.Integration.Auth.AuthContext.ResolvedUsername;
+            l.ReviewedAt = DateTime.Now;
+        }
+        l.ReviewStatus = mapped;
+    }
+
+    /// <summary>Stamps ReviewedBy / ReviewedAt on child rows whose ReviewStatus differs from the saved baseline (or new rows entered non-Approved).</summary>
+    private static void StampReviewChanges(StaffRecord s)
+    {
+        void Stamp(string table, long id, IReviewableRow r)
+        {
+            if (r == null) return;
+            bool changed = ServerSyncCommands.TryGetBaselineReview(table, id, out var baseline)
+                ? baseline != r.ReviewStatus
+                : id <= 0 && r.ReviewStatus != ReviewStatus.Approved;
+            if (!changed) return;
+            r.ReviewedBy = SKSB_App.Core.Integration.Auth.AuthContext.ResolvedUsername;
+            r.ReviewedAt = DateTime.UtcNow;
+        }
+        foreach (var l in s.VehicleLicenses ?? new()) Stamp("vehicle", l.VehicleLicenseID, l);
+        foreach (var l in s.SkillLicenses ?? new()) Stamp("skill", l.SkillLicenseID, l);
+        foreach (var p in s.WorkPermits ?? new()) Stamp("permit", p.PermitID, p);
+        foreach (var w in s.Salaries ?? new()) Stamp("salary", w.SalaryID, w);
+    }
+
+    /// <summary>Bulk header read: true when <paramref name="tableName"/> has a column named <paramref name="header"/>.</summary>
+    private static bool TableHasHeader(string tableName, string[] aliases, string header)
+    {
+        try
+        {
+            dynamic xlApp = ExcelDnaUtil.Application;
+            dynamic? wb = xlApp.ActiveWorkbook;
+            if (wb == null) return false;
+            dynamic? ws = SheetMapperHelper.ResolveSheetSafely((object)wb, aliases, aliases[0]);
+            if (ws == null) return false;
+            dynamic lo = ws.ListObjects[tableName];
+            int cols = (int)lo.Range.Columns.Count;
+            object[,] hdr = TableMapper.GetRange2DValues((object)lo.HeaderRowRange, 1, cols);
+            string want = TableMapper.NormalizeHeader(header);
+            int r0 = hdr.GetLowerBound(0), c0 = hdr.GetLowerBound(1);
+            for (int c = 0; c < cols; c++)
+                if (string.Equals(TableMapper.NormalizeHeader(hdr[r0, c0 + c]?.ToString() ?? string.Empty), want, StringComparison.OrdinalIgnoreCase))
+                    return true;
+        }
+        catch { }
+        return false;
+    }
+
+    // =========================================================================
+    // 2a. SOURCE FILE POLICY + PERSONAL LOCAL CHILD DRAFTS
+    // =========================================================================
+    private static void BackfillLicense(StaffRecord s, StaffLicenseBase l)
+    {
+        if (l.StaffID <= 0) l.StaffID = s.StaffID;
+        if (string.IsNullOrWhiteSpace(l.StaffName)) l.StaffName = s.StaffDetails.StaffName;
+    }
+
+    private static string StaffKey(long id) => id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    private static readonly ChildSourceFileRule<StaffRecord, VehicleLicense> VehicleLicenseFileRule = new()
+    {
+        ScopeKey = "staff_vehicle_licenses",
+        ExcelTable = "VehicleLicensesTable",
+        SheetAliases = VehicleLicenseAliases,
+        IdHeader = "Vehicle License ID",
+        GetCollection = s => s.VehicleLicenses,
+        SetCollection = (s, list) => s.VehicleLicenses = list,
+        GetId = l => l.VehicleLicenseID,
+        SetId = (l, id) => l.VehicleLicenseID = id,
+        GetParentKey = s => StaffKey(s.StaffID),
+        GetChildParentKey = l => StaffKey(l.StaffID),
+        BackfillFromParent = BackfillLicense,
+        OrderChildren = list => list.OrderByDescending(l => l.RenewDate).ThenByDescending(l => l.VehicleLicenseID).ToList(),
+        IsValidRow = l => l.StaffID > 0 && l.VehicleLicenseClass != VehicleLicenseClass.None,
+        IsSavedServerRow = l => ServerSyncCommands.IsSavedVehicleLicense(l.VehicleLicenseID),
+        IsCoreModified = ServerSyncCommands.IsVehicleLicenseCoreModified,
+        HasProof = l => StaffFilesCoordinator.HasProofFor(l),
+        DescribeRow = (s, l) => $"Vehicle License #{l.VehicleLicenseID} ({l.VehicleLicenseClass}) of Staff #{s.StaffID} ({s.StaffDetails.StaffName})",
+        OnMarkAsLocalDraft = l => l.SourceFileDisplay = FileButtonCellStyler.DraftAttachLabel
+    };
+
+    private static readonly ChildSourceFileRule<StaffRecord, SkillLicense> SkillLicenseFileRule = new()
+    {
+        ScopeKey = "staff_skill_licenses",
+        ExcelTable = "SkillLicensesTable",
+        SheetAliases = SkillLicenseAliases,
+        IdHeader = "Skill License ID",
+        GetCollection = s => s.SkillLicenses,
+        SetCollection = (s, list) => s.SkillLicenses = list,
+        GetId = l => l.SkillLicenseID,
+        SetId = (l, id) => l.SkillLicenseID = id,
+        GetParentKey = s => StaffKey(s.StaffID),
+        GetChildParentKey = l => StaffKey(l.StaffID),
+        BackfillFromParent = BackfillLicense,
+        OrderChildren = list => list.OrderByDescending(l => l.RenewDate).ThenByDescending(l => l.SkillLicenseID).ToList(),
+        IsValidRow = l => l.StaffID > 0 && !string.IsNullOrWhiteSpace(l.SkillLicenseType),
+        IsSavedServerRow = l => ServerSyncCommands.IsSavedSkillLicense(l.SkillLicenseID),
+        IsCoreModified = ServerSyncCommands.IsSkillLicenseCoreModified,
+        HasProof = l => StaffFilesCoordinator.HasProofFor(l),
+        DescribeRow = (s, l) => $"Skill License #{l.SkillLicenseID} ({l.SkillLicenseType}) of Staff #{s.StaffID} ({s.StaffDetails.StaffName})",
+        OnMarkAsLocalDraft = l => l.SourceFileDisplay = FileButtonCellStyler.DraftAttachLabel
+    };
+
+    private static readonly ChildSourceFileRule<StaffRecord, WorkPermit> WorkPermitFileRule = new()
+    {
+        ScopeKey = "staff_work_permits",
+        ExcelTable = WorkPermitsTableName,
+        SheetAliases = WorkPermitAliases,
+        IdHeader = "Permit ID",
+        GetCollection = s => s.WorkPermits,
+        SetCollection = (s, list) => s.WorkPermits = list,
+        GetId = p => p.PermitID,
+        SetId = (p, id) => p.PermitID = id,
+        GetParentKey = s => StaffKey(s.StaffID),
+        GetChildParentKey = p => StaffKey(p.StaffID),
+        BackfillFromParent = BackfillLicense,
+        OrderChildren = list => list.OrderByDescending(p => p.RenewDate).ThenByDescending(p => p.PermitID).ToList(),
+        IsValidRow = p => p.StaffID > 0,
+        IsSavedServerRow = p => ServerSyncCommands.IsSavedWorkPermit(p.PermitID),
+        IsCoreModified = ServerSyncCommands.IsWorkPermitCoreModified,
+        HasProof = p => StaffFilesCoordinator.HasProofFor(p),
+        DescribeRow = (s, p) => $"Work Permit #{p.PermitID} ({(string.IsNullOrWhiteSpace(p.PermitNumber) ? "no number" : p.PermitNumber)}) of Staff #{s.StaffID} ({s.StaffDetails.StaffName})",
+        OnMarkAsLocalDraft = p => p.SourceFileDisplay = FileButtonCellStyler.DraftAttachLabel
+    };
+
+    private static readonly ChildSourceFileRule<StaffRecord, StaffSalary> SalaryFileRule = new()
+    {
+        ScopeKey = "staff_salaries",
+        ExcelTable = StaffSalaryTableName,
+        SheetAliases = StaffSalaryAliases,
+        IdHeader = "Salary ID",
+        GetCollection = s => s.Salaries,
+        SetCollection = (s, list) => s.Salaries = list,
+        GetId = w => w.SalaryID,
+        SetId = (w, id) => w.SalaryID = id,
+        GetParentKey = s => StaffKey(s.StaffID),
+        GetChildParentKey = w => StaffKey(w.StaffID),
+        BackfillFromParent = (s, w) =>
+        {
+            if (w.StaffID <= 0) w.StaffID = s.StaffID;
+            if (string.IsNullOrWhiteSpace(w.StaffName)) w.StaffName = s.StaffDetails.StaffName;
+        },
+        OrderChildren = list => list.OrderByDescending(w => w.EffectiveDate).ThenBy(w => w.StaffID).ToList(),
+        IsValidRow = w => w.StaffID > 0 && w.SalaryRate > 0m && w.SalaryBasis != SalaryBasis.None,
+        IsSavedServerRow = w => ServerSyncCommands.IsSavedSalary(w.SalaryID),
+        IsCoreModified = ServerSyncCommands.IsSalaryCoreModified,
+        HasProof = w => StaffFilesCoordinator.HasProofFor(w),
+        DescribeRow = (s, w) => $"Salary #{w.SalaryID} ({w.EffectiveDate:dd/MM/yyyy}, {w.SalaryRate:N2} {w.SalaryBasis}) of Staff #{s.StaffID} ({s.StaffDetails.StaffName})",
+        OnMarkAsLocalDraft = w => w.SourceFileDisplay = FileButtonCellStyler.DraftAttachLabel,
+        DraftIdentity = w => $"{w.StaffID}|{w.EffectiveDate:yyyyMMdd}|{w.SalaryBasis}|{w.SalaryRate:F2}"
+    };
+
+    private static readonly ChildSourceFileRule<StaffRecord, StaffLeave> LeaveFileRule = new()
+    {
+        ScopeKey = "staff_leaves",
+        ExcelTable = StaffLeavesTableName,
+        SheetAliases = StaffLeaveAliases,
+        IdHeader = "Leave ID",
+        GetCollection = s => s.Leaves,
+        SetCollection = (s, list) => s.Leaves = list,
+        GetId = l => l.LeaveID,
+        SetId = (l, id) => l.LeaveID = id,
+        GetParentKey = s => StaffKey(s.StaffID),
+        GetChildParentKey = l => StaffKey(l.StaffID),
+        BackfillFromParent = (s, l) =>
+        {
+            if (l.StaffID <= 0) l.StaffID = s.StaffID;
+            if (string.IsNullOrWhiteSpace(l.StaffName)) l.StaffName = s.StaffDetails.StaffName;
+        },
+        OrderChildren = list => list.OrderByDescending(l => l.LeaveDate).ThenByDescending(l => l.LeaveID).ToList(),
+        IsValidRow = l => l.StaffID > 0 && l.LeaveDay > 0m,
+        IsSavedServerRow = l => ServerSyncCommands.IsSavedLeave(l.LeaveID),
+        IsCoreModified = ServerSyncCommands.IsLeaveCoreModified,
+        IsExempt = l => StaffLeave.IsFileExemptLeaveType(l.LeaveType),
+        HasProof = l => StaffFilesCoordinator.HasProofFor(l),
+        DescribeRow = (s, l) => $"Leave #{l.LeaveID} ({l.LeaveType} on {l.LeaveDate:dd/MM/yyyy}) of Staff #{s.StaffID} ({s.StaffDetails.StaffName})",
+        OnMarkAsLocalDraft = l => l.SourceFileDisplay = FileButtonCellStyler.DraftAttachLabel,
+        MinDraftTempId = StaffLeave.ManualLeaveIdFloor
+    };
+
+    /// <summary>
+    /// Save path: strips new, non-exempt, file-less child rows into personal local Drafts (per table scope). Skipped
+    /// until a server load captured baselines, so saved rows are never mistaken for new ones (e.g. offline startup).
+    /// </summary>
+    internal static void PartitionAndPersistChildDrafts(List<StaffRecord> staffList, bool allowClearDrafts)
+    {
+        if (staffList == null) return;
+        if (!ServerSyncCommands.HasServerBaseline)
+        {
+            AppLogger.Info("[StaffManager] Child Draft partition skipped: no server baseline captured yet.");
+            return;
+        }
+        SourceFilePolicy.PartitionAndPersistDrafts(staffList, VehicleLicenseFileRule, allowClearDrafts);
+        SourceFilePolicy.PartitionAndPersistDrafts(staffList, SkillLicenseFileRule, allowClearDrafts);
+        SourceFilePolicy.PartitionAndPersistDrafts(staffList, WorkPermitFileRule, allowClearDrafts);
+        SourceFilePolicy.PartitionAndPersistDrafts(staffList, SalaryFileRule, allowClearDrafts);
+        SourceFilePolicy.PartitionAndPersistDrafts(staffList, LeaveFileRule, allowClearDrafts);
+    }
+
+    /// <summary>Load path: re-attaches persisted personal Drafts to their staff under temporary IDs.</summary>
+    internal static void MergePersistedChildDrafts(List<StaffRecord> staffList)
+    {
+        if (staffList == null || staffList.Count == 0) return;
+        SourceFilePolicy.MergePersistedDrafts(staffList, VehicleLicenseFileRule);
+        SourceFilePolicy.MergePersistedDrafts(staffList, SkillLicenseFileRule);
+        SourceFilePolicy.MergePersistedDrafts(staffList, WorkPermitFileRule);
+        SourceFilePolicy.MergePersistedDrafts(staffList, SalaryFileRule);
+        SourceFilePolicy.MergePersistedDrafts(staffList, LeaveFileRule);
     }
 
     public static void PopulateWorksheet(List<StaffRecord> records)
@@ -223,7 +572,7 @@ public static partial class SheetMapper
                 {
                     ApplyPerRowFormat((object)masterWs, MasterTableName, "Staff ID", "Current Salary", key =>
                     {
-                        long id = ToLong(key);
+                        long id = TableMapper.ParseLong(key);
                         return id > 0 && basisById.TryGetValue(id, out var b) ? b : SalaryBasis.Monthly;
                     });
                 }
@@ -273,8 +622,8 @@ public static partial class SheetMapper
         var basisAt = new SalaryBasis[rows];
         for (int i = 0; i < rows; i++)
         {
-            long id = ToLong(ids[i0 + i, ic]);
-            DateOnly? date = ToDateOnly(dates[d0 + i, dc]);
+            long id = TableMapper.ParseLong(ids[i0 + i, ic]);
+            DateOnly? date = TableMapper.ParseDateOnly(dates[d0 + i, dc]);
             basisAt[i] = id > 0 && date.HasValue && beforeBasisByKey.TryGetValue((id, date.Value), out var b) && b != SalaryBasis.None
                 ? b
                 : SalaryBasis.Monthly;
@@ -282,22 +631,6 @@ public static partial class SheetMapper
 
         ApplyPerRowFormat(wsObj, StaffSalaryTableName, "Staff ID", "Salary Before", _ => SalaryBasis.Monthly, rowIndex => basisAt[rowIndex]);
     }
-
-    private static DateOnly? ToDateOnly(object? v) => v switch
-    {
-        double d => DateOnly.FromDateTime(DateTime.FromOADate(d)),
-        DateTime dt => DateOnly.FromDateTime(dt),
-        string s when DateTime.TryParse(s, out var parsed) => DateOnly.FromDateTime(parsed),
-        _ => null
-    };
-
-    private static long ToLong(object? v) => v switch
-    {
-        double d => (long)d,
-        long l => l,
-        int i => i,
-        _ => long.TryParse(Convert.ToString(v)?.Trim(), out long n) ? n : 0
-    };
 
     private static void ApplyPerRowFormat(object wsObj, string tableName, string keyHeader, string valueHeader,
         Func<object?, SalaryBasis> basisFor, Func<int, SalaryBasis>? basisAtRow = null)
@@ -330,25 +663,7 @@ public static partial class SheetMapper
         }
 
         // Contiguous runs of the same format -> one NumberFormat write per run.
-        int runStart = -1;
-        string? runFmt = null;
-        for (int i = 0; i <= rows; i++)
-        {
-            string? fmt = i < rows ? FormatAt(i) : null;
-            if (fmt == runFmt && i < rows) continue;
-
-            if (runFmt != null && runStart >= 0)
-            {
-                try
-                {
-                    dynamic runRange = ws.Range[valueBody.Cells[runStart + 1, 1], valueBody.Cells[i, 1]];
-                    runRange.NumberFormat = runFmt;
-                }
-                catch { }
-            }
-            runStart = i;
-            runFmt = fmt;
-        }
+        SheetMapperHelper.ApplyColumnNumberFormats((object)ws, (object)valueBody, rows, FormatAt);
     }
 
     // =========================================================================

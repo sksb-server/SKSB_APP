@@ -446,19 +446,17 @@ internal static class VehicleClaimLink
                 try { body = lo.DataBodyRange; } catch { }
                 if (body == null) continue;
 
-                int rows = (int)body.Rows.Count, cols = (int)lo.ListColumns.Count;
-                int firstRow = (int)body.Row;
-                string[] headers = ReadHeaders(lo, cols);
+                var grid = SheetTableGrid.Read((object)lo);
+                if (grid == null) continue;
+                int firstRow = grid.FirstRow;
                 foreach (var l in links)
                 {
-                    int col = ColumnOf(headers, l.ClaimHeader);
+                    int col = grid.Col(l.ClaimHeader);
                     if (col == 0) continue;
-                    object[,] grid = TableMapper.GetRange2DValues(lo.ListColumns[col].DataBodyRange, rows, 1);
-                    int rLb = grid.GetLowerBound(0), cLb = grid.GetLowerBound(1);
-                    for (int r = 0; r < rows; r++)
+                    for (int r = 1; r <= grid.RowCount; r++)
                     {
-                        if (ReferenceEquals(l, skip) && firstRow + r == skipSheetRow) continue;
-                        foreach (long id in ClaimIdLinkHelper.ParseIds(CellText(grid[rLb + r, cLb]))) set.Add(id);
+                        if (ReferenceEquals(l, skip) && firstRow + r - 1 == skipSheetRow) continue;
+                        foreach (long id in ClaimIdLinkHelper.ParseIds(CellText(grid.Raw(r, col)))) set.Add(id);
                     }
                 }
             }

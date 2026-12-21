@@ -3,6 +3,7 @@ namespace SKSB_App.Core.WorkbookSave.Entry;
 using ExcelDna.Integration;
 using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
+using SKSB_App.Core.WorkbookSave.Provenance;
 using SKSB_App.Core.WorkbookSave.Storage;
 using SKSB_App.Core.WorkbookSave.Validation;
 
@@ -122,6 +123,7 @@ public class SaveContract<T> : ISaveContract
     {
         if (SaveToOffline != null) SaveToOffline(data);
         else OfflineSnapshot.SaveOfflineSnapshot(data);
+        if (ProvenanceTableKeys is { Count: > 0 }) ProvenanceStore.SaveDirtyTableSidecars();
     }
 
     public Action<T>? PopulateWorksheet { get; set; }
@@ -131,7 +133,39 @@ public class SaveContract<T> : ISaveContract
     /// instead of the full <see cref="PopulateWorksheet"/> (e.g. to avoid rewriting large append-only tables).
     /// </summary>
     public Action<T>? RefreshAfterSave { get; set; }
-    public Func<T?>? FetchFromServer { get; set; }
+    private Func<T?>? _fetchFromServer;
+
+    /// <summary>
+    /// Provenance tables (canonical table keys) owned by this module. When set, loads overlay
+    /// <see cref="ProvenanceRepository.LoadIntoTracker"/> and successful saves flush dirty rows.
+    /// </summary>
+    public IReadOnlyList<string>? ProvenanceTableKeys { get; init; }
+
+    /// <summary>Runs after a server fetch to hydrate known external row sources (non-dirty) from domain columns.</summary>
+    public Action<T>? HydrateProvenance { get; set; }
+
+    public Func<T?>? FetchFromServer
+    {
+        get
+        {
+            var inner = _fetchFromServer;
+            if (inner == null || ProvenanceTableKeys is not { Count: > 0 } keys) return inner;
+            return () =>
+            {
+                var data = inner();
+                ProvenanceRepository.LoadIntoTracker(keys.ToArray());
+                try { if (data != null) HydrateProvenance?.Invoke(data); } catch { }
+                return data;
+            };
+        }
+        set => _fetchFromServer = value;
+    }
+
+    /// <summary>Flushes dirty provenance after a successful server save (sidecar only while offline).</summary>
+    public void FlushProvenance()
+    {
+        if (ProvenanceTableKeys is { Count: > 0 } keys) ProvenanceRepository.FlushDirty(keys.ToArray());
+    }
     public Action<bool>? SyncLookups { get; set; }
     public Predicate<T>? ValidateOfflinePayload { get; set; }
     public Func<T, T, string>? FormatConflictSummary { get; set; }

@@ -10,7 +10,7 @@ using SKSB_App.Core.Localization;
 /// <summary>SKSB Assistant: multi-turn AI chat + file upload window. Never touches Excel; hands off to Managers via pending display intents.</summary>
 public sealed class PortalSearchWindow : Form
 {
-    private static readonly string[] ManagerChoices = { "project", "vehicle", "claim", "schedule" };
+    private static readonly string[] ManagerChoices = { "project", "claim", "vehicle", "staff", "schedule" };
 
     private static readonly Color Indigo = Color.FromArgb(79, 70, 229);
     private static readonly Color IndigoDark = Color.FromArgb(67, 56, 202);

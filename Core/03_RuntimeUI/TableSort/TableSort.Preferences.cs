@@ -53,6 +53,7 @@ public static class TableSortPreferences
         public List<StoredCriterion> Sort { get; set; } = new();
         public StoredFilter? Filter { get; set; }
         public bool FilterOverridden { get; set; }
+        public List<string> HiddenColumns { get; set; } = new();
     }
 
     // =========================================================================
@@ -67,7 +68,7 @@ public static class TableSortPreferences
         return ToState(stored);
     }
 
-    public static void SaveView(string tableName, IReadOnlyList<TableSortCriterion>? sort, TableFilterSpec? filter, bool filterOverridden)
+    public static void SaveView(string tableName, IReadOnlyList<TableSortCriterion>? sort, TableFilterSpec? filter, bool filterOverridden, IReadOnlyList<string>? hiddenColumns = null)
     {
         string key = NormKey(tableName);
         if (key.Length == 0) return;
@@ -76,9 +77,10 @@ public static class TableSortPreferences
         {
             Sort = ToStoredSort(sort),
             Filter = ToStoredFilter(filter),
-            FilterOverridden = filterOverridden
+            FilterOverridden = filterOverridden,
+            HiddenColumns = ToStoredHidden(hiddenColumns)
         };
-        if (view.Sort.Count == 0 && !view.FilterOverridden)
+        if (view.Sort.Count == 0 && !view.FilterOverridden && view.HiddenColumns.Count == 0)
         {
             if (!all.Remove(key)) return;
         }
@@ -95,7 +97,17 @@ public static class TableSortPreferences
         if (key.Length == 0) return;
         var all = Load();
         all.TryGetValue(key, out var existing);
-        SaveViewInternal(all, key, existing?.Sort ?? new List<StoredCriterion>(), ToStoredFilter(filter), filterOverridden);
+        SaveViewInternal(all, key, existing?.Sort ?? new List<StoredCriterion>(), ToStoredFilter(filter), filterOverridden, existing?.HiddenColumns);
+    }
+
+    public static void SaveHiddenColumns(string tableName, IReadOnlyList<string>? hiddenColumns)
+    {
+        string key = NormKey(tableName);
+        if (key.Length == 0) return;
+        var all = Load();
+        all.TryGetValue(key, out var existing);
+        SaveViewInternal(all, key, existing?.Sort ?? new List<StoredCriterion>(), existing?.Filter,
+            existing?.FilterOverridden ?? false, hiddenColumns);
     }
 
     public static void ClearSavedView(string tableName)
@@ -109,7 +121,7 @@ public static class TableSortPreferences
     public static bool HasSavedView(string tableName)
     {
         var view = GetSavedView(tableName);
-        return view != null && (view.Sort.Count > 0 || view.FilterOverridden);
+        return view != null && (view.Sort.Count > 0 || view.FilterOverridden || (view.HiddenColumns?.Count ?? 0) > 0);
     }
 
     // =========================================================================
@@ -128,7 +140,7 @@ public static class TableSortPreferences
         if (key.Length == 0) return;
         var all = Load();
         all.TryGetValue(key, out var existing);
-        SaveViewInternal(all, key, ToStoredSort(criteria), existing?.Filter, existing?.FilterOverridden ?? false);
+        SaveViewInternal(all, key, ToStoredSort(criteria), existing?.Filter, existing?.FilterOverridden ?? false, existing?.HiddenColumns);
     }
 
     public static void ClearSavedSort(string tableName)
@@ -137,7 +149,7 @@ public static class TableSortPreferences
         if (key.Length == 0) return;
         var all = Load();
         if (!all.TryGetValue(key, out var existing) || existing == null) return;
-        SaveViewInternal(all, key, new List<StoredCriterion>(), existing.Filter, existing.FilterOverridden);
+        SaveViewInternal(all, key, new List<StoredCriterion>(), existing.Filter, existing.FilterOverridden, existing.HiddenColumns);
     }
 
     public static bool HasSavedSort(string tableName) => GetSavedSort(tableName) != null;
@@ -147,18 +159,27 @@ public static class TableSortPreferences
     // =========================================================================
     private static string NormKey(string? tableName) => (tableName ?? string.Empty).Trim();
 
-    private static void SaveViewInternal(Dictionary<string, StoredView> all, string key, List<StoredCriterion> sort, StoredFilter? filter, bool filterOverridden)
+    private static void SaveViewInternal(Dictionary<string, StoredView> all, string key, List<StoredCriterion> sort, StoredFilter? filter, bool filterOverridden, IReadOnlyList<string>? hiddenColumns = null)
     {
-        if (sort.Count == 0 && !filterOverridden)
+        var hidden = ToStoredHidden(hiddenColumns);
+        if (sort.Count == 0 && !filterOverridden && hidden.Count == 0)
         {
             if (!all.Remove(key)) return;
         }
         else
         {
-            all[key] = new StoredView { Sort = sort, Filter = filter, FilterOverridden = filterOverridden };
+            all[key] = new StoredView { Sort = sort, Filter = filter, FilterOverridden = filterOverridden, HiddenColumns = hidden };
         }
         Save(all);
     }
+
+    private static List<string> ToStoredHidden(IReadOnlyList<string>? hidden) =>
+        hidden == null
+            ? new List<string>()
+            : hidden.Where(h => !string.IsNullOrWhiteSpace(h))
+                    .Select(h => h.Trim())
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
 
     private static List<StoredCriterion> ToStoredSort(IReadOnlyList<TableSortCriterion>? sort) =>
         sort == null
@@ -196,7 +217,7 @@ public static class TableSortPreferences
             .Where(s => s != null && !string.IsNullOrWhiteSpace(s.Column))
             .Select(s => new TableSortCriterion(s.Column, s.Descending ? SortDirection.Descending : SortDirection.Ascending))
             .ToList();
-        return new TableViewState(sort, ToSpec(stored.Filter), stored.FilterOverridden);
+        return new TableViewState(sort, ToSpec(stored.Filter), stored.FilterOverridden, ToStoredHidden(stored.HiddenColumns));
     }
 
     private static TableFilterSpec? ToSpec(StoredFilter? sf)

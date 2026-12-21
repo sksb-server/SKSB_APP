@@ -28,7 +28,7 @@ ALTER TABLE app.users ADD COLUMN IF NOT EXISTS avatar_png BYTEA NULL;
 CREATE TABLE IF NOT EXISTS app.user_permissions (
     user_id      INTEGER NOT NULL REFERENCES app.users(user_id) ON DELETE CASCADE,
     manager_key  VARCHAR(40) NOT NULL,
-    access_level VARCHAR(20) NOT NULL CHECK (access_level IN ('none', 'read_only', 'edit')),
+    access_level VARCHAR(20) NOT NULL CHECK (access_level IN ('none', 'read_only', 'read_full', 'edit', 'edit_full')),
     updated_by   VARCHAR(60) NOT NULL DEFAULT '',
     updated_at   TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (user_id, manager_key)
@@ -39,7 +39,7 @@ CREATE TABLE IF NOT EXISTS app.access_delegations (
     from_user_id  INTEGER NOT NULL REFERENCES app.users(user_id) ON DELETE CASCADE,
     to_user_id    INTEGER NOT NULL REFERENCES app.users(user_id) ON DELETE CASCADE,
     manager_key   VARCHAR(40) NULL,
-    granted_level VARCHAR(20) NOT NULL DEFAULT 'edit' CHECK (granted_level IN ('read_only', 'edit')),
+    granted_level VARCHAR(20) NOT NULL DEFAULT 'edit' CHECK (granted_level IN ('read_only', 'read_full', 'edit', 'edit_full')),
     starts_on     DATE NOT NULL,
     ends_on       DATE NOT NULL,
     reason        TEXT NOT NULL DEFAULT '',
@@ -49,6 +49,36 @@ CREATE TABLE IF NOT EXISTS app.access_delegations (
     CHECK (from_user_id <> to_user_id),
     CHECK (ends_on >= starts_on)
 );
+
+-- 5-tier access upgrade (idempotent): replace legacy CHECK constraints on existing databases.
+DO $$
+DECLARE r RECORD;
+BEGIN
+    FOR r IN
+        SELECT c.conname, c.conrelid::regclass AS tbl
+        FROM pg_constraint c
+        WHERE c.contype = 'c'
+          AND c.conrelid IN ('app.user_permissions'::regclass, 'app.access_delegations'::regclass)
+          AND (pg_get_constraintdef(c.oid) LIKE '%access_level%' OR pg_get_constraintdef(c.oid) LIKE '%granted_level%')
+          AND pg_get_constraintdef(c.oid) NOT LIKE '%edit_full%'
+    LOOP
+        EXECUTE format('ALTER TABLE %s DROP CONSTRAINT %I', r.tbl, r.conname);
+    END LOOP;
+END $$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'app.user_permissions'::regclass
+                   AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%edit_full%') THEN
+        ALTER TABLE app.user_permissions ADD CONSTRAINT user_permissions_access_level_check
+            CHECK (access_level IN ('none', 'read_only', 'read_full', 'edit', 'edit_full'));
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'app.access_delegations'::regclass
+                   AND contype = 'c' AND pg_get_constraintdef(oid) LIKE '%edit_full%') THEN
+        ALTER TABLE app.access_delegations ADD CONSTRAINT access_delegations_granted_level_check
+            CHECK (granted_level IN ('read_only', 'read_full', 'edit', 'edit_full'));
+    END IF;
+END $$;
 
 CREATE TABLE IF NOT EXISTS app.device_bindings (
     machine_guid    VARCHAR(80) PRIMARY KEY,

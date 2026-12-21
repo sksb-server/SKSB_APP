@@ -34,6 +34,22 @@ public static class FileUploadClassifier
         "laporan", "report", "cidb", "hse", "site photo"
     };
     private static readonly string[] ProjectShortTokens = { "po", "loa", "bq" };
+    private static readonly string[] StaffKeywords =
+    {
+        "passport", "work permit", "work_permit", "plks", "fomema", "mykad", "ic copy", "nric", "driving license",
+        "driving licence", "gdl", "medical certificate", "leave form", "borang cuti", "kwsp", "perkeso", "socso",
+        "payslip", "offer letter"
+    };
+
+    // 0-token cross-manager mismatch signals (high-confidence only).
+    private static readonly (string Manager, string DisplayName, string[] Keywords)[] StrongSignals =
+    {
+        ("vehicle", "Vehicle Manager", new[] { "petronas", "smartpay", "shell", "puspakom", "roadtax", "road tax", "road_tax", "cover note", "covernote", "geran" }),
+        ("project", "Project Manager", new[] { "ijob", "mwo", "purchase order", "purchase_order", "letter of award", "letter_of_award" }),
+        ("claim", "Claim Manager", new[] { "payment voucher", "payment_voucher", "petty cash", "petty_cash", "pettycash" }),
+        ("staff", "Staff Manager", new[] { "work permit", "work_permit", "plks", "fomema", "mykad", "borang cuti", "borang_cuti", "medical certificate", "medical_certificate" }),
+        ("schedule", "Schedule Manager", new[] { "attendance", "timesheet", "thumbprint", "jadual" })
+    };
 
     private static readonly Regex PlateRegex = new(@"(?<![A-Za-z0-9])[A-Z]{1,3}\s?\d{1,4}\s?[A-Z]?(?![A-Za-z0-9])", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex ProjectCodeRegex = new(@"\b(IJOB|MWO|PVT|INT|OTH|DP)[-_ ]?\d+[A-Za-z0-9\-_/]*", RegexOptions.Compiled | RegexOptions.IgnoreCase);
@@ -51,7 +67,7 @@ public static class FileUploadClassifier
                 if (userId > 0)
                 {
                     var remote = await AiServiceClient.ClassifyFileAsync(userId, localFilePath, ct).ConfigureAwait(false);
-                    if (remote != null && remote.ManagerKey is "project" or "vehicle" or "claim" or "schedule")
+                    if (remote != null && remote.ManagerKey is "project" or "vehicle" or "claim" or "staff" or "schedule")
                     {
                         string folder = await ResolveFolderAsync(remote.ManagerKey, remote.EntityId, baseline, ct).ConfigureAwait(false);
                         return remote with { TargetFolder = folder };
@@ -64,8 +80,8 @@ public static class FileUploadClassifier
                 {
                     byte[] bytes = await File.ReadAllBytesAsync(localFilePath, ct).ConfigureAwait(false);
                     string json = await GeminiClient.ExtractJsonFromDocumentAsync(
-                        cfg.ApiKey, cfg.Model, bytes, mime, BuildPrompt(Path.GetFileName(localFilePath)),
-                        null, BuildSchema(), 1024, ct).ConfigureAwait(false);
+                        cfg.ApiKey, AiSettingsRepository.GetGeminiLiteModel(), bytes, mime, BuildPrompt(Path.GetFileName(localFilePath)),
+                        null, BuildSchema(), 1024, ct, thinkingLevel: "minimal").ConfigureAwait(false);
 
                     var ai = await ParseAiAsync(json, baseline, ct).ConfigureAwait(false);
                     if (ai != null) return ai;
@@ -110,6 +126,9 @@ public static class FileUploadClassifier
         var pm = ProjectCodeRegex.Match(name);
         string? plate = FindPlate(name);
 
+        if (ContainsAny(hay, StaffKeywords))
+            return new("staff", "_Inbox/Staff", null, date, "Looks like a staff document (_Inbox/Staff).", false);
+
         if (ContainsAny(hay, VehicleKeywords) || (plate != null && !pm.Success))
             return new("vehicle", "_Inbox/Vehicles", plate, date, "Looks like a vehicle document (_Inbox/Vehicles).", false);
 
@@ -121,6 +140,45 @@ public static class FileUploadClassifier
                 "Looks like a project document (_Inbox/Projects).", false);
 
         return new("project", "_Inbox/Projects", null, date, "No clear match; defaulting to Projects (_Inbox/Projects).", false);
+    }
+
+    /// <summary>
+    /// Fast 0-token check (filename only): returns a different manager only when every strong signal in the batch
+    /// agrees on it and nothing points to <paramref name="currentManagerKey"/>.
+    /// </summary>
+    public static (string TargetManager, string DisplayName, string Reason)? TryDetectManagerMismatch(
+        string currentManagerKey, IEnumerable<string> localFilePaths)
+    {
+        if (localFilePaths == null) return null;
+        string current = (currentManagerKey ?? string.Empty).Trim().ToLowerInvariant();
+
+        string? detected = null, display = null;
+        var hits = new List<string>();
+        int checkedCount = 0;
+
+        foreach (var path in localFilePaths)
+        {
+            if (string.IsNullOrWhiteSpace(path)) continue;
+            checkedCount++;
+            string hay = Path.GetFileName(path).ToLowerInvariant().Replace('-', ' ');
+
+            foreach (var (mgr, name, kws) in StrongSignals)
+            {
+                foreach (var kw in kws)
+                {
+                    if (!hay.Contains(kw, StringComparison.Ordinal)) continue;
+                    if (mgr == current) return null;                        // current manager scores > 0
+                    if (detected != null && detected != mgr) return null;   // conflicting signals
+                    detected = mgr;
+                    display = name;
+                    string h = kw.Replace('_', ' ');
+                    if (!hits.Contains(h)) hits.Add(h);
+                }
+            }
+        }
+
+        if (checkedCount == 0 || detected == null || display == null || detected == current) return null;
+        return (detected, display, "filename mentions " + string.Join(", ", hits.Take(3).Select(h => $"\"{h}\"")));
     }
 
     private static bool ContainsAny(string hay, params string[] needles)
@@ -142,8 +200,10 @@ public static class FileUploadClassifier
     private static string BuildPrompt(string fileName) =>
         "Classify this uploaded business document for routing. " +
         "manager: project (POs, LOA, drawings, reports, site photos), vehicle (geran, VOC, puspakom, road tax, insurance, fuel, workshop), " +
-        "claim (receipts, invoices, petty cash, toll, parking, hotel), schedule (rosters, timesheets, attendance proofs). " +
-        "entity_id: project code or vehicle plate if visible, else null. target_date: YYYY-MM-DD if clearly shown, else null. " +
+        "claim (receipts, invoices, petty cash, toll, parking, hotel), " +
+        "staff (IC/MyKad, passport, work permit/PLKS, FOMEMA, driving or skill license, medical certificate, leave form, payslip, KWSP/SOCSO), " +
+        "schedule (rosters, timesheets, attendance proofs). " +
+        "entity_id: project code, vehicle plate or staff ID if visible, else null. target_date: YYYY-MM-DD if clearly shown, else null. " +
         "summary: one short sentence. target_folder: your suggested server folder. File name: " + fileName;
 
     private static JsonObject BuildSchema() => new()
@@ -154,7 +214,7 @@ public static class FileUploadClassifier
             ["manager"] = new JsonObject
             {
                 ["type"] = "STRING",
-                ["enum"] = new JsonArray("project", "vehicle", "claim", "schedule")
+                ["enum"] = new JsonArray("project", "vehicle", "claim", "staff", "schedule")
             },
             ["target_folder"] = new JsonObject { ["type"] = "STRING" },
             ["entity_id"] = new JsonObject { ["type"] = "STRING", ["nullable"] = true },
@@ -175,7 +235,7 @@ public static class FileUploadClassifier
             root.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString()?.Trim() : null;
 
         string manager = (Str("manager") ?? string.Empty).ToLowerInvariant();
-        if (manager is not ("project" or "vehicle" or "claim" or "schedule")) return null;
+        if (manager is not ("project" or "vehicle" or "claim" or "staff" or "schedule")) return null;
 
         string? entityId = Str("entity_id");
         if (string.IsNullOrWhiteSpace(entityId)) entityId = null;
@@ -195,6 +255,8 @@ public static class FileUploadClassifier
         {
             case "claim":
                 return "_Inbox/Claims";
+            case "staff":
+                return await FindFolderAsync("staff", entityId, "StaffProfiles/", ct).ConfigureAwait(false) ?? "_Inbox/Staff";
             case "schedule":
                 return baseline.ManagerKey == "schedule" ? baseline.TargetFolder
                      : (baseline.TargetFolder == "AttendanceProofs" ? "AttendanceProofs" : "ScheduleSheets");
@@ -211,7 +273,7 @@ public static class FileUploadClassifier
         if (string.IsNullOrWhiteSpace(entityId)) return null;
         try
         {
-            var tree = await FileTreeClient.GetTreeAsync(manager, refresh: false, ct).ConfigureAwait(false);
+            var tree = await FileTreeClient.GetTreeAsync(manager, refresh: false, ct: ct).ConfigureAwait(false);
             string key = entityId.Trim().Replace(" ", "");
             foreach (var n in tree.Nodes)
             {

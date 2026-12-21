@@ -1,4 +1,4 @@
-namespace SKSB_App.ScheduleManager;
+﻿namespace SKSB_App.ScheduleManager;
 
 using System.Globalization;
 using ExcelDna.Integration;
@@ -65,12 +65,6 @@ internal static partial class SheetMapper
     internal static readonly string[] PublicHolidaysAliases = { "Public Holidays", "Public Holiday", "Holidays" };
     private const string PublicHolidaysTableName = "PublicHolidaysTable";
 
-    private static bool HasListObject(dynamic sheet, string tableName)
-    {
-        try { _ = sheet.ListObjects[tableName]; return true; }
-        catch { return false; }
-    }
-
     /// <summary>Reads <c>PublicHolidaysTable</c>; <paramref name="sheetPresent"/> is false when the optional sheet/table is missing.</summary>
     private static List<PublicHolidayRecord> ReadPublicHolidays(object wbObj, out bool sheetPresent)
     {
@@ -78,7 +72,7 @@ internal static partial class SheetMapper
         try
         {
             dynamic? sheet = SheetMapperHelper.ResolveSheetSafely(wbObj, PublicHolidaysAliases, "Public Holidays");
-            if (sheet == null || !HasListObject(sheet!, PublicHolidaysTableName)) return new List<PublicHolidayRecord>();
+            if (sheet == null || !SheetMapperHelper.HasListObject(sheet, PublicHolidaysTableName)) return new List<PublicHolidayRecord>();
             sheetPresent = true;
             return TableMapper.ExtractFromTable<PublicHolidayRecord>((object)sheet!, PublicHolidaysTableName)
                 .Where(r => r.HolidayDate.Year > 2000 || !string.IsNullOrWhiteSpace(r.Description))
@@ -144,7 +138,7 @@ internal static partial class SheetMapper
             (e.ProjectID ?? string.Empty).Trim().ToUpperInvariant(),
             e.EntryType, e.Source,
             (e.OverrideReason ?? string.Empty).Trim(),
-            e.IsApproved,
+            e.ReviewStatus,
             (e.WhatsAppPicture ?? string.Empty).Trim());
 
     internal static IEnumerable<DateOnly> GetModifiedAttendanceEntryDates(IEnumerable<AttendanceEntry> current) =>
@@ -324,7 +318,7 @@ internal static partial class SheetMapper
             record.Projects = ScheduleBoardMapper.MergeBoardSlots(projectSlots, dutySlots);
             foreach (var slot in record.Projects)
                 if (slot.TeamLeaderStaffID is not > 0 && slot.Workers.Count > 0)
-                    slot.TeamLeaderStaffID = Roster.FindAttendanceStaff(slot.Workers[0])?.Id;
+                    slot.TeamLeaderStaffID = Roster.FindAttendanceStaff(slot.Workers[0], date.Value)?.Id;
             record.DismissedProjects = ScheduleBoardMapper.GetDismissedProjects();
 
             // Delta upsert: only entries that differ from the known server copy. No baseline => null => full upsert.
@@ -447,7 +441,7 @@ internal static partial class SheetMapper
             // workers employed on this date pass.
             foreach (var worker in slot.Workers.Distinct(StringComparer.OrdinalIgnoreCase))
             {
-                var staff = Roster.FindAttendanceStaff(worker);
+                var staff = Roster.FindAttendanceStaff(worker, scheduleDate);
                 if (staff == null)
                     errors.Add($"  [Project Schedule - {label}]: '{worker}' is not a known field worker (a team name must be expanded first).");
                 else if (!Roster.IsFieldDepartment(staff.Department))
@@ -534,9 +528,12 @@ internal static partial class SheetMapper
             }
         }
 
-        int pending = dayEntries.Count(e => !e.IsApproved);
+        int pending = dayEntries.Count(e => e.ReviewStatus == ReviewStatus.Pending_Review);
         if (pending > 0)
-            warnings.Add($"  [Attendance Entries]: {pending} unapproved entr{(pending == 1 ? "y is" : "ies are")} excluded from the attendance rollup until 'Is Approved' is TRUE.");
+            warnings.Add($"  [Attendance Entries]: {pending} entr{(pending == 1 ? "y is" : "ies are")} pending review and excluded from the attendance rollup until 'Review Status' is Approved.");
+        int rejected = dayEntries.Count(e => e.ReviewStatus == ReviewStatus.Rejected);
+        if (rejected > 0)
+            warnings.Add($"  [Attendance Entries]: {rejected} rejected entr{(rejected == 1 ? "y is" : "ies are")} excluded from the attendance rollup.");
 
         // Project Start / End auto-filled from fallbacks, inverted windows, and Clock-Outs that fell back to the project End.
         warnings.AddRange(AttendanceRollupService.CollectTimeWarnings(scheduleDate, record.Projects, record.AttendanceEntries,
@@ -548,7 +545,7 @@ internal static partial class SheetMapper
         var leaveStaffIds = (LeavesFor(scheduleDate)?.Keys ?? Enumerable.Empty<long>()).ToHashSet();
         var plannedStaffIds = record.Projects
             .SelectMany(p => p.Workers)
-            .Select(w => Roster.FindStaff(w)?.Id ?? 0)
+            .Select(w => Roster.FindStaff(w, scheduleDate)?.Id ?? 0)
             .Where(id => id > 0)
             .ToHashSet();
         var approvedCheckIns = dayEntries.Where(e => e.IsApproved && e.EntryType == AttendanceEntryType.CheckIn && e.StaffID > 0).ToList();
@@ -586,7 +583,7 @@ internal static partial class SheetMapper
         var leaveStaffIds = (LeavesFor(date)?.Keys ?? Enumerable.Empty<long>()).ToHashSet();
         var assignedIds = slots.Concat(alsoAssigned ?? Enumerable.Empty<DailyProjectSchedule>())
             .SelectMany(s => s.Workers)
-            .Select(w => Roster.FindStaff(w)?.Id ?? 0)
+            .Select(w => Roster.FindStaff(w, date)?.Id ?? 0)
             .Where(id => id > 0)
             .ToHashSet();
 
@@ -789,7 +786,8 @@ internal static partial class SheetMapper
     }
 
     // =========================================================================
-    // 3. APPROVAL DEFAULTS (Thumbprint/Manual/SKSB_App/Admin => TRUE, WhatsApp => FALSE until an admin confirms)
+    // 3. REVIEW DEFAULTS (Thumbprint/Manual/SKSB_App/Admin => Approved, WhatsApp/Telegram => Pending_Review until an admin confirms;
+    //    Thumbprint is always Approved. Legacy "Is Approved" boolean workbooks fall back to TRUE/FALSE.)
     // =========================================================================
     private static void NormalizeApprovals(dynamic entriesSheet)
     {
@@ -803,11 +801,13 @@ internal static partial class SheetMapper
             int cols = (int)table!.ListColumns.Count;
             object[,] header = TableMapper.GetRange2DValues(table.HeaderRowRange, 1, cols);
             int sourceCol = -1, approvedCol = -1;
+            bool legacyBool = false;
             for (int c = 1; c <= cols; c++)
             {
                 string h = header[1, c]?.ToString()?.Trim() ?? string.Empty;
                 if (h.Equals("Source", StringComparison.OrdinalIgnoreCase)) sourceCol = c;
-                else if (h.Equals("Is Approved", StringComparison.OrdinalIgnoreCase)) approvedCol = c;
+                else if (h.Equals("Review Status", StringComparison.OrdinalIgnoreCase)) { approvedCol = c; legacyBool = false; }
+                else if (approvedCol < 0 && h.Equals("Is Approved", StringComparison.OrdinalIgnoreCase)) { approvedCol = c; legacyBool = true; }
             }
             if (sourceCol < 0 || approvedCol < 0) return;
 
@@ -822,8 +822,15 @@ internal static partial class SheetMapper
 
                 if ((current == null || string.IsNullOrWhiteSpace(current.ToString())) && rowHasData && source.Length > 0)
                 {
-                    column[r - 1, 0] = !(source.Equals(nameof(AttendanceSource.WhatsApp), StringComparison.OrdinalIgnoreCase) ||
-                                         source.Equals(nameof(AttendanceSource.Telegram), StringComparison.OrdinalIgnoreCase));
+                    bool approved = !(source.Equals(nameof(AttendanceSource.WhatsApp), StringComparison.OrdinalIgnoreCase) ||
+                                      source.Equals(nameof(AttendanceSource.Telegram), StringComparison.OrdinalIgnoreCase));
+                    column[r - 1, 0] = legacyBool ? approved : (approved ? nameof(ReviewStatus.Approved) : nameof(ReviewStatus.Pending_Review));
+                    dirty = true;
+                }
+                else if (!legacyBool && source.Equals(nameof(AttendanceSource.Thumbprint), StringComparison.OrdinalIgnoreCase)
+                         && !string.Equals(current?.ToString()?.Trim(), nameof(ReviewStatus.Approved), StringComparison.OrdinalIgnoreCase))
+                {
+                    column[r - 1, 0] = nameof(ReviewStatus.Approved);   // Thumbprint is always auto-approved
                     dirty = true;
                 }
                 else
@@ -973,6 +980,9 @@ internal static partial class SheetMapper
                     record.ProjectSkillRequirements = TableMapper.ExtractFromTable<ProjectSkillRequirement>((object)prefSheet!, "ProjectRequirementsTable");
                 BoardContext.SetProjectSkillRequirements(record.ProjectSkillRequirements);
                 ServerSyncCommands.SyncLookupLists(date);
+
+                // Licensed skills are derived from licences; drop stale copies from Other Skills (not a user edit).
+                foreach (var p in record.Preferences) p.OtherSkills.RemoveAll(s => BoardContext.IsLicensedSkill(s));
 
                 // Preferences & teams (names are UI-only helpers resolved from the roster)
                 // Preferences are global, not dated: resigned field workers are kept visible and preserved on save.
@@ -1194,7 +1204,7 @@ internal static partial class SheetMapper
                 if (staffId <= 0 && names != null)
                 {
                     string staffName = (names[r, 1]?.ToString() ?? string.Empty).Trim();
-                    if (staffName.Length > 0) staffId = Roster.FindStaff(staffName)?.Id ?? 0;
+                    if (staffName.Length > 0) staffId = Roster.FindStaff(staffName, scheduleDate)?.Id ?? 0;
                 }
 
                 string expected = staffId > 0 && skillsByStaff.TryGetValue(staffId, out var list) ? string.Join(", ", list) : string.Empty;
@@ -1224,6 +1234,7 @@ internal static partial class SheetMapper
                 StringComparer.OrdinalIgnoreCase);
             bool pruneTeams = validTeams.Count > 0;
             var validSkills = new HashSet<string>(BoardContext.AllConfiguredSkills(), StringComparer.OrdinalIgnoreCase);
+            var validOtherSkills = new HashSet<string>(BoardContext.UnlicensedSkills(), StringComparer.OrdinalIgnoreCase);
             bool pruneSkills = record.Skills.Any(s => !string.IsNullOrWhiteSpace(s.SkillName));
             if (!pruneTeams && !pruneSkills) return;
 
@@ -1235,7 +1246,7 @@ internal static partial class SheetMapper
                 if (pruneTeams) removed += p.Team.RemoveAll(s => !validTeams.Contains(s.Trim()));
                 if (pruneSkills)
                 {
-                    removed += p.OtherSkills.RemoveAll(s => !validSkills.Contains(s.Trim()));
+                    removed += p.OtherSkills.RemoveAll(s => !validOtherSkills.Contains(s.Trim()));
                     removed += p.BlacklistedSkills.RemoveAll(s => !validSkills.Contains(s.Trim()));
                     if (!string.IsNullOrWhiteSpace(p.PrimarySkill) && !validSkills.Contains(p.PrimarySkill.Trim()))
                     {
@@ -1255,7 +1266,7 @@ internal static partial class SheetMapper
                 if (pruneTeams) sheetRemoved += PruneMultiSelectColumn(prefSheet, "WorkerPreferencesTable", "Team", validTeams);
                 if (pruneSkills)
                 {
-                    sheetRemoved += PruneMultiSelectColumn(prefSheet, "WorkerPreferencesTable", "Other Skills", validSkills);
+                    sheetRemoved += PruneMultiSelectColumn(prefSheet, "WorkerPreferencesTable", "Other Skills", validOtherSkills);
                     sheetRemoved += PruneMultiSelectColumn(prefSheet, "WorkerPreferencesTable", "Blacklisted Skills", validSkills);
                     sheetRemoved += PruneSingleValueColumn(prefSheet, "WorkerPreferencesTable", "Primary Skill", validSkills);
                     sheetRemoved += PruneMultiSelectColumn(prefSheet, "ProjectRequirementsTable", "Required Skills", validSkills);

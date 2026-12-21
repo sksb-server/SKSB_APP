@@ -5,6 +5,7 @@ using SKSB_App.Core.RuntimeUI.DropDown;
 using SKSB_App.Core.RuntimeUI.Progress;
 using SKSB_App.Core.RuntimeUI.RuleEngine;
 using SKSB_App.Core.RuntimeUI.TableRowManager;
+using SKSB_App.Core.RuntimeUI.TableSort;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
 using System.Globalization;
 
@@ -189,6 +190,38 @@ public static class RulesExtractor
         return (errors, warnings);
     }
 
+    /// <summary>
+    /// Validates a single table row (read-only: no healing/dedupe). Returns empty lists on COM failure.
+    /// </summary>
+    public static (List<ValidationIssue> Errors, List<ValidationIssue> Warnings) ValidateSingleRow(object worksheet, object tableObj, int excelRow)
+    {
+        try
+        {
+            dynamic wsDynamic = worksheet;
+            dynamic table = tableObj;
+            dynamic hdr = table.HeaderRowRange;
+            int headerRow = (int)hdr.Row;
+            int startCol = (int)hdr.Column;
+            int colSpan = (int)hdr.Columns.Count;
+            if (excelRow <= headerRow || colSpan < 1)
+                return (new List<ValidationIssue>(), new List<ValidationIssue>());
+
+            dynamic rowRange = wsDynamic.Range[wsDynamic.Cells[excelRow, startCol], wsDynamic.Cells[excelRow, startCol + colSpan - 1]];
+            return EvaluateAndExtractInternal(
+                worksheet, tableObj, (object)rowRange, excelRow, 1, startCol, colSpan,
+                new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase),
+                rowWarningFilter: null,
+                skipHealAndDedupe: true,
+                skipRow: null,
+                headerRowOverride: headerRow);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[Validation] ValidateSingleRow failed: {ex.Message}");
+            return (new List<ValidationIssue>(), new List<ValidationIssue>());
+        }
+    }
+
     private static (List<ValidationIssue> Errors, List<ValidationIssue> Warnings) EvaluateAndExtractInternal(
         object worksheet,
         object? tableObj,
@@ -200,7 +233,8 @@ public static class RulesExtractor
         Dictionary<string, List<string>> sharedSourceCache,
         Func<DateOnly, TimeOnly?, bool>? rowWarningFilter = null,
         bool skipHealAndDedupe = false,
-        Func<string, string[], object?[], bool>? skipRow = null)
+        Func<string, string[], object?[], bool>? skipRow = null,
+        int? headerRowOverride = null)
     {
         var errors = new List<ValidationIssue>();
         var warnings = new List<ValidationIssue>();
@@ -240,7 +274,7 @@ public static class RulesExtractor
             }
         }
 
-        var rules = InitializeRulesForSheet(worksheet, startRow - 1, startCol, columnSpan);
+        var rules = InitializeRulesForSheet(worksheet, headerRowOverride ?? (startRow - 1), startCol, columnSpan);
 
         object[,] grid;
         try
@@ -368,6 +402,8 @@ public static class RulesExtractor
                     new(severity, sheetName, tableName, excelRow, excelCol, rule.Header, message);
 
                 if (rule.IsFormula) continue;
+                // Restricted columns are hidden/masked for this user: never validate or leak their values.
+                if (TableColumnPolicy.IsColumnRestricted(tableName, rule.Header)) continue;
 
                 if (string.IsNullOrWhiteSpace(strVal))
                 {
@@ -483,7 +519,9 @@ public static class RulesExtractor
 
                         if (anyLookupFound && !anyLookupMatched)
                         {
-                            string conflictMsg = $"'{strVal}' in '{rule.Header}' conflicts with '{partnerVal}' in '{colHeadersOneBased[partnerCol]}'.";
+                            string conflictMsg = TableColumnPolicy.IsColumnRestricted(tableName, colHeadersOneBased[partnerCol])
+                                ? TableColumnPolicy.FormatIncompatibilityError(tableName, rule.Header, strVal, colHeadersOneBased[partnerCol], partnerVal)
+                                : $"'{strVal}' in '{rule.Header}' conflicts with '{partnerVal}' in '{colHeadersOneBased[partnerCol]}'.";
                             if (cRule.IsWarningOnly)
                             {
                                 if (rowWarningFilter == null || dateCol < 1 ||

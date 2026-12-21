@@ -35,9 +35,7 @@ internal static class ServerSyncCommands
     /// </summary>
     internal static bool SaveScheduleWithDelta(ScheduleRecord schedule, bool forceOverwrite, out string errorMessage, out IReadOnlyList<ConcurrencyConflict>? conflicts)
     {
-        errorMessage = string.Empty;
-        conflicts = null;
-        try
+        return ServerSyncHelper.ExecuteDeltaSave(Module, "SaveScheduleWithDelta", out errorMessage, out conflicts, setError =>
         {
             DateOnly date = schedule.DailyScheduleDate;
             bool hasDateBaseline = _baselineDate == date && _baselineBoardFingerprint != null;
@@ -82,20 +80,7 @@ internal static class ServerSyncCommands
             UpdateHolidayCacheFromSave(schedule);
             if (boardWritten) PayrollExporter.QueueAutoSyncMonth(date.Year, date.Month);
             return true;
-        }
-        catch (ConcurrencyConflictException cex)
-        {
-            conflicts = cex.Conflicts;
-            errorMessage = cex.Message;
-            AppLogger.Warn($"[{Module}] Delta save rolled back: {cex.Conflicts.Count} concurrency conflict(s).");
-            return false;
-        }
-        catch (Exception ex)
-        {
-            errorMessage = ex.Message;
-            AppLogger.Error($"[{Module}] SaveScheduleWithDelta failed", ex);
-            return false;
-        }
+        });
     }
 
     private static void RefreshBaselinesAfterSave(ScheduleDeltaPayload payload, bool boardWritten)
@@ -284,21 +269,12 @@ internal static class ServerSyncCommands
     /// </summary>
     internal static void AcceptServerConflictBaselines(IReadOnlyList<ConcurrencyConflict> conflicts)
     {
-        if (conflicts == null || conflicts.Count == 0) return;
-        if (!ServerEnvironment.IsOnline)
+        ServerSyncHelper.RefreshConflictBaselines(Module, conflicts, db =>
         {
-            AppLogger.Warn($"[{Module}] Keep Server Values: server offline, conflict baselines not refreshed.");
-            return;
-        }
-
-        string[] reqKeys = RowDelta.ConflictKeysFor(conflicts, "project_skill_requirements");
-        var boardDates = RowDelta.ConflictKeysFor(conflicts, "daily_project_schedules")
-            .Select(k => DateOnly.TryParseExact(k, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) ? (DateOnly?)d : null)
-            .Where(d => d.HasValue).Select(d => d!.Value).Distinct().ToList();
-
-        try
-        {
-            var db = new PostgreSqlService();
+            string[] reqKeys = RowDelta.ConflictKeysFor(conflicts, "project_skill_requirements");
+            var boardDates = RowDelta.ConflictKeysFor(conflicts, "daily_project_schedules")
+                .Select(k => DateOnly.TryParseExact(k, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) ? (DateOnly?)d : null)
+                .Where(d => d.HasValue).Select(d => d!.Value).Distinct().ToList();
 
             int prefCount = RowDelta.RefreshByIds(db, conflicts, "worker_preferences", "staff_id",
                 PrefBaseline, MapPreference, p => p.StaffID, PrefFingerprint, p => p.ServerUpdatedAt);
@@ -313,16 +289,9 @@ internal static class ServerSyncCommands
 
             int refreshed = prefCount + teamCount + skillCount;
 
-            if (reqKeys.Length > 0)
-            {
-                foreach (var r in db.Query<dynamic>("SELECT project_type, required_skills, required_vehicles, updated_at FROM project_skill_requirements WHERE project_type = ANY(@Keys);", new { Keys = reqKeys }))
-                {
-                    ProjectSkillRequirement? req = MapProjectSkillRequirement(r);
-                    if (req == null) continue;
-                    ProjSkillReqBaseline.UpsertEntry(req.ProjectType, ProjSkillReqFingerprint(req), req.ServerUpdatedAt);
-                    refreshed++;
-                }
-            }
+            refreshed += RowDelta.RefreshByQuery(db, reqKeys,
+                "SELECT project_type, required_skills, required_vehicles, updated_at FROM project_skill_requirements WHERE project_type = ANY(@Keys);",
+                ProjSkillReqBaseline, (Func<dynamic, ProjectSkillRequirement?>)(r => MapProjectSkillRequirement(r)), req => req.ProjectType, ProjSkillReqFingerprint, req => req.ServerUpdatedAt);
 
             foreach (var date in boardDates)
             {
@@ -336,11 +305,7 @@ internal static class ServerSyncCommands
 
             AppLogger.Info($"[{Module}] Keep Server Values: refreshed {refreshed} conflict baseline(s) " +
                 $"(prefs {prefCount}, teams {teamCount}, skills {skillCount}, projSkillReqs {reqKeys.Length}, board dates {boardDates.Count}).");
-        }
-        catch (Exception ex)
-        {
-            AppLogger.Error($"[{Module}] AcceptServerConflictBaselines failed", ex);
-        }
+        });
     }
 
     // =========================================================================
@@ -453,8 +418,6 @@ internal static class ServerSyncCommands
     // mirrored into staff_leaves. When SQL Payroll is unreachable both fall back to the PostgreSQL mirror.
     private static readonly object _calendarSync = new();
     private static Dictionary<DateOnly, string>? _holidaysByDate;
-    /// <summary>Set when the last calendar refresh could not reach SQL Payroll: leaves then go straight to PostgreSQL.</summary>
-    private static bool _payrollUnreachable;
     private static bool _holidayAdvisoryShown;
     private static string? _pendingHolidayAdvisory;
 
@@ -556,63 +519,43 @@ internal static class ServerSyncCommands
     }
 
     /// <summary>
-    /// Leave days on <paramref name="date"/>: SQL Payroll LV_APP (mirrored into staff_leaves), else the PostgreSQL
-    /// staff_leaves cache. Null when neither answered (the caller keeps the offline snapshot's leaves).
+    /// Approved leave days on <paramref name="date"/> from PostgreSQL staff_leaves (single source of truth, maintained
+    /// by StaffManager). SQL Payroll LV_APP is never queried or mirrored here. Null when the query failed (the caller
+    /// keeps the offline snapshot's leaves).
     /// </summary>
     private static List<StaffLeaveEntry>? FetchLeavesForDate(DateOnly date)
     {
         if (!ServerEnvironment.IsOnline) return null;
 
-        bool skipPayroll;
-        lock (_calendarSync) skipPayroll = _payrollUnreachable;
-
-        if (!skipPayroll)
-        {
-            try
-            {
-                var leaves = new List<StaffLeaveEntry>();
-                foreach (var row in new FirebirdPayrollService().FetchLeavesForDate(date))
-                {
-                    if (!long.TryParse((row.Code ?? string.Empty).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long staffId) || staffId <= 0)
-                    {
-                        AppLogger.Warn($"[{Module}] SQL Payroll leave DOCKEY {row.DocKey}: employee code '{row.Code}' is not a Staff ID (skipped).");
-                        continue;
-                    }
-                    leaves.Add(new StaffLeaveEntry
-                    {
-                        DocKey = row.DocKey,
-                        StaffID = staffId,
-                        LeaveDate = row.LeaveDate,
-                        LeaveType = row.LeaveType,
-                        LeaveDay = row.LeaveDay,
-                        Description = row.Description,
-                        MappedStatus = PayrollLeaveMapper.MapLeaveType(row.LeaveType)
-                    });
-                }
-
-                try { ServerDispatcher.ReplaceLeavesForDate(date, leaves); }
-                catch (Exception ex) { AppLogger.Warn($"[{Module}] staff_leaves mirror for {date:yyyy-MM-dd} failed: {ex.Message}"); }
-                return leaves;
-            }
-            catch (Exception ex)
-            {
-                AppLogger.Warn($"[{Module}] SQL Payroll leaves for {date:yyyy-MM-dd} unavailable, using PostgreSQL staff_leaves: {ex.Message}");
-                lock (_calendarSync) _payrollUnreachable = true;
-            }
-        }
+        const string selectSql =
+            "SELECT COALESCE(payroll_dockey, leave_id) AS doc_key, staff_id, leave_date, leave_type, leave_day, COALESCE(description, '') AS description " +
+            "FROM staff_leaves WHERE leave_date = @D";
+        const string orderSql = " ORDER BY staff_id, COALESCE(payroll_dockey, leave_id);";
 
         try
         {
             ServerDispatcher.EnsureScheduleSchema();
+            var db = new PostgreSqlService();
+            var param = new { D = date.ToDateTime(TimeOnly.MinValue) };
+            IEnumerable<dynamic> rows;
+            try
+            {
+                rows = db.Query<dynamic>(selectSql + " AND COALESCE(status, 'Approved') = 'Approved'" + orderSql, param);
+            }
+            catch (Exception ex) when (IsUndefinedColumn(ex))
+            {
+                // staff_leaves.status not yet added (StaffManager has not run its DDL): treat every leave as Approved.
+                AppLogger.Warn($"[{Module}] staff_leaves.status missing; reading all leaves for {date:yyyy-MM-dd}.");
+                rows = db.Query<dynamic>(selectSql + orderSql, param);
+            }
+
             var cached = new List<StaffLeaveEntry>();
-            foreach (var r in new PostgreSqlService().Query<dynamic>(
-                "SELECT payroll_dockey, staff_id, leave_date, leave_type, leave_day, COALESCE(description, '') AS description FROM staff_leaves WHERE leave_date = @D ORDER BY staff_id, payroll_dockey;",
-                new { D = date.ToDateTime(TimeOnly.MinValue) }))
+            foreach (var r in rows)
             {
                 string type = Text(r.leave_type).Trim();
                 cached.Add(new StaffLeaveEntry
                 {
-                    DocKey = r.payroll_dockey != null ? Convert.ToInt64(r.payroll_dockey) : 0,
+                    DocKey = r.doc_key != null ? Convert.ToInt64(r.doc_key) : 0,
                     StaffID = Convert.ToInt64(r.staff_id),
                     LeaveDate = date,
                     LeaveType = type,
@@ -628,6 +571,13 @@ internal static class ServerSyncCommands
             AppLogger.Warn($"[{Module}] staff_leaves query for {date:yyyy-MM-dd} failed: {ex.Message}");
             return null;
         }
+    }
+
+    private static bool IsUndefinedColumn(Exception ex)
+    {
+        for (Exception? e = ex; e != null; e = e.InnerException)
+            if (e is Npgsql.PostgresException pg && pg.SqlState == "42703") return true;
+        return false;
     }
 
     /// <summary>
@@ -734,7 +684,16 @@ internal static class ServerSyncCommands
 
         // Windowed load [date-7, date+1] (overnight shifts + 1 week context); older history stays on the server untouched
         // (SaveSchedule upserts only ModifiedAttendanceEntries). Every date switch re-fetches via FetchSchedule.
+        // review_status / review_reason / reviewed_by / reviewed_at come from review_status_migration.sql; before it runs the
+        // query falls back to the legacy is_approved flag (ReviewPolicy.FromLegacyApproval).
         const string sqlEntries = @"
+        SELECT entry_id, entry_date, entry_time, staff_id, project_id, entry_type, source, override_reason,
+               is_approved, review_status, review_reason, reviewed_by, reviewed_at,
+               whatsapp_picture, proof_metadata::text AS proof_metadata
+        FROM attendance_entries
+        WHERE entry_date >= @EntryStart AND entry_date <= @EntryEnd
+        ORDER BY entry_date, entry_time, entry_id;";
+        const string sqlEntriesLegacy = @"
         SELECT entry_id, entry_date, entry_time, staff_id, project_id, entry_type, source, override_reason,
                is_approved, whatsapp_picture, proof_metadata::text AS proof_metadata
         FROM attendance_entries
@@ -745,7 +704,14 @@ internal static class ServerSyncCommands
             EntryStart = date.AddDays(-7).ToDateTime(TimeOnly.MinValue),
             EntryEnd = date.AddDays(1).ToDateTime(TimeOnly.MinValue)
         };
-        foreach (var r in db.Query<dynamic>(sqlEntries, entryWindow))
+        List<dynamic> entryRows;
+        try { entryRows = db.Query<dynamic>(sqlEntries, entryWindow).ToList(); }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ScheduleServerSync] review_status columns unavailable, using is_approved fallback: {ex.Message}");
+            entryRows = db.Query<dynamic>(sqlEntriesLegacy, entryWindow).ToList();
+        }
+        foreach (var r in entryRows)
         {
             record.AttendanceEntries.Add(new AttendanceEntry
             {
@@ -757,7 +723,10 @@ internal static class ServerSyncCommands
                 EntryType = Parse(r.entry_type, AttendanceEntryType.CheckIn),
                 Source = Parse(r.source, AttendanceSource.Manual),
                 OverrideReason = Text(r.override_reason),
-                IsApproved = (bool)r.is_approved,
+                ReviewStatus = ReadReviewStatus((object)r),
+                ReviewReason = Text(ServerSyncHelper.Col((object)r, "review_reason")),
+                ReviewedBy = Text(ServerSyncHelper.Col((object)r, "reviewed_by")),
+                ReviewedAt = ReadReviewedAt((object)r),
                 WhatsAppPicture = Text(r.whatsapp_picture),
                 ProofMetadataJson = ((IDictionary<string, object>)r).TryGetValue("proof_metadata", out var pm) && pm != null
                     ? pm.ToString() : null
@@ -933,7 +902,19 @@ internal static class ServerSyncCommands
     /// <summary>Makes sure the licence cache is populated (server when online, local snapshot otherwise).</summary>
     internal static void EnsureLicensesLoaded()
     {
-        if (BoardContext.HasLicensesLoaded) return;
+        if (BoardContext.HasLicensesLoaded)
+        {
+            if (BoardContext.SkillLicenseTypes.Count == 0)
+            {
+                if (ServerEnvironment.IsOnline)
+                {
+                    try { BoardContext.SetSkillLicenseTypes(QuerySkillLicenseTypes(new PostgreSqlService())); }
+                    catch (Exception ex) { AppLogger.Warn($"[{Module}] Skill licence types load failed: {ex.Message}"); }
+                }
+                else BoardContext.SetSkillLicenseTypes(LoadOfflineSkillLicenseTypes());
+            }
+            return;
+        }
         if (ServerEnvironment.IsOnline)
         {
             try
@@ -1092,12 +1073,30 @@ internal static class ServerSyncCommands
                 EntryType = Parse(r.entry_type, AttendanceEntryType.CheckIn),
                 Source = Parse(r.source, AttendanceSource.Manual),
                 OverrideReason = Text(r.override_reason),
-                IsApproved = (bool)r.is_approved,
+                ReviewStatus = ReadReviewStatus((object)r),
+                ReviewReason = Text(ServerSyncHelper.Col((object)r, "review_reason")),
+                ReviewedBy = Text(ServerSyncHelper.Col((object)r, "reviewed_by")),
+                ReviewedAt = ReadReviewedAt((object)r),
                 WhatsAppPicture = Text(r.whatsapp_picture)
             });
         }
         return list;
     }
+
+    /// <summary><c>review_status</c> when present and parseable, else the legacy <c>is_approved</c> flag.</summary>
+    private static ReviewStatus ReadReviewStatus(object row)
+    {
+        if (Enum.TryParse<ReviewStatus>(ServerSyncHelper.ColumnText(row, "review_status").Trim(), true, out var rs)) return rs;
+        object? legacy = ServerSyncHelper.Col(row, "is_approved");
+        return ReviewPolicy.FromLegacyApproval(legacy is not bool b || b);
+    }
+
+    private static DateTime? ReadReviewedAt(object row) => ServerSyncHelper.Col(row, "reviewed_at") switch
+    {
+        DateTime dt => dt,
+        DateTimeOffset dto => dto.LocalDateTime,
+        _ => null
+    };
 
     /// <summary>
     /// Day Start Time stored for <paramref name="date"/> (online only); no row, offline or error =>

@@ -88,6 +88,21 @@ public sealed class CellGuideSnapshot
     public string? ExcelValidationTitle { get; set; }
     public string? ExcelValidationMessage { get; set; }
 
+    // ---- Data provenance (plain BCL strings, already localized on the macro thread) --------
+    /// <summary>Static column origin (<c>DataOriginKind</c> name, e.g. "Manual", "Derived", "FromFile").</summary>
+    public string StaticOriginKind { get; set; } = string.Empty;
+    /// <summary>Live per-cell origin line, e.g. "Typed by Ali at 01 Jan 2026 09:30, replacing the default (Today)".</summary>
+    public string? ProvenanceHeadline { get; set; }
+    /// <summary>Extra detail (live upstream inputs, formula) for derived cells.</summary>
+    public string? ProvenanceDetail { get; set; }
+    /// <summary>Static rule explanation for the column ("You type this value", "Looked up from ...").</summary>
+    public string? ProvenanceRuleLine { get; set; }
+    /// <summary>Row-level creation / update / source line.</summary>
+    public string? RowProvenanceLine { get; set; }
+    /// <summary>Header of the file-slot column this column's value is read from (FromFile columns).</summary>
+    public string? RequiredFileHeader { get; set; }
+    public bool AllowManualOverride { get; set; } = true;
+
     /// <summary>Plain-language description of the default rule in the ACTIVE language (computed on demand).</summary>
     public string? DefaultKindDescription => !HasDefaultValue ? null : DefaultKind switch
     {

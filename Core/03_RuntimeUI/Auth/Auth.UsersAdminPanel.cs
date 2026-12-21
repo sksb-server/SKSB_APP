@@ -15,20 +15,24 @@ public sealed class UsersAdminPanel : UserControl
     private static readonly Color Emerald600 = Color.FromArgb(5, 150, 105);
 
     private static readonly string[] NotifyModes = { "instant", "daily_digest", "in_app_only" };
-    private static readonly string[] LevelLabels = { "None", "Read-Only", "Edit" };
+    private static readonly string[] LevelLabels = { "None", "Read-Only (Limited)", "Read-Only (Full)", "Edit (Limited)", "Edit (Full)" };
     private static readonly string[] LangCodes = { "", "en", "id", "ms", "ms-en", "zh" };
     private static readonly string[] LangLabels = { "(Default)", "en", "id", "ms", "ms-en", "zh" };
 
     private static int ToMatrixIndex(ManagerAccessLevel level) => level switch
     {
-        ManagerAccessLevel.Edit => 2,
+        ManagerAccessLevel.EditFull => 4,
+        ManagerAccessLevel.Edit => 3,
+        ManagerAccessLevel.ReadFull => 2,
         ManagerAccessLevel.ReadOnly => 1,
         _ => 0
     };
 
     private static ManagerAccessLevel FromMatrixIndex(int index) => index switch
     {
-        2 => ManagerAccessLevel.Edit,
+        4 => ManagerAccessLevel.EditFull,
+        3 => ManagerAccessLevel.Edit,
+        2 => ManagerAccessLevel.ReadFull,
         1 => ManagerAccessLevel.ReadOnly,
         _ => ManagerAccessLevel.None
     };
@@ -70,6 +74,7 @@ public sealed class UsersAdminPanel : UserControl
     private Dictionary<long, (string ShortName, string Email)> _staffLookup = new();
     private bool _loading;
     private GroupBox _focusGroup = null!;
+    private CheckBox _chkFocusHardGate = null!;
     private TreeView _tvFocus = null!;
     private Button _btnClearFocus = null!;
     private bool _updatingFocusTree;
@@ -273,6 +278,11 @@ public sealed class UsersAdminPanel : UserControl
         };
         _tvFocus.AfterCheck += OnFocusAfterCheck;
         AddSpan(focusTbl, _tvFocus);
+        _chkFocusHardGate = new CheckBox
+        {
+            Text = "Hard-gate focus (lock Show All / Sort & Filter)", AutoSize = true, Margin = new Padding(0, 4, 0, 4)
+        };
+        AddSpan(focusTbl, _chkFocusHardGate);
         _btnClearFocus = MakeButton("Clear All (All Projects)", false);
         _btnClearFocus.Click += (s, e) =>
         {
@@ -588,6 +598,7 @@ public sealed class UsersAdminPanel : UserControl
         _tvFocus.BeginUpdate();
         try
         {
+            _chkFocusHardGate.Checked = saved?.HardGate ?? false;
             _tvFocus.Nodes.Clear();
             var general = saved?.General ?? new List<string>();
             foreach (string cat in FocusCategories)
@@ -642,7 +653,7 @@ public sealed class UsersAdminPanel : UserControl
 
     private string? ReadProjectFocusFromTree()
     {
-        var cfg = new ProjectFocusConfig();
+        var cfg = new ProjectFocusConfig { HardGate = _chkFocusHardGate.Checked };
         foreach (TreeNode parent in _tvFocus.Nodes)
         {
             string tag = parent.Tag as string ?? string.Empty;
@@ -1118,8 +1129,8 @@ public sealed class UsersAdminPanel : UserControl
         cboMgr.Items.AddRange(ManagerKeys.All.Select(ManagerKeys.DisplayName).ToArray());
         cboMgr.SelectedIndex = 0;
         var cboLvl = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Dock = DockStyle.Fill };
-        cboLvl.Items.AddRange(new object[] { "Read-Only", "Edit" });
-        cboLvl.SelectedIndex = 1;
+        cboLvl.Items.AddRange(new object[] { "Read-Only (Limited)", "Read-Only (Full)", "Edit (Limited)", "Edit (Full)" });
+        cboLvl.SelectedIndex = 2;
         var dtStart = new DateTimePicker { Format = DateTimePickerFormat.Short, Value = DateTime.Today, Dock = DockStyle.Fill };
         var dtEnd = new DateTimePicker { Format = DateTimePickerFormat.Short, Value = DateTime.Today.AddDays(7), Dock = DockStyle.Fill };
         var txtReason = new TextBox { Dock = DockStyle.Fill };
@@ -1138,7 +1149,7 @@ public sealed class UsersAdminPanel : UserControl
         {
             string? key = cboMgr.SelectedIndex == 0 ? null : ManagerKeys.All[cboMgr.SelectedIndex - 1];
             AuthRepository.CreateDelegation(active[cboFrom.SelectedIndex].UserId, active[cboTo.SelectedIndex].UserId, key,
-                cboLvl.SelectedIndex == 0 ? ManagerAccessLevel.ReadOnly : ManagerAccessLevel.Edit,
+                FromMatrixIndex(cboLvl.SelectedIndex + 1),
                 dtStart.Value, dtEnd.Value, txtReason.Text.Trim(), AuthContext.ResolvedUsername);
             RefreshData();
             SetStatus("Delegation added.", false);

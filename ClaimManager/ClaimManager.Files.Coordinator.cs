@@ -19,8 +19,8 @@ internal static class ClaimFilesCoordinator
 {
     public const string ReceiptHeader = "Claim Files";
     public const string LegacyReceiptHeader = "Receipt File";
-    public const string PendingLabel = "◷ Pending Upload";
-    public const string AttachLabel = "↑ Attach";
+    public const string PendingLabel = FileButtonCellStyler.PendingLabel;
+    public const string AttachLabel = FileButtonCellStyler.AttachLabel;
     public const string SourceImport = "ClaimImport";
     public const string SourceManual = "Manual";
 
@@ -41,12 +41,14 @@ internal static class ClaimFilesCoordinator
     // =========================================================================
     internal sealed record PendingClaimFile(string LocalPath, string DocType, string Source, string Signature, long ClaimId);
     internal sealed record PendingExistingFileLink(long FileId, string FileName, string DocType, string Signature);
-    private sealed record ServerClaim(List<ClaimFileLink> Files, string SubmittedVia);
 
+    // Saved claims keyed by claim id (server links + pending files); unsaved claims keyed by row signature (pending files).
+    private static readonly PendingFileListMap<long, ClaimFileLink, string, PendingClaimFile> _files = new();
+
+    // _sync guards the queued existing-server-link list and the creation-only Source cache.
     private static readonly object _sync = new();
-    private static readonly List<PendingClaimFile> _pending = new();
     private static readonly List<PendingExistingFileLink> _pendingExistingLinks = new();
-    private static readonly Dictionary<long, ServerClaim> _server = new();
+    private static readonly Dictionary<long, string> _submittedVia = new();
 
     /// <summary>Row identity for a not-yet-saved claim (matched against the saved rows after the server assigns ids).</summary>
     internal static string SignatureOf(ClaimRecord c) => string.Join("|",
@@ -62,27 +64,22 @@ internal static class ClaimFilesCoordinator
     // =========================================================================
     internal static void RememberServerRows(IEnumerable<ClaimRecord> serverRows)
     {
-        lock (_sync)
+        foreach (var c in serverRows ?? Enumerable.Empty<ClaimRecord>())
         {
-            foreach (var c in serverRows ?? Enumerable.Empty<ClaimRecord>())
-            {
-                if (c.ClaimId <= 0) continue;
-                var files = c.AttachedFiles is { Count: > 0 }
-                    ? c.AttachedFiles.ToList()
-                    : c.ReceiptFileId is > 0
-                        ? new List<ClaimFileLink> { new(c.ReceiptFileId.Value, c.ReceiptFileName ?? string.Empty) }
-                        : new List<ClaimFileLink>();
-                _server[c.ClaimId] = new ServerClaim(files, ServerDispatcher.NormalizeClaimSource(c.SubmittedVia));
-            }
+            if (c.ClaimId <= 0) continue;
+            var files = c.AttachedFiles is { Count: > 0 }
+                ? c.AttachedFiles.ToList()
+                : c.ReceiptFileId is > 0
+                    ? new List<ClaimFileLink> { new(c.ReceiptFileId.Value, c.ReceiptFileName ?? string.Empty) }
+                    : new List<ClaimFileLink>();
+            _files.RememberSavedRow(c.ClaimId, files);
+            lock (_sync) _submittedVia[c.ClaimId] = ServerDispatcher.NormalizeClaimSource(c.SubmittedVia);
         }
     }
 
     /// <summary>Server-linked files of a saved claim (empty when none).</summary>
     internal static IReadOnlyList<ClaimFileLink> GetServerFiles(long claimId)
-    {
-        lock (_sync)
-            return claimId > 0 && _server.TryGetValue(claimId, out var s) ? s.Files.ToList() : new List<ClaimFileLink>();
-    }
+        => claimId > 0 ? _files.GetServerItems(claimId) : new List<ClaimFileLink>();
 
     /// <summary>First server file (id, name) for a saved claim; (null, "") when none.</summary>
     internal static (long? FileId, string FileName) GetServerReceipt(long claimId)
@@ -97,21 +94,22 @@ internal static class ClaimFilesCoordinator
     /// </summary>
     internal static void RestoreServerFields(ClaimRecord c)
     {
-        ServerClaim? s = null;
-        lock (_sync)
+        string? via = null;
+        if (c.ClaimId > 0 && _files.IsSavedRow(c.ClaimId))
         {
-            if (c.ClaimId > 0) _server.TryGetValue(c.ClaimId, out s);
+            lock (_sync) _submittedVia.TryGetValue(c.ClaimId, out via);
         }
 
-        if (s != null)
+        if (via != null)
         {
-            if (s.Files.Count > 0)
+            var files = _files.GetServerItems(c.ClaimId);
+            if (files.Count > 0)
             {
-                c.AttachedFiles = s.Files.ToList();
-                c.ReceiptFileId = s.Files[0].FileId;
-                c.ReceiptFileName = s.Files[0].FileName;
+                c.AttachedFiles = files;
+                c.ReceiptFileId = files[0].FileId;
+                c.ReceiptFileName = files[0].FileName;
             }
-            c.SubmittedVia = s.SubmittedVia;
+            c.SubmittedVia = via;
         }
         else
         {
@@ -120,12 +118,7 @@ internal static class ClaimFilesCoordinator
     }
 
     /// <summary>True for "◷ Pending Upload", "◷ Pending (n)" or the legacy "Pending Upload", case-insensitive.</summary>
-    public static bool IsPendingLabel(string? text)
-    {
-        string t = (text ?? string.Empty).Trim();
-        return t.StartsWith("◷ Pending", StringComparison.OrdinalIgnoreCase)
-            || t.Equals("Pending Upload", StringComparison.OrdinalIgnoreCase);
-    }
+    public static bool IsPendingLabel(string? text) => FileButtonCellStyler.IsPendingLabel(text);
 
     /// <summary>"Claim Files" cell text (see requirements): file name / count, pending counts, attach label or "".</summary>
     internal static string DisplayFor(ClaimRecord c)
@@ -137,16 +130,13 @@ internal static class ClaimFilesCoordinator
         int s = files.Count;
 
         int p;
-        lock (_sync)
+        if (c.ClaimId > 0) p = _files.CountForSaved(c.ClaimId);
+        else
         {
-            if (c.ClaimId > 0) p = _pending.Count(x => x.ClaimId == c.ClaimId);
-            else
-            {
-                string sig = SignatureOf(c);
-                p = _pending.Count(x => x.ClaimId <= 0 && x.Signature == sig)
-                    + _pendingExistingLinks.Count(x => x.Signature == sig);
-                if (p == 0 && IsPendingLabel(c.ReceiptFileDisplay) && _pending.Any(x => x.ClaimId <= 0)) p = 1;
-            }
+            string sig = SignatureOf(c);
+            p = _files.CountForNew(sig);
+            lock (_sync) p += _pendingExistingLinks.Count(x => x.Signature == sig);
+            if (p == 0 && IsPendingLabel(c.ReceiptFileDisplay) && _files.HasAnyPendingForNew) p = 1;
         }
 
         if (s == 1 && p == 0)
@@ -204,8 +194,18 @@ internal static class ClaimFilesCoordinator
     internal static void QueueForNewClaim(ClaimRecord claim, string localPath, string source, string docType = ClaimDocTypes.Receipt)
     {
         string sig = SignatureOf(claim);
-        Enqueue(new PendingClaimFile(localPath, docType, source, sig, 0), p => p.ClaimId <= 0 && p.Signature == sig);
+        // Dedupe by local path within the same signature (re-adding updates the doc type only).
+        _files.QueueForNew(sig, new PendingClaimFile(localPath, docType, source, sig, 0), p => SamePath(p, localPath));
         AppLogger.Info($"[ClaimFiles] Queued '{Path.GetFileName(localPath)}' ({docType}) for a new claim ({source}).");
+        if (source == SourceImport && claim.ClaimId > 0)
+        {
+            string key = claim.ClaimId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.MarkRowSource("ClaimsTable", key,
+                SKSB_App.Core.Types.Attributes.FileExtractors.ClaimImport, SKSB_App.Core.Integration.Auth.AuthContext.ResolvedUsername);
+            SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.RecordFile("ClaimsTable", key, "Receipt File", null,
+                Path.GetFileName(localPath), SKSB_App.Core.Integration.Auth.AuthContext.ResolvedUsername,
+                SKSB_App.Core.Types.Attributes.FileExtractors.ClaimImport);
+        }
     }
 
     /// <summary>Queues already-uploaded server files for a new (split) row; linked on save without re-uploading.</summary>
@@ -228,10 +228,9 @@ internal static class ClaimFilesCoordinator
     {
         string sig = SignatureOf(edited);
         if (sig == oldSignature) return;
+        _files.RekeyNew(oldSignature, sig, p => p with { Signature = sig });
         lock (_sync)
         {
-            for (int i = 0; i < _pending.Count; i++)
-                if (_pending[i].ClaimId <= 0 && _pending[i].Signature == oldSignature) _pending[i] = _pending[i] with { Signature = sig };
             for (int i = 0; i < _pendingExistingLinks.Count; i++)
                 if (_pendingExistingLinks[i].Signature == oldSignature) _pendingExistingLinks[i] = _pendingExistingLinks[i] with { Signature = sig };
         }
@@ -254,59 +253,37 @@ internal static class ClaimFilesCoordinator
     /// <summary>Queues a file for a saved claim (offline / attach before upload); several files per claim are kept.</summary>
     internal static void QueueForSavedClaim(long claimId, string localPath, string source, string docType = ClaimDocTypes.Receipt)
     {
-        Enqueue(new PendingClaimFile(localPath, docType, source, string.Empty, claimId), p => p.ClaimId == claimId);
+        // Dedupe by local path within the same claim (re-adding updates the doc type only).
+        _files.QueueForSaved(claimId, new PendingClaimFile(localPath, docType, source, string.Empty, claimId), p => SamePath(p, localPath));
         AppLogger.Info($"[ClaimFiles] Queued '{Path.GetFileName(localPath)}' ({docType}) for claim {claimId} ({source}).");
     }
 
-    private static void Enqueue(PendingClaimFile item, Func<PendingClaimFile, bool> sameOwner)
-    {
-        lock (_sync)
-        {
-            // Dedupe by local path within the same claim / signature (re-adding updates the doc type only).
-            _pending.RemoveAll(p => sameOwner(p) && string.Equals(p.LocalPath, item.LocalPath, StringComparison.OrdinalIgnoreCase));
-            _pending.Add(item);
-        }
-    }
+    private static bool SamePath(PendingClaimFile p, string localPath)
+        => string.Equals(p.LocalPath, localPath, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Pending (unsaved) files of a saved claim, or (claimId &lt;= 0) of the new row identified by <paramref name="signature"/>.</summary>
     internal static IReadOnlyList<PendingClaimFile> GetPendingFor(long claimId, string? signature = null)
-    {
-        lock (_sync)
-        {
-            return claimId > 0
-                ? _pending.Where(p => p.ClaimId == claimId).ToList()
-                : _pending.Where(p => p.ClaimId <= 0 && (signature == null || p.Signature == signature)).ToList();
-        }
-    }
+        => claimId > 0 ? _files.GetPendingForSaved(claimId)
+            : signature == null ? _files.GetAllPendingForNew() : _files.GetPendingForNew(signature);
 
     internal static bool RemovePending(long claimId, string localPath, string? signature = null)
     {
-        lock (_sync)
-        {
-            return _pending.RemoveAll(p =>
-                string.Equals(p.LocalPath, localPath, StringComparison.OrdinalIgnoreCase)
-                && (claimId > 0 ? p.ClaimId == claimId : p.ClaimId <= 0 && (signature == null || p.Signature == signature))) > 0;
-        }
+        if (claimId > 0) return _files.RemovePendingForSaved(claimId, p => SamePath(p, localPath));
+        return signature == null
+            ? _files.RemovePendingForNewAny(p => SamePath(p, localPath))
+            : _files.RemovePendingForNew(signature, p => SamePath(p, localPath));
     }
 
     /// <summary>Changes the doc type of a pending file.</summary>
     internal static void SetPendingDocType(PendingClaimFile item, string docType)
-    {
-        lock (_sync)
-        {
-            int i = _pending.IndexOf(item);
-            if (i >= 0) _pending[i] = item with { DocType = docType };
-        }
-    }
+        => _files.ReplacePendingItem(item, item with { DocType = docType });
 
     internal static bool HasPendingFor(long claimId)
-    {
-        lock (_sync) return claimId > 0 ? _pending.Any(p => p.ClaimId == claimId) : _pending.Any(p => p.ClaimId <= 0);
-    }
+        => claimId > 0 ? _files.HasPendingForSaved(claimId) : _files.HasAnyPendingForNew;
 
     internal static int PendingCount
     {
-        get { lock (_sync) return _pending.Count + _pendingExistingLinks.Count; }
+        get { lock (_sync) return _files.PendingCount + _pendingExistingLinks.Count; }
     }
 
     // =========================================================================
@@ -332,12 +309,10 @@ internal static class ClaimFilesCoordinator
 
     private static int FlushPendingUploadsCore(IEnumerable<ClaimRecord>? savedList, List<ClaimRecord>? updated)
     {
-        List<PendingClaimFile> snapshot;
-        lock (_sync)
-        {
-            if (_pending.Count == 0 && _pendingExistingLinks.Count == 0) return 0;
-            snapshot = _pending.ToList();
-        }
+        var snapshot = _files.SnapshotAll();
+        int existingCount;
+        lock (_sync) existingCount = _pendingExistingLinks.Count;
+        if (snapshot.Count == 0 && existingCount == 0) return 0;
         if (ServerEnvironment.IsOffline) return 0;
 
         var saved = (savedList ?? Enumerable.Empty<ClaimRecord>()).Where(c => c.ClaimId > 0).ToList();
@@ -495,9 +470,7 @@ internal static class ClaimFilesCoordinator
     }
 
     private static void Remove(PendingClaimFile item)
-    {
-        lock (_sync) _pending.Remove(item);
-    }
+        => _files.RemovePendingItem(item);
 
     // =========================================================================
     // 5. UPLOAD + LINK (shared by flush, the cell overlay and the files dialog)

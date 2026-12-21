@@ -1,7 +1,7 @@
 namespace SKSB_App.ScheduleManager;
 
-using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.RuntimeUI.FileButton;
 using SKSB_App.Core.WorkbookOpen.Sheet;
 
 // =========================================================================
@@ -11,47 +11,14 @@ using SKSB_App.Core.WorkbookOpen.Sheet;
 // =========================================================================
 internal static class ScheduleFileActionOverlay
 {
-    // Pinned COM event delegates (registered and unregistered with the same instances).
-    private delegate void SheetBeforeDoubleClickDelegate(dynamic sh, dynamic target, ref bool cancel);
-    private delegate void SheetSelectionChangeDelegate(dynamic sh, dynamic target);
-    private static SheetBeforeDoubleClickDelegate? _doubleClickHandler;
-    private static SheetSelectionChangeDelegate? _selectionHandler;
-    private static bool _isHooked;
-
-    public static void Register()
+    private static readonly FileActionOverlayHost OverlayHost = new("ScheduleFiles", TryMatchDoubleClick, OnSelectionChange)
     {
-        if (_isHooked) return;
-        try
-        {
-            dynamic xlApp = ExcelDnaUtil.Application;
-            _doubleClickHandler = new SheetBeforeDoubleClickDelegate(OnBeforeDoubleClick);
-            _selectionHandler = new SheetSelectionChangeDelegate(OnSelectionChange);
-            xlApp.SheetBeforeDoubleClick += _doubleClickHandler;
-            xlApp.SheetSelectionChange += _selectionHandler;
-            _isHooked = true;
-        }
-        catch (Exception ex)
-        {
-            AppLogger.Warn($"[ScheduleFiles] Overlay hook failed: {ex.Message}");
-        }
-    }
+        WorkbookGuard = _ => IsScheduleWorkbook()
+    };
 
-    public static void Unregister()
-    {
-        try
-        {
-            if (_isHooked)
-            {
-                dynamic xlApp = ExcelDnaUtil.Application;
-                try { if (_doubleClickHandler != null) xlApp.SheetBeforeDoubleClick -= _doubleClickHandler; } catch { }
-                try { if (_selectionHandler != null) xlApp.SheetSelectionChange -= _selectionHandler; } catch { }
-            }
-        }
-        catch { }
-        _isHooked = false;
-        _doubleClickHandler = null;
-        _selectionHandler = null;
-    }
+    public static void Register() => OverlayHost.Register();
+
+    public static void Unregister() => OverlayHost.Unregister();
 
     private static bool IsScheduleWorkbook()
     {
@@ -59,79 +26,40 @@ internal static class ScheduleFileActionOverlay
         catch { return false; }
     }
 
+    // Runs on the macro thread (queued by FileActionOverlayHost).
     private static void OnSelectionChange(dynamic sh, dynamic target)
     {
-        try
+        if (ScheduleFilesCoordinator.TryResolveProofCell(target, out int row))
         {
-            if (!IsScheduleWorkbook()) return;
-            if (Convert.ToInt64((object)target.CountLarge) != 1) return;
-
-            if (ScheduleFilesCoordinator.TryResolveProofCell(target, out int row))
-            {
-                object ws = sh;
-                ExcelAsyncUtil.QueueAsMacro(() =>
-                {
-                    try { ScheduleFilesCoordinator.FocusEntryInFileTree(ws, row, focusTree: false); }
-                    catch (Exception ex) { AppLogger.Warn($"[ScheduleFiles] Selection focus failed: {ex.Message}"); }
-                });
-                return;
-            }
-
-            if (ScheduleFilesCoordinator.TryResolveDailyProofCell(target, out int _, out long staffId, out DateOnly date))
-            {
-                ExcelAsyncUtil.QueueAsMacro(() =>
-                {
-                    try { ScheduleFilesCoordinator.FocusWorkerInFileTree(date, staffId, focusTree: false); }
-                    catch (Exception ex) { AppLogger.Warn($"[ScheduleFiles] Selection focus failed: {ex.Message}"); }
-                });
-            }
+            object ws = sh;
+            ScheduleFilesCoordinator.FocusEntryInFileTree(ws, row, focusTree: false);
+            return;
         }
-        catch (Exception ex)
-        {
-            AppLogger.Warn($"[ScheduleFiles] Overlay selection failed: {ex.Message}");
-        }
+
+        if (ScheduleFilesCoordinator.TryResolveDailyProofCell(target, out int _, out long staffId, out DateOnly date))
+            ScheduleFilesCoordinator.FocusWorkerInFileTree(date, staffId, focusTree: false);
     }
 
-    private static void OnBeforeDoubleClick(dynamic sh, dynamic target, ref bool cancel)
+    private static Action? TryMatchDoubleClick(dynamic sh, dynamic target)
     {
-        try
+        if (ScheduleFilesCoordinator.TryResolveProofCell(target, out int row))
         {
-            if (!IsScheduleWorkbook()) return;
-            if (Convert.ToInt64((object)target.CountLarge) != 1) return;
-
-            if (ScheduleFilesCoordinator.TryResolveProofCell(target, out int row))
+            object ws = sh;
+            return () =>
             {
-                cancel = true;
-                object ws = sh;
-                ExcelAsyncUtil.QueueAsMacro(() =>
-                {
-                    try
-                    {
-                        ScheduleFilesCoordinator.FocusEntryInFileTree(ws, row, focusTree: true);
-                        ScheduleFilesCoordinator.OpenProofDialogForRow(ws, row);
-                    }
-                    catch (Exception ex) { AppLogger.Warn($"[ScheduleFiles] Overlay open failed: {ex.Message}"); }
-                });
-                return;
-            }
-
-            if (ScheduleFilesCoordinator.TryResolveDailyProofCell(target, out int _, out long staffId, out DateOnly date))
-            {
-                cancel = true;
-                ExcelAsyncUtil.QueueAsMacro(() =>
-                {
-                    try
-                    {
-                        ScheduleFilesCoordinator.FocusWorkerInFileTree(date, staffId, focusTree: true);
-                        ScheduleFilesCoordinator.OpenProofDialogForDailyWorker(staffId, date);
-                    }
-                    catch (Exception ex) { AppLogger.Warn($"[ScheduleFiles] Daily proof open failed: {ex.Message}"); }
-                });
-            }
+                ScheduleFilesCoordinator.FocusEntryInFileTree(ws, row, focusTree: true);
+                ScheduleFilesCoordinator.OpenProofDialogForRow(ws, row);
+            };
         }
-        catch (Exception ex)
+
+        if (ScheduleFilesCoordinator.TryResolveDailyProofCell(target, out int _, out long staffId, out DateOnly date))
         {
-            AppLogger.Warn($"[ScheduleFiles] Overlay double-click failed: {ex.Message}");
+            return () =>
+            {
+                ScheduleFilesCoordinator.FocusWorkerInFileTree(date, staffId, focusTree: true);
+                ScheduleFilesCoordinator.OpenProofDialogForDailyWorker(staffId, date);
+            };
         }
+        return null;
     }
 }

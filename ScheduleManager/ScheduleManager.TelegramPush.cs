@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Dapper;
+using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Database;
 
 /// <summary>
@@ -145,6 +146,9 @@ internal static class TelegramPush
                     if (n > 0) queued++; else alreadyPushed++;
                 }
             });
+
+            try { BoardPrinter.ArchiveCurrentBoardsToServerFiles(targetDate); }
+            catch (Exception ex) { AppLogger.Warn($"[TelegramPush] Schedule PDF archive skipped: {ex.Message}"); }
 
             MessageBox.Show(
                 $"Schedule push for {dateStr} complete:\n\n" +

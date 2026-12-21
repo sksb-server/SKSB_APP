@@ -20,8 +20,8 @@ internal sealed record StaffFileTableInfo(string ExcelTable, string DbTable, str
 internal static class StaffFilesCoordinator
 {
     public const string SourceFileHeader = "Source File";
-    public const string PendingLabel = "◷ Pending Upload";
-    public const string AttachLabel = "↑ Attach";
+    public const string PendingLabel = FileButtonCellStyler.PendingLabel;
+    public const string AttachLabel = FileButtonCellStyler.AttachLabel;
     public const string SourceManual = "Manual";
 
     // =========================================================================
@@ -46,9 +46,8 @@ internal static class StaffFilesCoordinator
     private sealed record ServerSourceFile(long? FileId, string FileName);
     private readonly record struct RowView(string Db, long Id, long StaffId, DateOnly Date, string TypeKey, IStaffSourceFileRow Row);
 
-    private static readonly object _sync = new();
-    private static readonly List<PendingSourceFile> _pending = new();
-    private static readonly Dictionary<(string Db, long Id), ServerSourceFile> _server = new();
+    // Saved rows keyed (db table, row id); unsaved rows keyed (db table, signature).
+    private static readonly PendingFileMap<(string Db, long Id), ServerSourceFile, (string Db, string Signature), PendingSourceFile> _files = new();
 
     private static bool TryView(object? row, out RowView v)
     {
@@ -91,44 +90,36 @@ internal static class StaffFilesCoordinator
     /// <summary>Replaces the cache with every server row id (even those without a file) so <see cref="IsSavedRow"/> works.</summary>
     internal static void RememberServerRows(IEnumerable<StaffRecord>? staff)
     {
-        lock (_sync)
-        {
-            _server.Clear();
-            foreach (var s in staff ?? Enumerable.Empty<StaffRecord>())
-                foreach (var row in AllRows(s))
-                {
-                    if (!TryView(row, out var v) || v.Id <= 0) continue;
-                    _server[(v.Db, v.Id)] = ToServerFile(row.SourceFileId, row.SourceFileName);
-                }
-        }
+        var rows = new List<KeyValuePair<(string Db, long Id), ServerSourceFile>>();
+        foreach (var s in staff ?? Enumerable.Empty<StaffRecord>())
+            foreach (var row in AllRows(s))
+            {
+                if (!TryView(row, out var v) || v.Id <= 0) continue;
+                rows.Add(new((v.Db, v.Id), ToServerFile(row.SourceFileId, row.SourceFileName)));
+            }
+        _files.ReplaceServer(rows);
     }
 
     internal static void RememberSingleRow(string dbTable, long rowId, long? fileId, string fileName)
     {
         if (rowId <= 0) return;
-        lock (_sync) _server[(dbTable, rowId)] = ToServerFile(fileId, fileName);
+        _files.RememberSavedRow((dbTable, rowId), ToServerFile(fileId, fileName));
     }
 
     private static ServerSourceFile ToServerFile(long? fileId, string? fileName)
         => fileId is > 0 ? new ServerSourceFile(fileId, fileName ?? string.Empty) : new ServerSourceFile(null, string.Empty);
 
     internal static bool IsSavedRow(string dbTable, long rowId)
-    {
-        lock (_sync) return rowId > 0 && _server.ContainsKey((dbTable, rowId));
-    }
+        => rowId > 0 && _files.IsSavedRow((dbTable, rowId));
 
     internal static (long? FileId, string FileName) GetServerFile(string dbTable, long rowId)
-    {
-        lock (_sync)
-            return rowId > 0 && _server.TryGetValue((dbTable, rowId), out var s) ? (s.FileId, s.FileName) : (null, string.Empty);
-    }
+        => rowId > 0 && _files.TryGetServer((dbTable, rowId), out var s) ? (s.FileId, s.FileName) : (null, string.Empty);
 
     /// <summary>Restores the [JsonIgnore] file link onto rows coming from the sheet / offline snapshot.</summary>
     internal static void RestoreServerFields(object row)
     {
         if (!TryView(row, out var v) || v.Id <= 0) return;
-        ServerSourceFile? s;
-        lock (_sync) _server.TryGetValue((v.Db, v.Id), out s);
+        _files.TryGetServer((v.Db, v.Id), out ServerSourceFile? s);
         if (s?.FileId is > 0 && v.Row.SourceFileId is not > 0)
         {
             v.Row.SourceFileId = s.FileId;
@@ -156,21 +147,25 @@ internal static class StaffFilesCoordinator
         if (v.Row.SourceFileId is > 0)
             return "▸ " + (string.IsNullOrWhiteSpace(v.Row.SourceFileName) ? $"File #{v.Row.SourceFileId}" : v.Row.SourceFileName);
         if (HasPendingFor(v.Db, v.Id, BuildSignature(v.Db, v.StaffId, v.Date, v.TypeKey))) return PendingLabel;
-        return v.Id > 0 || v.StaffId > 0 ? AttachLabel : string.Empty;
+        bool hasIdentity = v.Id > 0 || v.StaffId > 0;
+        if (hasIdentity && !IsSavedRow(v.Db, v.Id) && !IsExemptRow(row)) return FileButtonCellStyler.DraftAttachLabel;
+        return hasIdentity ? AttachLabel : string.Empty;
     }
 
-    public static bool IsPendingLabel(string? text)
+    /// <summary>Rows that never require a Source File (Annual / Unpaid leaves).</summary>
+    internal static bool IsExemptRow(object row)
+        => row is StaffLeave lv && StaffLeave.IsFileExemptLeaveType(lv.LeaveType);
+
+    /// <summary>True when the row has a server Source File, a server file-cache hit, or a queued pending upload.</summary>
+    internal static bool HasProofFor(object row)
     {
-        string t = (text ?? string.Empty).Trim();
-        return t.Equals(PendingLabel, StringComparison.OrdinalIgnoreCase) || t.Equals("Pending Upload", StringComparison.OrdinalIgnoreCase);
+        if (!TryView(row, out var v)) return false;
+        return v.Row.SourceFileId is > 0
+               || GetServerFile(v.Db, v.Id).FileId is > 0
+               || HasPendingFor(v.Db, v.Id, BuildSignature(v.Db, v.StaffId, v.Date, v.TypeKey));
     }
 
-    internal static FileButtonState ClassifyCellLabel(string? text)
-    {
-        if (string.IsNullOrWhiteSpace(text)) return FileButtonState.Empty;
-        if (IsPendingLabel(text)) return FileButtonState.Pending;
-        return text.Trim().Contains("Attach", StringComparison.OrdinalIgnoreCase) ? FileButtonState.Upload : FileButtonState.Preview;
-    }
+    internal static FileButtonState ClassifyCellLabel(string? text) => FileButtonCellStyler.ClassifyDefault(text);
 
     internal static void StyleSourceFileColumn(dynamic ws, string tableName)
     {
@@ -184,36 +179,25 @@ internal static class StaffFilesCoordinator
     internal static void QueueForNewRow(string dbTable, long staffId, DateOnly date, string? typeKey, string localPath, string source)
     {
         string sig = BuildSignature(dbTable, staffId, date, typeKey);
-        lock (_sync)
-        {
-            _pending.RemoveAll(p => p.RowId <= 0 && p.Signature == sig);
-            _pending.Add(new PendingSourceFile(localPath, source, dbTable, sig, 0));
-        }
+        _files.QueueForNew((dbTable, sig), new PendingSourceFile(localPath, source, dbTable, sig, 0));
         AppLogger.Info($"[StaffFiles] Queued '{Path.GetFileName(localPath)}' for new {dbTable} row ({sig}).");
     }
 
     internal static void QueueForSavedRow(string dbTable, long rowId, string localPath, string source)
     {
-        lock (_sync)
-        {
-            _pending.RemoveAll(p => p.DbTable == dbTable && p.RowId == rowId);
-            _pending.Add(new PendingSourceFile(localPath, source, dbTable, string.Empty, rowId));
-        }
+        _files.QueueForSaved((dbTable, rowId), new PendingSourceFile(localPath, source, dbTable, string.Empty, rowId));
         AppLogger.Info($"[StaffFiles] Queued '{Path.GetFileName(localPath)}' for {dbTable} {rowId} ({source}).");
     }
 
     internal static bool HasPendingFor(string dbTable, long rowId, string signature)
-    {
-        lock (_sync)
-            return IsSavedRow(dbTable, rowId)
-                ? _pending.Any(p => p.DbTable == dbTable && p.RowId == rowId)
-                : _pending.Any(p => p.DbTable == dbTable && p.RowId <= 0 && p.Signature == signature);
-    }
+        => rowId > 0 && _files.IsSavedRow((dbTable, rowId))
+            ? _files.HasPendingForSaved((dbTable, rowId))
+            : _files.HasPendingForNew((dbTable, signature));
 
     internal static void RemovePending(string dbTable, long rowId, string signature)
     {
-        lock (_sync)
-            _pending.RemoveAll(p => p.DbTable == dbTable && (rowId > 0 ? p.RowId == rowId : p.RowId <= 0 && p.Signature == signature));
+        if (rowId > 0) _files.RemovePendingForSaved((dbTable, rowId));
+        else _files.RemovePendingForNew((dbTable, signature));
     }
 
     internal static bool HasPendingFor(object row)
@@ -227,8 +211,8 @@ internal static class StaffFilesCoordinator
     {
         if (ServerEnvironment.IsOffline) return 0;
 
-        List<PendingSourceFile> snapshot;
-        lock (_sync) snapshot = _pending.ToList();
+        var snapshot = _files.SnapshotSaved().Select(kv => kv.Value)
+            .Concat(_files.SnapshotNew().Select(kv => kv.Value)).ToList();
         if (snapshot.Count == 0) return 0;
 
         var rows = new List<RowView>();
@@ -317,7 +301,8 @@ internal static class StaffFilesCoordinator
 
     private static void Remove(PendingSourceFile item)
     {
-        lock (_sync) _pending.Remove(item);
+        if (item.RowId > 0) _files.RemovePendingForSaved((item.DbTable, item.RowId), item);
+        else _files.RemovePendingForNew((item.DbTable, item.Signature), item);
     }
 
     // =========================================================================

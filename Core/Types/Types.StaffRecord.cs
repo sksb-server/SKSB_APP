@@ -73,6 +73,14 @@ public enum SalaryBasis
     None
 }
 
+public enum StaffLeaveStatus
+{
+    Pending_Claims,
+    Unapproved,
+    Approved,
+    Rejected
+}
+
 /// <summary>
 /// Staff child rows that carry a File Vault link (<c>source_file_id</c> -> <c>staff_files</c>). The link is server-owned
 /// ([JsonIgnore]); only the read-only 'Source File' label is written to the sheet.
@@ -88,9 +96,16 @@ public interface IStaffSourceFileRow
 // 2. ROOT STAFF RECORD & MASTER TABLE ("AllStaffsTable")
 // =========================================================================
 
+[TablePolicy(PrimaryKeyHeader = "Staff ID", ReviewMode = ReviewMode.ApprovableRejectable)]
 [ExcelTable("AllStaffsTable")]
-public record StaffRecord
+public record StaffRecord : IReviewableRow
 {
+    // AllStaffsTable columns are bound through StaffDetails, so the review fields live on the record (JSON / DB only) and carry no [ExcelColumn].
+    public ReviewStatus ReviewStatus { get; set; } = ReviewStatus.Approved;
+    public string ReviewReason { get; set; } = string.Empty;
+    public string ReviewedBy { get; set; } = string.Empty;
+    public DateTime? ReviewedAt { get; set; }
+
     [DataList("StaffIDList")]
     [ExcelColumn("Staff ID", isRequired: true)]
     [ColumnDefault(DefaultKind.AutoIncrement)]
@@ -132,14 +147,39 @@ public record StaffRecord
                    .First();
     }
 
-    /// <summary>Copies today's effective salary into the read-only "Current Salary" column.</summary>
-    public void RefreshCurrentSalary()
+    /// <summary>Re-chains "Salary Before" and copies today's effective salary into the read-only "Current Salary" column.</summary>
+    public void RefreshCurrentSalary() => RecomputeSalaryChain();
+
+    /// <summary>
+    /// Walks <see cref="Salaries"/> chronologically and derives each positive-rate row's <see cref="StaffSalary.SalaryBefore"/>
+    /// / <see cref="StaffSalary.SalaryBeforeBasis"/> from the preceding positive-rate row (zero-rate rows are skipped and
+    /// cleared), then refreshes <see cref="StaffDetails.CurrentSalary"/> / <see cref="StaffDetails.CurrentSalaryBasis"/>.
+    /// </summary>
+    public void RecomputeSalaryChain()
     {
         StaffDetails ??= new StaffDetails();
+        if (Salaries != null && Salaries.Count > 0)
+        {
+            StaffSalary? previous = null;
+            foreach (var s in Salaries.Where(s => s != null)
+                         .OrderBy(s => s.EffectiveDate)
+                         .ThenBy(s => s.SalaryID > 0 ? s.SalaryID : long.MaxValue))
+            {
+                if (s.SalaryRate <= 0m)
+                {
+                    s.SalaryBefore = null;
+                    s.SalaryBeforeBasis = SalaryBasis.None;
+                    continue;
+                }
+                s.SalaryBefore = previous?.SalaryRate;
+                s.SalaryBeforeBasis = previous?.SalaryBasis ?? SalaryBasis.None;
+                previous = s;
+            }
+        }
+
         var salary = GetEffectiveSalary(DateOnly.FromDateTime(DateTime.Today));
         StaffDetails.CurrentSalary = salary?.SalaryRate;
         StaffDetails.CurrentSalaryBasis = salary?.SalaryBasis ?? SalaryBasis.None;
-        ResolveSalaryBeforeBases();
     }
 
     /// <summary>
@@ -163,12 +203,12 @@ public record StaffDetails
 {
     [DataList("StaffNameList")]
     [ExcelColumn("Staff Name", isRequired: true)]
-    [ColumnRule(IsRequired = true, IsReadOnly = true, Transform = TransformKind.Trim)]
+    [ColumnRule(IsRequired = true, Transform = TransformKind.Trim)]
     public string StaffName { get; set; } = string.Empty;
 
     [DataList("StaffShortNameList")]
     [ExcelColumn("Short Name")]
-    [ColumnRule(IsRequired = false, IsWarningOnly = true, IsReadOnly = true, Transform = TransformKind.ShortNameFirstLast)]
+    [ColumnRule(IsRequired = false, IsWarningOnly = true, Transform = TransformKind.ShortNameFirstLast)]
     public string StaffShortName
     {
         get
@@ -196,26 +236,27 @@ public record StaffDetails
         : StaffName;
 
     [ExcelColumn("Department", isRequired: true)]
-    [ColumnRule("DepartmentList", IsRequired = true, IsReadOnly = true)]
+    [ColumnRule("DepartmentList", IsRequired = true)]
     [ColumnDefault(DefaultKind.Literal, literalValue: "Worker")]
     public string Department { get; set; } = "Worker";
 
-    /// <summary>Registered employer company synced read-only from SQL Payroll database.</summary>
+    /// <summary>Registered employer company (seeded from SQL Payroll; editable in Staff Manager).</summary>
     [ExcelColumn("Company")]
-    [ColumnRule(IsRequired = false, IsReadOnly = true, Transform = TransformKind.Trim)]
+    [ColumnRule(IsRequired = false, Transform = TransformKind.Trim)]
     public string Company { get; set; } = string.Empty;
 
     // Restored as long for backward compatibility with legacy importer/database mapping
     [ExcelColumn("IC Number")]
-    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnRule(IsRequired = false)]
     public long NRIC { get; set; } = 0;
 
     [ExcelColumn("Passport Number")]
-    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnRule(IsRequired = false, Transform = TransformKind.Trim)]
     public string Passport { get; set; } = string.Empty;
 
     [ExcelColumn("Phone Number")]
-    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnRule(IsRequired = false, Transform = TransformKind.Trim)]
+    [ColumnFormat(ColumnFormatKind.Text)]
     public string Phone { get; set; } = string.Empty;
 
     [ExcelColumn("Job Title")]
@@ -287,17 +328,17 @@ public record StaffDetails
     }
 
     [ExcelColumn("Join Date", isRequired: true)]
-    [ColumnRule(IsRequired = true, IsReadOnly = true)]
+    [ColumnRule(IsRequired = true)]
     [ColumnDefault(DefaultKind.Today)]
     public DateOnly JoinDate { get; set; } = DateOnly.FromDateTime(DateTime.Today);
 
     [ExcelColumn("Resign Date")]
-    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnRule(IsRequired = false)]
     [ColumnDateGreaterThan("Join Date", AllowEqual = true)]
     public DateOnly? ResignDate { get; set; } = null;
 
     [ExcelColumn("Contract Status", isRequired: true)]
-    [ColumnRule("ContractStatusList", IsRequired = true, IsReadOnly = true)]
+    [ColumnRule("ContractStatusList", IsRequired = true)]
     [ColumnDefault(DefaultKind.Literal, literalValue: "Active")]
     [ColumnStateGuard(1, StateConditionKind.ColumnNotEmpty, "Resigned", "Active", "Resign Date")]
     public ContractStatus ContractStatus
@@ -325,6 +366,7 @@ public record StaffDetails
     [ExcelColumn("Current Salary")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
     [ColumnFormat(ColumnFormatKind.WageDynamic)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Latest StaffSalary row", AllowManualOverride = false)]
     public decimal? CurrentSalary { get; set; } = null;
 
     /// <summary>Basis of <see cref="CurrentSalary"/>; drives the per-row "/mth" vs "/day" number format.</summary>
@@ -334,28 +376,41 @@ public record StaffDetails
     /// <summary>Read-only here: users are created in Office Manager.</summary>
     [ExcelColumn("App Username")]
     [ColumnRule(IsRequired = false, IsReadOnly = true, Transform = TransformKind.Trim)]
+    [ColumnExternalSource(ExternalSystems.SksbAuth, "Auth users: app username")]
     public string AppUsername { get; set; } = string.Empty;
 
-    /// <summary>Synced read-only from SQL Payroll (<c>HR_EMP.EMAIL</c>).</summary>
+    /// <summary>Staff email address (editable in Staff Manager and My Profile; synced with app.users.email when linked).</summary>
     [ExcelColumn("Email")]
-    [ColumnRule(IsRequired = false, IsReadOnly = true, Transform = TransformKind.Trim)]
+    [ColumnRule(IsRequired = false, Transform = TransformKind.Trim)]
     public string Email { get; set; } = string.Empty;
 
     /// <summary>Admin-managed in Office Manager; display-only in Staff Manager (never written back by Staff Manager saves).</summary>
     [ExcelColumn("Fallback Access")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnExternalSource(ExternalSystems.SksbAuth, "Auth users: fallback managers")]
     public string FallbackAccess { get; set; } = string.Empty;
 }
 
 // =========================================================================
-// 2b. STAFF SALARY HISTORY ("StaffSalaryTable"; synced from SQL Payroll, read-only)
+// 2b. STAFF SALARY HISTORY ("StaffSalaryTable"; editable write sheet backed by Salary_Increment Source Files)
 // =========================================================================
 
+[TablePolicy(HistoryGuard = true, PrimaryKeyHeader = "Salary ID", RequiredFileHeader = "Source File", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
 [ExcelTable("StaffSalaryTable")]
-public record StaffSalary : IStaffSourceFileRow
+public record StaffSalary : IStaffSourceFileRow, IReviewableRow
 {
+    /// <summary>Unified review state (<c>review_status</c>); existing rows default to Approved. Optional column: templates without it still bind.</summary>
+    [ExcelColumn("Review Status")]
+    [ColumnRule("ReviewStatusList", IsRequired = false)]
+    public ReviewStatus ReviewStatus { get; set; } = ReviewStatus.Approved;
+
+    public string ReviewReason { get; set; } = string.Empty;
+    public string ReviewedBy { get; set; } = string.Empty;
+    public DateTime? ReviewedAt { get; set; }
+
     [ExcelColumn("Date", isRequired: true)]
-    [ColumnRule(IsRequired = true, IsReadOnly = true)]
+    [ColumnDefault(DefaultKind.Today)]
+    [ColumnRule(IsRequired = true)]
     public DateOnly EffectiveDate { get; set; } = DateOnly.FromDateTime(DateTime.Today);
 
     [ExcelColumn("Salary ID", isRequired: true)]
@@ -364,18 +419,21 @@ public record StaffSalary : IStaffSourceFileRow
     public long SalaryID { get; set; } = 0;
 
     [ExcelColumn("Staff ID", isRequired: true)]
-    [ColumnRule("AllStaffsTable[Staff ID]", IsRequired = true, IsReadOnly = true)]
+    [ColumnRule("AllStaffsTable[Staff ID]", IsRequired = true)]
+    [ColumnSync("Staff Name", "AllStaffsTable[Staff ID]", "AllStaffsTable[Staff Name]")]
     public long StaffID { get; set; } = 0;
 
     [ExcelColumn("Staff Name")]
     [JsonIgnore]
-    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnRule("AllStaffsTable[Staff Name]", IsRequired = false, IsWarningOnly = true)]
+    [ColumnSync("Staff ID", "AllStaffsTable[Staff Name]", "AllStaffsTable[Staff ID]")]
     public string StaffName { get; set; } = string.Empty;
 
     /// <summary>Salary in force immediately before this revision (null for the initial row).</summary>
     [ExcelColumn("Salary Before")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
     [ColumnFormat(ColumnFormatKind.WageDynamic)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Previous StaffSalary row for the same staff", AllowManualOverride = false)]
     public decimal? SalaryBefore { get; set; } = null;
 
     /// <summary>Basis of <see cref="SalaryBefore"/>; drives its per-row "/mth" vs "/day" number format.</summary>
@@ -383,11 +441,12 @@ public record StaffSalary : IStaffSourceFileRow
     public SalaryBasis SalaryBeforeBasis { get; set; } = SalaryBasis.None;
 
     [ExcelColumn("New Salary Basis", isRequired: true)]
-    [ColumnRule("SalaryBasisList", IsRequired = true, IsReadOnly = true)]
+    [ColumnDefault(DefaultKind.Literal, literalValue: "Monthly")]
+    [ColumnRule("SalaryBasisList", IsRequired = true)]
     public SalaryBasis SalaryBasis { get; set; } = SalaryBasis.Monthly;
 
     [ExcelColumn("Salary Rate", isRequired: true)]
-    [ColumnRule(IsRequired = true, IsReadOnly = true)]
+    [ColumnRule(IsRequired = true, AllowNonNegativeZero = false)]
     [ColumnFormat(ColumnFormatKind.WageDynamic)]
     public decimal SalaryRate { get; set; } = 0m;
 
@@ -396,6 +455,7 @@ public record StaffSalary : IStaffSourceFileRow
     [JsonIgnore]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
     [ColumnFormat(ColumnFormatKind.CurrencyPerHour)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Salary Rate converted by Salary Basis", AllowManualOverride = false)]
     public decimal? HourlyRate
     {
         get => SalaryRate <= 0m
@@ -407,7 +467,7 @@ public record StaffSalary : IStaffSourceFileRow
     }
 
     [ExcelColumn("Remarks")]
-    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnRule(IsRequired = false, Transform = TransformKind.Trim)]
     public string Remarks { get; set; } = string.Empty;
 
     [JsonIgnore]
@@ -434,8 +494,9 @@ public record StaffSalary : IStaffSourceFileRow
 // 2c. STAFF LEAVES ("StaffLeavesTable"; editable input sheet + SQL Payroll LV_APP mirror rows)
 // =========================================================================
 
+[TablePolicy(IsAdditive = true, PrimaryKeyHeader = "Leave ID", RequiredFileHeader = "Source File", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
 [ExcelTable("StaffLeavesTable")]
-public record StaffLeave : IStaffSourceFileRow
+public record StaffLeave : IStaffSourceFileRow, IReviewableRow
 {
     /// <summary>Manual <c>staff_leaves.leave_id</c> values start here so they never collide with SQL Payroll DOCKEYs.</summary>
     public const long ManualLeaveIdFloor = 1_000_000_000_000_000L;
@@ -484,6 +545,49 @@ public record StaffLeave : IStaffSourceFileRow
     [ColumnRule(IsRequired = false)]
     public string Description { get; set; } = string.Empty;
 
+    /// <summary>Approval state; only <see cref="StaffLeaveStatus.Approved"/> leaves affect Schedules, Payroll and Office fallback.</summary>
+    [ExcelColumn("Status")]
+    [ColumnDefault(DefaultKind.Literal, literalValue: "Unapproved")]
+    [ColumnRule("StaffLeaveStatusList", IsRequired = true)]
+    public StaffLeaveStatus Status { get; set; } = StaffLeaveStatus.Unapproved;
+
+    /// <summary>Unified review state; kept in sync with <see cref="Status"/> (Approved / Rejected / otherwise Pending_Review).</summary>
+    [ExcelColumn("Review Status")]
+    [ColumnRule("ReviewStatusList", IsRequired = false)]
+    public ReviewStatus ReviewStatus { get; set; } = ReviewStatus.Pending_Review;
+
+    public string ReviewReason { get; set; } = string.Empty;
+    public string ReviewedBy { get; set; } = string.Empty;
+    public DateTime? ReviewedAt { get; set; }
+
+    /// <summary>Legacy compat: true only when <see cref="ReviewStatus"/> is Approved.</summary>
+    [JsonIgnore]
+    public bool IsApproved
+    {
+        get => ReviewStatus == ReviewStatus.Approved;
+        set => ReviewStatus = value ? ReviewStatus.Approved : (ReviewStatus == ReviewStatus.Rejected ? ReviewStatus.Rejected : ReviewStatus.Pending_Review);
+    }
+
+    [ExcelColumn("Approved By")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Set by leave approval workflow (Status = Approved)", AllowManualOverride = false)]
+    public string ApprovedBy { get; set; } = string.Empty;
+
+    [ExcelColumn("Approved Date")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Set by leave approval workflow (Status = Approved)", AllowManualOverride = false)]
+    public DateOnly? ApprovedDate { get; set; } = null;
+
+    /// <summary>Annual / Unpaid leaves never require a Source File (Medical / Hospitalization require <c>Leave_MC</c>).</summary>
+    public static bool IsFileExemptLeaveType(string? leaveType)
+    {
+        string t = (leaveType ?? string.Empty).Trim();
+        return t.Equals("Annual_Leave", StringComparison.OrdinalIgnoreCase)
+               || t.Equals("Unpaid_Leave", StringComparison.OrdinalIgnoreCase)
+               || t.Equals("AL", StringComparison.OrdinalIgnoreCase)
+               || t.Equals("UL", StringComparison.OrdinalIgnoreCase);
+    }
+
     [JsonIgnore]
     [ExcelColumn("Source File")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
@@ -501,8 +605,17 @@ public record StaffLeave : IStaffSourceFileRow
 }
 
 /// <summary>Shared staff-license columns: owning Staff ID / Name (two-way lookup), renew / expiry dates, cost and source file.</summary>
-public abstract record StaffLicenseBase : IStaffSourceFileRow
+public abstract record StaffLicenseBase : IStaffSourceFileRow, IReviewableRow
 {
+    /// <summary>Unified review state (<c>review_status</c>); existing rows default to Approved. Optional column: templates without it still bind.</summary>
+    [ExcelColumn("Review Status")]
+    [ColumnRule("ReviewStatusList", IsRequired = false)]
+    public ReviewStatus ReviewStatus { get; set; } = ReviewStatus.Approved;
+
+    public string ReviewReason { get; set; } = string.Empty;
+    public string ReviewedBy { get; set; } = string.Empty;
+    public DateTime? ReviewedAt { get; set; }
+
     [ExcelColumn("Staff ID", isRequired: true)]
     [ColumnRule("AllStaffsTable[Staff ID]", IsRequired = true)]
     [ColumnSync("Staff Name", "AllStaffsTable[Staff ID]", "AllStaffsTable[Staff Name]")]
@@ -553,6 +666,7 @@ public abstract record StaffLicenseBase : IStaffSourceFileRow
 // 3. VEHICLE LICENSES TABLE ("VehicleLicensesTable")
 // =========================================================================
 
+[TablePolicy(IsAdditive = true, HistoryGuard = true, PrimaryKeyHeader = "Vehicle License ID", RequiredFileHeader = "Source File", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
 [ExcelTable("VehicleLicensesTable")]
 public record VehicleLicense : StaffLicenseBase
 {
@@ -593,6 +707,7 @@ public record VehicleLicense : StaffLicenseBase
 // 4. SKILL LICENSES & TYPES ("SkillLicensesTable", "SkillLicenseTypesTable")
 // =========================================================================
 
+[TablePolicy(IsAdditive = true, HistoryGuard = true, PrimaryKeyHeader = "Skill License ID", RequiredFileHeader = "Source File", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
 [ExcelTable("SkillLicensesTable")]
 public record SkillLicense : StaffLicenseBase
 {
@@ -632,6 +747,7 @@ public record SkillLicense : StaffLicenseBase
 // 4b. WORK PERMITS ("WorkPermitsTable"; PLKS / foreign worker permits)
 // =========================================================================
 
+[TablePolicy(IsAdditive = true, HistoryGuard = true, PrimaryKeyHeader = "Permit ID", RequiredFileHeader = "Source File", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
 [ExcelTable("WorkPermitsTable")]
 public record WorkPermit : StaffLicenseBase
 {
@@ -670,6 +786,7 @@ public record WorkPermit : StaffLicenseBase
     public string Remarks { get; set; } = string.Empty;
 }
 
+[TablePolicy(PrimaryKeyHeader = "Skill License Type")]
 [ExcelTable("SkillLicenseTypesTable")]
 public record SkillLicenseType
 {
@@ -752,6 +869,8 @@ public static class SkillCatalog
 // STAFF SUMMARY (read-only "StaffSummaryTable"; never saved)
 // =========================================================================
 
+[ColumnOrigin(DataOriginKind.Derived, Detail = "StaffManager summary mapper", AllowManualOverride = false)]
+[TablePolicy(IsPersisted = false)]
 [ExcelTable("StaffSummaryTable")]
 public record StaffSummaryRow
 {

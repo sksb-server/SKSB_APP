@@ -417,10 +417,11 @@ public static class LocalizationTextMatcher
         new("grpThumbprintTerminal", null, Flat(
             "ribbon.custom.grpThumbprintTerminal.label", Ctl("ribbon.custom.btnPushStaffToTerminal"))),
         new("grpFuelImport", null, Flat(
-            "ribbon.custom.grpFuelImport.label", Ctl("ribbon.custom.btnImportFuelStatement"),
+            "ribbon.custom.grpFuelImport.label", Ctl("ribbon.custom.btnToggleFileTree"),
             Ctl("ribbon.custom.btnSortAndHealOdometers"))),
         new("grpProjectImport", null, Flat(
-            "ribbon.custom.grpProjectImport.label", Ctl("ribbon.custom.btnImportProjectPdf"))),
+            "ribbon.custom.grpProjectImport.label", Ctl("ribbon.custom.btnToggleFileTree"),
+            Ctl("ribbon.custom.btnProjectPortalSync"))),
         new("grpScheduleDay", null, Flat(
             "ribbon.custom.grpScheduleDay.label",
             "schedule.workingDay.date", "schedule.workingDay.day", "schedule.workingDay.today", "schedule.workingDay.yesterday",

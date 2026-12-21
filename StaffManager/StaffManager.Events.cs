@@ -20,6 +20,7 @@ public class Events : ManagerEventsBase<List<StaffRecord>>
     {
         ModuleName = "Staff Manager",
         ServerTableName = "staff_master",
+        ProvenanceTableKeys = new[] { "AllStaffsTable", "StaffSalaryTable", "StaffLeavesTable", "VehicleLicensesTable", "SkillLicensesTable", "WorkPermitsTable", "SkillLicenseTypesTable" },
         WindowCaption = "Staff_Manager",
         MasterSheetAliases = SheetMapper.MasterSheetAliases,
         MasterTableName = SheetMapper.MasterTableName,
@@ -32,6 +33,7 @@ public class Events : ManagerEventsBase<List<StaffRecord>>
             typeof(SkillLicenseStatus),
             typeof(WorkPermitStatus),
             typeof(SalaryBasis),
+            typeof(StaffLeaveStatus),
             typeof(DateFilterScope)
         },
         ExtractAndValidate = () => SheetMapper.ExtractStaffRecordsWithDiagnostics(),
@@ -51,14 +53,22 @@ public class Events : ManagerEventsBase<List<StaffRecord>>
         // now-saved rows (re-fetched so the 'Source File' labels show the linked names).
         RefreshAfterSave = savedList =>
         {
-            var fresh = ServerSyncCommands.FetchStaffRecords(syncFromPayroll: false);
+            var fresh = ServerSyncCommands.FetchStaffRecords();
             if (fresh != null && StaffFilesCoordinator.FlushPendingUploads(fresh) > 0)
-                fresh = ServerSyncCommands.FetchStaffRecords(syncFromPayroll: false);
+                fresh = ServerSyncCommands.FetchStaffRecords();
             SheetMapper.PopulateWorksheet(fresh ?? savedList);
             SKSB_App.Core.RuntimeUI.FileTree.FileTreeTaskPaneManager.RefreshActiveIfVisible();
         },
         // Startup + "Load from System": PostgreSQL (+ Staff Files) is the source of truth; no SQL Payroll dependency.
-        FetchFromServer = () => ServerSyncCommands.FetchStaffRecords(syncFromPayroll: false),
+        FetchFromServer = () => ServerSyncCommands.FetchStaffRecords(),
+        // Leaves imported from SQL Payroll (id below the manual floor) get a non-dirty external row source.
+        HydrateProvenance = list =>
+        {
+            foreach (var l in list.SelectMany(s => s.Leaves ?? new()))
+                if (l.LeaveID > 0 && l.LeaveID < StaffLeave.ManualLeaveIdFloor)
+                    SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.SeedRowSource("StaffLeavesTable",
+                        l.LeaveID.ToString(System.Globalization.CultureInfo.InvariantCulture), SKSB_App.Core.Types.Attributes.ExternalSystems.SqlPayroll);
+        },
         ValidateOfflinePayload = list => list != null && list.Count > 0 && list.TrueForAll(s => s.StaffID > 0),
         FormatConflictSummary = (local, server) =>
         {
@@ -68,9 +78,13 @@ public class Events : ManagerEventsBase<List<StaffRecord>>
             int serverSLic = server.Sum(s => s.SkillLicenses?.Count ?? 0);
             int localPermits = local.Sum(s => s.WorkPermits?.Count ?? 0);
             int serverPermits = server.Sum(s => s.WorkPermits?.Count ?? 0);
+            int localSalaries = local.Sum(s => s.Salaries?.Count ?? 0);
+            int serverSalaries = server.Sum(s => s.Salaries?.Count ?? 0);
+            int localLeaves = local.Sum(s => s.Leaves?.Count ?? 0);
+            int serverLeaves = server.Sum(s => s.Leaves?.Count ?? 0);
 
-            return $"  Local Offline : {local.Count} staff(s), {localVLic} vehicle license(s), {localSLic} skill license(s), {localPermits} work permit(s)\n" +
-                   $"  Server Copy   : {server.Count} staff(s), {serverVLic} vehicle license(s), {serverSLic} skill license(s), {serverPermits} work permit(s)";
+            return $"  Local Offline : {local.Count} staff(s), {localVLic} vehicle license(s), {localSLic} skill license(s), {localPermits} work permit(s), {localSalaries} salary row(s), {localLeaves} leave(s)\n" +
+                   $"  Server Copy   : {server.Count} staff(s), {serverVLic} vehicle license(s), {serverSLic} skill license(s), {serverPermits} work permit(s), {serverSalaries} salary row(s), {serverLeaves} leave(s)";
         }
     };
 

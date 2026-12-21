@@ -26,6 +26,8 @@ internal static class ScheduleFilesCoordinator
     public const string ProofHeader = "Photo / Proof";
     public const string LegacyProofHeader = "WhatsApp Picture";
     public const string AttachLabel = "↑ Attach";
+    public const string ReviewStatusHeader = "Review Status";
+    /// <summary>Legacy boolean column on old .xltx workbooks (fallback when "Review Status" is absent).</summary>
     public const string ApprovedHeader = "Is Approved";
     public const string OverrideReasonHeader = "Override Reason";
     internal const string ProofFileFilter = "Images / PDF|*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.pdf";
@@ -34,6 +36,7 @@ internal static class ScheduleFilesCoordinator
     private const string ActionUpload = "proof:upload";
     private const string ActionApprove = "proof:approve";
     private const string ActionUnapprove = "proof:unapprove";
+    private const string ActionReject = "proof:reject";
 
     private static readonly string[] ProofExtensions = { ".jpg", ".jpeg", ".png", ".webp", ".bmp", ".pdf" };
 
@@ -189,11 +192,13 @@ internal static class ScheduleFilesCoordinator
             int colCount = (int)range.Columns.Count;
             object[,] hdr = TableMapper.GetRange2DValues((object)lo.HeaderRowRange, 1, colCount);
             var headers = new string[colCount];
+            bool hasReviewCol = false;
             for (int c = 1; c <= colCount; c++)
             {
                 headers[c - 1] = TableMapper.NormalizeHeader(hdr[1, c]?.ToString() ?? string.Empty);
                 if (IsProofColumnHeader(headers[c - 1]) && proofColIndex == 0) proofColIndex = firstCol + c - 1;
-                if (headers[c - 1].Equals(TableMapper.NormalizeHeader(ApprovedHeader), StringComparison.OrdinalIgnoreCase)) approvedColIndex = firstCol + c - 1;
+                if (headers[c - 1].Equals(TableMapper.NormalizeHeader(ReviewStatusHeader), StringComparison.OrdinalIgnoreCase)) { approvedColIndex = firstCol + c - 1; hasReviewCol = true; }
+                else if (!hasReviewCol && headers[c - 1].Equals(TableMapper.NormalizeHeader(ApprovedHeader), StringComparison.OrdinalIgnoreCase)) approvedColIndex = firstCol + c - 1;
             }
 
             object rowRange = entriesSheet.Range[entriesSheet.Cells[sheetRow, firstCol], entriesSheet.Cells[sheetRow, firstCol + colCount - 1]];
@@ -222,12 +227,21 @@ internal static class ScheduleFilesCoordinator
             long staffId = V("Staff ID") is double sd ? (long)sd : long.TryParse(S("Staff ID"), NumberStyles.Any, CultureInfo.InvariantCulture, out var sl) ? sl : 0;
             if (!Enum.TryParse<AttendanceEntryType>(S("Entry Type"), true, out var type)) type = AttendanceEntryType.CheckIn;
             if (!Enum.TryParse<AttendanceSource>(S("Source"), true, out var source)) source = AttendanceSource.Manual;
-            bool approved = V(ApprovedHeader) switch
+            ReviewStatus review;
+            if (hasReviewCol)
             {
-                bool b => b,
-                double d => d != 0,
-                _ => !bool.TryParse(S(ApprovedHeader), out var pb) || pb
-            };
+                review = Enum.TryParse<ReviewStatus>(S(ReviewStatusHeader).Replace(' ', '_'), true, out var rs) ? rs : ReviewStatus.Approved;
+            }
+            else
+            {
+                bool approved = V(ApprovedHeader) switch
+                {
+                    bool b => b,
+                    double d => d != 0,
+                    _ => !bool.TryParse(S(ApprovedHeader), out var pb) || pb
+                };
+                review = ReviewPolicy.FromLegacyApproval(approved);
+            }
 
             entry = new AttendanceEntry
             {
@@ -239,7 +253,7 @@ internal static class ScheduleFilesCoordinator
                 EntryType = type,
                 Source = source,
                 OverrideReason = S("Override Reason"),
-                IsApproved = approved,
+                ReviewStatus = review,
                 WhatsAppPicture = proofColIndex > 0 ? (V(ProofHeader) ?? V(LegacyProofHeader))?.ToString()?.Trim() ?? string.Empty : string.Empty
             };
             lock (_sync)
@@ -286,13 +300,19 @@ internal static class ScheduleFilesCoordinator
         return 0;
     }
 
-    internal static void SetRowApproved(dynamic entriesSheet, int sheetRow, bool isApproved, string? overrideReason = null)
+    /// <summary>Writes the row's "Review Status" cell (falls back to the legacy "Is Approved" boolean column). Thumbprint rows are never changed.</summary>
+    internal static void SetRowReviewStatus(dynamic entriesSheet, int sheetRow, ReviewStatus status, string? overrideReason = null)
     {
-        if (!TryReadRowAt((object)entriesSheet, sheetRow, out AttendanceEntry _, out int _, out int approvedCol) || approvedCol <= 0) return;
+        if (!TryReadRowAt((object)entriesSheet, sheetRow, out AttendanceEntry current, out int _, out int approvedCol) || approvedCol <= 0) return;
+        if (ReviewPolicy.IsAutoApprovedSource(current.Source)) return;
+        string hdr = string.Empty;
+        try { hdr = (entriesSheet.Cells[(int)entriesSheet.ListObjects[SheetMapper.EntriesTableName].HeaderRowRange.Row, approvedCol].Value2?.ToString() ?? string.Empty).Trim(); } catch { }
+        bool legacy = string.Equals(hdr, ApprovedHeader, StringComparison.OrdinalIgnoreCase);
         int reasonCol = overrideReason == null ? 0 : FindOverrideReasonColumn(entriesSheet);
         SheetOperations.RunFrozen(() =>
         {
-            entriesSheet.Cells[sheetRow, approvedCol].Value2 = isApproved;
+            if (legacy) entriesSheet.Cells[sheetRow, approvedCol].Value2 = status == ReviewStatus.Approved;
+            else entriesSheet.Cells[sheetRow, approvedCol].Value2 = status.ToString();
             if (overrideReason != null && reasonCol > 0) entriesSheet.Cells[sheetRow, reasonCol].Value2 = overrideReason;
         });
         SheetMapper.RegisterRecordEdit();
@@ -325,7 +345,7 @@ internal static class ScheduleFilesCoordinator
             SheetOperations.UnfreezeForModal();
             using var dlg = new AttendanceProofDialog(entry,
                 key => ExcelAsyncUtil.QueueAsMacro(() => Guard(() => WriteProofKeyToRow(entriesSheet, sheetRow, key))),
-                (approved, overrideReason) => ExcelAsyncUtil.QueueAsMacro(() => Guard(() => SetRowApproved(entriesSheet, sheetRow, approved, overrideReason))));
+                (status, overrideReason) => ExcelAsyncUtil.QueueAsMacro(() => Guard(() => SetRowReviewStatus(entriesSheet, sheetRow, status, overrideReason))));
             dlg.ShowDialog(ExcelOwnerWindow.TryCreate());
         }
         catch (Exception ex)
@@ -485,22 +505,12 @@ internal static class ScheduleFilesCoordinator
     internal static bool TryResolveProofCell(dynamic cell, out int row)
     {
         row = 0;
-        try
-        {
-            dynamic? lo = cell.ListObject;
-            if (lo == null || !string.Equals((string)lo.Name, SheetMapper.EntriesTableName, StringComparison.OrdinalIgnoreCase)) return false;
-            dynamic? body = lo.DataBodyRange;
-            if (body == null) return false;
-            int r = (int)cell.Row;
-            int bodyTop = (int)body.Row;
-            if (r < bodyTop || r >= bodyTop + (int)body.Rows.Count) return false;
-            int colIdx = (int)cell.Column - (int)lo.Range.Column + 1;
-            if (colIdx < 1 || colIdx > (int)lo.Range.Columns.Count) return false;
-            if (!IsProofColumnHeader(Convert.ToString(lo.ListColumns[colIdx].Name))) return false;
-            row = r;
-            return true;
-        }
-        catch { return false; }
+        if (!TableMapper.TryResolveDataCell((object)cell,
+                name => string.Equals(name, SheetMapper.EntriesTableName, StringComparison.OrdinalIgnoreCase),
+                IsProofColumnHeader, out ResolvedTableCell resolved))
+            return false;
+        row = resolved.Row;
+        return true;
     }
 
     private static bool IsProofCell(dynamic cell) => TryResolveProofCell(cell, out int _);
@@ -508,13 +518,18 @@ internal static class ScheduleFilesCoordinator
     private static CustomDropdownResult? BuildProofDropdown(dynamic cell)
     {
         bool readOnly = AuthContext.IsCurrentWorkbookReadOnly;
-        bool approved = true;
+        ReviewStatus review = ReviewStatus.Approved;
+        bool auto = false;
         try
         {
             if (TryResolveProofCell(cell, out int row))
             {
                 object ws = cell.Worksheet;
-                if (TryReadRowAt(ws, row, out AttendanceEntry e, out int _, out int _)) approved = e.IsApproved;
+                if (TryReadRowAt(ws, row, out AttendanceEntry e, out int _, out int _))
+                {
+                    review = e.ReviewStatus;
+                    auto = ReviewPolicy.IsAutoApprovedSource(e.Source);
+                }
             }
         }
         catch { }
@@ -526,9 +541,15 @@ internal static class ScheduleFilesCoordinator
         if (!readOnly)
         {
             options.Add(new() { Raw = ActionUpload, Display = "↑ Upload / Attach Proof Photo...", Section = 1, IsValid = true });
-            options.Add(approved
-                ? new DropdownOption { Raw = ActionUnapprove, Display = "✕ Unapprove Entry", Section = 2, IsValid = true }
-                : new DropdownOption { Raw = ActionApprove, Display = "✓ Approve Entry", Section = 2, IsValid = true });
+            if (!auto)
+            {
+                if (review != ReviewStatus.Approved)
+                    options.Add(new DropdownOption { Raw = ActionApprove, Display = "✓ Approve Entry", Section = 2, IsValid = true });
+                if (review == ReviewStatus.Approved)
+                    options.Add(new DropdownOption { Raw = ActionUnapprove, Display = "↺ Back to Pending Review", Section = 2, IsValid = true });
+                if (review != ReviewStatus.Rejected)
+                    options.Add(new DropdownOption { Raw = ActionReject, Display = "✕ Reject Entry", Section = 2, IsValid = true });
+            }
         }
         return new CustomDropdownResult(options, (c, opt) => CommitProofDropdown(c, opt.Raw), AllowOnLockedCell: true);
     }
@@ -543,8 +564,9 @@ internal static class ScheduleFilesCoordinator
             {
                 case ActionView: OpenProofDialogForRow(ws, row); break;
                 case ActionUpload: UploadProofForRowInteractive(ws, row); break;
-                case ActionApprove when !AuthContext.IsCurrentWorkbookReadOnly: SetRowApproved(ws, row, true); break;
-                case ActionUnapprove when !AuthContext.IsCurrentWorkbookReadOnly: SetRowApproved(ws, row, false); break;
+                case ActionApprove when !AuthContext.IsCurrentWorkbookReadOnly: SetRowReviewStatus(ws, row, ReviewStatus.Approved); break;
+                case ActionUnapprove when !AuthContext.IsCurrentWorkbookReadOnly: SetRowReviewStatus(ws, row, ReviewStatus.Pending_Review); break;
+                case ActionReject when !AuthContext.IsCurrentWorkbookReadOnly: SetRowReviewStatus(ws, row, ReviewStatus.Rejected); break;
             }
         }
         catch (Exception ex)
@@ -572,7 +594,7 @@ internal static class ScheduleFilesCoordinator
         var mine = dayEntries.Where(e => e.StaffID == staffId).ToList();
         if (mine.Count == 0) return string.Empty;
         var proofs = mine.Where(HasProof).ToList();
-        int unapproved = proofs.Count(e => !e.IsApproved);
+        int unapproved = proofs.Count(e => e.ReviewStatus == ReviewStatus.Pending_Review);   // Rejected is not "pending"
         if (unapproved > 0) return unapproved == 1 ? "⚠ Review Proof" : $"⚠ Review ({unapproved})";
         if (proofs.Count == 1) return "👁 View Proof";
         if (proofs.Count > 1) return $"👁 View ({proofs.Count})";
@@ -658,34 +680,19 @@ internal static class ScheduleFilesCoordinator
         sheetRow = 0;
         staffId = 0;
         date = SheetMapper.LoadedDate ?? Events.CurrentDate();
+        string proofKey = TableMapper.NormalizeHeader(DailyProofHeader);
+        if (!TableMapper.TryResolveDataCell((object)cell,
+                name => string.Equals(name, SheetMapper.MasterTableName, StringComparison.OrdinalIgnoreCase),
+                h => string.Equals(h, proofKey, StringComparison.OrdinalIgnoreCase), out ResolvedTableCell resolved))
+            return false;
         try
         {
-            dynamic? lo = cell.ListObject;
-            if (lo == null || !string.Equals((string)lo.Name, SheetMapper.MasterTableName, StringComparison.OrdinalIgnoreCase)) return false;
-            dynamic? body = lo.DataBodyRange;
-            if (body == null) return false;
-            int r = (int)cell.Row;
-            int bodyTop = (int)body.Row;
-            if (r < bodyTop || r >= bodyTop + (int)body.Rows.Count) return false;
-            int firstCol = (int)lo.Range.Column;
-            int colIdx = (int)cell.Column - firstCol + 1;
-            int colCount = (int)lo.Range.Columns.Count;
-            if (colIdx < 1 || colIdx > colCount) return false;
-            if (!string.Equals(TableMapper.NormalizeHeader(Convert.ToString(lo.ListColumns[colIdx].Name) ?? string.Empty),
-                    TableMapper.NormalizeHeader(DailyProofHeader), StringComparison.OrdinalIgnoreCase)) return false;
-
-            object[,] hdr = TableMapper.GetRange2DValues((object)lo.HeaderRowRange, 1, colCount);
-            int idCol = 0;
-            string want = TableMapper.NormalizeHeader("Staff ID");
-            for (int c = 1; c <= colCount; c++)
-                if (TableMapper.NormalizeHeader(hdr[1, c]?.ToString() ?? string.Empty).Equals(want, StringComparison.OrdinalIgnoreCase)) { idCol = c; break; }
-            if (idCol == 0) return false;
-
-            dynamic ws = cell.Worksheet;
-            object? raw = ws.Cells[r, firstCol + idCol - 1].Value2;
+            string idKey = TableMapper.NormalizeHeader("Staff ID");
+            if (!resolved.NormalizedHeaders.Contains(idKey, StringComparer.OrdinalIgnoreCase)) return false;
+            object? raw = resolved.ReadRow()("Staff ID");
             staffId = raw is double d ? (long)d : long.TryParse(Convert.ToString(raw, CultureInfo.InvariantCulture), NumberStyles.Any, CultureInfo.InvariantCulture, out var l) ? l : 0;
             if (staffId <= 0) return false;
-            sheetRow = r;
+            sheetRow = resolved.Row;
             return true;
         }
         catch { return false; }
@@ -755,7 +762,7 @@ internal static class ScheduleFilesCoordinator
 
     private static string DescribeEntry(AttendanceEntry e)
     {
-        string proof = HasProof(e) ? (e.IsApproved ? "  ✓ proof" : "  ⚠ proof pending approval") : "  (no proof)";
+        string proof = HasProof(e) ? (e.ReviewStatus switch { ReviewStatus.Approved => "  ✓ proof (Approved)", ReviewStatus.Rejected => "  ✕ proof (Rejected)", _ => "  ⚠ proof (Pending Review)" }) : "  (no proof)";
         return $"{Roster.NameOf(e.StaffID, e.StaffName)}  —  {e.Date:dd MMM} {e.Time:HH:mm}  {e.EntryType}  ({e.Source}){proof}";
     }
 
@@ -821,7 +828,7 @@ internal static class ScheduleFilesCoordinator
             var options = rows.Select(x => new DropdownOption
             {
                 Raw = DailyActionRowPrefix + x.Row.ToString(CultureInfo.InvariantCulture),
-                Display = $"{(HasProof(x.Entry) ? (x.Entry.IsApproved ? "👁" : "⚠") : "•")} {x.Entry.Time:HH:mm} {x.Entry.EntryType} ({x.Entry.Source}){(HasProof(x.Entry) ? string.Empty : " — no proof")}",
+                Display = $"{(HasProof(x.Entry) ? (x.Entry.ReviewStatus switch { ReviewStatus.Approved => "👁", ReviewStatus.Rejected => "✕", _ => "⚠" }) : "•")} {x.Entry.Time:HH:mm} {x.Entry.EntryType} ({x.Entry.Source}){(HasProof(x.Entry) ? string.Empty : " — no proof")}",
                 Section = 0,
                 IsValid = true
             }).ToList();

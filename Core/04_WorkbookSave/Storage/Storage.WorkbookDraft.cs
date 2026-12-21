@@ -9,6 +9,7 @@ using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.RuntimeUI.RuleEngine;
 using SKSB_App.Core.RuntimeUI.Undo;
 using SKSB_App.Core.Types.Attributes;
+using SKSB_App.Core.WorkbookSave.Provenance;
 using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
 using SKSB_App.Core.WorkbookSave.Validation;
@@ -132,6 +133,7 @@ public static class WorkbookDraft
         {
             string path = GetDraftPath<T>();
             if (!File.Exists(path)) return null;
+            ProvenanceStore.LoadAndOverlayDraftSidecar("wb_" + ResolveTypeName(typeof(T)));
             return JsonSerializer.Deserialize<WorkbookDraftPayload>(File.ReadAllText(path), JsonOptions);
         }
         catch (Exception ex)
@@ -146,6 +148,7 @@ public static class WorkbookDraft
         try
         {
             string path = GetDraftPath<T>();
+            ProvenanceStore.ClearDraftSidecar("wb_" + ResolveTypeName(typeof(T)));
             if (File.Exists(path))
             {
                 File.Delete(path);
@@ -207,6 +210,7 @@ public static class WorkbookDraft
         FolderRegistry.Data.EnsureExists();
         string path = GetDraftPath<T>();
         File.WriteAllText(path, JsonSerializer.Serialize(payload, JsonOptions));
+        ProvenanceStore.SaveDraftSidecar("wb_" + ResolveTypeName(typeof(T)));
         AppLogger.Info($"[WorkbookDraft] Saved local draft '{Path.GetFileName(path)}': {payload.Tables.Count} table(s), " +
                        $"{payload.Tables.Sum(t => t.Rows.Count)} row(s), board={(payload.ScheduleBoards.Count > 0 ? "boards=" + payload.ScheduleBoards.Count + " (" + string.Join("+", payload.ScheduleBoards.Select(b => b.SlotCount)) + " slot(s))" : "none")}, " +
                        $"{errorCount} error(s), {warningCount} warning(s).");

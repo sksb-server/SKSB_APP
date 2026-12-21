@@ -7,6 +7,7 @@ using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Types.Attributes;
 using SKSB_App.Core.WorkbookOpen.Sheet;
+using SKSB_App.Core.WorkbookSave.Provenance;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
 using SKSB_App.Core.WorkbookSave.Validation;
 
@@ -425,6 +426,7 @@ public static class RuleEvaluator
                             dynamic cell = worksheet.Cells[excelRow, startCol + relCol - 1];
                             WriteCellSafe(cell, value, rule);
                             if (isAutoDefault) MarkAutoDefaulted(cell);
+                            ProvenanceHooks.OnDefaultApplied(tableName, colHeaders, rowValues, excelRow, relCol, rule, value, isAutoDefault);
                         },
                         onNotice: (relCol, msg) => notices.Add($"Row {excelRow} [{colHeaders[relCol]}]: {msg}"));
 
@@ -659,7 +661,11 @@ public static class RuleEvaluator
                     hasCalculateRules: hasCalculateRules,
                     editedRelCol: null,
                     interactive: false,
-                    writeCell: (relCol, value, rule, isAutoDefault) => dirtyWrites.Add((excelRow, startCol + relCol - 1, value, rule, isAutoDefault)),
+                    writeCell: (relCol, value, rule, isAutoDefault) =>
+                    {
+                        dirtyWrites.Add((excelRow, startCol + relCol - 1, value, rule, isAutoDefault));
+                        ProvenanceHooks.OnDefaultApplied(tableName, colHeaders, rowValues, excelRow, relCol, rule, value, isAutoDefault);
+                    },
                     onNotice: emitNotices
                         ? (relCol, msg) => allNotices.Add(new ValidationIssue(ValidationSeverity.Warning, sheetName, tableName, excelRow, startCol + relCol - 1, colHeaders[relCol], msg))
                         : null);

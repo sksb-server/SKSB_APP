@@ -230,7 +230,7 @@ internal static partial class SheetMapper
                 {
                     var rows = new List<ClaimRecord>();
                     foreach (var sheet in ClaimSheets)
-                        if (ReadClaimGrid(wb, sheet) is { } g) rows.AddRange(g.ToClaims(sheet.Direction));
+                        if (ReadSheetTableGrid(wb, sheet) is { } g) rows.AddRange(g.ToClaims(sheet.Direction));
                     RefreshClaimSummary(wb, rows);
                 }
                 catch (Exception ex) { AppLogger.Warn($"[ClaimManager] Claim summary refresh after dropdown skipped: {ex.Message}"); }
@@ -559,9 +559,9 @@ internal static partial class SheetMapper
             _summaryClaimCache = claims?.ToList() ?? new List<ClaimRecord>();
             dynamic? ws = SheetMapperHelper.ResolveSheetSafely(wbObj, SummarySheetAliases, SummarySheetDefaultName);
             if (ws == null) return;
-            if (ReadCellText(ws, SummaryDateRangeCell).Length == 0) ws.Range[SummaryDateRangeCell].Value2 = RangeAll;
-            if (ReadCellText(ws, SummaryStatusCell).Length == 0) ws.Range[SummaryStatusCell].Value2 = StatusAllActive;
-            if (ReadCellText(ws, SummaryDirectionCell).Length == 0) ws.Range[SummaryDirectionCell].Value2 = RangeAll;
+            if (SummaryCellHelper.ReadText(ws, SummaryDateRangeCell).Length == 0) ws.Range[SummaryDateRangeCell].Value2 = RangeAll;
+            if (SummaryCellHelper.ReadText(ws, SummaryStatusCell).Length == 0) ws.Range[SummaryStatusCell].Value2 = StatusAllActive;
+            if (SummaryCellHelper.ReadText(ws, SummaryDirectionCell).Length == 0) ws.Range[SummaryDirectionCell].Value2 = RangeAll;
             WriteSummary(ws);
         }
         catch (Exception ex)
@@ -633,7 +633,7 @@ internal static partial class SheetMapper
             var all = new List<ClaimRecord>();
             foreach (var sheet in ClaimSheets)
             {
-                ClaimGrid? grid = ReadClaimGrid((object)wb, sheet);
+                SheetTableGrid? grid = ReadSheetTableGrid((object)wb, sheet);
                 if (grid != null) all.AddRange(grid.ToClaims(sheet.Direction));
             }
             _summaryClaimCache = all;
@@ -651,17 +651,15 @@ internal static partial class SheetMapper
     {
         if (source == SummaryDateRangeCell)
         {
-            string preset = ReadCellText(ws, SummaryDateRangeCell);
-            var range = ResolvePreset(preset, DateOnly.FromDateTime(DateTime.Today));
-            if (range.HasValue)
+            string preset = SummaryCellHelper.ReadText(ws, SummaryDateRangeCell);
+            if (DatePresetRangeResolver.TryResolvePreset(preset, DateOnly.FromDateTime(DateTime.Today), out var from, out var to))
             {
-                WriteDate(ws, SummaryStartDateCell, range.Value.From);
-                WriteDate(ws, SummaryEndDateCell, range.Value.To);
+                SummaryCellHelper.WriteDate(ws, SummaryStartDateCell, from);
+                SummaryCellHelper.WriteDate(ws, SummaryEndDateCell, to);
             }
             else if (string.Equals(preset, RangeAll, StringComparison.OrdinalIgnoreCase) || preset.Length == 0)
             {
-                try { ws.Range[SummaryStartDateCell].ClearContents(); } catch { }
-                try { ws.Range[SummaryEndDateCell].ClearContents(); } catch { }
+                SummaryCellHelper.ClearCells(ws, SummaryStartDateCell, SummaryEndDateCell);
             }
         }
         else if (source == SummaryStartDateCell || source == SummaryEndDateCell)
@@ -673,29 +671,13 @@ internal static partial class SheetMapper
         WriteSummary(ws);
     }
 
-    private static (DateOnly From, DateOnly To)? ResolvePreset(string preset, DateOnly today)
-    {
-        int offset = ((int)today.DayOfWeek + 6) % 7; // Monday-based week
-        DateOnly weekStart = today.AddDays(-offset);
-        var monthStart = new DateOnly(today.Year, today.Month, 1);
-        return preset.Trim().ToLowerInvariant() switch
-        {
-            "this week" => (weekStart, weekStart.AddDays(6)),
-            "last week" => (weekStart.AddDays(-7), weekStart.AddDays(-1)),
-            "this month" => (monthStart, monthStart.AddMonths(1).AddDays(-1)),
-            "last month" => (monthStart.AddMonths(-1), monthStart.AddDays(-1)),
-            "this year" => (new DateOnly(today.Year, 1, 1), new DateOnly(today.Year, 12, 31)),
-            _ => null
-        };
-    }
-
     private static void WriteSummary(dynamic ws)
     {
-        DateOnly? from = ReadDate(ws, SummaryStartDateCell);
-        DateOnly? to = ReadDate(ws, SummaryEndDateCell);
-        string status = ReadCellText(ws, SummaryStatusCell);
-        string project = RowDelta.NormUpperKey(ReadCellText(ws, SummaryProjectCell));
-        string dir = ReadCellText(ws, SummaryDirectionCell);
+        DateOnly? from = SummaryCellHelper.ReadDate(ws, SummaryStartDateCell);
+        DateOnly? to = SummaryCellHelper.ReadDate(ws, SummaryEndDateCell);
+        string status = SummaryCellHelper.ReadText(ws, SummaryStatusCell);
+        string project = RowDelta.NormUpperKey(SummaryCellHelper.ReadText(ws, SummaryProjectCell));
+        string dir = SummaryCellHelper.ReadText(ws, SummaryDirectionCell);
         bool byDirection = dir.Length > 0 && !string.Equals(dir, RangeAll, StringComparison.OrdinalIgnoreCase);
 
         // Date + project scope (KPIs per status ignore the status filter).
@@ -769,35 +751,5 @@ internal static partial class SheetMapper
             .OrderByDescending(r => r.TotalAmount)
             .ThenBy(r => r.GlCode, StringComparer.Ordinal)
             .ToList();
-    }
-
-    // =========================================================================
-    // 5. CELL HELPERS
-    // =========================================================================
-    private static string ReadCellText(dynamic ws, string address)
-    {
-        try { return SheetMapperHelper.CleanString((object?)ws.Range[address].Value2); }
-        catch { return string.Empty; }
-    }
-
-    private static DateOnly? ReadDate(dynamic ws, string address)
-    {
-        try
-        {
-            object? raw = ws.Range[address].Value2;
-            if (raw is double d && d > 0) return DateOnly.FromDateTime(DateTime.FromOADate(d));
-            string text = raw?.ToString()?.Trim() ?? string.Empty;
-            if (text.Length == 0) return null;
-            if (DateTime.TryParseExact(text, new[] { "dd/MM/yyyy", "d/M/yyyy", "yyyy-MM-dd" }, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt) ||
-                DateTime.TryParse(text, CultureInfo.CurrentCulture, DateTimeStyles.None, out dt))
-                return DateOnly.FromDateTime(dt);
-        }
-        catch { }
-        return null;
-    }
-
-    private static void WriteDate(dynamic ws, string address, DateOnly date)
-    {
-        try { ws.Range[address].Value2 = date.ToDateTime(TimeOnly.MinValue).ToOADate(); } catch { }
     }
 }

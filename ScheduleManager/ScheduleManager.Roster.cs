@@ -9,7 +9,8 @@ using SKSB_App.Core.WorkbookSave.Storage;
 /// <summary>An attendance-eligible staff member (Worker, Office or Admin) with the dates needed to decide whether they were employed on a given day.</summary>
 internal sealed record StaffInfo(
     long Id, string ShortName, string FullName,
-    DateOnly? JoinDate, DateOnly? ResignDate, ContractStatus Status, string Department);
+    DateOnly? JoinDate, DateOnly? ResignDate, ContractStatus Status, string Department,
+    string DbShortName = "", string Nickname = "");
 
 internal sealed record VehicleRenewalSpan(DateOnly? StartDate, DateOnly ExpiryDate, string Status);
 internal sealed record VehicleMaintenanceSpan(DateOnly DateIn, DateOnly? DateCompleted, MaintenanceStatus Status);
@@ -96,6 +97,8 @@ internal static class Roster
     private static List<StaffInfo> _attendanceStaff = new();
     private static List<StaffInfo> _staff = new();
     private static List<StaffInfo> _adminStaff = new();
+    private static Dictionary<string, List<StaffInfo>> _attendanceAllByName = new(StringComparer.OrdinalIgnoreCase);
+    private static Dictionary<string, List<StaffInfo>> _staffAllByName = new(StringComparer.OrdinalIgnoreCase);
     private static Dictionary<string, StaffInfo> _attendanceByName = new(StringComparer.OrdinalIgnoreCase);
     private static Dictionary<long, StaffInfo> _attendanceById = new();
     private static List<VehicleInfo> _vehicles = new();
@@ -213,10 +216,43 @@ internal static class Roster
     // =========================================================================
     // 2. RESOLUTION (FindStaff: field workers; FindAttendanceStaff: Worker + Office + Admin; any date)
     // =========================================================================
-    public static StaffInfo? FindStaff(string? name)
+    public static StaffInfo? FindStaff(string? name, DateOnly? onDate = null)
     {
         EnsureLoaded();
-        return !string.IsNullOrWhiteSpace(name) && _staffByName.TryGetValue(name.Trim(), out var s) ? s : null;
+        return ResolveByName(_staffByName, _staffAllByName, name, onDate);
+    }
+
+    private static StaffInfo? ResolveByName(Dictionary<string, StaffInfo> single,
+        Dictionary<string, List<StaffInfo>> all, string? name, DateOnly? onDate)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return null;
+        var key = name.Trim();
+        if (onDate.HasValue && all.TryGetValue(key, out var list) && list.Count > 0)
+            return list.FirstOrDefault(s => IsActiveOn(s, onDate.Value)) ?? list[0];
+        return single.TryGetValue(key, out var s) ? s : null;
+    }
+
+    private static (Dictionary<string, StaffInfo>, Dictionary<string, List<StaffInfo>>) BuildNameIndexes(IEnumerable<StaffInfo> source)
+    {
+        var ordered = source
+            .OrderByDescending(s => !s.ResignDate.HasValue && s.Status is not (ContractStatus.Resigned or ContractStatus.Terminated))
+            .ThenByDescending(s => s.JoinDate ?? DateOnly.MinValue)
+            .ThenByDescending(s => s.ResignDate ?? DateOnly.MaxValue)
+            .ThenByDescending(s => s.Id)
+            .ToList();
+        var single = new Dictionary<string, StaffInfo>(StringComparer.OrdinalIgnoreCase);
+        var all = new Dictionary<string, List<StaffInfo>>(StringComparer.OrdinalIgnoreCase);
+        void Add(string key, StaffInfo s)
+        {
+            single.TryAdd(key, s);
+            if (!all.TryGetValue(key, out var l)) all[key] = l = new List<StaffInfo>();
+            if (!l.Any(x => x.Id == s.Id)) l.Add(s);
+        }
+        foreach (var s in ordered.Where(s => s.FullName.Length > 0)) Add(s.FullName, s);
+        foreach (var s in ordered.Where(s => s.ShortName.Length > 0)) Add(s.ShortName, s);
+        foreach (var s in ordered.Where(s => s.DbShortName.Length > 0)) Add(s.DbShortName, s);
+        foreach (var s in ordered.Where(s => s.Nickname.Length > 0)) Add(s.Nickname, s);
+        return (single, all);
     }
 
     public static StaffInfo? FindStaff(long id)
@@ -225,10 +261,10 @@ internal static class Roster
         return _staffById.TryGetValue(id, out var s) ? s : null;
     }
 
-    public static StaffInfo? FindAttendanceStaff(string? name)
+    public static StaffInfo? FindAttendanceStaff(string? name, DateOnly? onDate = null)
     {
         EnsureLoaded();
-        return !string.IsNullOrWhiteSpace(name) && _attendanceByName.TryGetValue(name.Trim(), out var s) ? s : null;
+        return ResolveByName(_attendanceByName, _attendanceAllByName, name, onDate);
     }
 
     public static StaffInfo? FindAttendanceStaff(long id)
@@ -361,6 +397,8 @@ internal static class Roster
             foreach (var r in db.Query<dynamic>(
                 @"SELECT staff_id, staff_name,
                          COALESCE(NULLIF(TRIM(nickname), ''), NULLIF(TRIM(short_name), ''), staff_name) AS short_name,
+                         COALESCE(NULLIF(TRIM(short_name), ''), '') AS db_short_name,
+                         COALESCE(NULLIF(TRIM(nickname), ''), '') AS nickname,
                          contract_status, join_date, resign_date, department FROM staff_master
                   WHERE LOWER(department) = ANY(@Departments)
                   ORDER BY staff_id;",
@@ -369,11 +407,13 @@ internal static class Roster
                 long id = Convert.ToInt64(r.staff_id);
                 string? full = r.staff_name;
                 string? shortName = r.short_name;
+                string? dbShortName = r.db_short_name;
+                string? nickname = r.nickname;
                 string? status = r.contract_status;
                 object? join = r.join_date;
                 object? resign = r.resign_date;
                 string? department = r.department;
-                _attendanceStaff.Add(MakeStaff(id, full, shortName, status, ToDate(join), ToDate(resign), department));
+                _attendanceStaff.Add(MakeStaff(id, full, shortName, status, ToDate(join), ToDate(resign), department, dbShortName, nickname));
             }
 
             _vehicles = new List<VehicleInfo>();
@@ -572,13 +612,9 @@ ORDER BY pm.project_id;").ToList();
 
         _staff = _attendanceStaff.Where(s => IsFieldDepartment(s.Department)).ToList();
         _adminStaff = _attendanceStaff.Where(s => IsAdminDepartment(s.Department)).ToList();
-        _attendanceByName = new Dictionary<string, StaffInfo>(StringComparer.OrdinalIgnoreCase);
-        foreach (var s in _attendanceStaff.Where(s => s.FullName.Length > 0)) _attendanceByName.TryAdd(s.FullName, s);
-        foreach (var s in _attendanceStaff.Where(s => s.ShortName.Length > 0)) _attendanceByName.TryAdd(s.ShortName, s);
+        (_attendanceByName, _attendanceAllByName) = BuildNameIndexes(_attendanceStaff);
         _attendanceById = _attendanceStaff.GroupBy(s => s.Id).ToDictionary(g => g.Key, g => g.First());
-        _staffByName = new Dictionary<string, StaffInfo>(StringComparer.OrdinalIgnoreCase);
-        foreach (var s in _staff.Where(s => s.FullName.Length > 0)) _staffByName.TryAdd(s.FullName, s);
-        foreach (var s in _staff.Where(s => s.ShortName.Length > 0)) _staffByName.TryAdd(s.ShortName, s);
+        (_staffByName, _staffAllByName) = BuildNameIndexes(_staff);
         _staffById = _staff.GroupBy(s => s.Id).ToDictionary(g => g.Key, g => g.First());
         _vehicleByPlate = _vehicles.GroupBy(v => v.Plate, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
         _projectById = _projects.GroupBy(p => p.Id, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
@@ -591,7 +627,8 @@ ORDER BY pm.project_id;").ToList();
             .Where(s => s.StaffID > 0 && IsAttendanceDepartment(s.StaffDetails.Department))
             .Select(s => MakeStaff(
                 s.StaffID, s.StaffDetails.StaffName, s.StaffDetails.PreferredShortName, s.StaffDetails.ContractStatus.ToString(),
-                s.StaffDetails.JoinDate, s.StaffDetails.ResignDate, s.StaffDetails.Department))
+                s.StaffDetails.JoinDate, s.StaffDetails.ResignDate, s.StaffDetails.Department,
+                s.StaffDetails.StaffShortName, s.StaffDetails.Nickname))
             .ToList();
         _vehicles = (OfflineSnapshot.Load<List<VehicleRecord>>() ?? new())
             .Where(v => !string.IsNullOrWhiteSpace(v.VehiclePlate))
@@ -730,7 +767,8 @@ ORDER BY pm.project_id;").ToList();
     private static DateOnly? ToDate(object? raw) =>
         raw == null ? null : DateOnly.FromDateTime(Convert.ToDateTime(raw));
 
-    private static StaffInfo MakeStaff(long id, string? fullName, string? shortName, string? contractStatus, DateOnly? join, DateOnly? resign, string? department)
+    private static StaffInfo MakeStaff(long id, string? fullName, string? shortName, string? contractStatus, DateOnly? join, DateOnly? resign, string? department,
+        string? dbShortName = null, string? nickname = null)
     {
         string full = fullName?.Trim() ?? string.Empty;
         string shortN = !string.IsNullOrWhiteSpace(shortName) ? shortName.Trim() : full;
@@ -738,7 +776,8 @@ ORDER BY pm.project_id;").ToList();
         // Year <= 1900 is the "unset" sentinel used elsewhere in the app.
         if (join is { Year: <= 1900 }) join = null;
         if (resign is { Year: <= 1900 }) resign = null;
-        return new StaffInfo(id, shortN, full, join, resign, status, department?.Trim() ?? string.Empty);
+        return new StaffInfo(id, shortN, full, join, resign, status, department?.Trim() ?? string.Empty,
+            dbShortName?.Trim() ?? string.Empty, nickname?.Trim() ?? string.Empty);
     }
 
     internal static List<ProjectType> ParseProjectTypes(string? csv) =>

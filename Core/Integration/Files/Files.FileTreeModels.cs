@@ -38,6 +38,15 @@ public sealed class FileTreeUploadedItem
     public string TrackingState { get; set; } = string.Empty;
     public string? LinkedEntityType { get; set; }
     public string? LinkedEntityId { get; set; }
+    public string? EvalNote { get; set; }
+}
+
+public sealed class RestoreDuplicateResponse
+{
+    public bool Ok { get; set; }
+    public long FileId { get; set; }
+    public string RelativePath { get; set; } = string.Empty;
+    public string DisplayName { get; set; } = string.Empty;
 }
 
 public sealed class FileTreeUploadResponse
@@ -45,6 +54,14 @@ public sealed class FileTreeUploadResponse
     public int UploadedCount { get; set; }
     public int QueuedForEvalCount { get; set; }
     public List<FileTreeUploadedItem> Items { get; set; } = new();
+    public int SkippedCount { get; set; }
+    public List<FileTreeUploadFailureDto> Failures { get; set; } = new();
+}
+
+public sealed class FileTreeUploadFailureDto
+{
+    public string FileName { get; set; } = string.Empty;
+    public string Reason { get; set; } = string.Empty;
 }
 
 public sealed class FileTreeEnsureFolderRequest

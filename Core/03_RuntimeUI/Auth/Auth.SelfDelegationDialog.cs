@@ -54,8 +54,10 @@ public sealed class SelfDelegationDialog : Form
         _lblInfo.Visible = false;
 
         _cmbLevel.DropDownStyle = ComboBoxStyle.DropDownList;
-        _cmbLevel.Items.Add(new Item("edit", "Edit"));
-        _cmbLevel.Items.Add(new Item("read_only", "Read-Only + Comment"));
+        _cmbLevel.Items.Add(new Item("edit_full", "Edit (Full)"));
+        _cmbLevel.Items.Add(new Item("edit", "Edit (Limited)"));
+        _cmbLevel.Items.Add(new Item("read_full", "Read-Only (Full) + Comment"));
+        _cmbLevel.Items.Add(new Item("read_only", "Read-Only (Limited) + Comment"));
         _cmbLevel.SelectedIndex = 0;
         _cmbManager.DropDownStyle = ComboBoxStyle.DropDownList;
         _cmbUser.DropDownStyle = ComboBoxStyle.DropDownList;
@@ -177,7 +179,13 @@ public sealed class SelfDelegationDialog : Form
                 : d.EndsOn.Date < DateTime.Today ? "Expired"
                 : d.StartsOn.Date > DateTime.Today ? "Scheduled" : "Active";
             int i = _grid.Rows.Add(ManagerKeys.DisplayName(d.ManagerKey ?? string.Empty), who,
-                d.GrantedLevel.Equals("edit", StringComparison.OrdinalIgnoreCase) ? "Edit" : "Read-Only + Comment",
+                d.GrantedLevel.Trim().ToLowerInvariant() switch
+                {
+                    "edit_full" => "Edit (Full)",
+                    "edit" => "Edit (Limited)",
+                    "read_full" => "Read-Only (Full) + Comment",
+                    _ => "Read-Only (Limited) + Comment"
+                },
                 d.StartsOn.ToString("yyyy-MM-dd"), d.EndsOn.ToString("yyyy-MM-dd"), status, d.Reason);
             _grid.Rows[i].Tag = d.DelegationId;
         }
@@ -186,7 +194,13 @@ public sealed class SelfDelegationDialog : Form
     private void OnDelegate()
     {
         if (_cmbManager.SelectedItem is not Item m || _cmbUser.SelectedItem is not Item u || _cmbLevel.SelectedItem is not Item lv) return;
-        var level = lv.Key == "edit" ? ManagerAccessLevel.Edit : ManagerAccessLevel.ReadOnly;
+        var level = lv.Key switch
+        {
+            "edit_full" => ManagerAccessLevel.EditFull,
+            "edit" => ManagerAccessLevel.Edit,
+            "read_full" => ManagerAccessLevel.ReadFull,
+            _ => ManagerAccessLevel.ReadOnly
+        };
         try
         {
             if (!AuthRepository.CreateSelfDelegation(_session.UserId, int.Parse(u.Key), m.Key, level,

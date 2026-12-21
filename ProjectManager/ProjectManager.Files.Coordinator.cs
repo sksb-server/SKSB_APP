@@ -18,7 +18,9 @@ internal static class ProjectFilesCoordinator
 
     private static readonly object _sync = new();
     private static Dictionary<string, Dictionary<string, int>> _counts = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly Dictionary<string, List<PendingProjectFile>> _pendingPdfUploads = new(StringComparer.OrdinalIgnoreCase);
+    // Pending uploads keyed by project code (saved-row queue; the new-row queue and server cache are unused).
+    private static readonly PendingFileListMap<string, string, string, PendingProjectFile> _pendingPdfUploads
+        = new(StringComparer.OrdinalIgnoreCase, StringComparer.OrdinalIgnoreCase);
 
     private static string Key(string? code) => (code ?? string.Empty).Trim();
 
@@ -157,58 +159,37 @@ internal static class ProjectFilesCoordinator
     {
         string key = Key(projectCode);
         if (key.Length == 0 || string.IsNullOrWhiteSpace(localPath)) return;
-        lock (_sync)
-        {
-            if (!_pendingPdfUploads.TryGetValue(key, out var list))
-                _pendingPdfUploads[key] = list = new List<PendingProjectFile>();
-            int idx = list.FindIndex(p => string.Equals(p.LocalPath, localPath, StringComparison.OrdinalIgnoreCase));
-            var item = new PendingProjectFile(localPath, category, source);
-            if (idx >= 0) list[idx] = item; else list.Add(item);
-        }
+        _pendingPdfUploads.QueueForSaved(key, new PendingProjectFile(localPath, category, source),
+            p => string.Equals(p.LocalPath, localPath, StringComparison.OrdinalIgnoreCase), replaceInPlace: true);
     }
 
     internal static int GetPendingCount(string projectCode, string category, bool aggregateOther = false)
     {
         bool aggregate = aggregateOther && category == ProjectFileCategory.Other;
-        lock (_sync)
-        {
-            if (!_pendingPdfUploads.TryGetValue(Key(projectCode), out var list)) return 0;
-            return list.Count(p => aggregate
-                ? p.Category is ProjectFileCategory.Other or ProjectFileCategory.TechnicalHse
-                : string.Equals(p.Category, category, StringComparison.OrdinalIgnoreCase));
-        }
+        return _pendingPdfUploads.CountForSaved(Key(projectCode), p => aggregate
+            ? p.Category is ProjectFileCategory.Other or ProjectFileCategory.TechnicalHse
+            : string.Equals(p.Category, category, StringComparison.OrdinalIgnoreCase));
     }
 
-    internal static bool HasAnyPendingUpload(string projectCode)
-    {
-        lock (_sync)
-            return _pendingPdfUploads.TryGetValue(Key(projectCode), out var list) && list.Count > 0;
-    }
+    internal static bool HasAnyPendingUpload(string projectCode) => _pendingPdfUploads.HasPendingForSaved(Key(projectCode));
 
     internal static bool HasPendingUpload(string projectCode, string category)
         => GetPendingCount(projectCode, category) > 0;
 
-    internal static int GetTotalPendingCount(string projectCode)
-    {
-        lock (_sync)
-            return _pendingPdfUploads.TryGetValue(Key(projectCode), out var list) ? list.Count : 0;
-    }
+    internal static int GetTotalPendingCount(string projectCode) => _pendingPdfUploads.CountForSaved(Key(projectCode));
 
     /// <summary>Uploads queued files for projects that were just committed. Never throws.</summary>
     internal static void FlushPendingUploads(IEnumerable<ProjectRecord> savedProjects)
     {
-        List<(string Code, List<PendingProjectFile> Items)> work;
-        lock (_sync)
-        {
-            if (_pendingPdfUploads.Count == 0) return;
-            var saved = new HashSet<string>(
-                (savedProjects ?? Enumerable.Empty<ProjectRecord>()).Select(p => Key(p.ProjectCode)),
-                StringComparer.OrdinalIgnoreCase);
-            work = _pendingPdfUploads
-                .Where(kv => saved.Contains(kv.Key) || ServerSyncCommands.IsSavedProjectCode(kv.Key))
-                .Select(kv => (kv.Key, new List<PendingProjectFile>(kv.Value)))
-                .ToList();
-        }
+        var queued = _pendingPdfUploads.SnapshotSaved();
+        if (queued.Count == 0) return;
+        var saved = new HashSet<string>(
+            (savedProjects ?? Enumerable.Empty<ProjectRecord>()).Select(p => Key(p.ProjectCode)),
+            StringComparer.OrdinalIgnoreCase);
+        var work = queued
+            .Where(kv => saved.Contains(kv.Key) || ServerSyncCommands.IsSavedProjectCode(kv.Key))
+            .Select(kv => (Code: kv.Key, Items: kv.Value))
+            .ToList();
         if (work.Count == 0 || ServerEnvironment.IsOffline) return;
 
         var uploadedFiles = new List<(string Code, ProjectFileRecord Rec)>();
@@ -269,14 +250,7 @@ internal static class ProjectFilesCoordinator
     }
 
     private static void RemovePending(string code, string path)
-    {
-        lock (_sync)
-        {
-            if (!_pendingPdfUploads.TryGetValue(code, out var list)) return;
-            list.RemoveAll(p => string.Equals(p.LocalPath, path, StringComparison.OrdinalIgnoreCase));
-            if (list.Count == 0) _pendingPdfUploads.Remove(code);
-        }
-    }
+        => _pendingPdfUploads.RemovePendingForSaved(code, p => string.Equals(p.LocalPath, path, StringComparison.OrdinalIgnoreCase));
 
     // =========================================================================
     // 4. CELL LABELS

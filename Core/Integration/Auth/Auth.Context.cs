@@ -48,7 +48,8 @@ public static class AuthContext
         {
             AppDomain.CurrentDomain.SetData(InitKey, "1");
             AppDomain.CurrentDomain.SetData(SessionKey, session == null ? null : JsonSerializer.Serialize(session, _json));
-            if (persistToDisk) AuthSessionStore.SaveActiveSession(session);
+            if (session is { IsSoftLogin: true }) AuthSessionStore.SaveActiveSession(null);
+            else if (persistToDisk) AuthSessionStore.SaveActiveSession(session);
         }
 
         if (session is { IsOfflineSession: false } && !string.IsNullOrWhiteSpace(session.PreferredLanguage))
@@ -71,7 +72,8 @@ public static class AuthContext
         }
     }
 
-    public static bool IsAuthenticated => CurrentSession != null;
+    public static bool IsAuthenticated => CurrentSession is { IsSoftLogin: false };
+    public static bool IsSoftLogin => CurrentSession?.IsSoftLogin ?? false;
     public static bool IsAdmin => CurrentSession?.IsAdmin ?? false;
     public static bool IsSwitchedUser => CurrentSession?.IsSwitchedUser ?? false;
     public static bool IsOfflineSession => CurrentSession?.IsOfflineSession ?? false;
@@ -83,10 +85,14 @@ public static class AuthContext
     public static ManagerAccessLevel GetAccess(string managerKey)
     {
         var s = CurrentSession;
-        if (s == null || string.IsNullOrWhiteSpace(managerKey)) return ManagerAccessLevel.None;
+        if (s == null || s.IsSoftLogin || string.IsNullOrWhiteSpace(managerKey)) return ManagerAccessLevel.None;
         if (!s.Permissions.TryGetValue(managerKey.Trim().ToLowerInvariant(), out var lvl)) return ManagerAccessLevel.None;
 #if DEBUG
-        if (SimulateReadOnly && lvl == ManagerAccessLevel.Edit) return ManagerAccessLevel.ReadOnly;
+        if (SimulateReadOnly)
+        {
+            if (lvl == ManagerAccessLevel.Edit) return ManagerAccessLevel.ReadOnly;
+            if (lvl == ManagerAccessLevel.EditFull) return ManagerAccessLevel.ReadFull;
+        }
 #endif
         return lvl;
     }
@@ -102,10 +108,12 @@ public static class AuthContext
     public static bool SimulateReadOnly => false;
 #endif
 
-    public static bool CanEdit(string managerKey) => GetAccess(managerKey) == ManagerAccessLevel.Edit;
-    public static bool IsReadOnly(string managerKey) => GetAccess(managerKey) == ManagerAccessLevel.ReadOnly;
+    public static bool CanEdit(string managerKey) => GetAccess(managerKey) >= ManagerAccessLevel.Edit;
+    public static bool IsReadOnly(string managerKey) => GetAccess(managerKey) is ManagerAccessLevel.ReadOnly or ManagerAccessLevel.ReadFull;
     public static bool CanComment(string managerKey) => GetAccess(managerKey) >= ManagerAccessLevel.ReadOnly;
-    public static bool CanModerateComments(string managerKey) => GetAccess(managerKey) == ManagerAccessLevel.Edit;
+    public static bool CanViewSensitive(string managerKey) => IsAdmin || GetAccess(managerKey) is ManagerAccessLevel.ReadFull or ManagerAccessLevel.EditFull;
+    public static bool CanModerateComments(string managerKey) => GetAccess(managerKey) >= ManagerAccessLevel.Edit;
+    public static bool IsProjectFocusHardGated => !IsAdmin && (EffectiveProjectFocus?.HardGate ?? false);
 
     public static string ActiveModuleKey
     {
@@ -114,5 +122,5 @@ public static class AuthContext
     }
 
     public static bool IsCurrentWorkbookReadOnly =>
-        !string.IsNullOrEmpty(ActiveModuleKey) && GetAccess(ActiveModuleKey) != ManagerAccessLevel.Edit;
+        !string.IsNullOrEmpty(ActiveModuleKey) && GetAccess(ActiveModuleKey) < ManagerAccessLevel.Edit;
 }

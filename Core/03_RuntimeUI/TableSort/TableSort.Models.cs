@@ -26,4 +26,4 @@ public sealed record TableFilterSpec(IReadOnlyList<TableFilterGroup> Groups, str
     public bool IsEmpty => Groups == null || Groups.Count == 0 || Groups.All(g => g.Conditions == null || g.Conditions.Count == 0);
 }
 
-public sealed record TableViewState(IReadOnlyList<TableSortCriterion> Sort, TableFilterSpec? Filter, bool FilterOverridden);
+public sealed record TableViewState(IReadOnlyList<TableSortCriterion> Sort, TableFilterSpec? Filter, bool FilterOverridden, IReadOnlyList<string>? HiddenColumns = null);

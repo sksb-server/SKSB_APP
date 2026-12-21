@@ -27,7 +27,7 @@ public class RibbonController : ManagerRibbonBase
         loadSupertip: "Loads staff profiles, licenses, work permits, salaries, and leaves from PostgreSQL.",
         saveId: "btnSaveStaff",
         saveScreentip: "Save Staff Records",
-        saveSupertip: "Validates and commits employee profiles and licenses.");
+        saveSupertip: "Validates and commits employee profiles, licenses, work permits, salaries, and leaves.");
 
     protected override string GetCustomGroupsXml() => @"
                 <group id='grpStaffFiles' getLabel='GetCustomLabel'>

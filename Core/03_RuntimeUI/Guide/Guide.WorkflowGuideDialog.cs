@@ -14,7 +14,8 @@ public sealed record WorkflowGuideSpec(
     IReadOnlyList<WorkflowGuideStep> Steps,
     string? RulesHeading = null,
     IReadOnlyList<WorkflowGuideRule>? Rules = null,
-    Color? AccentColor = null);
+    Color? AccentColor = null,
+    string? ManagerKey = null);
 
 /// <summary>
 /// Shared, DPI-safe step-by-step workflow guide dialog driven by a <see cref="WorkflowGuideSpec"/>.
@@ -23,11 +24,9 @@ public sealed record WorkflowGuideSpec(
 /// </summary>
 public sealed class WorkflowGuideDialog : Form
 {
-    private static readonly Color DefaultAccent = Color.FromArgb(26, 115, 232);
     private static readonly Color CardBorder = Color.FromArgb(222, 226, 232);
-    private static readonly Color RulesTint = Color.FromArgb(254, 249, 231);
-    private static readonly Color RulesBorder = Color.FromArgb(245, 224, 163);
-    private static readonly Color RulesText = Color.FromArgb(146, 94, 0);
+    private static readonly Color TitleText = Color.FromArgb(15, 23, 42);
+    private static readonly Color DoneGreen = Color.FromArgb(22, 163, 74);
     private static readonly Color BodyText = Color.FromArgb(55, 61, 70);
 
     private sealed class BufferedFlowLayoutPanel : FlowLayoutPanel
@@ -45,7 +44,7 @@ public sealed class WorkflowGuideDialog : Form
         public BufferedPanel() { DoubleBuffered = true; ResizeRedraw = true; }
     }
 
-    private readonly Color _accent;
+    private readonly GuideManagerPalette _palette;
     private readonly Panel _header;
     private readonly Label _title;
     private readonly Label _sub;
@@ -165,7 +164,7 @@ public sealed class WorkflowGuideDialog : Form
 
     public WorkflowGuideDialog(WorkflowGuideSpec spec, bool showStartupLoader = false, string? initialStatus = null)
     {
-        _accent = spec.AccentColor ?? DefaultAccent;
+        _palette = GuideManagerPalette.ForAccentOrManager(spec.ManagerKey, spec.AccentColor);
         _showStartupLoader = showStartupLoader;
         if (showStartupLoader)
         {
@@ -181,7 +180,7 @@ public sealed class WorkflowGuideDialog : Form
         MinimumSize = new Size(640, 500);
         StartPosition = FormStartPosition.CenterScreen;
         FormBorderStyle = FormBorderStyle.Sizable;
-        BackColor = Color.FromArgb(248, 249, 251);
+        BackColor = Color.FromArgb(248, 250, 252);
         Font = new Font("Segoe UI", 9.5f);
         MaximizeBox = true;
         MinimizeBox = false;
@@ -237,13 +236,20 @@ public sealed class WorkflowGuideDialog : Form
         }
 
         // Header: auto-sizing so wrapped subtitles never clip at any DPI.
-        _header = new Panel
+        _header = new BufferedPanel
         {
             Dock = DockStyle.Top,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            BackColor = _accent,
-            Padding = new Padding(24, 16, 24, 16)
+            BackColor = _palette.Primary60,
+            Padding = new Padding(28, 16, 24, 16)
+        };
+        _header.Paint += (_, e) =>
+        {
+            using var bar = new SolidBrush(_palette.Base);
+            e.Graphics.FillRectangle(bar, 0, 0, 6, _header.Height);
+            using var pen = new Pen(_palette.SubTopic40);
+            e.Graphics.DrawLine(pen, 0, _header.Height - 1, _header.Width, _header.Height - 1);
         };
         var headerTable = new BufferedTableLayoutPanel
         {
@@ -260,7 +266,7 @@ public sealed class WorkflowGuideDialog : Form
         _title = new Label
         {
             Text = spec.WindowTitle,
-            ForeColor = Color.White,
+            ForeColor = TitleText,
             Font = new Font("Segoe UI Semibold", 16f),
             AutoSize = true,
             UseMnemonic = false,
@@ -269,7 +275,7 @@ public sealed class WorkflowGuideDialog : Form
         _sub = new Label
         {
             Text = spec.Subtitle,
-            ForeColor = Color.FromArgb(235, 242, 252),
+            ForeColor = _palette.Dark50,
             AutoSize = true,
             UseMnemonic = false,
             Margin = new Padding(0)
@@ -438,7 +444,7 @@ public sealed class WorkflowGuideDialog : Form
             g.FillRectangle(track, 0, 0, w, barH);
         if (done)
         {
-            using var green = new SolidBrush(Color.FromArgb(22, 163, 74));
+            using var green = new SolidBrush(DoneGreen);
             g.FillRectangle(green, 0, 0, w, barH);
         }
         else if (est is double em)
@@ -447,7 +453,7 @@ public sealed class WorkflowGuideDialog : Form
             double progress = ratio <= 0.95
                 ? Math.Clamp(ratio, 0.0, 0.95)
                 : 0.95 + 0.04 * (1.0 - Math.Exp(-(ratio - 0.95) * 2.0));
-            using var br = new SolidBrush(_accent);
+            using var br = new SolidBrush(_palette.Base);
             g.FillRectangle(br, 0, 0, Math.Max(barH, (int)Math.Round(w * progress)), barH);
         }
         else
@@ -457,7 +463,7 @@ public sealed class WorkflowGuideDialog : Form
             double eased = t * t * (3 - 2 * t);
             int segW = Math.Max(1, w * 3 / 10);
             int x = (int)Math.Round(-segW + eased * (w + segW));
-            using var br = new SolidBrush(_accent);
+            using var br = new SolidBrush(_palette.Base);
             var state = g.Save();
             g.SetClip(new Rectangle(0, 0, w, barH));
             g.FillRectangle(br, x, 0, segW, barH);
@@ -487,7 +493,7 @@ public sealed class WorkflowGuideDialog : Form
             using var trackPen = new Pen(Color.FromArgb(226, 232, 240), penW);
             g.DrawEllipse(trackPen, rect);
             float start = (float)((_animClock.ElapsedMilliseconds * 0.36) % 360.0);
-            using var sweep = new Pen(_accent, penW) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            using var sweep = new Pen(_palette.Deep25, penW) { StartCap = LineCap.Round, EndCap = LineCap.Round };
             g.DrawArc(sweep, rect, start, 100f);
         }
 
@@ -558,7 +564,7 @@ public sealed class WorkflowGuideDialog : Form
             BackColor = Color.White,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = new Padding(16, 14, 16, 14),
+            Padding = new Padding(20, 14, 16, 14),
             Margin = new Padding(0, 0, 0, 12),
             ColumnCount = 2,
             RowCount = 1
@@ -568,6 +574,8 @@ public sealed class WorkflowGuideDialog : Form
         card.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         card.Paint += (_, e) =>
         {
+            using (var bar = new SolidBrush(_palette.Base))
+                e.Graphics.FillRectangle(bar, 0, 0, 4, card.Height);
             using var pen = new Pen(CardBorder);
             e.Graphics.DrawRectangle(pen, 0, 0, card.Width - 1, card.Height - 1);
         };
@@ -578,10 +586,16 @@ public sealed class WorkflowGuideDialog : Form
             Size = new Size(30, 30),
             Margin = new Padding(0, 0, 14, 0),
             TextAlign = ContentAlignment.MiddleCenter,
-            ForeColor = Color.White,
-            BackColor = _accent,
+            ForeColor = _palette.Dark50,
+            BackColor = _palette.Primary60,
             UseMnemonic = false,
             Font = new Font("Segoe UI", 10.5f, FontStyle.Bold)
+        };
+        badge.Paint += (_, e) =>
+        {
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using var pen = new Pen(_palette.SubTopic40, 1f);
+            e.Graphics.DrawEllipse(pen, 0, 0, badge.Width - 1, badge.Height - 1);
         };
         badge.SizeChanged += (_, _) => RoundBadge(badge);
         RoundBadge(badge);
@@ -598,7 +612,7 @@ public sealed class WorkflowGuideDialog : Form
         stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        var t = Wrap(step.Title, new Font("Segoe UI", 10.5f, FontStyle.Bold), Color.FromArgb(32, 33, 36));
+        var t = Wrap(step.Title, new Font("Segoe UI", 10.5f, FontStyle.Bold), TitleText);
         t.Margin = new Padding(0, 0, 0, 4);
         var b = Wrap(step.Body);
         stack.Controls.Add(t, 0, 0);
@@ -648,17 +662,19 @@ public sealed class WorkflowGuideDialog : Form
     {
         var card = new BufferedTableLayoutPanel
         {
-            BackColor = RulesTint,
+            BackColor = _palette.Tint80,
             AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Padding = new Padding(18, 14, 16, 14),
+            Padding = new Padding(20, 14, 16, 14),
             Margin = new Padding(0, 0, 0, 12),
             ColumnCount = 1
         };
         card.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         card.Paint += (_, e) =>
         {
-            using var pen = new Pen(RulesBorder);
+            using (var bar = new SolidBrush(_palette.Base))
+                e.Graphics.FillRectangle(bar, 0, 0, 4, card.Height);
+            using var pen = new Pen(_palette.SubTopic40);
             e.Graphics.DrawRectangle(pen, 0, 0, card.Width - 1, card.Height - 1);
         };
 
@@ -672,14 +688,14 @@ public sealed class WorkflowGuideDialog : Form
 
         if (!string.IsNullOrWhiteSpace(heading))
         {
-            var head = Wrap(heading, new Font("Segoe UI", 11f, FontStyle.Bold), RulesText);
+            var head = Wrap(heading, new Font("Segoe UI", 11f, FontStyle.Bold), _palette.Dark50);
             head.Margin = new Padding(0, 0, 0, 8);
             AddRow(head);
         }
 
         foreach (var rule in rules)
         {
-            var n = Wrap(rule.Title, new Font("Segoe UI", 9.5f, FontStyle.Bold), RulesText);
+            var n = Wrap(rule.Title, new Font("Segoe UI", 9.5f, FontStyle.Bold), _palette.Dark50);
             n.Margin = new Padding(0, 4, 0, 2);
             AddRow(n);
             var b = Wrap(rule.Body);

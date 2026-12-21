@@ -23,6 +23,7 @@ using SKSB_App.Core.RuntimeUI.TemplateEditor.RulesAudit;
 #endif
 using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookOpen.Sync;
+using SKSB_App.Core.WorkbookSave.Provenance;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
 using SKSB_App.Core.WorkbookSave.Validation;
 using DropDownCommands = SKSB_App.Core.RuntimeUI.DropDown.Commands;
@@ -721,6 +722,14 @@ public class EventsAutoOpen : IExcelAddIn
                 }
                 catch { }
 
+                try
+                {
+                    dynamic? provTable = null;
+                    try { provTable = target.ListObject; } catch { }
+                    if (provTable != null) ProvenanceHooks.OnUserEditRange(sh, provTable, target);
+                }
+                catch { }
+
                 UndoManager.CommitEdit(sh, target);
                 TableRowManager.HandleSheetChange(target);
                 StackedEntryGuard.OnSheetChanged(sh, target);
@@ -739,12 +748,20 @@ public class EventsAutoOpen : IExcelAddIn
 
             if (table != null)
             {
-                RuleEvaluator.EvaluateAndHealRow(
-                    worksheet: sh,
-                    table: table,
-                    excelRow: (int)singleCell.Row,
-                    editedAbsoluteCol: (int)singleCell.Column
-                );
+                try { ProvenanceHooks.OnUserEdit(sh, table, singleCell); } catch { }
+
+                // Programmatic sync/calc writes must never stamp as "typed by user"; defaults still record.
+                using (ProvenanceTracker.SuppressScope())
+                {
+                    RuleEvaluator.EvaluateAndHealRow(
+                        worksheet: sh,
+                        table: table,
+                        excelRow: (int)singleCell.Row,
+                        editedAbsoluteCol: (int)singleCell.Column
+                    );
+                }
+
+                try { ProvenanceHooks.AfterRowEvaluated(sh, table, (int)singleCell.Row, (int)singleCell.Column); } catch { }
             }
             else
             {
@@ -792,6 +809,17 @@ public class EventsAutoOpen : IExcelAddIn
                     return;
                 }
             }
+
+            try
+            {
+                if (!SheetOperations.IsTemplateEditMode && ProvenanceApprovalStyler.TryToggleOnDoubleClick(sh, target))
+                {
+                    cancel = true;
+                    Arrow.HideAll();
+                    return;
+                }
+            }
+            catch { }
 
             if (!DropDownCommands.IsDropdownCell(target))
                 return;

@@ -1,5 +1,6 @@
 namespace SKSB_App.Core.RuntimeUI.TableSort;
 
+using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Localization;
 
 /// <summary>Unified Sort &amp; Filter dialog (up to 5 sort levels, 6 filter conditions). Never shown while Excel is frozen.</summary>
@@ -15,6 +16,10 @@ public sealed class TableSortDialog : Form
     private readonly Func<string, Dictionary<string, List<string>>>? _distinctValuesProvider;
     private readonly Dictionary<string, Dictionary<string, List<string>>> _distinctCache = new(StringComparer.OrdinalIgnoreCase);
 
+    private readonly Func<string, List<string>>? _currentHiddenProvider;
+    private readonly Label _lblHideSection = new();
+    private readonly Button _btnUnhideAll = new();
+    private readonly CheckedListBox _chkHideColumns = new();
     private readonly ComboBox _cmbTable = new();
     private readonly Label _lblActive = new();
     private readonly Label _lblSortSection = new();
@@ -34,6 +39,7 @@ public sealed class TableSortDialog : Form
     public string? SelectedTableName { get; private set; }
     public List<TableSortCriterion> SelectedCriteria { get; private set; } = new();
     public TableFilterSpec? SelectedFilter { get; private set; }
+    public List<string> SelectedHiddenColumns { get; private set; } = new();
     public bool IsResetRequested { get; private set; }
     public bool IsShowAllRequested { get; private set; }
 
@@ -63,8 +69,10 @@ public sealed class TableSortDialog : Form
         Func<string, List<TableSortCriterion>> currentSortProvider,
         Func<string, TableFilterSpec?> currentFilterProvider,
         Func<string, bool>? isFilteredProvider = null,
-        Func<string, Dictionary<string, List<string>>>? distinctValuesProvider = null)
+        Func<string, Dictionary<string, List<string>>>? distinctValuesProvider = null,
+        Func<string, List<string>>? currentHiddenProvider = null)
     {
+        _currentHiddenProvider = currentHiddenProvider;
         _tables = sheetTables ?? Array.Empty<SheetTableInfo>();
         _currentSortProvider = currentSortProvider ?? (_ => new List<TableSortCriterion>());
         _currentFilterProvider = currentFilterProvider ?? (_ => null);
@@ -79,7 +87,7 @@ public sealed class TableSortDialog : Form
         MaximizeBox = false;
         MinimizeBox = false;
         ShowInTaskbar = false;
-        ClientSize = new Size(640, 520);
+        ClientSize = new Size(640, 678);
 
         var lblTable = new Label { Text = Loc.T("sortDialog.table"), Location = new Point(12, 16), AutoSize = true };
         _cmbTable.DropDownStyle = ComboBoxStyle.DropDownList;
@@ -128,7 +136,33 @@ public sealed class TableSortDialog : Form
 
         // --- Bottom buttons ---
         _btnReset.Text = Loc.T("sortDialog.reset");
-        _btnReset.Location = new Point(196, 486);
+        // --- Section 3: Hide Columns ---
+        _lblHideSection.Text = Loc.T("sortDialog.hideSection");
+        _lblHideSection.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
+        _lblHideSection.Location = new Point(12, 498);
+        _lblHideSection.AutoSize = true;
+
+        _btnUnhideAll.Text = Loc.T("sortDialog.unhideAll");
+        _btnUnhideAll.Size = new Size(110, 24);
+        _btnUnhideAll.Location = new Point(628 - 110, 494);
+        _btnUnhideAll.Click += (_, _) =>
+        {
+            for (int i = 0; i < _chkHideColumns.Items.Count; i++)
+                if (!IsLockedItem(i)) _chkHideColumns.SetItemChecked(i, false);
+        };
+
+        _chkHideColumns.ItemCheck += (_, e) =>
+        {
+            if (e.NewValue != CheckState.Checked && IsLockedItem(e.Index)) e.NewValue = CheckState.Checked;
+        };
+        _chkHideColumns.CheckOnClick = true;
+        _chkHideColumns.MultiColumn = true;
+        _chkHideColumns.ColumnWidth = 185;
+        _chkHideColumns.IntegralHeight = false;
+        _chkHideColumns.Location = new Point(12, 522);
+        _chkHideColumns.Size = new Size(616, 105);
+
+        _btnReset.Location = new Point(196, 638);
         _btnReset.Size = new Size(134, 28);
         _btnReset.Click += (_, _) =>
         {
@@ -139,7 +173,7 @@ public sealed class TableSortDialog : Form
         };
 
         _btnShowAll.Text = Loc.T("sortDialog.showAll");
-        _btnShowAll.Location = new Point(336, 486);
+        _btnShowAll.Location = new Point(336, 638);
         _btnShowAll.Size = new Size(110, 28);
         _btnShowAll.Click += (_, _) =>
         {
@@ -150,12 +184,12 @@ public sealed class TableSortDialog : Form
         };
 
         _btnApply.Text = Loc.T("sortDialog.apply");
-        _btnApply.Location = new Point(458, 486);
+        _btnApply.Location = new Point(458, 638);
         _btnApply.Size = new Size(84, 28);
         _btnApply.Click += (_, _) => ApplyAndClose();
 
         _btnCancel.Text = Loc.T("sortDialog.cancel");
-        _btnCancel.Location = new Point(548, 486);
+        _btnCancel.Location = new Point(548, 638);
         _btnCancel.Size = new Size(80, 28);
         _btnCancel.DialogResult = DialogResult.Cancel;
 
@@ -166,6 +200,7 @@ public sealed class TableSortDialog : Form
             lblTable, _cmbTable, _lblActive,
             _lblSortSection, _pnlSortRows, _btnAddSort,
             _lblFilterSection, _pnlFilterRows, _btnAddFilter,
+            _lblHideSection, _btnUnhideAll, _chkHideColumns,
             _btnReset, _btnShowAll, _btnApply, _btnCancel
         });
 
@@ -187,6 +222,12 @@ public sealed class TableSortDialog : Form
             _btnApply.Enabled = _btnReset.Enabled = _btnShowAll.Enabled = _btnAddSort.Enabled = _btnAddFilter.Enabled = false;
         }
     }
+
+    private const string LockedSuffix = " [Locked]";
+
+    private bool IsLockedItem(int index) =>
+        index >= 0 && index < _chkHideColumns.Items.Count
+        && (Convert.ToString(_chkHideColumns.Items[index]) ?? string.Empty).EndsWith(LockedSuffix, StringComparison.Ordinal);
 
     private SheetTableInfo? CurrentTable() =>
         _cmbTable.SelectedIndex >= 0 && _cmbTable.SelectedIndex < _tables.Count ? _tables[_cmbTable.SelectedIndex] : null;
@@ -214,7 +255,8 @@ public sealed class TableSortDialog : Form
 
         bool isFiltered = false;
         try { isFiltered = _isFilteredProvider?.Invoke(table.TableName) ?? (filter is { IsEmpty: false }); } catch { }
-        _btnShowAll.Enabled = isFiltered;
+        _btnShowAll.Enabled = isFiltered
+            && !(AuthContext.IsProjectFocusHardGated && TableSortEngine.HasDefaultFilter(table.TableName));
 
         string status = Loc.T("sortDialog.activeSort", TableSortEngine.FormatSortSummary(current, 3));
         string filterSummary = TableSortEngine.FormatFilterSummary(filter);
@@ -224,7 +266,30 @@ public sealed class TableSortDialog : Form
             status += "  •  " + Loc.T("ribbon.sort.filterActive", "…");
         else if (TableSortEngine.HasDefaultFilter(table.TableName))
             status += "  •  " + Loc.T("sortDialog.showAll");
+
+        List<string> hidden;
+        try { hidden = _currentHiddenProvider?.Invoke(table.TableName) ?? new List<string>(); }
+        catch { hidden = new List<string>(); }
+        if (hidden.Count > 0)
+            status += "  •  " + Loc.T("ribbon.sort.hiddenCount", hidden.Count);
         _lblActive.Text = status;
+
+        _chkHideColumns.BeginUpdate();
+        try
+        {
+            _chkHideColumns.Items.Clear();
+            foreach (var col in table.Columns)
+            {
+                if (TableColumnPolicy.IsColumnRestricted(table.TableName, col.HeaderName))
+{
+                    _chkHideColumns.Items.Add(col.HeaderName + LockedSuffix, true);
+                    continue;
+                }
+                bool isHidden = hidden.Any(h => string.Equals(h, col.HeaderName, StringComparison.OrdinalIgnoreCase));
+                _chkHideColumns.Items.Add(col.HeaderName, isHidden);
+            }
+        }
+        finally { _chkHideColumns.EndUpdate(); }
 
         foreach (var c in current.Take(MaxLevels)) AddSortRow(c);
         if (_sortRows.Count == 0) AddSortRow(null);
@@ -258,7 +323,8 @@ public sealed class TableSortDialog : Form
 
         row.Column.DropDownStyle = ComboBoxStyle.DropDownList;
         row.Column.Size = new Size(220, 24);
-        foreach (var col in table.Columns) row.Column.Items.Add(col.HeaderName);
+        foreach (var col in table.Columns)
+            if (!TableColumnPolicy.IsColumnRestricted(table.TableName, col.HeaderName)) row.Column.Items.Add(col.HeaderName);
         int ci = preset == null ? -1 : row.Column.FindStringExact(preset.ColumnHeader);
         if (ci < 0 && preset == null && row.Column.Items.Count > 0)
             ci = Math.Min(_sortRows.Count, row.Column.Items.Count - 1);
@@ -334,7 +400,8 @@ public sealed class TableSortDialog : Form
 
         row.Column.DropDownStyle = ComboBoxStyle.DropDownList;
         row.Column.Size = new Size(150, 24);
-        foreach (var col in table.Columns) row.Column.Items.Add(col.HeaderName);
+        foreach (var col in table.Columns)
+            if (!TableColumnPolicy.IsColumnRestricted(table.TableName, col.HeaderName)) row.Column.Items.Add(col.HeaderName);
 
         row.Mode.DropDownStyle = ComboBoxStyle.DropDownList;
         row.Mode.Size = new Size(100, 24);
@@ -469,6 +536,11 @@ public sealed class TableSortDialog : Form
         SelectedTableName = CurrentTableName();
         SelectedCriteria = criteria;
         SelectedFilter = BuildFilter();
+        SelectedHiddenColumns = _chkHideColumns.CheckedItems.Cast<object>()
+            .Select(o => Convert.ToString(o) ?? string.Empty)
+            .Select(s => s.EndsWith(LockedSuffix, StringComparison.Ordinal) ? s[..^LockedSuffix.Length] : s)
+            .Where(s => s.Length > 0)
+            .ToList();
         DialogResult = DialogResult.OK;
         Close();
     }

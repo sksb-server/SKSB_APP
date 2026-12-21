@@ -18,6 +18,7 @@ public class Events : ManagerEventsBase<List<ClaimRecord>>
     {
         ModuleName = "Claim Manager",
         ServerTableName = "claims_master",
+        ProvenanceTableKeys = new[] { "ClaimsTable", "ClaimTypesTable" },
         WindowCaption = "Claim_Manager",
         MasterSheetAliases = SheetMapper.MasterSheetAliases,
         MasterTableName = SheetMapper.MasterTableName,
@@ -73,6 +74,19 @@ public class Events : ManagerEventsBase<List<ClaimRecord>>
             SKSB_App.Core.RuntimeUI.FileTree.FileTreeTaskPaneManager.RefreshActiveIfVisible();
         },
         FetchFromServer = () => ServerSyncCommands.FetchClaimRecords(),
+        HydrateProvenance = list =>
+        {
+            foreach (var c in list)
+            {
+                if (c.ClaimId <= 0) continue;
+                string? ext = string.Equals(c.SubmittedVia, ClaimSources.SqlAccounting, StringComparison.OrdinalIgnoreCase) ? SKSB_App.Core.Types.Attributes.ExternalSystems.SqlAccounting
+                    : string.Equals(c.SubmittedVia, ClaimSources.Telegram, StringComparison.OrdinalIgnoreCase) ? SKSB_App.Core.Types.Attributes.ExternalSystems.Telegram
+                    : null;
+                if (ext != null)
+                    SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.SeedRowSource("ClaimsTable",
+                        c.ClaimId.ToString(System.Globalization.CultureInfo.InvariantCulture), ext);
+            }
+        },
         ValidateOfflinePayload = list => list.Count > 0 && list.TrueForAll(c => c.IsFromSqlAccounting || c.IsSupplierPayment || string.Equals(c.Direction, ClaimDirections.In, StringComparison.OrdinalIgnoreCase) || (c.StaffId > 0 && !string.IsNullOrWhiteSpace(c.ProjectId))),
         FormatConflictSummary = (local, server) =>
             $"  Local Offline : {local.Count} claim(s)\n" +

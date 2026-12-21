@@ -4,7 +4,9 @@ using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Integration.Files;
+using SKSB_App.Core.RuntimeUI.FileButton;
 using SKSB_App.Core.RuntimeUI.Ribbon;
+using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
 
@@ -13,77 +15,23 @@ using SKSB_App.Core.WorkbookSave.SheetMapper;
 // =========================================================================
 internal static class OdometerFileActionOverlay
 {
-    // Pinned COM event delegates (registered and unregistered with the same instances).
-    private delegate void SheetSelectionChangeDelegate(dynamic sh, dynamic target);
-    private delegate void SheetBeforeDoubleClickDelegate(dynamic sh, dynamic target, ref bool cancel);
-    private static SheetSelectionChangeDelegate? _selectionHandler;
-    private static SheetBeforeDoubleClickDelegate? _doubleClickHandler;
-    private static bool _isHooked;
+    private static readonly FileActionOverlayHost OverlayHost = new("OdometerFiles", TryMatchDoubleClick, OnSelectionChange);
 
-    public static void Register()
-    {
-        if (_isHooked) return;
-        try
-        {
-            dynamic xlApp = ExcelDnaUtil.Application;
-            _selectionHandler = new SheetSelectionChangeDelegate(OnSelectionChange);
-            _doubleClickHandler = new SheetBeforeDoubleClickDelegate(OnBeforeDoubleClick);
-            xlApp.SheetSelectionChange += _selectionHandler;
-            xlApp.SheetBeforeDoubleClick += _doubleClickHandler;
-            _isHooked = true;
-        }
-        catch (Exception ex)
-        {
-            AppLogger.Warn($"[OdometerFiles] Overlay hook failed: {ex.Message}");
-        }
-    }
+    public static void Register() => OverlayHost.Register();
 
-    public static void Unregister()
-    {
-        try
-        {
-            if (_isHooked)
-            {
-                dynamic xlApp = ExcelDnaUtil.Application;
-                try { xlApp.SheetSelectionChange -= _selectionHandler; } catch { }
-                try { xlApp.SheetBeforeDoubleClick -= _doubleClickHandler; } catch { }
-            }
-        }
-        catch { }
-        _isHooked = false;
-        _selectionHandler = null;
-        _doubleClickHandler = null;
-    }
+    public static void Unregister() => OverlayHost.Unregister();
 
     /// <summary>Resolved 'Source File' cell: target table, row identity and (for unsaved rows) the signature inputs.</summary>
     private sealed record CellContext(string ExcelTable, ComplianceTableInfo? Compliance, long RowId, string Plate, DateOnly Date, string TypeKey, int Row, int Col, string SheetName);
 
     private static void OnSelectionChange(dynamic sh, dynamic target)
     {
-        try
-        {
-            if (TryResolveCell(target, out CellContext ctx))
-                QueueOpenInTree(ctx, focusTree: false);
-        }
-        catch (Exception ex)
-        {
-            AppLogger.Warn($"[OdometerFiles] Overlay selection failed: {ex.Message}");
-        }
+        if (TryResolveCell(target, out CellContext ctx))
+            OpenInTree(ctx, focusTree: false);
     }
 
-    private static void OnBeforeDoubleClick(dynamic sh, dynamic target, ref bool cancel)
-    {
-        try
-        {
-            if (!TryResolveCell(target, out CellContext ctx)) return;
-            cancel = true;
-            QueueOpenInTree(ctx, focusTree: true);
-        }
-        catch (Exception ex)
-        {
-            AppLogger.Warn($"[OdometerFiles] Overlay double-click failed: {ex.Message}");
-        }
-    }
+    private static Action? TryMatchDoubleClick(dynamic sh, dynamic target)
+        => TryResolveCell(target, out CellContext ctx) ? () => OpenInTree(ctx, focusTree: true) : null;
 
     private static DateOnly ToDateOnly(object? raw)
     {
@@ -95,54 +43,31 @@ internal static class OdometerFileActionOverlay
     private static bool TryResolveCell(dynamic target, out CellContext ctx)
     {
         ctx = null!;
-        if (Convert.ToInt64((object)target.CountLarge) != 1) return false;
+        string sourceHeader = TableMapper.NormalizeHeader(OdometerFilesCoordinator.SourceFileHeader);
+        if (!TableMapper.TryResolveDataCell((object)target,
+                name => string.Equals(name, "OdometersTable", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(name, ComplianceFilesCoordinator.MasterTable, StringComparison.OrdinalIgnoreCase)
+                        || ComplianceFilesCoordinator.FindByExcelTable(name) != null,
+                h => string.Equals(h, sourceHeader, StringComparison.OrdinalIgnoreCase), out ResolvedTableCell cell))
+            return false;
 
-        dynamic lo;
-        try { lo = target.ListObject; } catch { return false; }
-        if (lo == null) return false;
-        string tableName = (string)lo.Name;
+        string tableName = cell.TableName;
         bool isOdo = string.Equals(tableName, "OdometersTable", StringComparison.OrdinalIgnoreCase);
         bool isMaster = string.Equals(tableName, ComplianceFilesCoordinator.MasterTable, StringComparison.OrdinalIgnoreCase);
         var comp = isOdo || isMaster ? null : ComplianceFilesCoordinator.FindByExcelTable(tableName);
-        if (!isOdo && !isMaster && comp == null) return false;
 
-        dynamic? body = lo.DataBodyRange;
-        if (body == null) return false;
-        int row = (int)target.Row, col = (int)target.Column;
-        int bodyTop = (int)body.Row;
-        if (row < bodyTop || row >= bodyTop + (int)body.Rows.Count) return false;
-
-        dynamic range = lo.Range;
-        int firstCol = (int)range.Column;
-        int colCount = (int)range.Columns.Count;
-        int colIdx = col - firstCol + 1;
-        if (colIdx < 1 || colIdx > colCount) return false;
-
-        object[,] hdr = TableMapper.GetRange2DValues((object)lo.HeaderRowRange, 1, colCount);
-        var headers = new string[colCount];
-        for (int c = 1; c <= colCount; c++) headers[c - 1] = TableMapper.NormalizeHeader(hdr[1, c]?.ToString() ?? string.Empty);
-        if (!string.Equals(headers[colIdx - 1], TableMapper.NormalizeHeader(OdometerFilesCoordinator.SourceFileHeader), StringComparison.OrdinalIgnoreCase))
-            return false;
-
-        dynamic ws = target.Worksheet;
-        object? CellOf(string header)
-        {
-            string key = TableMapper.NormalizeHeader(header);
-            int idx = Array.FindIndex(headers, h => string.Equals(h, key, StringComparison.OrdinalIgnoreCase));
-            return idx >= 0 ? (object?)ws.Cells[row, firstCol + idx].Value2 : null;
-        }
-
-        string plate = CellOf("Vehicle Plate")?.ToString() ?? string.Empty;
+        var read = cell.ReadRow();
+        string plate = read("Vehicle Plate")?.ToString() ?? string.Empty;
         if (isMaster)
         {
-            ctx = new CellContext(tableName, null, 0, plate, DateOnly.FromDateTime(DateTime.Today), string.Empty, row, col, (string)ws.Name);
+            ctx = new CellContext(tableName, null, 0, plate, DateOnly.FromDateTime(DateTime.Today), string.Empty, cell.Row, cell.Col, cell.SheetName);
             return true;
         }
         string idHeader = isOdo ? "Fuel Transaction ID" : comp!.IdHeader;
-        long rowId = TableMapper.ConvertValue(CellOf(idHeader), typeof(long)) is long l ? l : 0;
-        DateOnly date = ToDateOnly(CellOf(isOdo ? "Date" : comp!.DateHeader));
-        string typeKey = comp != null && comp.TypeHeader.Length > 0 ? CellOf(comp.TypeHeader)?.ToString() ?? string.Empty : string.Empty;
-        ctx = new CellContext(tableName, comp, rowId, plate, date, typeKey, row, col, (string)ws.Name);
+        long rowId = TableMapper.ConvertValue(read(idHeader), typeof(long)) is long l ? l : 0;
+        DateOnly date = ToDateOnly(read(isOdo ? "Date" : comp!.DateHeader));
+        string typeKey = comp != null && comp.TypeHeader.Length > 0 ? read(comp.TypeHeader)?.ToString() ?? string.Empty : string.Empty;
+        ctx = new CellContext(tableName, comp, rowId, plate, date, typeKey, cell.Row, cell.Col, cell.SheetName);
         return true;
     }
 
@@ -162,25 +87,22 @@ internal static class OdometerFileActionOverlay
             : ComplianceFilesCoordinator.HasPendingFor(c.Compliance.DbTable, c.RowId,
                 ComplianceFilesCoordinator.BuildSignature(c.Compliance.DbTable, c.Plate, c.Date, c.TypeKey));
 
-    // Always on the Excel macro thread.
+    // Always on the Excel macro thread (queued by FileActionOverlayHost).
     // View/Tree: a linked file focuses it in the File Tree (double-click also focuses the pane).
     // Attach: double-click on an unlinked, non-pending cell picks a local file (upload+link when saved & online, else queued).
-    private static void QueueOpenInTree(CellContext c, bool focusTree)
+    private static void OpenInTree(CellContext c, bool focusTree)
     {
-        ExcelAsyncUtil.QueueAsMacro(() =>
+        try
         {
-            try
-            {
-                var (fileId, _) = GetServerFile(c);
-                if (fileId is > 0) ManagerRibbonBase.FocusFileTreeEntity(fileId.Value.ToString(), focusTree: focusTree);
-                else if (focusTree && !HasPending(c) && !string.IsNullOrWhiteSpace(c.Plate)) AttachFile(c);
-                else ManagerRibbonBase.OpenDefaultFileTreeIfSupported();
-            }
-            catch (Exception ex)
-            {
-                AppLogger.Warn($"[OdometerFiles] Open in file tree failed for {c.ExcelTable} row {c.RowId}: {ex.Message}");
-            }
-        });
+            var (fileId, _) = GetServerFile(c);
+            if (fileId is > 0) ManagerRibbonBase.FocusFileTreeEntity(fileId.Value.ToString(), focusTree: focusTree);
+            else if (focusTree && !HasPending(c) && !string.IsNullOrWhiteSpace(c.Plate)) AttachFile(c);
+            else ManagerRibbonBase.OpenDefaultFileTreeIfSupported();
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[OdometerFiles] Open in file tree failed for {c.ExcelTable} row {c.RowId}: {ex.Message}");
+        }
     }
 
     private static void AttachFile(CellContext c)
@@ -191,16 +113,25 @@ internal static class OdometerFileActionOverlay
             : ComplianceFilesCoordinator.IsSavedRow(c.Compliance.DbTable, c.RowId);
         if (c.Compliance == null && !master && !saved)
         {
-            SheetOperations.UnfreezeForModal();
-            MessageBox.Show("Save this fuel row to the system first, then attach its source file.", "Source File",
-                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            // Unsaved fuel rows queue the file against their fuel signature (flushed once the row is saved), so a
+            // file-less fuel transaction kept as a local Draft can still gain proof and reach the server.
+            var draftLog = ReadOdometerRow(c);
+            if (draftLog == null)
+            {
+                SheetOperations.UnfreezeForModal();
+                MessageBox.Show("Save this fuel row to the system first, then attach its source file.", "Source File",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            string? draftPath = FileShellHelper.PickSingleFile("Select source file", OdometerFilesCoordinator.SourceFileFilter);
+            if (draftPath == null) return;
+            OdometerFilesCoordinator.QueueForNewOdometer(draftLog, draftPath, OdometerFilesCoordinator.SourceManual);
+            WriteCellLabel(c, FileButtonCellStyler.PendingLabel);
             return;
         }
 
-        SheetOperations.UnfreezeForModal();
-        using var dlg = new OpenFileDialog { Title = "Select source file", Filter = OdometerFilesCoordinator.SourceFileFilter };
-        if (dlg.ShowDialog() != DialogResult.OK) return;
-        string path = dlg.FileName;
+        string? path = FileShellHelper.PickSingleFile("Select source file", OdometerFilesCoordinator.SourceFileFilter);
+        if (path == null) return;
 
         string label;
         if (saved && !ServerEnvironment.IsOffline)
@@ -226,17 +157,57 @@ internal static class OdometerFileActionOverlay
             else if (c.Compliance == null) OdometerFilesCoordinator.QueueForSavedOdometer(c.RowId, path, OdometerFilesCoordinator.SourceManual);
             else if (saved) ComplianceFilesCoordinator.QueueForSavedRow(c.Compliance.DbTable, c.RowId, path, OdometerFilesCoordinator.SourceManual);
             else ComplianceFilesCoordinator.QueueForNewRow(c.Compliance.DbTable, c.Plate, c.Date, c.TypeKey, path, OdometerFilesCoordinator.SourceManual);
-            label = OdometerFilesCoordinator.PendingLabel;
+            label = FileButtonCellStyler.PendingLabel;
         }
 
+        WriteCellLabel(c, label);
+    }
+
+    private static void WriteCellLabel(CellContext c, string label)
+    {
         dynamic xlApp = ExcelDnaUtil.Application;
         dynamic ws;
         try { ws = xlApp.ActiveWorkbook.Worksheets[c.SheetName]; }
         catch { ws = xlApp.ActiveSheet; }
-        using (var _ =SheetOperations.Freeze())
-        {
-            ws.Cells[c.Row, c.Col].Value2 = label;
-        }
+        FileButtonCellStyler.WriteAndStyleCell((object)ws, c.Row, c.Col, label, new Func<string, FileButtonState>(OdometerFilesCoordinator.ClassifyCellLabel));
         try { ComplianceFilesCoordinator.StyleSourceFileColumn(ws, c.ExcelTable); } catch { }
+    }
+
+    /// <summary>Reads one OdometersTable row (single bulk 2D read) into an OdometerLog carrying the fuel-signature fields.</summary>
+    private static OdometerLog? ReadOdometerRow(CellContext c)
+    {
+        try
+        {
+            dynamic ws = ((dynamic)ExcelDnaUtil.Application).ActiveWorkbook.Worksheets[c.SheetName];
+            dynamic lo = ws.ListObjects[c.ExcelTable];
+            dynamic range = lo.Range;
+            int firstCol = (int)range.Column, colCount = (int)range.Columns.Count;
+            object[,] hdr = TableMapper.GetRange2DValues((object)lo.HeaderRowRange, 1, colCount);
+            object[,] vals = TableMapper.GetRange2DValues((object)ws.Range[ws.Cells[c.Row, firstCol], ws.Cells[c.Row, firstCol + colCount - 1]], 1, colCount);
+            var map = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 1; i <= colCount; i++) map.TryAdd(TableMapper.NormalizeHeader(hdr[1, i]?.ToString() ?? string.Empty), vals[1, i]);
+
+            object? Get(string h) => map.TryGetValue(TableMapper.NormalizeHeader(h), out var v) ? v : null;
+            string Str(string h, bool time = false) => TableMapper.ConvertValue(Get(h), typeof(string), time) as string ?? string.Empty;
+            decimal Dec(string h) => TableMapper.ConvertValue(Get(h), typeof(decimal)) is decimal d ? d : 0m;
+
+            return new OdometerLog
+            {
+                OdometerID = c.RowId,
+                VehiclePlate = c.Plate,
+                Date = c.Date,
+                Time = Str("Time", time: true),
+                ReceiptNumber = Str("Receipt Number"),
+                FuelCardNumber = Str("Fuel Card Number"),
+                Amount = Dec("Transaction Amount"),
+                FuelAmount = Dec("Fuel Amount"),
+                PriceAtFueling = Dec("Price at Fueling")
+            };
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[OdometerFiles] Could not read fuel row {c.Row} for a draft attach: {ex.Message}");
+            return null;
+        }
     }
 }

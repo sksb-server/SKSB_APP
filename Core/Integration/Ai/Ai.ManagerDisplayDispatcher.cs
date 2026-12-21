@@ -23,6 +23,7 @@ public static class AiManagerDisplayDispatcher
         public string? CommandLabel { get; set; }
         public Dictionary<string, string>? CommandArgs { get; set; }
         public PendingChatHandoff? ChatHandoff { get; set; }
+        public List<string>? HiddenColumns { get; set; }
     }
 
     private sealed class PendingChatTurn
@@ -69,6 +70,7 @@ public static class AiManagerDisplayDispatcher
                 ProjectIds = action.ProjectIds ?? new(),
                 TargetDate = action.TargetDate,
                 SearchTerm = action.SearchTerm,
+                HiddenColumns = action.HiddenColumns,
                 ExpiresUtc = DateTime.UtcNow.AddSeconds(60),
                 Sort = action.Sort == null ? null : new PendingSort
                 {
@@ -127,7 +129,7 @@ public static class AiManagerDisplayDispatcher
                 var turns = pt.Where(t => !string.IsNullOrWhiteSpace(t.Text)).Select(t => new AiChatTurn(t.Role, t.Text)).ToList();
                 if (turns.Count > 0) chat = new AiChatHandoff(ph.SessionId, ph.TurnIndex, turns);
             }
-            return new AiDisplayAction(intent.ManagerKey, intent.ProjectIds ?? new(), intent.TargetDate, intent.SearchTerm, sort, cmd, chat);
+            return new AiDisplayAction(intent.ManagerKey, intent.ProjectIds ?? new(), intent.TargetDate, intent.SearchTerm, sort, cmd, chat, intent.HiddenColumns);
         }
         catch (Exception ex)
         {
@@ -186,6 +188,7 @@ public static class AiManagerDisplayDispatcher
                     }
                     else if (string.Equals(action.ManagerKey, "claim", StringComparison.OrdinalIgnoreCase)
                           || string.Equals(action.ManagerKey, "vehicle", StringComparison.OrdinalIgnoreCase)
+                          || string.Equals(action.ManagerKey, "staff", StringComparison.OrdinalIgnoreCase)
                           || string.Equals(action.ManagerKey, "schedule", StringComparison.OrdinalIgnoreCase))
                     {
                         string? target = action.ProjectIds?.FirstOrDefault() ?? action.SearchTerm ?? action.TargetDate;
@@ -202,6 +205,9 @@ public static class AiManagerDisplayDispatcher
                         else if (!string.IsNullOrWhiteSpace(result.ErrorMessage))
                             AppLogger.Warn($"[AiDisplay] Sort not applied: {result.ErrorMessage}");
                     }
+
+                    if (action.HiddenColumns is { Count: > 0 })
+                        TableSortEngine.ApplyHiddenColumnsByName(action.Sort?.SheetName, action.Sort?.TableName, action.HiddenColumns, persist: false, activateSheet: true);
                 }
                 catch (Exception ex)
                 {

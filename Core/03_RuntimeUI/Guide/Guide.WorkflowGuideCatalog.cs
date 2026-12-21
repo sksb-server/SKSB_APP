@@ -1,4 +1,4 @@
-namespace SKSB_App.Core.RuntimeUI.Guide;
+﻿namespace SKSB_App.Core.RuntimeUI.Guide;
 
 /// <summary>Single source of truth for the five Manager workflow guides. Excel-free so Portal and AI help search can read it.</summary>
 public static class WorkflowGuideCatalog
@@ -34,7 +34,8 @@ public static class WorkflowGuideCatalog
             new WorkflowGuideRule("Overtime & Night Shifts (Workers only)",
                 "Office & Admin never earn OT. Regular OT + premix holes → HW1.5 (1.5×). Night-shift-only day (no day shift) → I - NW 1.5 (1.5×). Extra projects beyond 2 in a day → +0.5 shift (DAY)."),
         },
-        AccentColor: Color.FromArgb(26, 115, 232));
+        AccentColor: GuideManagerPalette.Schedule.Base,
+        ManagerKey: "schedule");
 
     // =========================================================================
     // PROJECT
@@ -75,7 +76,8 @@ public static class WorkflowGuideCatalog
             new WorkflowGuideRule("Upsert-Only Concurrency",
                 "Saves use optimistic row-delta concurrency and never silently wipe other users' rows. Use explicit Delete Row in the SKSB App tab when removing a row."),
         },
-        AccentColor: Color.FromArgb(15, 118, 110));
+        AccentColor: GuideManagerPalette.Project.Base,
+        ManagerKey: "project");
 
     // =========================================================================
     // STAFF
@@ -85,10 +87,10 @@ public static class WorkflowGuideCatalog
         Subtitle: "Follow this sequence to keep staff records, attendance hours, and SQL Payroll in sync.",
         Steps: new[]
         {
-            new WorkflowGuideStep("Maintain Staff, Wages & Leaves in SQL Payroll",
-                "Add new employees, update monthly/daily rates (MONTHLY / DW-X), mark resignations, and key in approved leaves (AL, MC, UL, HL, etc.) plus Public Holidays in SQL Payroll first."),
-            new WorkflowGuideStep("Load & Sync in Staff Manager",
-                "All Staffs, Staff Salaries, and Staff Leaves are read-only mirrors from SQL Payroll — edit staff profiles, departments, short names, salaries, and leaves in SQL Payroll, then click Load from System in Staff Manager to refresh them. What you DO maintain here: add any new category in SkillLicenseTypesTable (Skill Licenses!J:K) first, then add new rows in Vehicle Licenses and Skill Licenses (always add a new row for renewals; never overwrite history), and Save (Ctrl+S)."),
+            new WorkflowGuideStep("Maintain Staff Profiles, Salaries & Leaves in Staff Manager",
+                "Maintain employee profiles on All Staffs; salary revisions on Staff Salaries (Salary_Increment file required — Offer Letter for the initial rate, Increment / Confirmation / Adjustment letter for changes); renewals on Vehicle Licenses, Skill Licenses and Work Permits; and leave entries + approvals on Staff Leaves (Leave_MC file required for Medical / Hospitalization leaves; Annual & Unpaid leaves are file-exempt, and only Approved leaves take effect in Schedules, Payroll & Office fallback)."),
+            new WorkflowGuideStep("Attach Source Files & Commit Local Drafts",
+                "New entries that require a Source File stay as personal local Drafts (✎ Draft · ↑ Attach) on this PC until you attach/upload their file and press Save (Ctrl+S). Never overwrite historical rows — always add a new row for salary revisions or license/permit renewals."),
             new WorkflowGuideStep("Sync Staff Names to Thumbprint Terminal",
                 "Off-shift, after syncing attendance, click Sync Staff Names to Thumbprint whenever staff join or change names so the biometric terminal matches your Staff IDs. Telegram worker enrollment/linking (for Telegram check-ins and schedule pushes) is managed in Portal (Users & Access / Telegram Enrollment)."),
             new WorkflowGuideStep("Map Umbrella Projects in Project Manager",
@@ -108,7 +110,8 @@ public static class WorkflowGuideCatalog
             new WorkflowGuideRule("Overtime & Night Shifts (Workers only)",
                 "Office & Admin never earn OT. Regular OT + premix holes → HW1.5 (1.5×). Night-shift-only day (no day shift) → I - NW 1.5 (1.5×). Extra projects beyond 2 in a day → +0.5 shift (DAY)."),
         },
-        AccentColor: Color.FromArgb(26, 115, 232));
+        AccentColor: GuideManagerPalette.Staff.Base,
+        ManagerKey: "staff");
 
     // =========================================================================
     // VEHICLE
@@ -141,7 +144,8 @@ public static class WorkflowGuideCatalog
             new WorkflowGuideRule("VOC / Geran Required to Leave Pending_Document",
                 "Save the new vehicle first, then upload its VOC / Geran via Source File / New Entry & Files so Status can transition out of Pending_Document."),
         },
-        AccentColor: Color.FromArgb(30, 64, 175));
+        AccentColor: GuideManagerPalette.Vehicle.Base,
+        ManagerKey: "vehicle");
 
     // =========================================================================
     // CLAIM
@@ -176,7 +180,8 @@ public static class WorkflowGuideCatalog
             new WorkflowGuideRule("Supplier Payments & ERP-Synced Rows Settle in SQL Accounting",
                 "Supplier Payments are settled in SQL Accounting, and rows already synced or imported from it carry their ERP document reference and are read-only. Select the matching tax code (PSV 8%, PSV, PST, PST5, or blank for no tax)."),
         },
-        AccentColor: Color.FromArgb(180, 83, 9));
+        AccentColor: GuideManagerPalette.Claim.Base,
+        ManagerKey: "claim");
 
     // =========================================================================
     // LOOKUP
@@ -196,5 +201,50 @@ public static class WorkflowGuideCatalog
         string k = (managerKey ?? string.Empty).Trim().ToLowerInvariant();
         if (k.EndsWith("manager", StringComparison.Ordinal)) k = k[..^"manager".Length].Trim();
         return All.TryGetValue(k, out var spec) ? spec : null;
+    }
+}
+
+/// <summary>Official Microsoft Office "Paper" theme manager swatches (matches Portal cards and .xltx templates).</summary>
+public readonly record struct GuideManagerPalette(
+    string ManagerKey, Color Base, Color Tint80, Color Primary60, Color SubTopic40, Color Deep25, Color Dark50)
+{
+    private static Color H(int rgb) => Color.FromArgb((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+
+    public static GuideManagerPalette Schedule { get; } = new("schedule", H(0xF3A447), H(0xFDEDDA), H(0xFADBB5), H(0xF8C891), H(0xDD7E0E), H(0x93540A));
+    public static GuideManagerPalette Project { get; } = new("project", H(0xA5B592), H(0xEDF0E9), H(0xDBE1D3), H(0xC9D3BE), H(0x7D9263), H(0x536142));
+    public static GuideManagerPalette Staff { get; } = new("staff", H(0x809EC2), H(0xE6ECF3), H(0xCCD8E7), H(0xB3C5DA), H(0x4E75A3), H(0x344E6D));
+    public static GuideManagerPalette Vehicle { get; } = new("vehicle", H(0xE7BC29), H(0xFAF2D4), H(0xF5E4A9), H(0xF1D77F), H(0xB79315), H(0x7A620E));
+    public static GuideManagerPalette Claim { get; } = new("claim", H(0x9C85C0), H(0xEBE7F2), H(0xD7CEE6), H(0xC4B6D9), H(0x7153A1), H(0x4C376B));
+    public static GuideManagerPalette Default => Staff;
+
+    private static GuideManagerPalette? TryResolve(string? key)
+    {
+        string k = (key ?? string.Empty).Trim().ToLowerInvariant().Replace(" ", "");
+        if (k.EndsWith("manager", StringComparison.Ordinal)) k = k[..^"manager".Length];
+        return k switch
+        {
+            "schedule" => Schedule,
+            "project" => Project,
+            "staff" => Staff,
+            "vehicle" => Vehicle,
+            "claim" => Claim,
+            _ => null
+        };
+    }
+
+    public static GuideManagerPalette ForManager(string? managerKeyOrName) => TryResolve(managerKeyOrName) ?? Default;
+
+    public static GuideManagerPalette ForSpec(WorkflowGuideSpec spec) => ForAccentOrManager(spec.ManagerKey, spec.AccentColor);
+
+    public static GuideManagerPalette ForAccentOrManager(string? managerKey, Color? fallbackAccent)
+    {
+        var p = TryResolve(managerKey);
+        if (p.HasValue) return p.Value;
+        if (fallbackAccent is Color c)
+        {
+            foreach (var cand in new[] { Schedule, Project, Staff, Vehicle, Claim })
+                if (cand.Base.R == c.R && cand.Base.G == c.G && cand.Base.B == c.B) return cand;
+        }
+        return Default;
     }
 }

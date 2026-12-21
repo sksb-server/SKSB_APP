@@ -8,6 +8,8 @@ using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.RuntimeUI.RuleEngine;
 using SKSB_App.Core.RuntimeUI.TableRowManager;
 using SKSB_App.Core.RuntimeUI.Undo;
+using SKSB_App.Core.Types.Attributes;
+using SKSB_App.Core.WorkbookSave.Provenance;
 using SKSB_App.Core.WorkbookSave.Validation;
 
 public static class Arrow
@@ -546,6 +548,19 @@ public static class Arrow
                         {
                             WriteSelectedValueToCell(singleCell, targetItem, rule, prevText);
                             RuleEvaluator.ClearAutoDefaultStyle(singleCell);
+
+                            // SheetChange is suppressed here, so record provenance explicitly.
+                            if (table != null)
+                            {
+                                try
+                                {
+                                    if (rule.CalculateRule?.Mode == CalculationMode.DefaultOnly && rule.Sources.Length == 0)
+                                        ProvenanceHooks.OnDefaultAccepted(sheet, table, singleCell, targetItem.Raw);
+                                    else
+                                        ProvenanceHooks.OnUserEdit(sheet, table, singleCell);
+                                }
+                                catch { }
+                            }
                         }
                         finally
                         {
@@ -555,7 +570,9 @@ public static class Arrow
                         // Immediately run self-healing row pass (executes [ColumnSync], [ColumnDefault], [ColumnStateGuard])
                         if (table != null)
                         {
-                            RuleEvaluator.EvaluateAndHealRow(sheet, table, row, col);
+                            using (ProvenanceTracker.SuppressScope())
+                                RuleEvaluator.EvaluateAndHealRow(sheet, table, row, col);
+                            try { ProvenanceHooks.AfterRowEvaluated(sheet, table, row, col); } catch { }
                         }
 
                         // Events were suppressed for the write: let module observers (rollups etc.) know.

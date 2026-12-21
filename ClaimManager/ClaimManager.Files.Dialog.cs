@@ -193,12 +193,7 @@ internal sealed class ClaimFilesDialog : Form
         }
     }
 
-    private static string SafeFileName(string? name, string fallback)
-    {
-        string raw = string.IsNullOrWhiteSpace(name) ? fallback : name;
-        var invalid = Path.GetInvalidFileNameChars();
-        return string.Concat(raw.Select(ch => invalid.Contains(ch) ? '_' : ch));
-    }
+    private static string SafeFileName(string? name, string fallback) => FileShellHelper.SafeFileName(name, fallback);
 
     // =========================================================================
     // ACTIONS
@@ -214,7 +209,7 @@ internal sealed class ClaimFilesDialog : Form
                 MessageBox.Show(this, "The local file no longer exists on this PC.", "Claim Files", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
-            Process.Start(new ProcessStartInfo(it.Pending.LocalPath) { UseShellExecute = true });
+            FileShellHelper.OpenWithShell(it.Pending.LocalPath);
             return;
         }
 
@@ -222,7 +217,7 @@ internal sealed class ClaimFilesDialog : Form
         string path = Path.Combine(CacheDir, $"{link.FileId}_{SafeFileName(link.FileName, "file")}");
         using (LoadingOverlay.BeginScope("Claim Manager — View File", $"Downloading '{link.FileName}'…", operationKey: "Claim Manager — Downloading Claim File"))
             Task.Run(() => ProjectFileClient.DownloadFileToPathAsync(link.FileId, path, makeReadOnly: true)).GetAwaiter().GetResult();
-        Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+        FileShellHelper.OpenWithShell(path);
     }
 
     private void DownloadSelected()

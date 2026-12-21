@@ -35,7 +35,7 @@ public static class GeminiClient
         || msg.Contains("invalid argument", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Builds <c>generationConfig</c>; Gemini 3/4 use <c>thinkingLevel</c> and no longer accepts <c>temperature</c>.</summary>
-    private static JsonObject BuildGenerationConfig(string modelName, JsonObject? responseSchema, int maxOutputTokens, bool withThinkingCfg)
+    private static JsonObject BuildGenerationConfig(string modelName, JsonObject? responseSchema, int maxOutputTokens, bool withThinkingCfg, string thinkingLevel = "low")
     {
         bool usesThinkingLevel = modelName.StartsWith("gemini-4", StringComparison.OrdinalIgnoreCase)
             || modelName.StartsWith("gemini-3", StringComparison.OrdinalIgnoreCase);
@@ -48,7 +48,7 @@ public static class GeminiClient
         if (responseSchema != null) gen["responseSchema"] = responseSchema.DeepClone();
         if (withThinkingCfg)
             gen["thinkingConfig"] = usesThinkingLevel
-                ? new JsonObject { ["thinkingLevel"] = "low" }
+                ? new JsonObject { ["thinkingLevel"] = string.IsNullOrWhiteSpace(thinkingLevel) ? "low" : thinkingLevel.Trim().ToLowerInvariant() }
                 : new JsonObject { ["thinkingBudget"] = 0 };
         return gen;
     }
@@ -83,7 +83,7 @@ public static class GeminiClient
     /// </summary>
     public static async Task<string> ExtractJsonFromDocumentAsync(string apiKey, string model, byte[] fileBytes, string mimeType, string prompt,
         string? systemInstruction, JsonObject? responseSchema = null, int maxOutputTokens = 8192, CancellationToken ct = default,
-        AiUserSignature? userSignature = null)
+        AiUserSignature? userSignature = null, string thinkingLevel = "low")
     {
         var sig = userSignature ?? AiUserSignature.RequireCurrent();
         if (sig.UserId <= 0) throw new InvalidOperationException("User signature is required for all AI calls.");
@@ -104,7 +104,7 @@ public static class GeminiClient
                 $"The {kind} is {fileBytes.Length / (1024.0 * 1024.0):N1} MB; the import limit is 20 MB. Please compress or split the file.");
 
         string modelName = string.IsNullOrWhiteSpace(model) ? AiSettingsRepository.DefaultGeminiModel : model.Trim();
-        string url = $"{BaseUrl}{Uri.EscapeDataString(modelName)}:generateContent";
+        var modelsToTry = BuildModelsToTry(modelName);
 
         var (sendBytes, sendMime) = PrepareDocumentForRequest(fileBytes, mime);
         string base64 = Convert.ToBase64String(sendBytes);
@@ -114,9 +114,9 @@ public static class GeminiClient
             : prompt ?? string.Empty;
         systemInstruction = AiUserSignature.InjectIntoSystemInstruction(systemInstruction, sig);
 
-        string BuildBody(bool withThinkingCfg)
+        string BuildBody(string currentModel, bool withThinkingCfg)
         {
-            var gen = BuildGenerationConfig(modelName, responseSchema, maxOutputTokens, withThinkingCfg);
+            var gen = BuildGenerationConfig(currentModel, responseSchema, maxOutputTokens, withThinkingCfg, thinkingLevel);
 
             var body = new JsonObject
             {
@@ -138,11 +138,12 @@ public static class GeminiClient
             return body.ToJsonString();
         }
 
-        async Task<(bool Ok, int Status, string Reason, string Text)> SendAsync(bool withThinkingCfg)
+        async Task<(bool Ok, int Status, string Reason, string Text)> SendAsync(string currentModel, bool withThinkingCfg)
         {
+            string url = $"{BaseUrl}{Uri.EscapeDataString(currentModel)}:generateContent";
             using var request = new HttpRequestMessage(HttpMethod.Post, url)
             {
-                Content = new StringContent(BuildBody(withThinkingCfg), Encoding.UTF8, "application/json")
+                Content = new StringContent(BuildBody(currentModel, withThinkingCfg), Encoding.UTF8, "application/json")
             };
             request.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey.Trim());
             try
@@ -153,37 +154,83 @@ public static class GeminiClient
             }
             catch (TaskCanceledException) when (!ct.IsCancellationRequested)
             {
-                throw new InvalidOperationException("The document reading request timed out after 90 seconds. Please try again.");
+                throw new TransientModelException("The document reading request timed out after 90 seconds. Please try again.");
             }
             catch (HttpRequestException ex)
             {
-                throw new InvalidOperationException($"Could not reach the document reader service: {ex.Message}");
+                throw new TransientModelException($"Could not reach the document reader service: {ex.Message}");
             }
         }
 
-        bool useThinkingCfg = !_modelsWithoutThinkingBudget.ContainsKey(modelName);
-        var res = await SendAsync(useThinkingCfg).ConfigureAwait(false);
-        if (!res.Ok && res.Status == 400 && useThinkingCfg
-            && IsThinkingRejection(TryReadErrorMessage(res.Text)))
+        for (int i = 0; i < modelsToTry.Count; i++)
         {
-            _modelsWithoutThinkingBudget[modelName] = true;
-            res = await SendAsync(false).ConfigureAwait(false);
+            string currentModel = modelsToTry[i];
+            bool hasNext = i < modelsToTry.Count - 1;
+            bool useThinkingCfg = !_modelsWithoutThinkingBudget.ContainsKey(currentModel);
+            (bool Ok, int Status, string Reason, string Text) res;
+            try
+            {
+                res = await SendAsync(currentModel, useThinkingCfg).ConfigureAwait(false);
+                if (!res.Ok && res.Status == 400 && useThinkingCfg
+                    && IsThinkingRejection(TryReadErrorMessage(res.Text)))
+                {
+                    _modelsWithoutThinkingBudget[currentModel] = true;
+                    res = await SendAsync(currentModel, false).ConfigureAwait(false);
+                }
+            }
+            catch (TransientModelException ex) when (hasNext)
+            {
+                AppLogger.Warn($"[GeminiClient] Model {currentModel} failed ({ex.Message}); trying fallback {modelsToTry[i + 1]}.");
+                continue;
+            }
+
+            if (!res.Ok)
+            {
+                if (hasNext && IsFallbackStatus(res.Status))
+                {
+                    AppLogger.Warn($"[GeminiClient] Model {currentModel} returned {res.Status}; trying fallback {modelsToTry[i + 1]}.");
+                    continue;
+                }
+                string detail = TryReadErrorMessage(res.Text);
+                throw new InvalidOperationException(
+                    $"Document reading failed ({res.Status} {res.Reason})" + (detail.Length > 0 ? $": {detail}" : "."));
+            }
+
+            LogUsage(currentModel, res.Text, sig);
+
+            string? json = TryReadCandidateText(res.Text);
+            if (string.IsNullOrWhiteSpace(json))
+                throw new InvalidOperationException("Could not read the document (it may be unreadable or unsupported).");
+
+            return StripCodeFences(json);
         }
 
-        if (!res.Ok)
+        throw new InvalidOperationException("Document reading failed: no model available.");
+    }
+
+    /// <summary>Timeout / network failure; an <see cref="InvalidOperationException"/> so callers see the original message when no fallback remains.</summary>
+    private sealed class TransientModelException(string message) : InvalidOperationException(message);
+
+    private static bool IsFallbackStatus(int status) => status is 404 or 429 or 500 or 502 or 503 or 504;
+
+    /// <summary>Primary model first, then configured fallbacks (case-insensitive dedup, blanks ignored).</summary>
+    private static List<string> BuildModelsToTry(string primary)
+    {
+        var list = new List<string> { primary };
+        IReadOnlyList<string> fallbacks;
+        try { fallbacks = AiSettingsRepository.GetGeminiFallbackModels(); }
+        catch (Exception ex)
         {
-            string detail = TryReadErrorMessage(res.Text);
-            throw new InvalidOperationException(
-                $"Document reading failed ({res.Status} {res.Reason})" + (detail.Length > 0 ? $": {detail}" : "."));
+            AppLogger.Warn($"[GeminiClient] Could not load fallback models ({ex.Message}).");
+            return list;
         }
-
-        LogUsage(modelName, res.Text, sig);
-
-        string? json = TryReadCandidateText(res.Text);
-        if (string.IsNullOrWhiteSpace(json))
-            throw new InvalidOperationException("Could not read the document (it may be unreadable or unsupported).");
-
-        return StripCodeFences(json);
+        foreach (var m in fallbacks)
+        {
+            if (string.IsNullOrWhiteSpace(m)) continue;
+            string t = m.Trim();
+            if (!list.Contains(t, StringComparer.OrdinalIgnoreCase)) list.Add(t);
+        }
+        return list;
     }
 
     /// <summary>Text-only JSON generation (no document); same endpoint, retry and parsing rules as document extraction.</summary>
@@ -198,12 +245,12 @@ public static class GeminiClient
             throw new InvalidOperationException("AI service is not configured.");
 
         string modelName = string.IsNullOrWhiteSpace(model) ? AiSettingsRepository.DefaultGeminiModel : model.Trim();
-        string url = $"{BaseUrl}{Uri.EscapeDataString(modelName)}:generateContent";
+        var modelsToTry = BuildModelsToTry(modelName);
         systemInstruction = AiUserSignature.InjectIntoSystemInstruction(systemInstruction, sig);
 
-        string BuildBody(bool withThinkingCfg)
+        string BuildBody(string currentModel, bool withThinkingCfg)
         {
-            var gen = BuildGenerationConfig(modelName, responseSchema, maxOutputTokens, withThinkingCfg);
+            var gen = BuildGenerationConfig(currentModel, responseSchema, maxOutputTokens, withThinkingCfg);
 
             var body = new JsonObject
             {
@@ -221,11 +268,12 @@ public static class GeminiClient
             return body.ToJsonString();
         }
 
-        async Task<(bool Ok, int Status, string Reason, string Text)> SendAsync(bool withThinkingCfg)
+        async Task<(bool Ok, int Status, string Reason, string Text)> SendAsync(string currentModel, bool withThinkingCfg)
         {
+            string url = $"{BaseUrl}{Uri.EscapeDataString(currentModel)}:generateContent";
             using var request = new HttpRequestMessage(HttpMethod.Post, url)
             {
-                Content = new StringContent(BuildBody(withThinkingCfg), Encoding.UTF8, "application/json")
+                Content = new StringContent(BuildBody(currentModel, withThinkingCfg), Encoding.UTF8, "application/json")
             };
             request.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey.Trim());
             try
@@ -236,37 +284,58 @@ public static class GeminiClient
             }
             catch (TaskCanceledException) when (!ct.IsCancellationRequested)
             {
-                throw new InvalidOperationException("The AI request timed out after 90 seconds. Please try again.");
+                throw new TransientModelException("The AI request timed out after 90 seconds. Please try again.");
             }
             catch (HttpRequestException ex)
             {
-                throw new InvalidOperationException($"Could not reach the AI service: {ex.Message}");
+                throw new TransientModelException($"Could not reach the AI service: {ex.Message}");
             }
         }
 
-        bool useThinkingCfg = !_modelsWithoutThinkingBudget.ContainsKey(modelName);
-        var res = await SendAsync(useThinkingCfg).ConfigureAwait(false);
-        if (!res.Ok && res.Status == 400 && useThinkingCfg
-            && IsThinkingRejection(TryReadErrorMessage(res.Text)))
+        for (int i = 0; i < modelsToTry.Count; i++)
         {
-            _modelsWithoutThinkingBudget[modelName] = true;
-            res = await SendAsync(false).ConfigureAwait(false);
+            string currentModel = modelsToTry[i];
+            bool hasNext = i < modelsToTry.Count - 1;
+            bool useThinkingCfg = !_modelsWithoutThinkingBudget.ContainsKey(currentModel);
+            (bool Ok, int Status, string Reason, string Text) res;
+            try
+            {
+                res = await SendAsync(currentModel, useThinkingCfg).ConfigureAwait(false);
+                if (!res.Ok && res.Status == 400 && useThinkingCfg
+                    && IsThinkingRejection(TryReadErrorMessage(res.Text)))
+                {
+                    _modelsWithoutThinkingBudget[currentModel] = true;
+                    res = await SendAsync(currentModel, false).ConfigureAwait(false);
+                }
+            }
+            catch (TransientModelException ex) when (hasNext)
+            {
+                AppLogger.Warn($"[GeminiClient] Model {currentModel} failed ({ex.Message}); trying fallback {modelsToTry[i + 1]}.");
+                continue;
+            }
+
+            if (!res.Ok)
+            {
+                if (hasNext && IsFallbackStatus(res.Status))
+                {
+                    AppLogger.Warn($"[GeminiClient] Model {currentModel} returned {res.Status}; trying fallback {modelsToTry[i + 1]}.");
+                    continue;
+                }
+                string detail = TryReadErrorMessage(res.Text);
+                throw new InvalidOperationException(
+                    $"AI request failed ({res.Status} {res.Reason})" + (detail.Length > 0 ? $": {detail}" : "."));
+            }
+
+            LogUsage(currentModel, res.Text, sig);
+
+            string? json = TryReadCandidateText(res.Text);
+            if (string.IsNullOrWhiteSpace(json))
+                throw new InvalidOperationException("The AI service returned an empty response.");
+
+            return StripCodeFences(json);
         }
 
-        if (!res.Ok)
-        {
-            string detail = TryReadErrorMessage(res.Text);
-            throw new InvalidOperationException(
-                $"AI request failed ({res.Status} {res.Reason})" + (detail.Length > 0 ? $": {detail}" : "."));
-        }
-
-        LogUsage(modelName, res.Text, sig);
-
-        string? json = TryReadCandidateText(res.Text);
-        if (string.IsNullOrWhiteSpace(json))
-            throw new InvalidOperationException("The AI service returned an empty response.");
-
-        return StripCodeFences(json);
+        throw new InvalidOperationException("AI request failed: no model available.");
     }
 
     /// <summary>
@@ -312,13 +381,17 @@ public static class GeminiClient
     }
 
     private static void LogUsage(string modelName, string responseJson, AiUserSignature sig)
+        => LogTokenUsage(modelName, responseJson, $"user={sig.Username}(uid={sig.UserId}) ");
+
+    /// <summary>Logs one compact token-usage line from <c>usageMetadata</c> (counts only; never content or keys). No-op if absent.</summary>
+    private static void LogTokenUsage(string modelName, string jsonBody, string userTag = "")
     {
         try
         {
-            using var doc = JsonDocument.Parse(responseJson);
-            if (!doc.RootElement.TryGetProperty("usageMetadata", out var u)) return;
+            using var doc = JsonDocument.Parse(jsonBody);
+            if (!doc.RootElement.TryGetProperty("usageMetadata", out var u) || u.ValueKind != JsonValueKind.Object) return;
             long Get(string n) => u.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out long l) ? l : 0;
-            AppLogger.Info($"[GeminiClient] user={sig.Username}(uid={sig.UserId}) model={modelName} tokens: in={Get("promptTokenCount")} out={Get("candidatesTokenCount")} think={Get("thoughtsTokenCount")} total={Get("totalTokenCount")}");
+            AppLogger.Info($"[GeminiClient] {userTag}model={modelName} tokens: in={Get("promptTokenCount")} out={Get("candidatesTokenCount")} think={Get("thoughtsTokenCount")} cached={Get("cachedContentTokenCount")} total={Get("totalTokenCount")}");
         }
         catch (JsonException) { }
     }

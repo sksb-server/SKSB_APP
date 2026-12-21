@@ -2,6 +2,7 @@
 
 using ExcelDna.Integration;
 using SKSB_App.Core.Integration.Database;
+using SKSB_App.Core.RuntimeUI.FileButton;
 using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
@@ -180,12 +181,33 @@ internal static partial class SheetMapper
         var result = WorkbookMapper.ExtractMasterAndChildrenWithDiagnostics(Mapping);
         if (result.Data != null)
         {
+            foreach (var v in result.Data) StampReviewChanges(v);
             try { EnforceVehiclePendingDocumentUntilFile(result.Data, result.Warnings); }
             catch (Exception ex) { SKSB_App.Core.Diagnostics.AppLogger.Warn($"[VehicleManager] Draft gate skipped: {ex.Message}"); }
-            try { AppendProofWarnings(result.Data, result.Warnings); }
+            try { AppendProofWarnings(result.Data, result.Errors, result.Warnings); }
             catch (Exception ex) { SKSB_App.Core.Diagnostics.AppLogger.Warn($"[VehicleManager] Proof warnings skipped: {ex.Message}"); }
         }
         return result;
+    }
+
+    /// <summary>Stamps ReviewedBy / ReviewedAt on child rows whose ReviewStatus differs from the saved baseline (or new rows entered non-Approved).</summary>
+    private static void StampReviewChanges(VehicleRecord v)
+    {
+        void Stamp(string table, long id, IReviewableRow r)
+        {
+            if (r == null) return;
+            bool changed = ServerSyncCommands.TryGetBaselineReview(table, id, out var baseline)
+                ? baseline != r.ReviewStatus
+                : id <= 0 && r.ReviewStatus != ReviewStatus.Approved;
+            if (!changed) return;
+            r.ReviewedBy = SKSB_App.Core.Integration.Auth.AuthContext.ResolvedUsername;
+            r.ReviewedAt = DateTime.UtcNow;
+        }
+        foreach (var p in v.Permits ?? new()) Stamp("permit", p.PermitID, p);
+        foreach (var r in v.RoadTaxes ?? new()) Stamp("road_tax", r.RoadTaxID, r);
+        foreach (var i in v.Inspections ?? new()) Stamp("inspection", i.InspectionID, i);
+        foreach (var i in v.Insurances ?? new()) Stamp("insurance", i.InsuranceID, i);
+        foreach (var o in v.OdometerLogs ?? new()) Stamp("odometer", o.OdometerID, o);
     }
 
     /// <summary>
@@ -299,72 +321,126 @@ internal static partial class SheetMapper
     };
 
     // =========================================================================
-    // 3. PROOF WARNINGS (non-blocking; all rows including existing DB rows)
+    // 3. PROOF RULES (unified Core SourceFilePolicy + personal local child Drafts)
     // =========================================================================
     private sealed record TableIndex(string Sheet, int BodyTop, int FirstCol, Dictionary<string, int> Cols, Dictionary<long, int> RowById);
 
-    /// <summary>Resolves sheet / row / column of a row's cell; falls back to (default sheet, 0, 0) when not locatable.</summary>
-    private sealed class ProofLocator
+    private static ChildSourceFileRule<VehicleRecord, TChild> ComplianceRule<TChild>(
+        string scopeKey, string excelTable, string[] aliases, string idHeader,
+        Func<VehicleRecord, List<TChild>> get, Action<VehicleRecord, List<TChild>> set,
+        Func<TChild, long> getId, Action<TChild, long> setId,
+        Func<TChild, bool> isSaved, Func<TChild, bool> isCoreModified,
+        Func<TChild, bool> isExempt, Func<TChild, bool> hasProof,
+        Func<VehicleRecord, TChild, string> describe, Action<TChild> markDraft,
+        Func<List<TChild>, List<TChild>> order) where TChild : VehicleChildRecord => new()
     {
-        private readonly object? _wb;
-        private readonly Dictionary<string, TableIndex?> _cache = new();
-        public ProofLocator(object? wb) { _wb = wb; }
+        ScopeKey = scopeKey,
+        ExcelTable = excelTable,
+        SheetAliases = aliases,
+        IdHeader = idHeader,
+        GetCollection = get,
+        SetCollection = set,
+        GetId = getId,
+        SetId = setId,
+        GetParentKey = v => VehiclePlateHelper.NormalizePlate(v.VehiclePlate),
+        GetChildParentKey = c => VehiclePlateHelper.NormalizePlate(c.VehiclePlate),
+        BackfillFromParent = (v, c) => { if (string.IsNullOrWhiteSpace(c.VehiclePlate)) c.VehiclePlate = v.VehiclePlate; },
+        OrderChildren = order,
+        IsValidRow = c => !string.IsNullOrWhiteSpace(c.VehiclePlate),
+        IsSavedServerRow = isSaved,
+        IsCoreModified = isCoreModified,
+        IsExempt = isExempt,
+        HasProof = hasProof,
+        DescribeRow = describe,
+        OnMarkAsLocalDraft = markDraft
+    };
 
-        public (string Sheet, int Row, int Col) Locate(string table, string[] aliases, string idHeader, long id, string header)
-        {
-            var idx = Get(table, aliases, idHeader);
-            if (idx == null) return (aliases[0], 0, 0);
-            if (id <= 0 || !idx.Cols.TryGetValue(TableMapper.NormalizeHeader(header), out int c) || !idx.RowById.TryGetValue(id, out int r))
-                return (idx.Sheet, 0, 0);
-            return (idx.Sheet, idx.BodyTop + r - 1, idx.FirstCol + c - 1);
-        }
+    private static readonly ChildSourceFileRule<VehicleRecord, VehicleInsurance> InsuranceFileRule = ComplianceRule<VehicleInsurance>(
+        "vehicle_insurances", "InsurancesTable", InsuranceAliases, "Insurance Renewal ID",
+        v => v.Insurances, (v, l) => v.Insurances = l, r => r.InsuranceID, (r, id) => r.InsuranceID = id,
+        r => ServerSyncCommands.IsSavedInsurance(r.InsuranceID), ServerSyncCommands.IsInsuranceCoreModified,
+        r => ComplianceFilesCoordinator.IsExemptRow(r), r => ComplianceFilesCoordinator.HasProofFor(r),
+        (v, r) => $"Insurance {VehiclePlateHelper.NormalizePlate(v.VehiclePlate)} ({r.RenewDate:dd/MM/yyyy})",
+        r => r.SourceFileDisplay = FileButtonCellStyler.DraftAttachLabel,
+        list => list.OrderByDescending(i => i.RenewDate).ThenByDescending(i => i.InsuranceID).ToList());
 
-        private TableIndex? Get(string table, string[] aliases, string idHeader)
+    private static readonly ChildSourceFileRule<VehicleRecord, VehiclePermit> PermitFileRule = ComplianceRule<VehiclePermit>(
+        "vehicle_permits", "PermitsTable", PermitAliases, "Permit ID",
+        v => v.Permits, (v, l) => v.Permits = l, r => r.PermitID, (r, id) => r.PermitID = id,
+        r => ServerSyncCommands.IsSavedPermit(r.PermitID), ServerSyncCommands.IsPermitCoreModified,
+        r => ComplianceFilesCoordinator.IsExemptRow(r), r => ComplianceFilesCoordinator.HasProofFor(r),
+        (v, r) => $"Permit {VehiclePlateHelper.NormalizePlate(v.VehiclePlate)} ({r.RenewDate:dd/MM/yyyy})",
+        r => r.SourceFileDisplay = FileButtonCellStyler.DraftAttachLabel,
+        list => list.OrderByDescending(p => p.RenewDate).ThenByDescending(p => p.PermitID).ToList());
+
+    private static readonly ChildSourceFileRule<VehicleRecord, RoadTax> RoadTaxFileRule = ComplianceRule<RoadTax>(
+        "vehicle_road_taxes", "RoadTaxesTable", RoadTaxAliases, "Road Tax ID",
+        v => v.RoadTaxes, (v, l) => v.RoadTaxes = l, r => r.RoadTaxID, (r, id) => r.RoadTaxID = id,
+        r => ServerSyncCommands.IsSavedRoadTax(r.RoadTaxID), ServerSyncCommands.IsRoadTaxCoreModified,
+        r => ComplianceFilesCoordinator.IsExemptRow(r), r => ComplianceFilesCoordinator.HasProofFor(r),
+        (v, r) => $"Road tax {VehiclePlateHelper.NormalizePlate(v.VehiclePlate)} ({r.RenewDate:dd/MM/yyyy})",
+        r => r.SourceFileDisplay = FileButtonCellStyler.DraftAttachLabel,
+        list => list.OrderByDescending(r => r.RenewDate).ThenByDescending(r => r.RoadTaxID).ToList());
+
+    private static readonly ChildSourceFileRule<VehicleRecord, Inspection> InspectionFileRule = ComplianceRule<Inspection>(
+        "vehicle_inspections", "InspectionsTable", InspectionAliases, "Inspection ID",
+        v => v.Inspections, (v, l) => v.Inspections = l, r => r.InspectionID, (r, id) => r.InspectionID = id,
+        r => ServerSyncCommands.IsSavedInspection(r.InspectionID), ServerSyncCommands.IsInspectionCoreModified,
+        r => ComplianceFilesCoordinator.IsExemptRow(r), r => ComplianceFilesCoordinator.HasProofFor(r),
+        (v, r) => $"Inspection {VehiclePlateHelper.NormalizePlate(v.VehiclePlate)} ({r.ScheduleDateIn:dd/MM/yyyy})",
+        r => r.SourceFileDisplay = FileButtonCellStyler.DraftAttachLabel,
+        list => list.OrderByDescending(i => i.ScheduleDateIn).ThenByDescending(i => i.InspectionID).ToList());
+
+    private static readonly ChildSourceFileRule<VehicleRecord, OdometerLog> OdometerFileRule = ComplianceRule<OdometerLog>(
+        "vehicle_odometers", "OdometersTable", OdometerAliases, "Fuel Transaction ID",
+        v => v.OdometerLogs, (v, l) => v.OdometerLogs = l, o => o.OdometerID, (o, id) => o.OdometerID = id,
+        o => ServerSyncCommands.IsSavedOdometerRow(o.OdometerID), ServerSyncCommands.IsOdometerCoreModified,
+        OdometerFilesCoordinator.IsExemptRow, OdometerFilesCoordinator.HasProofFor,
+        (v, o) => $"Fuel transaction {VehiclePlateHelper.NormalizePlate(v.VehiclePlate)} ({o.Date:dd/MM/yyyy})",
+        o => o.SourceFileDisplay = FileButtonCellStyler.DraftAttachLabel,
+        list => list.OrderByDescending(o => o.Date).ThenByDescending(o => o.OdometerID).ToList());
+
+    /// <summary>
+    /// Save: strips new, non-exempt, file-less compliance / fuel rows from the server-bound lists into personal local
+    /// Drafts (<paramref name="allowClearDrafts"/> false keeps existing Drafts when nothing new was partitioned).
+    /// </summary>
+    internal static void PartitionAndPersistChildDrafts(List<VehicleRecord> vehicles, bool allowClearDrafts)
+    {
+        if (vehicles == null) return;
+        try
         {
-            if (_cache.TryGetValue(table, out var cached)) return cached;
-            TableIndex? built = null;
-            try
-            {
-                if (_wb != null)
-                {
-                    dynamic? ws = SheetMapperHelper.ResolveSheetSafely(_wb, aliases, aliases[0]);
-                    dynamic? lo = null;
-                    if (ws != null) { try { lo = ws.ListObjects[table]; } catch { } }
-                    dynamic? body = lo?.DataBodyRange;
-                    if (ws != null && lo != null && body != null)
-                    {
-                        int rows = (int)body.Rows.Count, colCount = (int)lo.Range.Columns.Count;
-                        object[,] hdr = TableMapper.GetRange2DValues((object)lo.HeaderRowRange, 1, colCount);
-                        var cols = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-                        for (int c = 1; c <= colCount; c++)
-                            cols.TryAdd(TableMapper.NormalizeHeader(hdr[1, c]?.ToString() ?? string.Empty), c);
-                        var byId = new Dictionary<long, int>();
-                        if (cols.TryGetValue(TableMapper.NormalizeHeader(idHeader), out int idCol))
-                        {
-                            object[,] grid = TableMapper.GetRange2DValues((object)body, rows, colCount);
-                            for (int r = 1; r <= rows; r++)
-                                if (TableMapper.ConvertValue(grid[r, idCol], typeof(long)) is long l && l > 0) byId.TryAdd(l, r);
-                        }
-                        built = new TableIndex((string)ws.Name, (int)body.Row, (int)lo.Range.Column, cols, byId);
-                    }
-                }
-            }
-            catch (Exception ex) { SKSB_App.Core.Diagnostics.AppLogger.Warn($"[VehicleManager] Proof locator skipped for {table}: {ex.Message}"); }
-            _cache[table] = built;
-            return built;
+            SourceFilePolicy.PartitionAndPersistDrafts(vehicles, InsuranceFileRule, allowClearDrafts);
+            SourceFilePolicy.PartitionAndPersistDrafts(vehicles, PermitFileRule, allowClearDrafts);
+            SourceFilePolicy.PartitionAndPersistDrafts(vehicles, RoadTaxFileRule, allowClearDrafts);
+            SourceFilePolicy.PartitionAndPersistDrafts(vehicles, InspectionFileRule, allowClearDrafts);
+            SourceFilePolicy.PartitionAndPersistDrafts(vehicles, OdometerFileRule, allowClearDrafts);
         }
+        catch (Exception ex) { SKSB_App.Core.Diagnostics.AppLogger.Warn($"[VehicleManager] Child draft partition skipped: {ex.Message}"); }
+    }
+
+    /// <summary>Load: merges persisted personal child Drafts back under temporary IDs (after baselines are captured).</summary>
+    internal static void MergePersistedChildDrafts(List<VehicleRecord> vehicles)
+    {
+        if (vehicles == null || vehicles.Count == 0) return;
+        try
+        {
+            SourceFilePolicy.MergePersistedDrafts(vehicles, InsuranceFileRule);
+            SourceFilePolicy.MergePersistedDrafts(vehicles, PermitFileRule);
+            SourceFilePolicy.MergePersistedDrafts(vehicles, RoadTaxFileRule);
+            SourceFilePolicy.MergePersistedDrafts(vehicles, InspectionFileRule);
+            SourceFilePolicy.MergePersistedDrafts(vehicles, OdometerFileRule);
+        }
+        catch (Exception ex) { SKSB_App.Core.Diagnostics.AppLogger.Warn($"[VehicleManager] Child draft merge skipped: {ex.Message}"); }
     }
 
     /// <summary>
-    /// Adds non-blocking warnings for closed / settled rows that lack proof: a Source File (fuel, insurance, permit,
-    /// road tax, inspection) or a linked Claim ID (maintenance, service, insurance claim). Forecast / open states are exempt.
+    /// Source File proof for the 5 file-backed child tables runs through Core's SourceFilePolicy (saved rows: Error on
+    /// core edits without proof, else Warning; new rows: Warning + kept as local Draft). Closed / settled maintenance,
+    /// service and insurance-claim rows still warn when they lack a linked Claim ID. Forecast / open states are exempt.
     /// </summary>
-    private static void AppendProofWarnings(List<VehicleRecord> data, List<ValidationIssue> warnings)
+    private static void AppendProofWarnings(List<VehicleRecord> data, List<ValidationIssue> errors, List<ValidationIssue> warnings)
     {
-        object? wb = null;
-        try { wb = ((dynamic)ExcelDnaUtil.Application).ActiveWorkbook; } catch { }
-        var loc = new ProofLocator(wb);
-        const string SrcHeader = "Source File";
+        var loc = ProofLocator.CreateForActiveWorkbook();
         const string ClaimHeader = "Claim ID";
         const string ProjectHeader = "Project Code";
 
@@ -372,14 +448,6 @@ internal static partial class SheetMapper
         {
             var (sheet, row, col) = loc.Locate(table, aliases, idHeader, id, header);
             warnings.Add(new ValidationIssue(ValidationSeverity.Warning, sheet, table, row, col, header, message));
-        }
-
-        void CheckFile(object rowObj, string table, string[] aliases, string idHeader, long id, string label)
-        {
-            if (!ComplianceFilesCoordinator.TryDescribeForProof(rowObj, out long? fileId, out var db)) return;
-            bool hasFile = fileId is > 0 || ComplianceFilesCoordinator.GetServerFile(db, id).FileId is > 0;
-            if (hasFile || ComplianceFilesCoordinator.HasPendingFor(rowObj)) return;
-            Warn(table, aliases, idHeader, id, SrcHeader, $"{label} has no proof — attach a Source File.");
         }
 
         void CheckClaim(string? projectCode, string? claimIds, string direction, string table, string[] aliases, string idHeader, long id, string label)
@@ -403,31 +471,17 @@ internal static partial class SheetMapper
             }
         }
 
+        // Source File proof (5 file-backed child tables) via Core's unified policy; skipped entirely while offline.
+        bool offline = ServerEnvironment.IsOffline;
+        SourceFilePolicy.ValidateTable(data, InsuranceFileRule, loc, errors, warnings, offline);
+        SourceFilePolicy.ValidateTable(data, PermitFileRule, loc, errors, warnings, offline);
+        SourceFilePolicy.ValidateTable(data, RoadTaxFileRule, loc, errors, warnings, offline);
+        SourceFilePolicy.ValidateTable(data, InspectionFileRule, loc, errors, warnings, offline);
+        SourceFilePolicy.ValidateTable(data, OdometerFileRule, loc, errors, warnings, offline);
+
         foreach (var v in data)
         {
             string plate = VehiclePlateHelper.NormalizePlate(v.VehiclePlate);
-
-            foreach (var r in v.Insurances ?? new List<VehicleInsurance>())
-                if (r.Status is InsuranceStatus.Active or InsuranceStatus.Expired)
-                    CheckFile(r, "InsurancesTable", InsuranceAliases, "Insurance Renewal ID", r.InsuranceID, $"Insurance {plate} ({r.RenewDate:dd/MM/yyyy})");
-            foreach (var r in v.Permits ?? new List<VehiclePermit>())
-                if (r.Status is VehiclePermitStatus.Active or VehiclePermitStatus.Expired)
-                    CheckFile(r, "PermitsTable", PermitAliases, "Permit ID", r.PermitID, $"Permit {plate} ({r.RenewDate:dd/MM/yyyy})");
-            foreach (var r in v.RoadTaxes ?? new List<RoadTax>())
-                if (r.Status is RoadTaxStatus.Active or RoadTaxStatus.Expired)
-                    CheckFile(r, "RoadTaxesTable", RoadTaxAliases, "Road Tax ID", r.RoadTaxID, $"Road tax {plate} ({r.RenewDate:dd/MM/yyyy})");
-            foreach (var r in v.Inspections ?? new List<Inspection>())
-                if (r.Status is InspectionStatus.Completed or InspectionStatus.Expired)
-                    CheckFile(r, "InspectionsTable", InspectionAliases, "Inspection ID", r.InspectionID, $"Inspection {plate} ({r.ScheduleDateIn:dd/MM/yyyy})");
-
-            foreach (var o in v.OdometerLogs ?? new List<OdometerLog>())
-            {
-                if (o.Amount <= 0m) continue;
-                bool hasFile = o.SourceFileId is > 0 || OdometerFilesCoordinator.GetServerFile(o.OdometerID).FileId is > 0;
-                if (hasFile || OdometerFilesCoordinator.HasPendingFor(o.OdometerID, OdometerFilesCoordinator.SignatureOf(o))) continue;
-                Warn("OdometersTable", OdometerAliases, "Fuel Transaction ID", o.OdometerID, SrcHeader,
-                    $"Fuel transaction {plate} ({o.Date:dd/MM/yyyy}) has no proof — attach the fuel statement as Source File.");
-            }
 
             const string Out = ClaimDirections.Out, In = ClaimDirections.In;
 

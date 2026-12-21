@@ -5,6 +5,7 @@ using System.Text;
 using Dapper;
 using Npgsql;
 using SKSB_App.Core.Integration.Database;
+using SKSB_App.Core.Localization;
 
 /// <summary>PostgreSQL-backed auth repository (<c>app.*</c> schema). Admin accounts require password sign-in (never auto-logged-in or cached offline).</summary>
 public static class AuthRepository
@@ -82,6 +83,18 @@ public static class AuthRepository
             try { conn.Execute("ALTER TABLE IF EXISTS app.known_devices ADD COLUMN IF NOT EXISTS wol_interface VARCHAR(32);"); } catch (PostgresException) { }
             try { conn.Execute("ALTER TABLE IF EXISTS public.staff_telegram_links ADD COLUMN IF NOT EXISTS preferred_language VARCHAR(16);"); } catch (PostgresException) { }
             try { conn.Execute("ALTER TABLE IF EXISTS public.staff_telegram_links ADD COLUMN IF NOT EXISTS language_locked BOOLEAN NOT NULL DEFAULT FALSE;"); } catch (PostgresException) { }
+        try
+        {
+            conn.Execute(@"
+                UPDATE app.users u
+                SET staff_id = stl.staff_id, updated_at = CURRENT_TIMESTAMP
+                FROM public.staff_telegram_links stl
+                WHERE u.staff_id IS NULL
+                  AND stl.user_id = u.user_id
+                  AND stl.staff_id > 0
+                  AND NOT EXISTS (SELECT 1 FROM app.users u2 WHERE u2.staff_id = stl.staff_id);");
+        }
+        catch (PostgresException) { }
             if (conn.ExecuteScalar<int?>("SELECT 1 FROM app.users WHERE username = 'he'") == null)
             {
                 conn.Execute(@"
@@ -106,7 +119,7 @@ public static class AuthRepository
     private const string UsersFrom = "app.users u LEFT JOIN staff_master s ON s.staff_id = u.staff_id";
 
     private const string UserCols = @"u.user_id, u.staff_id, u.username,
-        COALESCE(NULLIF(TRIM(s.short_name), ''), u.display_name) AS display_name,
+        COALESCE(NULLIF(TRIM(s.nickname), ''), NULLIF(TRIM(s.short_name), ''), u.display_name) AS display_name,
         COALESCE(NULLIF(TRIM(s.email), ''), u.email) AS email,
         u.email_notify_mode, u.fallback_managers, u.password_hash, u.is_admin, u.is_active, u.erp_username,
         u.must_change_password, u.created_at, u.updated_at, u.last_login_at, u.preferred_language, u.project_focus::text AS project_focus_json";
@@ -154,7 +167,7 @@ public static class AuthRepository
             try
             {
                 var sp = conn.Query<(string, string)>(
-                    "SELECT COALESCE(short_name, '') AS short_name, COALESCE(email, '') AS email FROM staff_master WHERE staff_id = @StaffId",
+                    "SELECT COALESCE(NULLIF(TRIM(nickname), ''), NULLIF(TRIM(short_name), ''), '') AS short_name, COALESCE(email, '') AS email FROM staff_master WHERE staff_id = @StaffId",
                     new { StaffId = u.StaffId.Value }).ToList();
                 if (sp.Count > 0)
                 {
@@ -210,6 +223,14 @@ public static class AuthRepository
         if (staffId <= 0) return;
         using var conn = OpenEnsured();
         string? uname = string.IsNullOrWhiteSpace(username) ? null : username.Trim();
+        try
+        {
+            string? preferred = conn.ExecuteScalar<string?>(
+                "SELECT COALESCE(NULLIF(TRIM(nickname), ''), NULLIF(TRIM(short_name), '')) FROM staff_master WHERE staff_id = @staffId",
+                new { staffId });
+            if (!string.IsNullOrWhiteSpace(preferred)) staffName = preferred;
+        }
+        catch (PostgresException) { }
         int updated = conn.Execute(@"
             UPDATE app.users SET display_name = @staffName, email = @email,
                 fallback_managers = COALESCE(@fb, fallback_managers),
@@ -270,7 +291,8 @@ public static class AuthRepository
         using var conn = OpenEnsured();
         try
         {
-            foreach (var r in conn.Query("SELECT staff_id, COALESCE(short_name, '') AS short_name, COALESCE(email, '') AS email FROM staff_master"))
+            foreach (var r in conn.Query(@"SELECT staff_id, COALESCE(NULLIF(TRIM(nickname), ''), NULLIF(TRIM(short_name), ''), '') AS short_name,
+                    COALESCE(email, '') AS email FROM staff_master"))
                 result[(long)r.staff_id] = ((string)r.short_name, (string)r.email);
         }
         catch (PostgresException) { }
@@ -310,6 +332,25 @@ public static class AuthRepository
         tx.Commit();
     }
 
+    /// <summary>
+    /// Staff on an <c>Approved</c> leave today. Falls back to the legacy (status-less) query when the
+    /// <c>staff_leaves.status</c> column does not exist yet (42703, before the first Staff save migrates it).
+    /// </summary>
+    private static HashSet<long> QueryApprovedOnLeaveToday(System.Data.IDbConnection conn)
+    {
+        try
+        {
+            return conn.Query<long>(
+                "SELECT DISTINCT staff_id FROM staff_leaves WHERE leave_date = CURRENT_DATE AND leave_day > 0 " +
+                "AND COALESCE(status, 'Approved') = 'Approved'").ToHashSet();
+        }
+        catch (PostgresException ex) when (ex.SqlState == "42703")
+        {
+            return conn.Query<long>("SELECT DISTINCT staff_id FROM staff_leaves WHERE leave_date = CURRENT_DATE AND leave_day > 0")
+                .ToHashSet();
+        }
+    }
+
     public sealed record AutoFallbackGrant(string ManagerKey, string FallbackUsername, string DisplayName, int PrimaryHoldersOnLeaveCount);
 
     /// <summary>Auto-fallback grants active today (every primary Edit holder of a manager is on leave).</summary>
@@ -320,7 +361,7 @@ public static class AuthRepository
         HashSet<long> onLeave;
         try
         {
-            onLeave = conn.Query<long>("SELECT DISTINCT staff_id FROM staff_leaves WHERE leave_date = CURRENT_DATE AND leave_day > 0").ToHashSet();
+            onLeave = QueryApprovedOnLeaveToday(conn);
         }
         catch (PostgresException) { return result; }
         if (onLeave.Count == 0) return result;
@@ -332,7 +373,7 @@ public static class AuthRepository
                 SELECT u.staff_id FROM app.users u
                 JOIN app.user_permissions p ON p.user_id = u.user_id
                 WHERE u.is_active AND NOT u.is_admin AND u.staff_id IS NOT NULL
-                  AND p.manager_key = @m AND p.access_level = 'edit'", new { m }).ToList();
+                  AND p.manager_key = @m AND p.access_level IN ('edit', 'edit_full')", new { m }).ToList();
             if (holders.Count == 0 || !holders.All(onLeave.Contains)) continue;
             foreach (var u in users)
             {
@@ -399,14 +440,54 @@ public static class AuthRepository
     private static string NewLinkCode()
     {
         Span<char> c = stackalloc char[9];
-        for (int i = 0, k = 0; i < 9; i++)
+        for (int i = 0; i < 9; i++)
             c[i] = i == 4 ? '-' : LinkCodeAlphabet[System.Security.Cryptography.RandomNumberGenerator.GetInt32(LinkCodeAlphabet.Length)];
         return new string(c);
+    }
+
+    private static void BackfillUserStaffId(NpgsqlConnection conn, long userId, long staffId, NpgsqlTransaction? tx = null)
+    {
+        try
+        {
+            conn.Execute(@"
+                UPDATE app.users
+                SET staff_id = @staffId, updated_at = CURRENT_TIMESTAMP
+                WHERE user_id = @userId
+                  AND staff_id IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM app.users WHERE staff_id = @staffId)", new { userId, staffId }, tx);
+        }
+        catch (PostgresException) { }
+    }
+
+    private static long? ResolveAndBackfillStaffId(NpgsqlConnection conn, int userId, long? currentStaffId, NpgsqlTransaction? tx = null)
+    {
+        if (currentStaffId is long existing && existing > 0) return existing;
+        try
+        {
+            long? sid = conn.ExecuteScalar<long?>(
+                "SELECT staff_id FROM public.staff_telegram_links WHERE user_id = @userId AND staff_id > 0 ORDER BY updated_at DESC NULLS LAST LIMIT 1",
+                new { userId }, tx);
+            if (sid is long found && found > 0)
+            {
+                BackfillUserStaffId(conn, userId, found, tx);
+                return found;
+            }
+        }
+        catch (PostgresException ex) when (ex.SqlState == "42P01") { }
+        return null;
+    }
+
+    public static long? ResolveStaffIdForUser(int userId, long? currentStaffId)
+    {
+        if (currentStaffId is long s && s > 0) return s;
+        using var conn = OpenEnsured();
+        return ResolveAndBackfillStaffId(conn, userId, currentStaffId);
     }
 
     public static StaffTelegramLink GenerateTelegramLinkCode(long staffId, long? userId, TimeSpan? ttl = null)
     {
         using var conn = OpenEnsured();
+        if (userId is long uid && uid > 0 && staffId > 0) BackfillUserStaffId(conn, uid, staffId);
         DateTimeOffset expires = DateTimeOffset.UtcNow + (ttl ?? TimeSpan.FromHours(24));
         for (int attempt = 0; ; attempt++)
         {
@@ -442,6 +523,7 @@ public static class AuthRepository
     public static StaffTelegramLink BindTelegramUserId(long staffId, long? userId, long telegramUserId)
     {
         using var conn = OpenEnsured();
+        if (userId is long uid && uid > 0 && staffId > 0) BackfillUserStaffId(conn, uid, staffId);
         return MapLink(conn.QuerySingle($@"
             INSERT INTO public.staff_telegram_links (staff_id, user_id, telegram_user_id, is_active)
             VALUES (@staffId, @userId, @telegramUserId, TRUE)
@@ -473,18 +555,227 @@ public static class AuthRepository
     }
 
     // =========================================================================
+    // 2c. MY PROFILE (self-service; strictly non-sensitive columns only)
+    // =========================================================================
+    internal sealed class ProfileUserRow
+    {
+        public int UserId { get; set; }
+        public long? StaffId { get; set; }
+        public string Username { get; set; } = string.Empty;
+        public string DisplayName { get; set; } = string.Empty;
+        public string Email { get; set; } = string.Empty;
+        public string? PreferredLanguage { get; set; }
+    }
+
+    internal sealed class ProfileStaffRow
+    {
+        public string StaffName { get; set; } = string.Empty;
+        public string ShortName { get; set; } = string.Empty;
+        public string Nickname { get; set; } = string.Empty;
+        public string Phone { get; set; } = string.Empty;
+        public string Email { get; set; } = string.Empty;
+        public string JobTitle { get; set; } = string.Empty;
+        public string Department { get; set; } = string.Empty;
+        public string Company { get; set; } = string.Empty;
+        public DateTime? JoinDate { get; set; }
+        public string ContractStatus { get; set; } = string.Empty;
+        public DateTime? PassportExpiryDate { get; set; }
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex ProfileEmailRx =
+        new(@"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    public static MyProfileSnapshot? GetMyProfile(int userId)
+    {
+        using var conn = OpenEnsured();
+        var u = conn.QueryFirstOrDefault<ProfileUserRow>(@"
+            SELECT user_id, staff_id, username, COALESCE(display_name, '') AS display_name,
+                   COALESCE(email, '') AS email, preferred_language
+            FROM app.users WHERE user_id = @userId", new { userId });
+        if (u == null) return null;
+
+        var snap = new MyProfileSnapshot
+        {
+            UserId = u.UserId,
+            StaffId = u.StaffId,
+            Username = u.Username,
+            DisplayName = u.DisplayName,
+            Email = u.Email,
+            PreferredLanguage = string.IsNullOrWhiteSpace(u.PreferredLanguage) ? null : u.PreferredLanguage.Trim()
+        };
+        long? resolvedSid = ResolveAndBackfillStaffId(conn, u.UserId, u.StaffId);
+        snap.StaffId = resolvedSid;
+        if (resolvedSid is not long sid || sid <= 0) return snap;
+
+        try
+        {
+            var s = conn.QueryFirstOrDefault<ProfileStaffRow>(@"
+                SELECT COALESCE(staff_name, '') AS staff_name, COALESCE(short_name, '') AS short_name,
+                       COALESCE(nickname, '') AS nickname, COALESCE(phone, '') AS phone, COALESCE(email, '') AS email,
+                       COALESCE(job_title, '') AS job_title, COALESCE(department, '')::text AS department,
+                       COALESCE(company, '')::text AS company, join_date,
+                       COALESCE(contract_status, '')::text AS contract_status, passport_expiry_date
+                FROM staff_master WHERE staff_id = @sid", new { sid });
+            if (s != null)
+            {
+                snap.StaffName = s.StaffName;
+                snap.ShortName = s.ShortName;
+                snap.Nickname = s.Nickname;
+                snap.Phone = s.Phone;
+                if (!string.IsNullOrWhiteSpace(s.Email)) snap.Email = s.Email;
+                snap.JobTitle = s.JobTitle;
+                snap.Department = s.Department;
+                snap.Company = s.Company;
+                snap.JoinDate = s.JoinDate;
+                snap.ContractStatus = s.ContractStatus;
+                snap.PassportExpiryDate = s.PassportExpiryDate;
+            }
+        }
+        catch (PostgresException) { }
+
+        try
+        {
+            var pref = conn.QueryFirstOrDefault<(string, string)>(@"
+                SELECT COALESCE(preferred_shift, 'None'), COALESCE(rest_day_preference, 'None')
+                FROM worker_preferences WHERE staff_id = @sid", new { sid });
+            if (!string.IsNullOrWhiteSpace(pref.Item1)) snap.PreferredShift = pref.Item1;
+            if (!string.IsNullOrWhiteSpace(pref.Item2)) snap.RestDayPreference = pref.Item2;
+        }
+        catch (PostgresException) { }
+
+        foreach (string sql in new[]
+        {
+            "SELECT 'WorkPermit' AS category, 'Work Permit' AS label, expiry_date, COALESCE(status, '')::text AS status FROM staff_work_permits WHERE staff_id = @sid",
+            "SELECT 'VehicleLicense' AS category, COALESCE(vehicle_license_class::text, '') AS label, expiry_date, COALESCE(status, '')::text AS status FROM staff_vehicle_licenses WHERE staff_id = @sid",
+            "SELECT 'SkillLicense' AS category, COALESCE(skill_license_type::text, '') AS label, expiry_date, COALESCE(status, '')::text AS status FROM staff_skill_licenses WHERE staff_id = @sid"
+        })
+        {
+            try { snap.ComplianceItems.AddRange(conn.Query<ProfileComplianceItem>(sql + " ORDER BY expiry_date", new { sid })); }
+            catch (PostgresException) { }
+        }
+
+        try
+        {
+            var link = conn.Query($"SELECT {TelegramCols} FROM public.staff_telegram_links WHERE staff_id = @sid", new { sid })
+                .Select(r => (StaffTelegramLink)MapLink(r)).FirstOrDefault();
+            if (link != null)
+            {
+                snap.IsTelegramLinked = link.IsLinked;
+                snap.TelegramUserId = link.TelegramUserId;
+                snap.ReferencePhotoKey = link.ReferencePhotoKey;
+                snap.ProfilePhotoStatus = string.IsNullOrWhiteSpace(link.ProfilePhotoStatus) ? "Unset" : link.ProfilePhotoStatus;
+                snap.LanguageLocked = link.LanguageLocked;
+                if (link.HasActiveLinkCode)
+                {
+                    snap.ActiveLinkCode = link.LinkCode;
+                    snap.LinkCodeExpiresAt = link.LinkCodeExpiresAt?.UtcDateTime;
+                }
+                if (string.IsNullOrWhiteSpace(snap.PreferredLanguage) && !string.IsNullOrWhiteSpace(link.PreferredLanguage))
+                    snap.PreferredLanguage = link.PreferredLanguage.Trim();
+            }
+        }
+        catch (PostgresException) { }
+        return snap;
+    }
+
+    /// <summary>Validates and saves self-service profile fields in one transaction. Throws <see cref="ArgumentException"/> on invalid input.</summary>
+    public static void SaveMyProfile(int userId, MyProfileUpdateRequest req)
+    {
+        ArgumentNullException.ThrowIfNull(req);
+        string nickname = (req.Nickname ?? string.Empty).Trim();
+        string phone = (req.Phone ?? string.Empty).Trim();
+        string email = (req.Email ?? string.Empty).Trim();
+        string shift = (req.PreferredShift ?? string.Empty).Trim();
+        string restDay = (req.RestDayPreference ?? string.Empty).Trim();
+        string nonStaffName = (req.NonStaffDisplayName ?? string.Empty).Trim();
+
+        if (nickname.Length > 60) throw new ArgumentException(Loc.T("profile.err.nickname"));
+        if (phone.Length > 32 || (phone.Length > 0
+            && (phone.Any(c => !(char.IsDigit(c) || c is ' ' or '+' or '-' or '(' or ')')) || phone.Count(char.IsDigit) < 7)))
+            throw new ArgumentException(Loc.T("profile.err.phone"));
+        if (email.Length > 200 || (email.Length > 0 && !ProfileEmailRx.IsMatch(email)))
+            throw new ArgumentException(Loc.T("profile.err.email"));
+        if (shift.Length == 0) shift = "None";
+        if (!Enum.TryParse<SKSB_App.Core.Types.Shifts>(shift, ignoreCase: true, out var shiftEnum) || !Enum.IsDefined(shiftEnum))
+            throw new ArgumentException(Loc.T("profile.err.shift"));
+        if (restDay.Length == 0) restDay = "None";
+        if (!Enum.TryParse<SKSB_App.Core.Types.Days>(restDay, ignoreCase: true, out var dayEnum) || !Enum.IsDefined(dayEnum))
+            throw new ArgumentException(Loc.T("profile.err.restDay"));
+        string lang = (req.PreferredLanguage ?? string.Empty).Trim().ToLowerInvariant();
+        if (lang.Length > 0 && !AppLanguageInfo.All.Any(l => AppLanguageInfo.ToCode(l) == lang)) lang = string.Empty;
+        string? langOrNull = lang.Length == 0 ? null : lang;
+        string? emailOrNull = email.Length == 0 ? null : email;
+
+        using var conn = OpenEnsured();
+        var u = conn.QueryFirstOrDefault<ProfileUserRow>(
+            "SELECT user_id, staff_id, username, COALESCE(display_name, '') AS display_name FROM app.users WHERE user_id = @userId", new { userId })
+            ?? throw new InvalidOperationException("User account not found.");
+        bool hasPrefs = conn.ExecuteScalar<bool>("SELECT to_regclass('worker_preferences') IS NOT NULL");
+        bool hasLinks = conn.ExecuteScalar<bool>("SELECT to_regclass('public.staff_telegram_links') IS NOT NULL");
+
+        long? resolvedSid = ResolveAndBackfillStaffId(conn, u.UserId, u.StaffId);
+        using var tx = conn.BeginTransaction();
+        if (resolvedSid is long sid && sid > 0)
+        {
+            conn.Execute(@"UPDATE staff_master SET nickname = @nickname, phone = @phone, email = @email,
+                    updated_at = CURRENT_TIMESTAMP WHERE staff_id = @sid",
+                new { nickname, phone, email, sid }, tx);
+            if (hasPrefs)
+                conn.Execute(@"
+                    INSERT INTO worker_preferences (staff_id, preferred_shift, rest_day_preference)
+                    VALUES (@sid, @shift, @restDay)
+                    ON CONFLICT (staff_id) DO UPDATE SET preferred_shift = EXCLUDED.preferred_shift,
+                        rest_day_preference = EXCLUDED.rest_day_preference, updated_at = CURRENT_TIMESTAMP",
+                    new { sid, shift = shiftEnum.ToString(), restDay = dayEnum.ToString() }, tx);
+
+            bool langLocked = false;
+            if (hasLinks)
+            {
+                bool? locked = conn.ExecuteScalar<bool?>(
+                    "SELECT COALESCE(language_locked, FALSE) FROM public.staff_telegram_links WHERE staff_id = @sid", new { sid }, tx);
+                langLocked = locked == true;
+                if (locked == false)
+                    conn.Execute("UPDATE public.staff_telegram_links SET preferred_language = @langOrNull, updated_at = CURRENT_TIMESTAMP WHERE staff_id = @sid",
+                        new { langOrNull, sid }, tx);
+            }
+
+            string shortName = conn.ExecuteScalar<string?>(
+                "SELECT COALESCE(TRIM(short_name), '') FROM staff_master WHERE staff_id = @sid", new { sid }, tx) ?? string.Empty;
+            string resolved = nickname.Length > 0 ? nickname : (shortName.Length > 0 ? shortName : u.DisplayName);
+            conn.Execute(@"UPDATE app.users SET display_name = @resolved, email = @emailOrNull,
+                    preferred_language = CASE WHEN @langLocked THEN preferred_language ELSE @langOrNull END,
+                    updated_at = CURRENT_TIMESTAMP WHERE user_id = @userId",
+                new { resolved, emailOrNull, langLocked, langOrNull, userId }, tx);
+        }
+        else
+        {
+            string display = nonStaffName.Length > 0 ? nonStaffName : u.DisplayName;
+            if (display.Length > 120) throw new ArgumentException(Loc.T("profile.err.nickname"));
+            conn.Execute(@"UPDATE app.users SET display_name = @display, email = @emailOrNull, preferred_language = @langOrNull,
+                    updated_at = CURRENT_TIMESTAMP WHERE user_id = @userId",
+                new { display, emailOrNull, langOrNull, userId }, tx);
+        }
+        tx.Commit();
+        LogAuditEvent("profile_updated", u.Username, false, null);
+    }
+
+    // =========================================================================
     // 3. PERMISSIONS
     // =========================================================================
     private static string LevelToDb(ManagerAccessLevel l) => l switch
     {
+        ManagerAccessLevel.EditFull => "edit_full",
         ManagerAccessLevel.Edit => "edit",
+        ManagerAccessLevel.ReadFull => "read_full",
         ManagerAccessLevel.ReadOnly => "read_only",
         _ => "none"
     };
 
     private static ManagerAccessLevel LevelFromDb(string? s) => (s ?? string.Empty).Trim().ToLowerInvariant() switch
     {
+        "edit_full" => ManagerAccessLevel.EditFull,
         "edit" => ManagerAccessLevel.Edit,
+        "read_full" => ManagerAccessLevel.ReadFull,
         "read_only" => ManagerAccessLevel.ReadOnly,
         _ => ManagerAccessLevel.None
     };
@@ -626,7 +917,7 @@ public static class AuthRepository
             {
                 fromUserId, toUserId,
                 managerKey = string.IsNullOrWhiteSpace(managerKey) ? null : managerKey.Trim().ToLowerInvariant(),
-                level = level == ManagerAccessLevel.ReadOnly ? "read_only" : "edit",
+                level = LevelToDb(level) is var lv && lv != "none" ? lv : "read_only",
                 s = startsOn.Date, e = endsOn.Date,
                 reason = reason ?? string.Empty, createdBy = createdBy ?? string.Empty
             });
@@ -647,7 +938,7 @@ public static class AuthRepository
     {
         using var conn = OpenEnsured();
         var keys = conn.Query<string>(
-            "SELECT manager_key FROM app.user_permissions WHERE user_id = @userId AND access_level = 'edit'", new { userId });
+            "SELECT manager_key FROM app.user_permissions WHERE user_id = @userId AND access_level IN ('edit', 'edit_full')", new { userId });
         return keys.Select(k => (k ?? string.Empty).Trim().ToLowerInvariant())
             .Where(k => ManagerKeys.All.Contains(k)).Distinct()
             .OrderBy(k => Array.IndexOf(ManagerKeys.All, k)).ToList();
@@ -677,7 +968,7 @@ public static class AuthRepository
         errorMessage = null;
         string key = (managerKey ?? string.Empty).Trim().ToLowerInvariant();
         if (fromUserId == toUserId) { errorMessage = "You cannot delegate access to yourself."; return false; }
-        if (grantedLevel is not (ManagerAccessLevel.ReadOnly or ManagerAccessLevel.Edit)) { errorMessage = "Invalid access level."; return false; }
+        if (grantedLevel is ManagerAccessLevel.None) { errorMessage = "Invalid access level."; return false; }
         if (endsOn < startsOn) { errorMessage = "End date must not be before start date."; return false; }
         if (endsOn.DayNumber - startsOn.DayNumber > MaxSelfDelegationDays)
         { errorMessage = $"Self-delegation is limited to {MaxSelfDelegationDays} days."; return false; }
@@ -687,7 +978,7 @@ public static class AuthRepository
         var fromUser = conn.QueryFirstOrDefault<UserAccount>($"SELECT {UserCols} FROM {UsersFrom} WHERE u.user_id = @fromUserId", new { fromUserId });
         if (fromUser == null || !fromUser.IsActive) { errorMessage = "Your account is not active."; return false; }
         bool primaryEdit = conn.ExecuteScalar<bool>(
-            "SELECT EXISTS (SELECT 1 FROM app.user_permissions WHERE user_id = @fromUserId AND manager_key = @key AND access_level = 'edit')",
+            "SELECT EXISTS (SELECT 1 FROM app.user_permissions WHERE user_id = @fromUserId AND manager_key = @key AND access_level IN ('edit', 'edit_full'))",
             new { fromUserId, key });
         if (!primaryEdit) { errorMessage = "You do not hold primary Edit access to this manager."; return false; }
         var toUser = conn.QueryFirstOrDefault<UserAccount>($"SELECT {UserCols} FROM {UsersFrom} WHERE u.user_id = @toUserId", new { toUserId });
@@ -699,7 +990,7 @@ public static class AuthRepository
             new
             {
                 fromUserId, toUserId, key,
-                level = grantedLevel == ManagerAccessLevel.ReadOnly ? "read_only" : "edit",
+                level = LevelToDb(grantedLevel),
                 s = startsOn.ToDateTime(TimeOnly.MinValue), e = endsOn.ToDateTime(TimeOnly.MinValue),
                 reason = reason ?? string.Empty, createdBy = fromUser.Username
             });
@@ -730,7 +1021,7 @@ public static class AuthRepository
 
         if (user.IsAdmin)
         {
-            foreach (string k in ManagerKeys.All) result[k] = ManagerAccessLevel.Edit;
+            foreach (string k in ManagerKeys.All) result[k] = ManagerAccessLevel.EditFull;
             return result;
         }
 
@@ -746,7 +1037,8 @@ public static class AuthRepository
             new { uid = user.UserId }).ToList();
         foreach (var d in delegations)
         {
-            var granted = d.GrantedLevel.Equals("edit", StringComparison.OrdinalIgnoreCase) ? ManagerAccessLevel.Edit : ManagerAccessLevel.ReadOnly;
+            var granted = LevelFromDb(d.GrantedLevel);
+            if (granted == ManagerAccessLevel.None) granted = ManagerAccessLevel.ReadOnly;
             var fromPerms = ReadPermissions(conn, d.FromUserId);
             IEnumerable<string> keys = string.IsNullOrWhiteSpace(d.ManagerKey)
                 ? ManagerKeys.All.Where(k => fromPerms.TryGetValue(k, out var l) && l >= ManagerAccessLevel.ReadOnly)
@@ -767,23 +1059,22 @@ public static class AuthRepository
         // Automatic fallback coverage
         try
         {
-            var onLeave = conn.Query<long>("SELECT DISTINCT staff_id FROM staff_leaves WHERE leave_date = CURRENT_DATE AND leave_day > 0")
-                .ToHashSet();
+            var onLeave = QueryApprovedOnLeaveToday(conn);
             var fallback = ManagerKeys.ParseFallbackCsv(user.FallbackManagers);
             bool userOnLeave = user.StaffId.HasValue && onLeave.Contains(user.StaffId.Value);
             if (fallback.Count > 0 && !userOnLeave)
             {
                 foreach (string m in ManagerKeys.All)
                 {
-                    if (!fallback.Contains(m) || result[m] == ManagerAccessLevel.Edit) continue;
+                    if (!fallback.Contains(m) || result[m] >= ManagerAccessLevel.Edit) continue;
                     var holders = conn.Query<long>(@"
                         SELECT u.staff_id FROM app.users u
                         JOIN app.user_permissions p ON p.user_id = u.user_id
                         WHERE u.is_active AND NOT u.is_admin AND u.staff_id IS NOT NULL
-                          AND p.manager_key = @m AND p.access_level = 'edit'", new { m }).ToList();
+                          AND p.manager_key = @m AND p.access_level IN ('edit', 'edit_full')", new { m }).ToList();
                     if (holders.Count > 0 && holders.All(onLeave.Contains))
                     {
-                        result[m] = ManagerAccessLevel.Edit;
+                        result[m] = result[m] == ManagerAccessLevel.ReadFull ? ManagerAccessLevel.EditFull : ManagerAccessLevel.Edit;
                         coverageGrants[m] = CoverageText;
                     }
                 }
@@ -867,7 +1158,7 @@ public static class AuthRepository
             if (own != null) sources.Add(own);
             sources.AddRange(delegatorConfigs);
 
-            var merged = new ProjectFocusConfig();
+            var merged = new ProjectFocusConfig { HardGate = own?.HardGate ?? false };
             if (sources.All(s => s != null && s.HasGeneralFocus))
             {
                 var general = new List<string>();
@@ -1004,6 +1295,47 @@ public static class AuthRepository
             var session = BuildSession(user, false, null);
             TouchDeviceBinding(machineGuid, MachineIdentity.GetMachineName());
             LogAuditEvent("auto_login", user.Username, false, null);
+            return session;
+        }
+        catch (Exception ex) when (ServerEnvironment.IsConnectionException(ex))
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Restricted tray-only session without password: device-bound user, or (unbound PC) the last user only if an active admin.
+    /// Never records daily auth. Returns null when no eligible user / server unavailable.
+    /// </summary>
+    public static AuthSessionSnapshot? TryResolveSoftLoginForCurrentMachine()
+    {
+        try
+        {
+            EnsureSchema();
+            RegisterCurrentDeviceSafe();
+            string machineGuid = MachineIdentity.GetMachineGuid();
+            UserAccount? user = null;
+            DeviceBinding? binding = null;
+            if (machineGuid.Length > 0)
+            {
+                binding = GetDeviceBinding(machineGuid);
+                if (binding != null) user = GetUserById(binding.DefaultUserId);
+            }
+            if (binding == null)
+            {
+                string? lastUsername = AuthSessionStore.LoadLastUsername();
+                if (!string.IsNullOrWhiteSpace(lastUsername))
+                {
+                    var candidate = GetUserByUsername(lastUsername);
+                    if (candidate is { IsAdmin: true }) user = candidate;
+                }
+            }
+            if (user is not { IsActive: true } || NeedsPasswordChange(user.UserId)) return null;
+
+            var session = BuildSession(user, false, null);
+            session.IsSoftLogin = true;
+            if (binding != null) TouchDeviceBinding(machineGuid, MachineIdentity.GetMachineName());
+            LogAuditEvent("soft_auto_login", user.Username, false, null);
             return session;
         }
         catch (Exception ex) when (ServerEnvironment.IsConnectionException(ex))

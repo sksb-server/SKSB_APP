@@ -489,9 +489,14 @@ public static class SaveEntry
         SaveContract<T> contract, T data, bool forceOverwrite)
     {
         if (contract.SaveToServerWithConflictCheck != null)
-            return contract.SaveToServerWithConflictCheck(data, forceOverwrite);
+        {
+            var res = contract.SaveToServerWithConflictCheck(data, forceOverwrite);
+            if (res.Success) contract.FlushProvenance();
+            return res;
+        }
 
         var (success, error) = contract.SaveToServer(data);
+        if (success) contract.FlushProvenance();
         return (success, error, null);
     }
 

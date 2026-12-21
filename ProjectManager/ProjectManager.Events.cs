@@ -15,6 +15,7 @@ public class Events : ManagerEventsBase<List<ProjectRecord>>
     {
         ModuleName = "Project Manager",
         ServerTableName = "project_master",
+        ProvenanceTableKeys = new[] { "AllProjectsTable", "CompaniesTable" },
         WindowCaption = "Project_Manager",
         MasterSheetAliases = SheetMapper.MasterSheetAliases,
         MasterTableName = SheetMapper.MasterTableName,
@@ -55,6 +56,15 @@ public class Events : ManagerEventsBase<List<ProjectRecord>>
             SKSB_App.Core.RuntimeUI.FileTree.FileTreeTaskPaneManager.RefreshActiveIfVisible();
         },
         FetchFromServer = () => ServerSyncCommands.FetchProjectRecords(),
+        HydrateProvenance = list =>
+        {
+            foreach (var p in list)
+            {
+                string? key = SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.NormalizeRowKey(p.ProjectCode);
+                if (key != null && !string.IsNullOrWhiteSpace(p.ProjectDetails.CreatedBy))
+                    SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.SeedRowSource("AllProjectsTable", key, null, p.ProjectDetails.CreatedBy);
+            }
+        },
         ValidateOfflinePayload = list => list.Count > 0 && list.TrueForAll(p => !string.IsNullOrWhiteSpace(p.ProjectCode)),
         FormatConflictSummary = (local, server) =>
             $"  Local Offline : {local.Count} project(s)\n" +

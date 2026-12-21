@@ -434,11 +434,11 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
         void ResolveSession()
         {
             AuthContext.ActiveModuleKey = managerKey;
-            if (AuthContext.CurrentSession != null) return;
+            if (AuthContext.CurrentSession is { IsSoftLogin: false }) return;
             AuthSessionSnapshot? resolved = null;
             try { resolved = AuthRepository.TryAutoLoginForCurrentMachine(); }
             catch (Exception ex) { AppLogger.Warn($"[{contract.ModuleName}] Auto-login failed: {ex.Message}"); }
-            if (resolved == null)
+            if (resolved == null && !SKSB_App.Core.Integration.Database.ServerEnvironment.PingServer(out _))
             {
                 try { resolved = AuthSessionStore.LoadOfflineCache(MachineIdentity.GetMachineGuid()); } catch { }
             }
@@ -507,6 +507,7 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
 
         if (wbObj != null && !SheetOperations.IsTemplateEditMode)
         {
+            AppLogger.Info($"[{contract.ModuleName}] Auth check: user='{AuthContext.CurrentSession?.Username}', isAdmin={AuthContext.IsAdmin}, switched={AuthContext.IsSwitchedUser}, offline={AuthContext.IsOfflineSession}, activeKey='{AuthContext.ActiveModuleKey}', access={AuthContext.GetAccess(managerKey)}, simReadOnly={AuthContext.SimulateReadOnly}");
             if (AuthContext.IsCurrentWorkbookReadOnly)
             {
                 try

@@ -217,8 +217,14 @@ internal static class ScheduleBoardMapper
         catch { return false; }
     }
 
-    internal static bool IsProjectBoardSheet(object sheetObj) => NameIn(sheetObj, SheetAliases);
-    internal static bool IsDutyBoardSheet(object sheetObj) => NameIn(sheetObj, DutySheetAliases);
+    /// <summary>Temporary cloned board sheets used by the past-sheet PDF archiver (behave like the real boards).</summary>
+    internal const string ArchiveProjectSheetName = "__SKSB_ArchProj";
+    internal const string ArchiveDutySheetName = "__SKSB_ArchDuty";
+
+    internal static bool IsProjectBoardSheet(object sheetObj) => NameIn(sheetObj, SheetAliases) || NameIn(sheetObj, ArchiveProjectAlias);
+    internal static bool IsDutyBoardSheet(object sheetObj) => NameIn(sheetObj, DutySheetAliases) || NameIn(sheetObj, ArchiveDutyAlias);
+    private static readonly string[] ArchiveProjectAlias = { ArchiveProjectSheetName };
+    private static readonly string[] ArchiveDutyAlias = { ArchiveDutySheetName };
     internal static bool IsBoardSheet(object sheetObj) => IsProjectBoardSheet(sheetObj) || IsDutyBoardSheet(sheetObj);
 
     /// <summary>Duty board -> DutiesOnly; any other board -> ProjectsOnly when the workbook also has a Duty board, else All (legacy template).</summary>
@@ -246,6 +252,11 @@ internal static class ScheduleBoardMapper
             object wb = ((dynamic)wsObj).Parent;
             bool isDuty = IsDutyBoardSheet(wsObj);
             if (!isDuty && !IsProjectBoardSheet(wsObj)) return null;
+            if (NameIn(wsObj, ArchiveProjectAlias) || NameIn(wsObj, ArchiveDutyAlias))
+            {
+                try { return (object?)((dynamic)wb).Worksheets[isDuty ? ArchiveProjectSheetName : ArchiveDutySheetName]; }
+                catch { return null; }
+            }
             dynamic? sib = isDuty
                 ? SheetMapperHelper.ResolveSheetSafely(wb, SheetAliases, DefaultSheetName)
                 : SheetMapperHelper.ResolveSheetSafely(wb, DutySheetAliases, DutyDefaultSheetName);
@@ -529,7 +540,7 @@ internal static class ScheduleBoardMapper
 
         // Row 1 = Team Leader (primary Telegram contact), resolved after spillover chunks are merged.
         foreach (var record in result)
-            record.TeamLeaderStaffID = record.Workers.Count > 0 && Roster.FindAttendanceStaff(record.Workers[0]) is { } leader
+            record.TeamLeaderStaffID = record.Workers.Count > 0 && Roster.FindAttendanceStaff(record.Workers[0], date) is { } leader
                 ? leader.Id : null;
         return result;
     }
@@ -651,7 +662,8 @@ internal static class ScheduleBoardMapper
     /// </summary>
     private static List<WorkerConflict> ComputeWorkerConflicts(
         IEnumerable<DailyProjectSchedule> slots,
-        Dictionary<(long StaffId, string ProjectId), List<WorkerProjectSpan>> spans)
+        Dictionary<(long StaffId, string ProjectId), List<WorkerProjectSpan>> spans,
+        DateOnly? scheduleDate = null)
     {
         var result = new List<WorkerConflict>();
         var all = slots.ToList();
@@ -660,11 +672,11 @@ internal static class ScheduleBoardMapper
             var groups = all.Where(s => s.Shift == band.Shift)
                 .SelectMany(s => s.Workers.Select((w, i) => (Slot: s, Name: w, Index: i)))
                 .Where(x => !string.IsNullOrWhiteSpace(x.Name))
-                .GroupBy(x => Roster.FindStaff(x.Name) is { } st ? $"#{st.Id}" : "n:" + x.Name.Trim().ToUpperInvariant());
+                .GroupBy(x => Roster.FindStaff(x.Name, scheduleDate) is { } st ? $"#{st.Id}" : "n:" + x.Name.Trim().ToUpperInvariant());
 
             foreach (var g in groups)
             {
-                long? staffId = Roster.FindStaff(g.First().Name)?.Id;
+                long? staffId = Roster.FindStaff(g.First().Name, scheduleDate)?.Id;
                 var bySlot = g.GroupBy(x => x.Slot.SlotIndex).ToList();
                 var hit = new HashSet<int>(bySlot.Where(s => s.Count() > 1).Select(s => s.Key));
 
@@ -696,7 +708,7 @@ internal static class ScheduleBoardMapper
         var list = slots.ToList();
         var spans = AttendanceRollupService.BuildSpans(entries, date, BoardContext.DayStartTime, BoardContext.NextDayStartTime, list, BoardContext.OTStartTime);
         var messages = new List<string>();
-        foreach (var c in ComputeWorkerConflicts(list, spans))
+        foreach (var c in ComputeWorkerConflicts(list, spans, date))
         {
             string label = Bands.First(b => b.Shift == c.Shift).Label;
             string where = string.Join(", ", c.Slots.Select(s => $"slot {s + 1}"));

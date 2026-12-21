@@ -936,6 +936,9 @@ WHERE COALESCE(project_code, '') = '' OR updated_at >= CURRENT_TIMESTAMP;", tran
             // c. Any conflict rolls back the whole batch (ExecuteInTransaction catches, rolls back, rethrows).
             if (conflicts.Count > 0) throw new ConcurrencyConflictException(conflicts);
 
+            // c2. Review columns (probe-gated; reached only when no row conflicted).
+            PersistVehicleReviewColumns(conn, trans, delta);
+
             // d. 1:1 Internal Projects for every touched / unlinked child row (project_code is server-assigned).
             EnsureProjectSchema(conn, trans);
             SyncVehicleChildProjects(conn, trans);
@@ -1110,6 +1113,7 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
             PersistStaffWorkPermits(conn, trans, allPermits);
             PersistStaffSalaries(conn, trans, allSalaries);
             PersistStaffLeaves(conn, trans, allLeaves);
+            PersistStaffReviewColumns(conn, trans, staffItems, allVLicenses, allSLicenses, allPermits, allSalaries, allLeaves);
         });
         if (ensured) _staffHistoryConstraintsEnsured = true;
     }
@@ -1261,6 +1265,21 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
                 updated_at     TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
             );", transaction: trans);
 
+        // Bank account history (primary docs + payslip-detected mid-stream switches); latest row drives staff_master bank fields.
+        conn.Execute(@"
+            CREATE TABLE IF NOT EXISTS staff_bank_history (
+                bank_history_id BIGSERIAL PRIMARY KEY,
+                staff_id        BIGINT NOT NULL REFERENCES staff_master(staff_id),
+                effective_date  DATE NULL,
+                bank_name       VARCHAR(120) NOT NULL DEFAULT '',
+                bank_account    VARCHAR(80) NOT NULL DEFAULT '',
+                source_type     VARCHAR(32) NOT NULL DEFAULT 'Primary_Doc',
+                source_file_id  BIGINT NULL,
+                notes           TEXT NOT NULL DEFAULT '',
+                created_at      TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE INDEX IF NOT EXISTS ix_staff_bank_history_staff_id ON staff_bank_history (staff_id);", transaction: trans);
+
         // Source file links (File Vault id only; the display name is joined from staff_files on load).
         conn.Execute(@"
             ALTER TABLE IF EXISTS staff_vehicle_licenses ADD COLUMN IF NOT EXISTS source_file_id BIGINT NULL;
@@ -1268,6 +1287,12 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
             ALTER TABLE IF EXISTS staff_work_permits     ADD COLUMN IF NOT EXISTS source_file_id BIGINT NULL;
             ALTER TABLE IF EXISTS staff_salaries         ADD COLUMN IF NOT EXISTS source_file_id BIGINT NULL;
             ALTER TABLE IF EXISTS staff_leaves           ADD COLUMN IF NOT EXISTS source_file_id BIGINT NULL;", transaction: trans);
+
+        // Leave approval workflow (existing / payroll-mirrored rows default to 'Approved').
+        conn.Execute(@"
+            ALTER TABLE IF EXISTS staff_leaves ADD COLUMN IF NOT EXISTS status VARCHAR(32) NOT NULL DEFAULT 'Approved';
+            ALTER TABLE IF EXISTS staff_leaves ADD COLUMN IF NOT EXISTS approved_by VARCHAR(120) NOT NULL DEFAULT '';
+            ALTER TABLE IF EXISTS staff_leaves ADD COLUMN IF NOT EXISTS approved_date DATE NULL;", transaction: trans);
 
         // Built-in skill license types for HR folders (CIDB green card, NIOSH safety passport).
         conn.Execute(@"
@@ -1514,10 +1539,12 @@ WHERE {idCol} = @Id;", new { FileId = fileId, Id = rowId }, trans);
         public string SalaryBasis { get; init; } = "Monthly";
         public decimal SalaryRate { get; init; }
         public string Remarks { get; init; } = string.Empty;
+        public DateTime? ExpectedUpdatedAt { get; init; }
     }
 
-    private static StaffSalaryRow ToStaffSalaryRow(StaffSalary s, bool ignoreLocalId = false) => new()
+    private static StaffSalaryRow ToStaffSalaryRow(StaffSalary s, bool ignoreLocalId = false, DateTime? expectedUpdatedAt = null) => new()
     {
+        ExpectedUpdatedAt = ToConcurrencyToken(expectedUpdatedAt),
         SalaryId = ignoreLocalId ? 0 : s.SalaryID,
         StaffId = s.StaffID,
         EffectiveDate = s.EffectiveDate.ToDateTime(TimeOnly.MinValue),
@@ -1691,6 +1718,120 @@ WHERE {idCol} = @Id;", new { FileId = fileId, Id = rowId }, trans);
           AND ABS(EXTRACT(EPOCH FROM (updated_at - @ExpectedUpdatedAt))) < 0.001;";
 
     // -------------------------------------------------------------------------
+    // 3b2. REVIEW COLUMNS (review_status / review_reason / reviewed_by / reviewed_at), probe-gated
+    // -------------------------------------------------------------------------
+    private static readonly HashSet<string> _staffReviewTablesKnown = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>True once <c>&lt;table&gt;.review_status</c> exists (migration applied). Only positive results are cached; probe errors fall back to "absent".</summary>
+    private static bool ReviewColumnsAvailable(System.Data.IDbConnection conn, System.Data.IDbTransaction trans, string table)
+    {
+        lock (_staffReviewTablesKnown) { if (_staffReviewTablesKnown.Contains(table)) return true; }
+        try
+        {
+            bool has = conn.ExecuteScalar<int?>(
+                "SELECT 1 FROM information_schema.columns WHERE table_name = @T AND column_name = 'review_status' LIMIT 1;",
+                new { T = table }, trans) is 1;
+            if (has) lock (_staffReviewTablesKnown) _staffReviewTablesKnown.Add(table);
+            return has;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[StaffDispatcher] review_status probe failed for {table}, skipping review columns: {ex.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Stamps the review columns onto already-saved rows (keyed by <paramref name="keyColumn"/> &gt; 0). Rows still at the
+    /// untouched default (Approved, no reviewer/reason) are skipped so a sheet without a "Review Status" column never
+    /// overwrites a server-side Pending/Rejected state. New rows (key 0) keep the column default from the migration.
+    /// No-op when the migration has not been applied.
+    /// </summary>
+    private static void PersistReviewColumns<T>(System.Data.IDbConnection conn, System.Data.IDbTransaction trans,
+        string table, string keyColumn, IEnumerable<T> rows, Func<T, long> key, string extraWhere = "") where T : IReviewableRow
+    {
+        var items = rows.Where(r => r != null && key(r) > 0 &&
+                (r.ReviewStatus != ReviewStatus.Approved || !string.IsNullOrWhiteSpace(r.ReviewedBy) || !string.IsNullOrWhiteSpace(r.ReviewReason)))
+            .GroupBy(key).Select(g => g.Last())
+            .Select(r => new
+            {
+                Id = key(r),
+                Status = r.ReviewStatus.ToString(),
+                Reason = Clip(r.ReviewReason ?? string.Empty, 500),
+                By = Clip(r.ReviewedBy ?? string.Empty, 120),
+                At = r.ReviewedAt
+            }).ToList();
+        if (items.Count == 0 || !ReviewColumnsAvailable(conn, trans, table)) return;
+
+        conn.Execute($@"
+            UPDATE {table} SET
+                review_status = @Status,
+                review_reason = NULLIF(@Reason, ''),
+                reviewed_by   = NULLIF(@By, ''),
+                reviewed_at   = @At
+            WHERE {keyColumn} = @Id{extraWhere}
+              AND (review_status IS DISTINCT FROM @Status
+                   OR review_reason IS DISTINCT FROM NULLIF(@Reason, '')
+                   OR reviewed_by IS DISTINCT FROM NULLIF(@By, ''));", items, trans);
+    }
+
+    /// <summary>String-keyed variant of <see cref="PersistReviewColumns{T}"/> (vehicle_plate / project_id); keys are trimmed + upper-cased.</summary>
+    private static void PersistReviewColumnsByKey<T>(System.Data.IDbConnection conn, System.Data.IDbTransaction trans,
+        string table, string keyColumn, IEnumerable<T> rows, Func<T, string> key, string extraWhere = "") where T : IReviewableRow
+    {
+        string Norm(T r) => (key(r) ?? string.Empty).Trim().ToUpperInvariant();
+        var items = rows.Where(r => r != null && Norm(r).Length > 0 &&
+                (r.ReviewStatus != ReviewStatus.Approved || !string.IsNullOrWhiteSpace(r.ReviewedBy) || !string.IsNullOrWhiteSpace(r.ReviewReason)))
+            .GroupBy(Norm).Select(g => g.Last())
+            .Select(r => new
+            {
+                Id = Norm(r),
+                Status = r.ReviewStatus.ToString(),
+                Reason = Clip(r.ReviewReason ?? string.Empty, 500),
+                By = Clip(r.ReviewedBy ?? string.Empty, 120),
+                At = r.ReviewedAt
+            }).ToList();
+        if (items.Count == 0 || !ReviewColumnsAvailable(conn, trans, table)) return;
+
+        conn.Execute($@"
+            UPDATE {table} SET
+                review_status = @Status,
+                review_reason = NULLIF(@Reason, ''),
+                reviewed_by   = NULLIF(@By, ''),
+                reviewed_at   = @At
+            WHERE UPPER({keyColumn}) = @Id{extraWhere}
+              AND (review_status IS DISTINCT FROM @Status
+                   OR review_reason IS DISTINCT FROM NULLIF(@Reason, '')
+                   OR reviewed_by IS DISTINCT FROM NULLIF(@By, ''));", items, trans);
+    }
+
+    private static IEnumerable<T> AllDeltaRows<T>(TableDelta<T> b) => b.FallbackUpsert.Concat(b.Added).Concat(b.Modified.Select(m => m.Record));
+
+    /// <summary>Review columns for vehicle_master + the reviewable child tables (maintenance / services are ProofOnly and untouched).</summary>
+    private static void PersistVehicleReviewColumns(System.Data.IDbConnection conn, System.Data.IDbTransaction trans, VehicleDeltaPayload delta)
+    {
+        PersistReviewColumnsByKey(conn, trans, "vehicle_master", "vehicle_plate", AllDeltaRows(delta.Vehicles), v => v.VehiclePlate);
+        PersistReviewColumns(conn, trans, "vehicle_permits", "permit_id", AllDeltaRows(delta.Permits), p => p.PermitID);
+        PersistReviewColumns(conn, trans, "vehicle_road_taxes", "road_tax_id", AllDeltaRows(delta.RoadTaxes), r => r.RoadTaxID);
+        PersistReviewColumns(conn, trans, "vehicle_inspections", "inspection_id", AllDeltaRows(delta.Inspections), i => i.InspectionID);
+        PersistReviewColumns(conn, trans, "vehicle_insurances", "insurance_id", AllDeltaRows(delta.Insurances), i => i.InsuranceID);
+        PersistReviewColumns(conn, trans, "vehicle_odometers", "odometer_id", AllDeltaRows(delta.OdometerLogs), o => o.OdometerID);
+    }
+
+    private static void PersistStaffReviewColumns(System.Data.IDbConnection conn, System.Data.IDbTransaction trans,
+        IEnumerable<StaffRecord> staff, IEnumerable<VehicleLicense> vehicle, IEnumerable<SkillLicense> skill,
+        IEnumerable<WorkPermit> permits, IEnumerable<StaffSalary> salaries, IEnumerable<StaffLeave> leaves)
+    {
+        PersistReviewColumns(conn, trans, "staff_master", "staff_id", staff, s => s.StaffID);
+        PersistReviewColumns(conn, trans, "staff_vehicle_licenses", "vehicle_license_id", vehicle, l => l.VehicleLicenseID);
+        PersistReviewColumns(conn, trans, "staff_skill_licenses", "skill_license_id", skill, l => l.SkillLicenseID);
+        PersistReviewColumns(conn, trans, "staff_work_permits", "permit_id", permits, p => p.PermitID);
+        PersistReviewColumns(conn, trans, "staff_salaries", "salary_id", salaries, w => w.SalaryID);
+        // Payroll-mirrored leaves (payroll_dockey) are SQL Payroll authoritative: only manual rows carry review state.
+        PersistReviewColumns(conn, trans, "staff_leaves", "leave_id", leaves.Where(l => !IsPayrollLeave(l)), l => l.LeaveID, " AND payroll_dockey IS NULL");
+    }
+
+    // -------------------------------------------------------------------------
     // 3c. UPSERT-ONLY HELPERS (offline pending upload / no-baseline fallback)
     // -------------------------------------------------------------------------
     /// <summary>
@@ -1768,6 +1909,32 @@ WHERE {idCol} = @Id;", new { FileId = fileId, Id = rowId }, trans);
            OR staff_salaries.salary_before_basis IS DISTINCT FROM EXCLUDED.salary_before_basis
            OR staff_salaries.remarks             IS DISTINCT FROM EXCLUDED.remarks;";
 
+    // Salary write-sheet edits never touch source_file_id (owned by File Vault link commands).
+    private const string SqlStaffSalaryConditionalUpdate = @"
+        UPDATE staff_salaries SET
+            staff_id            = @StaffId,
+            effective_date      = @EffectiveDate,
+            salary_before       = @SalaryBefore,
+            salary_before_basis = @SalaryBeforeBasis,
+            salary_basis        = @SalaryBasis,
+            salary_rate         = @SalaryRate,
+            remarks             = @Remarks,
+            updated_at          = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond')
+        WHERE salary_id = @SalaryId
+          AND ABS(EXTRACT(EPOCH FROM (updated_at - @ExpectedUpdatedAt))) < 0.001;";
+
+    private const string SqlStaffSalaryUpdateById = @"
+        UPDATE staff_salaries SET
+            staff_id            = @StaffId,
+            effective_date      = @EffectiveDate,
+            salary_before       = @SalaryBefore,
+            salary_before_basis = @SalaryBeforeBasis,
+            salary_basis        = @SalaryBasis,
+            salary_rate         = @SalaryRate,
+            remarks             = @Remarks,
+            updated_at          = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond')
+        WHERE salary_id = @SalaryId;";
+
     private static object ToStaffSalaryArrays(StaffSalaryRow[] chunk) => new
     {
         SalaryIds = chunk.Select(r => r.SalaryId).ToArray(),
@@ -1808,6 +1975,9 @@ WHERE {idCol} = @Id;", new { FileId = fileId, Id = rowId }, trans);
         public string LeaveType { get; init; } = string.Empty;
         public decimal LeaveDay { get; init; }
         public string Description { get; init; } = string.Empty;
+        public string Status { get; init; } = nameof(StaffLeaveStatus.Unapproved);
+        public string ApprovedBy { get; init; } = string.Empty;
+        public DateTime? ApprovedDate { get; init; }
         public DateTime? ExpectedUpdatedAt { get; init; }
     }
 
@@ -1819,6 +1989,9 @@ WHERE {idCol} = @Id;", new { FileId = fileId, Id = rowId }, trans);
         LeaveType = Clip(l.LeaveType, 64),
         LeaveDay = decimal.Round(l.LeaveDay, 2, MidpointRounding.AwayFromZero),
         Description = (l.Description ?? string.Empty).Trim(),
+        Status = l.Status.ToString(),
+        ApprovedBy = Clip(l.ApprovedBy ?? string.Empty, 120),
+        ApprovedDate = l.ApprovedDate?.ToDateTime(TimeOnly.MinValue),
         ExpectedUpdatedAt = ToConcurrencyToken(expectedUpdatedAt)
     };
 
@@ -1827,8 +2000,8 @@ WHERE {idCol} = @Id;", new { FileId = fileId, Id = rowId }, trans);
         l != null && !IsPayrollLeave(l) && l.StaffID > 0 && l.LeaveDay > 0m && !string.IsNullOrWhiteSpace(l.LeaveType);
 
     private const string SqlStaffLeaveInsertNewId = @"
-        INSERT INTO staff_leaves (leave_id, payroll_dockey, staff_id, leave_date, leave_type, leave_day, description, updated_at)
-        VALUES (nextval(pg_get_serial_sequence('staff_leaves', 'leave_id')), NULL, @StaffId, @LeaveDate, @LeaveType, @LeaveDay, @Description, clock_timestamp());";
+        INSERT INTO staff_leaves (leave_id, payroll_dockey, staff_id, leave_date, leave_type, leave_day, description, status, approved_by, approved_date, updated_at)
+        VALUES (nextval(pg_get_serial_sequence('staff_leaves', 'leave_id')), NULL, @StaffId, @LeaveDate, @LeaveType, @LeaveDay, @Description, @Status, @ApprovedBy, @ApprovedDate, clock_timestamp());";
 
     /// <summary>
     /// Manual rows only (never touches a payroll-mirrored row sharing the leave_id). Never inserts a client-chosen
@@ -1841,6 +2014,9 @@ WHERE {idCol} = @Id;", new { FileId = fileId, Id = rowId }, trans);
             leave_type  = @LeaveType,
             leave_day   = @LeaveDay,
             description = @Description,
+            status        = @Status,
+            approved_by   = @ApprovedBy,
+            approved_date = @ApprovedDate,
             updated_at  = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond')
         WHERE leave_id = @LeaveId AND payroll_dockey IS NULL;";
 
@@ -1857,6 +2033,9 @@ WHERE {idCol} = @Id;", new { FileId = fileId, Id = rowId }, trans);
             leave_type  = @LeaveType,
             leave_day   = @LeaveDay,
             description = @Description,
+            status        = @Status,
+            approved_by   = @ApprovedBy,
+            approved_date = @ApprovedDate,
             updated_at  = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond')
         WHERE leave_id = @LeaveId AND payroll_dockey IS NULL
           AND ABS(EXTRACT(EPOCH FROM (updated_at - @ExpectedUpdatedAt))) < 0.001;";
@@ -2106,11 +2285,36 @@ WHERE {idCol} = @Id;", new { FileId = fileId, Id = rowId }, trans);
                 }
             }
 
-            // d. staff_salaries: read-only history mirrored from SQL Payroll (the payroll system is authoritative, so
-            //    no concurrency checks). New rows ignore any local Excel ID and merge on the natural key.
+            // d. staff_salaries: editable write sheet (optimistic concurrency like work permits). New rows ignore any
+            //    local Excel ID, take nextval and merge on the natural key (staff, date, basis, rate). source_file_id is
+            //    never written here (owned by File Vault link commands).
             PersistStaffSalaries(conn, trans, delta.Salaries.FallbackUpsert);
             PersistStaffSalaries(conn, trans, delta.Salaries.Added, ignoreLocalIds: true);
-            PersistStaffSalaries(conn, trans, delta.Salaries.Modified.Select(m => m.Record));
+
+            foreach (var item in delta.Salaries.Modified.Where(m => IsValidStaffSalary(m.Record)))
+            {
+                var w = item.Record;
+                if (!forceOverwrite && item.ExpectedUpdatedAt.HasValue && w.SalaryID > 0)
+                {
+                    int affected = conn.Execute(SqlStaffSalaryConditionalUpdate, ToStaffSalaryRow(w, expectedUpdatedAt: item.ExpectedUpdatedAt), trans);
+                    if (affected == 0)
+                    {
+                        var serverTs = ServerUpdatedAt("SELECT updated_at FROM staff_salaries WHERE salary_id = @Id;", new { Id = w.SalaryID });
+                        conflicts.Add(new ConcurrencyConflict("staff_salaries", $"Salary #{w.SalaryID}",
+                            $"Salary #{w.SalaryID} (Staff #{w.StaffID}, {w.EffectiveDate:yyyy-MM-dd}) was modified or deleted on the server.",
+                            item.ExpectedUpdatedAt, serverTs,
+                            ExcelTableName: "StaffSalaryTable",
+                            KeyColumnHeader: "Salary ID",
+                            RawKeyValue: w.SalaryID.ToString(CultureInfo.InvariantCulture),
+                            FieldDiffs: ConflictDiff.ForStaffSalary(conn, trans, w)));
+                    }
+                }
+                else
+                {
+                    int affected = w.SalaryID > 0 ? conn.Execute(SqlStaffSalaryUpdateById, ToStaffSalaryRow(w), trans) : 0;
+                    if (affected == 0) PersistStaffSalaries(conn, trans, new[] { w }, ignoreLocalIds: true);
+                }
+            }
 
             // e. staff_leaves, LV_APP mirror rows (SQL Payroll authoritative; upsert by payroll_dockey).
             //    One combined call so dedup spans all buckets and rows are chunked into few UNNEST round-trips.
@@ -2137,13 +2341,22 @@ WHERE {idCol} = @Id;", new { FileId = fileId, Id = rowId }, trans);
                             item.ExpectedUpdatedAt, serverTs,
                             ExcelTableName: "StaffLeavesTable",
                             KeyColumnHeader: "Leave ID",
-                            RawKeyValue: l.LeaveID.ToString(CultureInfo.InvariantCulture)));
+                            RawKeyValue: l.LeaveID.ToString(CultureInfo.InvariantCulture),
+                            FieldDiffs: ConflictDiff.ForStaffLeave(conn, trans, l)));
                     }
                 }
                 else
                 {
                     UpdateOrInsertManualLeave(conn, trans, ToStaffLeaveRow(l));
                 }
+            }
+
+            // e3. Review columns (probe-gated; skipped until review_status_migration.sql is applied).
+            if (conflicts.Count == 0)
+            {
+                static IEnumerable<T> All<T>(TableDelta<T> b) => b.FallbackUpsert.Concat(b.Added).Concat(b.Modified.Select(m => m.Record));
+                PersistStaffReviewColumns(conn, trans, All(delta.Staff), All(delta.VehicleLicenses), All(delta.SkillLicenses),
+                    All(delta.WorkPermits), All(delta.Salaries), All(delta.Leaves));
             }
 
             // f. Any conflict rolls back the whole batch (ExecuteInTransaction catches, rolls back, rethrows).
@@ -2256,6 +2469,45 @@ WHERE {idCol} = @Id;", new { FileId = fileId, Id = rowId }, trans);
             AddEnum(diffs, "Status", server.Status, local.Status);
             Add(diffs, "Cost", ShowCost(server.Cost), ShowCost(local.Cost), server.Cost);
             AddText(diffs, "Remarks", server.Remarks, local.Remarks);
+            return diffs;
+        }
+
+        public static List<FieldConflict> ForStaffSalary(System.Data.IDbConnection conn, System.Data.IDbTransaction trans, StaffSalary local)
+        {
+            var diffs = new List<FieldConflict>();
+            var row = QueryRow(conn, trans, "SELECT * FROM staff_salaries WHERE salary_id = @SalaryId;", new { SalaryId = local.SalaryID });
+            if (row == null) return diffs;
+
+            long staffId = Long(row, "staff_id");
+            var basis = Enum.TryParse<SalaryBasis>(Text(row, "salary_basis"), ignoreCase: true, out var sb) ? sb : SalaryBasis.Monthly;
+
+            AddDate(diffs, "Date", Date(row, "effective_date"), local.EffectiveDate);
+            Add(diffs, "Staff ID", ShowId(staffId), ShowId(local.StaffID), staffId == 0 ? null : (object)staffId);
+            AddEnum(diffs, "New Salary Basis", basis, local.SalaryBasis);
+            AddNum(diffs, "Salary Rate", Decimal(row, "salary_rate"), local.SalaryRate, 2, money: true);
+            AddText(diffs, "Remarks", Text(row, "remarks"), local.Remarks);
+            return diffs;
+        }
+
+        public static List<FieldConflict> ForStaffLeave(System.Data.IDbConnection conn, System.Data.IDbTransaction trans, StaffLeave local)
+        {
+            var diffs = new List<FieldConflict>();
+            var row = QueryRow(conn, trans, "SELECT * FROM staff_leaves WHERE leave_id = @LeaveId;", new { LeaveId = local.LeaveID });
+            if (row == null) return diffs;
+
+            long staffId = Long(row, "staff_id");
+            string statusRaw = Text(row, "status");
+            var status = Enum.TryParse<StaffLeaveStatus>(statusRaw.Length > 0 ? statusRaw : nameof(StaffLeaveStatus.Approved), ignoreCase: true, out var st)
+                ? st : StaffLeaveStatus.Approved;
+
+            AddDate(diffs, "Date", Date(row, "leave_date"), local.LeaveDate);
+            Add(diffs, "Staff ID", ShowId(staffId), ShowId(local.StaffID), staffId == 0 ? null : (object)staffId);
+            AddText(diffs, "Leave Type", Text(row, "leave_type"), local.LeaveType);
+            AddNum(diffs, "Days", Decimal(row, "leave_day"), local.LeaveDay, 2, money: false);
+            AddText(diffs, "Description", Text(row, "description"), local.Description);
+            AddEnum(diffs, "Status", status, local.Status);
+            AddText(diffs, "Approved By", Text(row, "approved_by"), local.ApprovedBy);
+            AddDate(diffs, "Approved Date", Date(row, "approved_date"), local.ApprovedDate);
             return diffs;
         }
 
@@ -3328,6 +3580,10 @@ WHERE EXISTS (SELECT 1 FROM unnest(dismissed_projects) AS x WHERE UPPER(TRIM(x))
                 crewSyncTargets.Add(p);
             }
 
+            // b1. Review columns (probe-gated; skipped on conflict).
+            if (conflicts.Count == 0)
+                PersistReviewColumnsByKey(conn, trans, "project_master", "project_id", AllDeltaRows(delta.Projects).Where(IsValidProject), p => p.ProjectCode);
+
             // b0. Newly saved projects immediately backfill existing blank claims (never blocks the project save).
             if (conflicts.Count == 0 && crewSyncTargets.Count > 0)
             {
@@ -3562,6 +3818,7 @@ WHERE EXISTS (SELECT 1 FROM unnest(dismissed_projects) AS x WHERE UPPER(TRIM(x))
         _projectSchemaEnsured = false;
         SKSB_App.Core.Integration.Comments.CommentsRepository.ResetSchemaCache();
         SKSB_App.Core.Integration.Notifications.NotificationsRepository.ResetSchemaCache();
+        SKSB_App.Core.WorkbookSave.Provenance.ProvenanceRepository.ResetSchemaCache();
     }
 
     /// <summary>Runs every idempotent schema ensurer; a failing step is logged and never blocks the rest.</summary>

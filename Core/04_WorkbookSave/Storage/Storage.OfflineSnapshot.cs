@@ -178,6 +178,7 @@ public static class OfflineSnapshot
         string filePath = GetPendingUploadPath<T>();
         string json = JsonSerializer.Serialize(data, JsonOptions);
         File.WriteAllText(filePath, json);
+        SKSB_App.Core.WorkbookSave.Provenance.ProvenanceStore.SaveDirtyTableSidecars();
         return filePath;
     }
 
@@ -191,6 +192,7 @@ public static class OfflineSnapshot
 
         try
         {
+            SKSB_App.Core.WorkbookSave.Provenance.ProvenanceStore.LoadAndOverlayAllTableSidecars();
             string json = File.ReadAllText(filePath);
             return JsonSerializer.Deserialize<T>(json, JsonOptions);
         }

@@ -352,9 +352,9 @@ internal static partial class SheetMapper
 
     private static void ClearSummary(dynamic ws, bool clearCode, bool clearCategory, bool clearCompany)
     {
-        if (clearCode) { try { ws.Range[SummaryProjectCodeCell].ClearContents(); } catch { } }
-        if (clearCategory) { try { ws.Range[SummaryCategoryCell].ClearContents(); } catch { } }
-        if (clearCompany) { try { ws.Range[SummaryCompanyCell].ClearContents(); } catch { } }
+        if (clearCode) SummaryCellHelper.ClearCells(ws, SummaryProjectCodeCell);
+        if (clearCategory) SummaryCellHelper.ClearCells(ws, SummaryCategoryCell);
+        if (clearCompany) SummaryCellHelper.ClearCells(ws, SummaryCompanyCell);
         WriteSummaryFileBar(ws, string.Empty);
         TableMapper.PopulateTableSafe<ProjectSummaryRow>((object)ws, new List<ProjectSummaryRow>(), SummaryTableFallbackNames);
     }

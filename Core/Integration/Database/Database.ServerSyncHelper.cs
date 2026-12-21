@@ -109,6 +109,26 @@ public static class ServerSyncHelper
     /// <summary>Text form of <see cref="Col"/>; missing / NULL => empty string.</summary>
     public static string ColumnText(object row, string column) => Col(row, column)?.ToString() ?? string.Empty;
 
+    /// <summary>
+    /// Copies the optional <c>review_status</c> / <c>review_reason</c> / <c>reviewed_by</c> / <c>reviewed_at</c> columns onto
+    /// <paramref name="row"/>; pre-migration server rows (column absent) keep the record defaults. Returns the row for chaining.
+    /// </summary>
+    public static T ApplyReview<T>(T row, object raw) where T : IReviewableRow
+    {
+        string rs = ColumnText(raw, "review_status").Trim();
+        if (rs.Length == 0) return row;
+        if (Enum.TryParse<ReviewStatus>(rs, true, out var parsed)) row.ReviewStatus = parsed;
+        row.ReviewReason = ColumnText(raw, "review_reason").Trim();
+        row.ReviewedBy = ColumnText(raw, "reviewed_by").Trim();
+        row.ReviewedAt = Col(raw, "reviewed_at") switch
+        {
+            DateTime dt => dt,
+            DateTimeOffset dto => dto.LocalDateTime,
+            _ => null
+        };
+        return row;
+    }
+
     /// <summary>Nullable DB date; NULL and sentinel dates (Year &lt;= 1900) become null instead of DateOnly.MinValue.</summary>
     public static DateOnly? ValidDate(object? raw)
     {
@@ -128,6 +148,30 @@ public static class ServerSyncHelper
     public static decimal Dec(object? raw) => raw != null ? Convert.ToDecimal(raw) : 0m;
 
     public static decimal? DecN(object? raw) => raw != null ? Convert.ToDecimal(raw) : null;
+
+    /// <summary>Row + column overloads of the readers above (missing / NULL column => default).</summary>
+    public static decimal Dec(object row, string column) => Dec(Col(row, column));
+    public static decimal? DecN(object row, string column) => DecN(Col(row, column));
+    public static DateOnly? DateN(object row, string column) =>
+        Col(row, column) is { } raw ? DateOnly.FromDateTime(Convert.ToDateTime(raw)) : null;
+
+    /// <summary>Text-parsed bigint (missing / non-numeric => 0).</summary>
+    public static long Long(object row, string column) =>
+        long.TryParse(ColumnText(row, column), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out long v) ? v : 0;
+
+    /// <summary>Enum stored as text (case-insensitive); unparsable / missing => <paramref name="fallback"/>.</summary>
+    public static TEnum ParseEnum<TEnum>(object row, string column, TEnum fallback) where TEnum : struct, Enum =>
+        Enum.TryParse<TEnum>(ColumnText(row, column), ignoreCase: true, out var e) ? e : fallback;
+
+    /// <summary>Splits a comma-separated cell into trimmed, non-empty entries.</summary>
+    public static List<string> SplitCsvList(string? csv) =>
+        (csv ?? string.Empty).Split(',').Select(t => t.Trim()).Where(t => t.Length > 0).ToList();
+
+    /// <summary>Joins entries as a trimmed, case-insensitively distinct CSV.</summary>
+    public static string JoinDistinctCsv(IEnumerable<string?>? values) =>
+        string.Join(",", (values ?? Enumerable.Empty<string?>())
+            .Select(v => (v ?? string.Empty).Trim()).Where(v => v.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase));
 
     // =========================================================================
     // 1d. CROSS-MANAGER LOOKUP & SCHEDULE FALLBACK HELPERS
@@ -250,6 +294,69 @@ public static class ServerSyncHelper
             .ToList();
 
         return (planned.Count > 0 ? planned : onBoard).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    // =========================================================================
+    // 1e. SHARED DELTA SAVE / CONFLICT BASELINE WRAPPERS
+    // =========================================================================
+
+    /// <summary>
+    /// Shared error wrapper of every <c>Save*WithDelta</c>. Runs <paramref name="body"/> (pre-save, delta dispatch,
+    /// post-save hooks and the <c>OfflineSnapshot.Save(..., writeToDatabase: false)</c> calls, in the caller's order;
+    /// it returns <c>true</c> on success). A <see cref="ConcurrencyConflictException"/> is captured into
+    /// <paramref name="conflicts"/>, any other failure into <paramref name="errorMessage"/>; both return
+    /// <c>false</c> and, because the snapshot call sits after the dispatch inside the body, never overwrite the snapshot.
+    /// </summary>
+    public static bool ExecuteDeltaSave(string module, string operation, out string errorMessage,
+        out IReadOnlyList<ConcurrencyConflict>? conflicts, Func<Action<string>, bool> body)
+    {
+        // out params cannot be captured by the body lambda: it reports non-exception failures via setError.
+        string error = string.Empty;
+        errorMessage = string.Empty;
+        conflicts = null;
+        try
+        {
+            bool ok = body(msg => error = msg);
+            errorMessage = error;
+            return ok;
+        }
+        catch (ConcurrencyConflictException cex)
+        {
+            conflicts = cex.Conflicts;
+            errorMessage = cex.Message;
+            AppLogger.Warn($"[{module}] Delta save rolled back: {cex.Conflicts.Count} concurrency conflict(s).");
+            return false;
+        }
+        catch (Exception ex)
+        {
+            errorMessage = ex.Message;
+            AppLogger.Error($"[{module}] {operation} failed", ex);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Shared "Keep Server Values" wrapper: no-op without conflicts, warns when offline, otherwise runs
+    /// <paramref name="refreshAction"/> against a fresh <see cref="PostgreSqlService"/> and logs (never throws) failures.
+    /// </summary>
+    public static void RefreshConflictBaselines(string module, IReadOnlyList<ConcurrencyConflict>? conflicts, Action<PostgreSqlService> refreshAction)
+    {
+        if (conflicts == null || conflicts.Count == 0) return;
+        if (!ServerEnvironment.IsOnline)
+        {
+            AppLogger.Warn($"[{module}] Keep Server Values: server offline, conflict baselines not refreshed.");
+            return;
+        }
+
+        using var _ = AppLogger.Scope($"{module}.AcceptServerConflictBaselines");
+        try
+        {
+            refreshAction(new PostgreSqlService());
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error($"[{module}] AcceptServerConflictBaselines failed", ex);
+        }
     }
 
     // =========================================================================

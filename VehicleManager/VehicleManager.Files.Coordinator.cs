@@ -17,8 +17,8 @@ using SKSB_App.Core.WorkbookSave.SheetMapper;
 internal static class OdometerFilesCoordinator
 {
     public const string SourceFileHeader = "Source File";
-    public const string PendingLabel = "◷ Pending Upload";
-    public const string AttachLabel = "↑ Attach";
+    public const string PendingLabel = FileButtonCellStyler.PendingLabel;
+    public const string AttachLabel = FileButtonCellStyler.AttachLabel;
     public const string SourceFuelImport = "FuelImport";
     public const string SourceManual = "Manual";
 
@@ -32,9 +32,8 @@ internal static class OdometerFilesCoordinator
     private sealed record PendingSourceFile(string LocalPath, string Source, string Signature, long OdometerId);
     private sealed record ServerSourceFile(long? FileId, string FileName);
 
-    private static readonly object _sync = new();
-    private static readonly List<PendingSourceFile> _pending = new();
-    private static readonly Dictionary<long, ServerSourceFile> _server = new();
+    // Saved rows keyed by odometer id; unsaved rows keyed by fuel signature.
+    private static readonly PendingFileMap<long, ServerSourceFile, string, PendingSourceFile> _files = new();
 
     /// <summary>Row identity for a not-yet-saved fuel row (matched against the saved rows after the server save).</summary>
     internal static string SignatureOf(OdometerLog o) => SheetMapper.BuildFuelSignature(o);
@@ -45,45 +44,35 @@ internal static class OdometerFilesCoordinator
     /// <summary>Replaces the cache with every server odometer id (even those without a file) so <see cref="IsSavedOdometer"/> works.</summary>
     internal static void RememberServerRows(IEnumerable<VehicleRecord>? vehicles)
     {
-        lock (_sync)
-        {
-            _server.Clear();
-            foreach (var v in vehicles ?? Enumerable.Empty<VehicleRecord>())
-                foreach (var o in v.OdometerLogs ?? new List<OdometerLog>())
-                {
-                    if (o.OdometerID <= 0) continue;
-                    _server[o.OdometerID] = o.SourceFileId is > 0
-                        ? new ServerSourceFile(o.SourceFileId, o.SourceFileName ?? string.Empty)
-                        : new ServerSourceFile(null, string.Empty);
-                }
-        }
+        var rows = new List<KeyValuePair<long, ServerSourceFile>>();
+        foreach (var v in vehicles ?? Enumerable.Empty<VehicleRecord>())
+            foreach (var o in v.OdometerLogs ?? new List<OdometerLog>())
+            {
+                if (o.OdometerID <= 0) continue;
+                rows.Add(new(o.OdometerID, o.SourceFileId is > 0
+                    ? new ServerSourceFile(o.SourceFileId, o.SourceFileName ?? string.Empty)
+                    : new ServerSourceFile(null, string.Empty)));
+            }
+        _files.ReplaceServer(rows);
     }
 
     internal static void RememberSingleRow(long odometerId, long? fileId, string fileName)
     {
         if (odometerId <= 0) return;
-        lock (_sync)
-            _server[odometerId] = fileId is > 0 ? new ServerSourceFile(fileId, fileName ?? string.Empty) : new ServerSourceFile(null, string.Empty);
+        _files.RememberSavedRow(odometerId, fileId is > 0 ? new ServerSourceFile(fileId, fileName ?? string.Empty) : new ServerSourceFile(null, string.Empty));
     }
 
     /// <summary>True when the id exists on the server (fuel imports assign provisional ids &gt; 0 to unsaved rows).</summary>
-    internal static bool IsSavedOdometer(long odometerId)
-    {
-        lock (_sync) return odometerId > 0 && _server.ContainsKey(odometerId);
-    }
+    internal static bool IsSavedOdometer(long odometerId) => odometerId > 0 && _files.IsSavedRow(odometerId);
 
     internal static (long? FileId, string FileName) GetServerFile(long odometerId)
-    {
-        lock (_sync)
-            return odometerId > 0 && _server.TryGetValue(odometerId, out var s) ? (s.FileId, s.FileName) : (null, string.Empty);
-    }
+        => odometerId > 0 && _files.TryGetServer(odometerId, out var s) ? (s.FileId, s.FileName) : (null, string.Empty);
 
     /// <summary>Restores the [JsonIgnore] file link onto rows coming from the sheet / offline snapshot.</summary>
     internal static void RestoreServerFields(OdometerLog o)
     {
         if (o.OdometerID <= 0) return;
-        ServerSourceFile? s;
-        lock (_sync) _server.TryGetValue(o.OdometerID, out s);
+        _files.TryGetServer(o.OdometerID, out ServerSourceFile? s);
         if (s?.FileId is > 0 && o.SourceFileId is not > 0)
         {
             o.SourceFileId = s.FileId;
@@ -99,33 +88,25 @@ internal static class OdometerFilesCoordinator
         if (o.SourceFileId is > 0)
             return "▸ " + (string.IsNullOrWhiteSpace(o.SourceFileName) ? $"File #{o.SourceFileId}" : o.SourceFileName);
 
-        bool pending;
-        lock (_sync)
-        {
-            pending = IsSavedOdometer(o.OdometerID)
-                ? _pending.Any(p => p.OdometerId == o.OdometerID)
-                : _pending.Any(p => p.OdometerId <= 0 && p.Signature == SignatureOf(o));
-        }
-        if (pending) return PendingLabel;
+        if (HasPendingFor(o.OdometerID, SignatureOf(o))) return PendingLabel;
 
         bool hasData = o.OdometerID > 0 || !string.IsNullOrWhiteSpace(o.VehiclePlate) || o.CurrentOdometer > 0m || o.Amount != 0m;
-        return hasData ? AttachLabel : string.Empty;
+        if (!hasData) return string.Empty;
+        // Unsaved fuel transactions (Amount > 0) without a fuel statement are kept as personal local Drafts on save.
+        if (!IsSavedOdometer(o.OdometerID) && !IsExemptRow(o)) return FileButtonCellStyler.DraftAttachLabel;
+        return AttachLabel;
     }
 
-    public static bool IsPendingLabel(string? text)
-    {
-        string t = (text ?? string.Empty).Trim();
-        return t.Equals(PendingLabel, StringComparison.OrdinalIgnoreCase) || t.Equals("Pending Upload", StringComparison.OrdinalIgnoreCase);
-    }
+    /// <summary>Manual odometer logs (Amount &lt;= 0) need no Source File; fuel-card transactions need the fuel statement.</summary>
+    internal static bool IsExemptRow(OdometerLog o) => o.Amount <= 0m;
 
-    internal static FileButtonState ClassifyCellLabel(string? text)
-    {
-        if (string.IsNullOrWhiteSpace(text)) return FileButtonState.Empty;
-        if (IsPendingLabel(text)) return FileButtonState.Pending;
-        string t = text.Trim();
-        if (t.Contains("Attach", StringComparison.OrdinalIgnoreCase)) return FileButtonState.Upload;
-        return FileButtonState.Preview;
-    }
+    /// <summary>True when the row has a linked Source File, a server file-cache hit, or a queued pending upload.</summary>
+    internal static bool HasProofFor(OdometerLog o)
+        => o.SourceFileId is > 0
+            || GetServerFile(o.OdometerID).FileId is > 0
+            || HasPendingFor(o.OdometerID, SignatureOf(o));
+
+    internal static FileButtonState ClassifyCellLabel(string? text) => FileButtonCellStyler.ClassifyDefault(text);
 
     internal static void StyleSourceFileColumn(dynamic ws, string tableName)
     {
@@ -139,43 +120,27 @@ internal static class OdometerFilesCoordinator
     internal static void QueueForNewOdometer(OdometerLog log, string localPath, string source)
     {
         string sig = SignatureOf(log);
-        lock (_sync)
-        {
-            _pending.RemoveAll(p => p.OdometerId <= 0 && p.Signature == sig);
-            _pending.Add(new PendingSourceFile(localPath, source, sig, 0));
-        }
+        _files.QueueForNew(sig, new PendingSourceFile(localPath, source, sig, 0));
     }
 
     internal static void QueueForSavedOdometer(long odometerId, string localPath, string source)
     {
-        lock (_sync)
-        {
-            _pending.RemoveAll(p => p.OdometerId == odometerId);
-            _pending.Add(new PendingSourceFile(localPath, source, string.Empty, odometerId));
-        }
+        _files.QueueForSaved(odometerId, new PendingSourceFile(localPath, source, string.Empty, odometerId));
         AppLogger.Info($"[OdometerFiles] Queued '{Path.GetFileName(localPath)}' for odometer {odometerId} ({source}).");
     }
 
     internal static bool HasPendingFor(long odometerId, string signature)
-    {
-        lock (_sync)
-            return IsSavedOdometer(odometerId)
-                ? _pending.Any(p => p.OdometerId == odometerId)
-                : _pending.Any(p => p.OdometerId <= 0 && p.Signature == signature);
-    }
+        => IsSavedOdometer(odometerId) ? _files.HasPendingForSaved(odometerId) : _files.HasPendingForNew(signature);
 
     // =========================================================================
     // 5. FLUSH (after a successful save; one upload per unique local file)
     // =========================================================================
     internal static int FlushPendingUploads(IEnumerable<VehicleRecord>? serverVehicles)
     {
-        List<PendingSourceFile> snapshot;
-        lock (_sync)
-        {
-            if (_pending.Count == 0) return 0;
-            snapshot = _pending.ToList();
-        }
-        if (ServerEnvironment.IsOffline) return 0;
+        if (!_files.HasAnyPending) return 0;
+        var snapshot = _files.SnapshotSaved().Select(kv => kv.Value)
+            .Concat(_files.SnapshotNew().Select(kv => kv.Value)).ToList();
+        if (snapshot.Count == 0 || ServerEnvironment.IsOffline) return 0;
 
         var rows = (serverVehicles ?? Enumerable.Empty<VehicleRecord>())
             .SelectMany(v => v.OdometerLogs ?? new List<OdometerLog>())
@@ -259,7 +224,8 @@ internal static class OdometerFilesCoordinator
 
     private static void Remove(PendingSourceFile item)
     {
-        lock (_sync) _pending.Remove(item);
+        if (item.OdometerId > 0) _files.RemovePendingForSaved(item.OdometerId, item);
+        else _files.RemovePendingForNew(item.Signature, item);
     }
 
     // =========================================================================
