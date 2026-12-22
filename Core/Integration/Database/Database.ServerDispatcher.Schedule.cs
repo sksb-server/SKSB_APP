@@ -40,6 +40,7 @@ public static partial class ServerDispatcher
 
     /// <summary>SQL Payroll calendar mirror: per-date holiday flag, public holidays and date-scoped leave days.</summary>
     private const string SqlPayrollCalendarSchema = @"
+        ALTER TABLE attendance_entries ADD COLUMN IF NOT EXISTS checkin_location TEXT NOT NULL DEFAULT '';
         ALTER TABLE daily_schedule_settings ADD COLUMN IF NOT EXISTS is_holiday BOOLEAN NOT NULL DEFAULT FALSE;
         ALTER TABLE daily_schedule_settings ADD COLUMN IF NOT EXISTS dismissed_projects TEXT[] NOT NULL DEFAULT '{}';
         ALTER TABLE daily_attendances ADD COLUMN IF NOT EXISTS planned_projects TEXT NOT NULL DEFAULT '';
@@ -358,7 +359,7 @@ public static partial class ServerDispatcher
                        COUNT(*) FILTER (WHERE source <> 'Thumbprint'
                                            AND UPPER(COALESCE(proof_metadata->>'site_name', '')) LIKE '%KLANG%') AS klang_count
                 FROM attendance_entries
-                WHERE entry_type = 'CheckIn' AND is_approved = TRUE
+                WHERE entry_type = 'CheckIn' AND review_status = 'Approved'
                   AND entry_date >= CURRENT_DATE - (@Days * INTERVAL '1 day')
                 GROUP BY staff_id;",
                 new { Days = lookbackDays }))
@@ -1386,82 +1387,39 @@ public static partial class ServerDispatcher
     // 6. ATTENDANCE ENTRY ROWS (bulk UNNEST, shared by the save path and the terminal sync)
     // =========================================================================
     private const string SqlEntryBulkInsertSelect = @"
-        INSERT INTO attendance_entries (entry_date, entry_time, staff_id, project_id, entry_type, source, override_reason, is_approved, whatsapp_picture)
-        SELECT t.entry_date::date, t.entry_time::time, t.staff_id, t.project_id, t.entry_type, t.source, t.override_reason, t.is_approved, t.whatsapp_picture
+        INSERT INTO attendance_entries (entry_date, entry_time, staff_id, project_id, entry_type, source, override_reason, whatsapp_picture,
+                                        review_status, review_reason, reviewed_by, reviewed_at, checkin_location)
+        SELECT t.entry_date::date, t.entry_time::time, t.staff_id, t.project_id, t.entry_type, t.source, t.override_reason, t.whatsapp_picture,
+               t.review_status, NULLIF(t.review_reason, ''), NULLIF(t.reviewed_by, ''), NULLIF(t.reviewed_at, '')::timestamptz, t.checkin_location
         FROM UNNEST(
             @EntryDates::text[], @EntryTimes::text[], @StaffIds::bigint[], @ProjectIds::text[], @EntryTypes::text[],
-            @Sources::text[], @OverrideReasons::text[], @IsApproveds::boolean[], @WhatsappPictures::text[])
-            AS t(entry_date, entry_time, staff_id, project_id, entry_type, source, override_reason, is_approved, whatsapp_picture)";
+            @Sources::text[], @OverrideReasons::text[], @WhatsappPictures::text[],
+            @ReviewStatuses::text[], @ReviewReasons::text[], @ReviewedBys::text[], @ReviewedAts::text[], @CheckInLocations::text[])
+            AS t(entry_date, entry_time, staff_id, project_id, entry_type, source, override_reason, whatsapp_picture,
+                 review_status, review_reason, reviewed_by, reviewed_at, checkin_location)";
 
-    private const string SqlEntryBulkUpsertLegacy = SqlEntryBulkInsertSelect + @"
+    private const string SqlEntryBulkUpsert = SqlEntryBulkInsertSelect + @"
         ON CONFLICT (entry_date, entry_time, staff_id, entry_type, source) DO UPDATE SET
             project_id       = EXCLUDED.project_id,
             override_reason  = EXCLUDED.override_reason,
-            is_approved      = EXCLUDED.is_approved,
-            whatsapp_picture = EXCLUDED.whatsapp_picture,
-            updated_at       = CURRENT_TIMESTAMP
-        WHERE attendance_entries.project_id       IS DISTINCT FROM EXCLUDED.project_id
-           OR attendance_entries.override_reason  IS DISTINCT FROM EXCLUDED.override_reason
-           OR attendance_entries.is_approved      IS DISTINCT FROM EXCLUDED.is_approved
-           OR attendance_entries.whatsapp_picture IS DISTINCT FROM EXCLUDED.whatsapp_picture;";
-
-    // Post-migration variant (review_status_migration.sql). is_approved stays = (review_status = 'Approved') for DMZ_Bots.
-    private const string SqlEntryBulkInsertSelectReview = @"
-        INSERT INTO attendance_entries (entry_date, entry_time, staff_id, project_id, entry_type, source, override_reason, is_approved, whatsapp_picture,
-                                        review_status, review_reason, reviewed_by, reviewed_at)
-        SELECT t.entry_date::date, t.entry_time::time, t.staff_id, t.project_id, t.entry_type, t.source, t.override_reason, t.is_approved, t.whatsapp_picture,
-               t.review_status, NULLIF(t.review_reason, ''), NULLIF(t.reviewed_by, ''), NULLIF(t.reviewed_at, '')::timestamptz
-        FROM UNNEST(
-            @EntryDates::text[], @EntryTimes::text[], @StaffIds::bigint[], @ProjectIds::text[], @EntryTypes::text[],
-            @Sources::text[], @OverrideReasons::text[], @IsApproveds::boolean[], @WhatsappPictures::text[],
-            @ReviewStatuses::text[], @ReviewReasons::text[], @ReviewedBys::text[], @ReviewedAts::text[])
-            AS t(entry_date, entry_time, staff_id, project_id, entry_type, source, override_reason, is_approved, whatsapp_picture,
-                 review_status, review_reason, reviewed_by, reviewed_at)";
-
-    private const string SqlEntryBulkUpsertReview = SqlEntryBulkInsertSelectReview + @"
-        ON CONFLICT (entry_date, entry_time, staff_id, entry_type, source) DO UPDATE SET
-            project_id       = EXCLUDED.project_id,
-            override_reason  = EXCLUDED.override_reason,
-            is_approved      = EXCLUDED.is_approved,
             whatsapp_picture = EXCLUDED.whatsapp_picture,
             review_status    = EXCLUDED.review_status,
             review_reason    = EXCLUDED.review_reason,
             reviewed_by      = EXCLUDED.reviewed_by,
             reviewed_at      = EXCLUDED.reviewed_at,
+            checkin_location = COALESCE(NULLIF(EXCLUDED.checkin_location, ''), attendance_entries.checkin_location),
             updated_at       = CURRENT_TIMESTAMP
-        WHERE attendance_entries.project_id       IS DISTINCT FROM EXCLUDED.project_id
+        WHERE (NULLIF(EXCLUDED.checkin_location, '') IS NOT NULL AND attendance_entries.checkin_location IS DISTINCT FROM EXCLUDED.checkin_location)
+           OR attendance_entries.project_id       IS DISTINCT FROM EXCLUDED.project_id
            OR attendance_entries.override_reason  IS DISTINCT FROM EXCLUDED.override_reason
-           OR attendance_entries.is_approved      IS DISTINCT FROM EXCLUDED.is_approved
            OR attendance_entries.whatsapp_picture IS DISTINCT FROM EXCLUDED.whatsapp_picture
            OR attendance_entries.review_status    IS DISTINCT FROM EXCLUDED.review_status
            OR attendance_entries.review_reason    IS DISTINCT FROM EXCLUDED.review_reason
            OR attendance_entries.reviewed_by      IS DISTINCT FROM EXCLUDED.reviewed_by;";
 
-    // DO NOTHING: terminal sync never overwrites manual is_approved / override_reason / project_id edits on stored punches.
-    private const string SqlEntryBulkInsertIgnoreLegacy = SqlEntryBulkInsertSelect + @"
+    // DO NOTHING: terminal sync never overwrites manual review_status / override_reason / project_id edits on stored punches.
+    private const string SqlEntryBulkInsertIgnore = SqlEntryBulkInsertSelect + @"
         ON CONFLICT (entry_date, entry_time, staff_id, entry_type, source) DO NOTHING;";
-    private const string SqlEntryBulkInsertIgnoreReview = SqlEntryBulkInsertSelectReview + @"
-        ON CONFLICT (entry_date, entry_time, staff_id, entry_type, source) DO NOTHING;";
-
-    private static bool _attendanceReviewColumnsKnown;
-
-    /// <summary>True once <c>attendance_entries.review_status</c> exists (migration applied). Only a positive result is cached.</summary>
-    private static bool AttendanceReviewColumnsAvailable()
-    {
-        if (_attendanceReviewColumnsKnown) return true;
-        try
-        {
-            bool has = new PostgreSqlService().Query<dynamic>(
-                "SELECT 1 AS x FROM information_schema.columns WHERE table_name = 'attendance_entries' AND column_name = 'review_status' LIMIT 1;").Any();
-            _attendanceReviewColumnsKnown = has;
-            return has;
-        }
-        catch (Exception ex)
-        {
-            AppLogger.Warn($"[ScheduleDispatcher] review_status probe failed, using is_approved only: {ex.Message}");
-            return false;
-        }
-    }
 
     /// <summary>Inserts new attendance entries across any dates, skipping rows that already exist. Returns rows actually inserted.</summary>
     public static int InsertAttendanceEntries(IEnumerable<AttendanceEntry> entries)
@@ -1471,13 +1429,60 @@ public static partial class ServerDispatcher
         if (arrays == null) return 0;
 
         int inserted = 0;
-        bool reviewCols = AttendanceReviewColumnsAvailable();
         Db.ExecuteInTransaction((conn, trans) =>
         {
-            inserted = conn.Execute(reviewCols ? SqlEntryBulkInsertIgnoreReview : SqlEntryBulkInsertIgnoreLegacy, arrays, trans);
+            inserted = conn.Execute(SqlEntryBulkInsertIgnore, arrays, trans);
         });
         AppLogger.Info($"[PostgreSQL Upload - Terminal Sync] inserted={inserted}, attempted={arrays.EntryDates.Length}");
         return inserted;
+    }
+
+    private const string SqlAttachThumbprintProof = @"
+        UPDATE attendance_entries ae
+        SET whatsapp_picture = @ProofPath, updated_at = CURRENT_TIMESTAMP
+        FROM UNNEST(@EntryDates::date[], @EntryTimes::time[], @StaffIds::bigint[], @EntryTypes::text[])
+             AS v(entry_date, entry_time, staff_id, entry_type)
+        WHERE ae.source = 'Thumbprint'
+          AND ae.entry_date = v.entry_date AND ae.entry_time = v.entry_time
+          AND ae.staff_id = v.staff_id AND ae.entry_type = v.entry_type
+          AND COALESCE(ae.whatsapp_picture, '') = '';";
+
+    /// <summary>Attaches a daily Thumbprint proof PDF path (relative to AttendanceProofs/) to Thumbprint rows lacking a proof. Returns rows updated.</summary>
+    public static int AttachThumbprintProofLinks(IEnumerable<AttendanceEntry> entries, string proofRelativePath)
+    {
+        if (string.IsNullOrWhiteSpace(proofRelativePath) || entries == null) return 0;
+
+        var keys = new HashSet<(string Date, string Time, long StaffId, string EntryType)>();
+        var dates = new List<string>();
+        var times = new List<string>();
+        var staff = new List<long>();
+        var types = new List<string>();
+        foreach (var e in entries)
+        {
+            if (e == null || e.StaffID <= 0 || e.Source != AttendanceSource.Thumbprint) continue;
+            var d = e.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            var t = e.Time.ToString("HH:mm:ss.FFFFFF", CultureInfo.InvariantCulture);
+            var ty = e.EntryType.ToString();
+            if (!keys.Add((d, t, e.StaffID, ty))) continue;
+            dates.Add(d); times.Add(t); staff.Add(e.StaffID); types.Add(ty);
+        }
+        if (dates.Count == 0) return 0;
+
+        EnsureScheduleSchema();
+        int updated = 0;
+        Db.ExecuteInTransaction((conn, trans) =>
+        {
+            updated = conn.Execute(SqlAttachThumbprintProof, new
+            {
+                ProofPath = proofRelativePath,
+                EntryDates = dates.ToArray(),
+                EntryTimes = times.ToArray(),
+                StaffIds = staff.ToArray(),
+                EntryTypes = types.ToArray()
+            }, trans);
+        });
+        AppLogger.Info($"[PostgreSQL Upload - Thumbprint Proof] path={proofRelativePath}, updated={updated}, attempted={dates.Count}");
+        return updated;
     }
 
     /// <summary>
@@ -1487,7 +1492,7 @@ public static partial class ServerDispatcher
     private static int UpsertAttendanceEntriesBulk(IDbConnection conn, IDbTransaction trans, IEnumerable<AttendanceEntry> entries)
     {
         var arrays = BuildEntryArrays(entries);
-        return arrays == null ? 0 : conn.Execute(AttendanceReviewColumnsAvailable() ? SqlEntryBulkUpsertReview : SqlEntryBulkUpsertLegacy, arrays, trans);
+        return arrays == null ? 0 : conn.Execute(SqlEntryBulkUpsert, arrays, trans);
     }
 
     private sealed class EntryArrays
@@ -1499,12 +1504,12 @@ public static partial class ServerDispatcher
         public string[] EntryTypes { get; init; } = Array.Empty<string>();
         public string[] Sources { get; init; } = Array.Empty<string>();
         public string[] OverrideReasons { get; init; } = Array.Empty<string>();
-        public bool[] IsApproveds { get; init; } = Array.Empty<bool>();
         public string[] WhatsappPictures { get; init; } = Array.Empty<string>();
         public string[] ReviewStatuses { get; init; } = Array.Empty<string>();
         public string[] ReviewReasons { get; init; } = Array.Empty<string>();
         public string[] ReviewedBys { get; init; } = Array.Empty<string>();
         public string[] ReviewedAts { get; init; } = Array.Empty<string>();
+        public string[] CheckInLocations { get; init; } = Array.Empty<string>();
     }
 
     /// <summary>
@@ -1515,7 +1520,7 @@ public static partial class ServerDispatcher
     private static EntryArrays? BuildEntryArrays(IEnumerable<AttendanceEntry> entries)
     {
         var byKey = new Dictionary<(string Date, string Time, long StaffId, string EntryType, string Source), int>();
-        var rows = new List<(string Date, string Time, long StaffId, string ProjectId, string EntryType, string Source, string OverrideReason, bool IsApproved, string WhatsappPicture, string ReviewStatus, string ReviewReason, string ReviewedBy, string ReviewedAt)>();
+        var rows = new List<(string Date, string Time, long StaffId, string ProjectId, string EntryType, string Source, string OverrideReason, string WhatsappPicture, string ReviewStatus, string ReviewReason, string ReviewedBy, string ReviewedAt, string CheckInLocation)>();
 
         foreach (var e in entries)
         {
@@ -1530,12 +1535,12 @@ public static partial class ServerDispatcher
                 EntryType: e.EntryType.ToString(),
                 Source: e.Source.ToString(),
                 OverrideReason: e.OverrideReason ?? string.Empty,
-                IsApproved: e.ReviewStatus == ReviewStatus.Approved,   // keeps is_approved in sync for DMZ_Bots
                 WhatsappPicture: e.WhatsAppPicture ?? string.Empty,
                 ReviewStatus: e.ReviewStatus.ToString(),
                 ReviewReason: e.ReviewReason ?? string.Empty,
                 ReviewedBy: e.ReviewedBy ?? string.Empty,
-                ReviewedAt: e.ReviewedAt?.ToString("o", CultureInfo.InvariantCulture) ?? string.Empty);
+                ReviewedAt: e.ReviewedAt?.ToString("o", CultureInfo.InvariantCulture) ?? string.Empty,
+                CheckInLocation: (e.CheckInLocation ?? string.Empty).Trim());
 
             var key = (row.Date, row.Time, row.StaffId, row.EntryType, row.Source);
             if (byKey.TryGetValue(key, out int idx)) rows[idx] = row; // keep last occurrence
@@ -1557,12 +1562,12 @@ public static partial class ServerDispatcher
             EntryTypes = rows.Select(r => r.EntryType).ToArray(),
             Sources = rows.Select(r => r.Source).ToArray(),
             OverrideReasons = rows.Select(r => r.OverrideReason).ToArray(),
-            IsApproveds = rows.Select(r => r.IsApproved).ToArray(),
             WhatsappPictures = rows.Select(r => r.WhatsappPicture).ToArray(),
             ReviewStatuses = rows.Select(r => r.ReviewStatus).ToArray(),
             ReviewReasons = rows.Select(r => r.ReviewReason).ToArray(),
             ReviewedBys = rows.Select(r => r.ReviewedBy).ToArray(),
-            ReviewedAts = rows.Select(r => r.ReviewedAt).ToArray()
+            ReviewedAts = rows.Select(r => r.ReviewedAt).ToArray(),
+            CheckInLocations = rows.Select(r => r.CheckInLocation).ToArray()
         };
     }
 }

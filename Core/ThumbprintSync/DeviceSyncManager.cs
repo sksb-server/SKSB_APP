@@ -294,6 +294,7 @@ public static class DeviceSyncManager
                         ? AttendanceEntryType.CheckOut
                         : AttendanceEntryType.CheckIn,
                     Source = AttendanceSource.Thumbprint,
+                    CheckInLocation = AttendanceEntry.DefaultThumbprintLocation,
                     ReviewStatus = ReviewStatus.Approved   // Thumbprint punches are always auto-approved
                 };
                 timeline.Add(entry);

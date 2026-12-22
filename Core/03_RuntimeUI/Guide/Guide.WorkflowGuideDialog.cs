@@ -111,6 +111,73 @@ public sealed class WorkflowGuideDialog : Form
         catch { }
     }
 
+    // ---- Mini-loader mode (Minimize collapses to the loading strip) ----
+    private Panel? _footer;
+    private bool _isMiniMode;
+    private Rectangle _expandedBounds;
+    private Size _expandedMinSize;
+    private const int WM_SYSCOMMAND = 0x0112;
+    private const int SC_MINIMIZE = 0xF020;
+    private const int SC_MAXIMIZE = 0xF030;
+    private const int SC_RESTORE = 0xF120;
+
+    protected override void WndProc(ref Message m)
+    {
+        if (_showStartupLoader && m.Msg == WM_SYSCOMMAND)
+        {
+            int cmd = m.WParam.ToInt32() & 0xFFF0;
+            if (cmd == SC_MINIMIZE) { SetMiniMode(!_isMiniMode); return; }
+            if (_isMiniMode && (cmd == SC_MAXIMIZE || cmd == SC_RESTORE)) { SetMiniMode(false); return; }
+        }
+        base.WndProc(ref m);
+    }
+
+    private void SetMiniMode(bool mini)
+    {
+        if (!_showStartupLoader || _loaderStrip == null || _isMiniMode == mini) return;
+        SuspendLayout();
+        try
+        {
+            if (mini)
+            {
+                if (WindowState != FormWindowState.Normal) WindowState = FormWindowState.Normal;
+                _expandedBounds = Bounds;
+                _expandedMinSize = MinimumSize;
+                _header.Visible = false;
+                _body.Visible = false;
+                int chromeH = Height - ClientSize.Height;
+                int footerH = _footer?.Height ?? 0;
+                int h = _loaderStrip.Height + footerH + chromeH;
+                int minW = LogicalToDeviceUnits(400);
+                int w = Math.Max(minW, Math.Min(_expandedBounds.Width, LogicalToDeviceUnits(540)));
+                MinimumSize = new Size(minW, h);
+                var wa = Screen.FromHandle(Handle).WorkingArea;
+                int x = _expandedBounds.Left + (_expandedBounds.Width - w) / 2;
+                x = Math.Max(wa.Left, Math.Min(x, wa.Right - w));
+                int y = Math.Max(wa.Top, Math.Min(_expandedBounds.Bottom - h, wa.Bottom - h));
+                Bounds = new Rectangle(x, y, w, h);
+                _loaderStrip.Cursor = Cursors.Hand;
+                _isMiniMode = true;
+            }
+            else
+            {
+                var wa = Screen.FromHandle(Handle).WorkingArea;
+                int bottom = Bounds.Bottom;
+                int w = _expandedBounds.Width;
+                int h = _expandedBounds.Height;
+                _header.Visible = true;
+                _body.Visible = true;
+                MinimumSize = _expandedMinSize;
+                int x = Math.Max(wa.Left, Math.Min(Left + (Width - w) / 2, wa.Right - w));
+                int y = Math.Max(wa.Top, Math.Min(bottom - h, wa.Bottom - h));
+                Bounds = new Rectangle(x, y, w, h);
+                _loaderStrip.Cursor = Cursors.Default;
+                _isMiniMode = false;
+            }
+        }
+        finally { ResumeLayout(true); }
+    }
+
     private const uint SC_CLOSE = 0xF060;
     private const uint MF_BYCOMMAND = 0x0000;
     private const uint MF_ENABLED = 0x0000;
@@ -183,11 +250,12 @@ public sealed class WorkflowGuideDialog : Form
         BackColor = Color.FromArgb(248, 250, 252);
         Font = new Font("Segoe UI", 9.5f);
         MaximizeBox = true;
-        MinimizeBox = false;
+        MinimizeBox = showStartupLoader;
         ShowInTaskbar = false;
 
         // Footer
         var footer = new Panel { Dock = DockStyle.Bottom, Height = 56, BackColor = Color.White };
+        _footer = footer;
         footer.Paint += (_, e) =>
         {
             using var pen = new Pen(CardBorder);
@@ -233,6 +301,7 @@ public sealed class WorkflowGuideDialog : Form
             _loaderFont = new Font("Segoe UI", 8.5f);
             _loaderStrip = new BufferedPanel { Dock = DockStyle.Bottom, Height = 34, BackColor = Color.White };
             _loaderStrip.Paint += PaintLoaderStrip;
+            _loaderStrip.MouseClick += (_, _) => { if (_isMiniMode) SetMiniMode(false); };
         }
 
         // Header: auto-sizing so wrapped subtitles never clip at any DPI.

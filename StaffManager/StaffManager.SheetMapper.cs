@@ -184,6 +184,12 @@ public static partial class SheetMapper
         var result = WorkbookMapper.ExtractMasterAndChildrenWithDiagnostics(Mapping);
         if (result.Data == null) return result;
 
+        var staffHeaders = GetTableHeaders(MasterTableName, MasterSheetAliases);
+        if (staffHeaders != null && staffHeaders.Count > 0)
+            foreach (var s in result.Data)
+                if (s != null && s.StaffID > 0 && ServerSyncCommands.TryGetBaselineStaffDetails(s.StaffID, out var bl))
+                    RestoreMissingStaffHeaders(s, staffHeaders, bl);
+
         ServerSyncCommands.DeriveShortNames(result.Data); // blank Short Name -> first 2 + last word of Staff Name
 
         bool hasLeaveStatusColumn = TableHasHeader(StaffLeavesTableName, StaffLeaveAliases, "Status");
@@ -197,6 +203,12 @@ public static partial class SheetMapper
             foreach (var l in s.Leaves ?? new List<StaffLeave>()) NormalizeLeaveApproval(l, hasLeaveStatusColumn, hasIsApprovedColumn);
             s.RecomputeSalaryChain();
         }
+
+        // can_approve rules (EditNoApprove / ApproveOnly); resets edited Approved leaves to Pending before the Source File checks below.
+        ServerSyncCommands.EnforceApprovalPermission(result.Data, (table, msg) =>
+            result.Errors.Add(new ValidationIssue(ValidationSeverity.Error,
+                table == "StaffLeavesTable" ? StaffLeavesSheetName : MasterSheetName,
+                table == "StaffLeavesTable" ? StaffLeavesTableName : table, 0, 0, "Review Status", msg)));
 
         var locator = ProofLocator.CreateForActiveWorkbook();
         bool offline = ServerEnvironment.IsOffline;
@@ -340,10 +352,61 @@ public static partial class SheetMapper
             r.ReviewedBy = SKSB_App.Core.Integration.Auth.AuthContext.ResolvedUsername;
             r.ReviewedAt = DateTime.UtcNow;
         }
+        Stamp("staff", s.StaffID, s);
         foreach (var l in s.VehicleLicenses ?? new()) Stamp("vehicle", l.VehicleLicenseID, l);
         foreach (var l in s.SkillLicenses ?? new()) Stamp("skill", l.SkillLicenseID, l);
         foreach (var p in s.WorkPermits ?? new()) Stamp("permit", p.PermitID, p);
         foreach (var w in s.Salaries ?? new()) Stamp("salary", w.SalaryID, w);
+    }
+
+    /// <summary>Normalized header set of a table, or null when the sheet/table could not be read.</summary>
+    private static HashSet<string>? GetTableHeaders(string tableName, string[] aliases)
+    {
+        try
+        {
+            dynamic xlApp = ExcelDnaUtil.Application;
+            dynamic? wb = xlApp.ActiveWorkbook;
+            if (wb == null) return null;
+            dynamic? ws = SheetMapperHelper.ResolveSheetSafely((object)wb, aliases, aliases[0]);
+            if (ws == null) return null;
+            dynamic lo = ws.ListObjects[tableName];
+            int cols = (int)lo.Range.Columns.Count;
+            object[,] hdr = TableMapper.GetRange2DValues((object)lo.HeaderRowRange, 1, cols);
+            int r0 = hdr.GetLowerBound(0), c0 = hdr.GetLowerBound(1);
+            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int c = 0; c < cols; c++)
+                set.Add(TableMapper.NormalizeHeader(hdr[r0, c0 + c]?.ToString() ?? string.Empty));
+            return set;
+        }
+        catch { return null; }
+    }
+
+    /// <summary>Copies baseline (server) values for optional AllStaffsTable columns absent from the workbook.</summary>
+    private static void RestoreMissingStaffHeaders(StaffRecord s, HashSet<string> headers, StaffDetails bl)
+    {
+        s.StaffDetails ??= new StaffDetails();
+        var d = s.StaffDetails;
+        bool Missing(string h) => !headers.Contains(TableMapper.NormalizeHeader(h));
+        if (Missing("Short Name")) d.StaffShortName = bl.StaffShortName;
+        if (Missing("Nickname")) d.Nickname = bl.Nickname;
+        if (Missing("Company")) d.Company = bl.Company;
+        if (Missing("IC Number")) d.NRIC = bl.NRIC;
+        if (Missing("Passport Number")) d.Passport = bl.Passport;
+        if (Missing("Phone Number")) d.Phone = bl.Phone;
+        if (Missing("Email")) d.Email = bl.Email;
+        if (Missing("Join Date")) d.JoinDate = bl.JoinDate;
+        if (Missing("Resign Date")) d.ResignDate = bl.ResignDate;
+        if (Missing("Contract Status")) d.ContractStatus = bl.ContractStatus;
+        if (Missing("Job Title")) d.JobTitle = bl.JobTitle;
+        if (Missing("Nationality")) d.Nationality = bl.Nationality;
+        if (Missing("Passport Expiry Date")) d.PassportExpiryDate = bl.PassportExpiryDate;
+        if (Missing("Bank Name")) d.BankName = bl.BankName;
+        if (Missing("Bank Account")) d.BankAccount = bl.BankAccount;
+        if (Missing("EPF No")) d.EpfNo = bl.EpfNo;
+        if (Missing("SOCSO No")) d.SocsoNo = bl.SocsoNo;
+        if (Missing("Tax No")) d.TaxNo = bl.TaxNo;
+        if (Missing("AL Entitlement")) d.AnnualLeaveEntitlement = bl.AnnualLeaveEntitlement;
+        if (Missing("MC Entitlement")) d.MedicalLeaveEntitlement = bl.MedicalLeaveEntitlement;
     }
 
     /// <summary>Bulk header read: true when <paramref name="tableName"/> has a column named <paramref name="header"/>.</summary>

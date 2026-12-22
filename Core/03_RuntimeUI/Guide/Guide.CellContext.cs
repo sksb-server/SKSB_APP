@@ -28,6 +28,28 @@ public enum CellZone
 /// Built on Excel's macro thread by <see cref="CellContextInspector"/>; holds NO COM references, so it is
 /// safe to keep inside WinForms controls and to re-render later (e.g. after a language switch).
 /// </summary>
+public enum ProvenanceTagTone
+{
+    Neutral,
+    Manual,
+    Auto,
+    File,
+    External,
+    Derived,
+    Approved,
+    Pending,
+    Draft,
+    Default,
+    Locked,
+    Overridable
+}
+
+public sealed record ProvenanceTag(string Text, ProvenanceTagTone Tone = ProvenanceTagTone.Neutral, string? TooltipText = null);
+
+public sealed record SourceJumpItem(string Label, string? ValuePreview, string? TargetSheet, string? TargetTable, string? TargetColumnHeader, int? TargetSheetRow = null, Action? CustomAction = null, string? ActionLabel = null);
+
+public sealed record SourceFileItem(string DisplayName, long? FileId, string? RelativePath, bool IsOriginalSupposedFile, string? Note);
+
 public sealed class CellGuideSnapshot
 {
     // ---- Location -------------------------------------------------------------------------
@@ -97,11 +119,43 @@ public sealed class CellGuideSnapshot
     public string? ProvenanceDetail { get; set; }
     /// <summary>Static rule explanation for the column ("You type this value", "Looked up from ...").</summary>
     public string? ProvenanceRuleLine { get; set; }
+    /// <summary>Live per-cell origin kind (FieldProvenanceEntry.Origin) when a tracked entry exists.</summary>
+    public string? LiveOriginKind { get; set; }
+    /// <summary>Row-level source (tracked RowSource, legacy Source column, or salary Remarks).</summary>
+    public string? LiveRowSource { get; set; }
     /// <summary>Row-level creation / update / source line.</summary>
     public string? RowProvenanceLine { get; set; }
+    /// <summary>Compact tag/badge form of the cell's provenance (tooltips carry the full sentences).</summary>
+    public List<ProvenanceTag> ProvenanceTags { get; set; } = new();
+    /// <summary>Compact tag/badge form of the row-level provenance.</summary>
+    public List<ProvenanceTag> RowProvenanceTags { get; set; } = new();
     /// <summary>Header of the file-slot column this column's value is read from (FromFile columns).</summary>
     public string? RequiredFileHeader { get; set; }
     public bool AllowManualOverride { get; set; } = true;
+    /// <summary>True when the value may come from AI / file extraction (FromFile column, or table-level DataSource file).</summary>
+    public bool SupportsAiOrFileInput { get; set; }
+    /// <summary>Extractor name for FromFile columns.</summary>
+    public string? FileExtractorName { get; set; }
+
+    // ---- Source tab (pure BCL; no COM refs) -----------------------------------------------
+    public List<SourceJumpItem> SourceJumps { get; set; } = new();
+    public SourceFileItem? LinkedFile { get; set; }
+    public SourceFileItem? OriginalSourceFile { get; set; }
+    public string? RowFileSlotHeader { get; set; }
+    public string? RowFileSlotText { get; set; }
+    public string? EditedFromSummary { get; set; }
+    public string? EntityIdForFileTree { get; set; }
+    public bool SupportsRowApproval { get; set; }
+    public bool IsRowApproved { get; set; }
+    public string? RowApprovedBy { get; set; }
+    public string? RowApprovedAt { get; set; }
+    public bool CanApproveRow { get; set; }
+    public bool RowHasRequiredFile { get; set; }
+    public string? RowKeyForApproval { get; set; }
+    public string? TableNameForApproval { get; set; }
+    public string? SheetNameForApproval { get; set; }
+    /// <summary>1-based data body row index of the selected cell.</summary>
+    public int RowIndexInTable { get; set; }
 
     /// <summary>Plain-language description of the default rule in the ACTIVE language (computed on demand).</summary>
     public string? DefaultKindDescription => !HasDefaultValue ? null : DefaultKind switch

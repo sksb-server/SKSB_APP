@@ -1979,6 +1979,7 @@ WHERE {idCol} = @Id;", new { FileId = fileId, Id = rowId }, trans);
         public string ApprovedBy { get; init; } = string.Empty;
         public DateTime? ApprovedDate { get; init; }
         public DateTime? ExpectedUpdatedAt { get; init; }
+        public string ReviewStatus { get; init; } = nameof(SKSB_App.Core.Types.ReviewStatus.Pending_Review);
     }
 
     private static StaffLeaveRow ToStaffLeaveRow(StaffLeave l, DateTime? expectedUpdatedAt = null) => new()
@@ -1990,6 +1991,7 @@ WHERE {idCol} = @Id;", new { FileId = fileId, Id = rowId }, trans);
         LeaveDay = decimal.Round(l.LeaveDay, 2, MidpointRounding.AwayFromZero),
         Description = (l.Description ?? string.Empty).Trim(),
         Status = l.Status.ToString(),
+        ReviewStatus = ReviewPolicy.MapLeaveStatus(l.Status).ToString(),
         ApprovedBy = Clip(l.ApprovedBy ?? string.Empty, 120),
         ApprovedDate = l.ApprovedDate?.ToDateTime(TimeOnly.MinValue),
         ExpectedUpdatedAt = ToConcurrencyToken(expectedUpdatedAt)
@@ -2000,8 +2002,8 @@ WHERE {idCol} = @Id;", new { FileId = fileId, Id = rowId }, trans);
         l != null && !IsPayrollLeave(l) && l.StaffID > 0 && l.LeaveDay > 0m && !string.IsNullOrWhiteSpace(l.LeaveType);
 
     private const string SqlStaffLeaveInsertNewId = @"
-        INSERT INTO staff_leaves (leave_id, payroll_dockey, staff_id, leave_date, leave_type, leave_day, description, status, approved_by, approved_date, updated_at)
-        VALUES (nextval(pg_get_serial_sequence('staff_leaves', 'leave_id')), NULL, @StaffId, @LeaveDate, @LeaveType, @LeaveDay, @Description, @Status, @ApprovedBy, @ApprovedDate, clock_timestamp());";
+        INSERT INTO staff_leaves (leave_id, payroll_dockey, staff_id, leave_date, leave_type, leave_day, description, status, review_status, approved_by, approved_date, updated_at)
+        VALUES (nextval(pg_get_serial_sequence('staff_leaves', 'leave_id')), NULL, @StaffId, @LeaveDate, @LeaveType, @LeaveDay, @Description, @Status, @ReviewStatus, @ApprovedBy, @ApprovedDate, clock_timestamp());";
 
     /// <summary>
     /// Manual rows only (never touches a payroll-mirrored row sharing the leave_id). Never inserts a client-chosen
@@ -2023,6 +2025,11 @@ WHERE {idCol} = @Id;", new { FileId = fileId, Id = rowId }, trans);
     private static void UpdateOrInsertManualLeave(System.Data.IDbConnection conn, System.Data.IDbTransaction trans, StaffLeaveRow row)
     {
         if (row.LeaveId >= StaffLeave.ManualLeaveIdFloor && conn.Execute(SqlStaffLeaveUpdateById, row, trans) > 0) return;
+        if (row.LeaveId > 0 && row.LeaveId < StaffLeave.ManualLeaveIdFloor)
+        {
+            AppLogger.Warn($"UpdateOrInsertManualLeave: skipped leave_id={row.LeaveId} (staff_id={row.StaffId}); payroll-range IDs are never inserted as manual leaves.");
+            return;
+        }
         conn.Execute(SqlStaffLeaveInsertNewId, row, trans);
     }
 
@@ -2324,7 +2331,7 @@ WHERE {idCol} = @Id;", new { FileId = fileId, Id = rowId }, trans);
             // e2. staff_leaves, manual rows (keyed by leave_id; optimistic concurrency like work permits).
             PersistManualStaffLeaves(conn, trans, delta.Leaves.FallbackUpsert);
 
-            var newLeaves = delta.Leaves.Added.Where(IsValidManualLeave).Select(l => ToStaffLeaveRow(l)).ToList();
+            var newLeaves = delta.Leaves.Added.Where(IsValidManualLeave).Where(l => !(l.LeaveID > 0 && l.LeaveID < StaffLeave.ManualLeaveIdFloor)).Select(l => ToStaffLeaveRow(l)).ToList();
             if (newLeaves.Count > 0) conn.Execute(SqlStaffLeaveInsertNewId, newLeaves, trans);
 
             foreach (var item in delta.Leaves.Modified.Where(m => IsValidManualLeave(m.Record)))

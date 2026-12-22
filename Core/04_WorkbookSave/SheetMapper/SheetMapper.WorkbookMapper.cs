@@ -384,6 +384,64 @@ public static class WorkbookMapper
     /// once, then forces a repaint. Must run with EnableEvents still false (no Worksheet_Change).
     /// Writes nothing to cells, so it is unaffected by validation-based locking.
     /// </summary>
+    private static int _deferCfDepth;
+    private static object? _pendingCfWorkbook;
+    private static string? _pendingCfMasterTable;
+
+    private sealed class CfDeferScope : IDisposable
+    {
+        private bool _disposed;
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            if (--_deferCfDepth <= 0)
+            {
+                _deferCfDepth = 0;
+                _pendingCfWorkbook = null;
+                _pendingCfMasterTable = null;
+            }
+        }
+    }
+
+    /// <summary>Defers the post-populate CF nudge so the caller can flush it while its loading screen is still up.</summary>
+    public static IDisposable DeferCfRefreshScope()
+    {
+        _deferCfDepth++;
+        return new CfDeferScope();
+    }
+
+    /// <summary>Runs the CF nudge deferred by <see cref="DeferCfRefreshScope"/>, if any.</summary>
+    public static void FlushPendingCfRefresh(object xlApp)
+    {
+        object? wbObj = _pendingCfWorkbook;
+        string? masterTable = _pendingCfMasterTable;
+        _pendingCfWorkbook = null;
+        _pendingCfMasterTable = null;
+        if (wbObj == null) return;
+
+        dynamic app = xlApp;
+        bool prevEvents = true, prevScreen = true;
+        try { prevEvents = (bool)app.EnableEvents; app.EnableEvents = false; } catch { }
+        try { prevScreen = (bool)app.ScreenUpdating; app.ScreenUpdating = false; } catch { }
+        try
+        {
+            NudgeIconSetRules(app, wbObj);
+#if DEBUG
+            LogCfDiagnostics(wbObj, masterTable ?? string.Empty, "AFTER deferred refresh");
+#endif
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[WorkbookMapper] Deferred CF refresh warning: {ex.Message}");
+        }
+        finally
+        {
+            try { app.EnableEvents = prevEvents; } catch { }
+            try { app.ScreenUpdating = prevScreen; } catch { }
+        }
+    }
+
     private static void RefreshConditionalFormatting<TMaster, TKey>(
         dynamic xlApp, object wbObj, WorkbookMapping<TMaster, TKey> map)
         where TMaster : new()
@@ -402,6 +460,13 @@ public static class WorkbookMapper
 
             // Excel can defer CF rendering until the current macro returns. Queue a second nudge
             // that runs on the macro thread afterwards, with events suppressed again.
+            if (_deferCfDepth > 0)
+            {
+                _pendingCfWorkbook = wbObj;
+                _pendingCfMasterTable = map.MasterTableName;
+                return;
+            }
+
             try
             {
                 ExcelAsyncUtil.QueueAsMacro(() =>

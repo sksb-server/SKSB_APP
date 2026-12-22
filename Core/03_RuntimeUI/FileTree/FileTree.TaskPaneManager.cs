@@ -137,7 +137,8 @@ public static class FileTreeTaskPaneManager
 
     /// <summary>Shows the pane if needed and focuses the folder for <paramref name="entityId"/>. Excel macro thread only.</summary>
     public static void FocusEntity(string managerKey, string moduleName, string entityId, string? subfolderHint = null,
-        Action<string>? onNavigateToEntity = null, Action? onReloadRequested = null, bool focusTree = false, bool refreshIfVisible = false)
+        Action<string>? onNavigateToEntity = null, Action? onReloadRequested = null, bool focusTree = false, bool refreshIfVisible = false,
+        string? fileNameHint = null)
     {
         try
         {
@@ -148,9 +149,9 @@ public static class FileTreeTaskPaneManager
             var control = FindForActiveWindow()?.Control;
             if (control == null) return;
             if (wasVisible && refreshIfVisible)
-                control.QueueFocusAndRefresh(entityId, subfolderHint, focusTree); // already-open pane: reload, then focus
+                control.QueueFocusAndRefresh(entityId, subfolderHint, focusTree, fileNameHint); // already-open pane: reload, then focus
             else
-                control.FocusEntity(entityId, subfolderHint, focusTree); // newly opened panes queue focus until the tree loads
+                control.FocusEntity(entityId, subfolderHint, focusTree, fileNameHint); // newly opened panes queue focus until the tree loads
         }
         catch (Exception ex)
         {

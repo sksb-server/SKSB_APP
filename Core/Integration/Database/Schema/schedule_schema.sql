@@ -30,7 +30,10 @@ CREATE TABLE IF NOT EXISTS attendance_entries (
     entry_type       VARCHAR(20)  NOT NULL,         -- CheckIn | CheckOut
     source           VARCHAR(20)  NOT NULL,         -- Thumbprint | Manual | SKSB_App | WhatsApp | Admin
     override_reason  TEXT         NOT NULL DEFAULT '',
-    is_approved      BOOLEAN      NOT NULL DEFAULT TRUE,
+    review_status    VARCHAR(20)  NOT NULL DEFAULT 'Approved',
+    review_reason    TEXT,
+    reviewed_by      TEXT,
+    reviewed_at      TIMESTAMPTZ,
     whatsapp_picture TEXT         NOT NULL DEFAULT '',
     created_at       TIMESTAMPTZ  NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at       TIMESTAMPTZ  NOT NULL DEFAULT CURRENT_TIMESTAMP,

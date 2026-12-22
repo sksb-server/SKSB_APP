@@ -178,6 +178,34 @@ internal static class ProjectFilesCoordinator
 
     internal static int GetTotalPendingCount(string projectCode) => _pendingPdfUploads.CountForSaved(Key(projectCode));
 
+    /// <summary>Stamps row-level source and (for letters) Reference No file provenance after an import upload. Never throws.</summary>
+    private static void RecordImportProvenance(string code, PendingProjectFile item, ProjectFileRecord rec)
+    {
+        try
+        {
+            if (item.Source is not ("ProjectImport" or "OneDriveImport" or "OraclePortal")) return;
+            const string table = "AllProjectsTable";
+            string user = SKSB_App.Core.Integration.Auth.AuthContext.ResolvedUsername;
+            string displayName = string.IsNullOrWhiteSpace(rec.DisplayName) ? rec.OriginalName : rec.DisplayName;
+            string label = item.Source == "ProjectImport" ? "AI PDF Import" : item.Source;
+            string? rowKey = SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.NormalizeRowKey(code);
+            if (rowKey == null) return;
+            if (!SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.TryGetRow(table, rowKey, out var rr)
+                || string.IsNullOrWhiteSpace(rr.RowSource))
+                SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.MarkRowSource(table, rowKey, label, user);
+
+            if (string.Equals(item.Category, ProjectFileCategory.Letter, StringComparison.OrdinalIgnoreCase)
+                && !SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.TryGetField(table, rowKey, "Reference No", out _))
+                SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.RecordFile(
+                    table, rowKey, "Reference No", rec.FileId, displayName, user,
+                    SKSB_App.Core.Types.Attributes.FileExtractors.LetterIJob);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ProjectFiles] Import provenance skipped for '{code}': {ex.Message}");
+        }
+    }
+
     /// <summary>Uploads queued files for projects that were just committed. Never throws.</summary>
     internal static void FlushPendingUploads(IEnumerable<ProjectRecord> savedProjects)
     {
@@ -212,6 +240,7 @@ internal static class ProjectFilesCoordinator
                     uploadedFiles.Add((code, rec));
                     RemovePending(code, path);
                     IncrementLocalCount(code, item.Category);
+                    RecordImportProvenance(code, item, rec);
                 }
                 catch (Exception ex)
                 {

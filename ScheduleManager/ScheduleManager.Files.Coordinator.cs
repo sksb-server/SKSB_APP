@@ -279,7 +279,6 @@ internal static class ScheduleFilesCoordinator
         SheetOperations.RunFrozen(() => { entriesSheet.Cells[sheetRow, proofCol].Value2 = photoKey ?? string.Empty; });
         SheetMapper.RegisterRecordEdit();
         StyleProofColumn(entriesSheet);
-        // Daily Attendances[Proof] mirrors the entries: refresh it straight away.
         SheetMapper.QueueRefresh(reloadContext: false, rollup: true);
     }
 
@@ -499,7 +498,6 @@ internal static class ScheduleFilesCoordinator
     internal static void RegisterProofDropdown()
     {
         CustomDropdowns.Register(IsProofCell, BuildProofDropdown, allowOnLockedCell: true);
-        CustomDropdowns.Register(IsDailyProofCell, BuildDailyProofDropdown, allowOnLockedCell: true);
     }
 
     internal static bool TryResolveProofCell(dynamic cell, out int row)
@@ -576,69 +574,72 @@ internal static class ScheduleFilesCoordinator
     }
 
     // =========================================================================
-    // 8. DAILY ATTENDANCES["Proof"] IN-COLUMN BUTTON
+    // 8. PROOF HELPERS + CELL GUIDE SOURCE-TAB PROVIDER (DailyAttendanceTable -> Attendance Entries)
     // =========================================================================
-    public const string DailyProofHeader = "Proof";
-    private const string DailyActionAttach = "daily:attach";
-    private const string DailyActionRowPrefix = "daily:row:";
-
     private static bool HasProof(AttendanceEntry e) => NormalizeProofRelativePath(e.WhatsAppPicture).Length > 0;
 
-    /// <summary>
-    /// Button text for a worker's working day: "⚠ Review Proof" / "⚠ Review (N)" when a proof is unapproved, else
-    /// "👁 View Proof" / "👁 View (N)", else "↑ Attach" when the worker has entries without proof, else blank.
-    /// </summary>
-    internal static string FormatDailyProofLabel(long staffId, DateOnly date, IReadOnlyList<AttendanceEntry> dayEntries)
+    internal static void RegisterSourceTabProvider() =>
+        SKSB_App.Core.RuntimeUI.Guide.CellContextInspector.RegisterSourceTabProvider(SheetMapper.MasterTableName, ProvideDailyAttendanceSources);
+
+    internal static void UnregisterSourceTabProvider() =>
+        SKSB_App.Core.RuntimeUI.Guide.CellContextInspector.UnregisterSourceTabProvider(SheetMapper.MasterTableName);
+
+    /// <summary>Adds one jump item per Attendance Entries row of the active worker's working day. Macro thread.</summary>
+    private static void ProvideDailyAttendanceSources(dynamic sheet, dynamic cell, dynamic table, SKSB_App.Core.RuntimeUI.Guide.CellGuideSnapshot snap)
     {
-        if (staffId <= 0 || dayEntries == null) return string.Empty;
-        var mine = dayEntries.Where(e => e.StaffID == staffId).ToList();
-        if (mine.Count == 0) return string.Empty;
-        var proofs = mine.Where(HasProof).ToList();
-        int unapproved = proofs.Count(e => e.ReviewStatus == ReviewStatus.Pending_Review);   // Rejected is not "pending"
-        if (unapproved > 0) return unapproved == 1 ? "⚠ Review Proof" : $"⚠ Review ({unapproved})";
-        if (proofs.Count == 1) return "👁 View Proof";
-        if (proofs.Count > 1) return $"👁 View ({proofs.Count})";
-        return AttachLabel;
+        if (!TableMapper.TryResolveDataCell((object)cell,
+                name => string.Equals(name, SheetMapper.MasterTableName, StringComparison.OrdinalIgnoreCase),
+                _ => true, out ResolvedTableCell resolved))
+            return;
+        long staffId;
+        try
+        {
+            string idKey = TableMapper.NormalizeHeader("Staff ID");
+            if (!resolved.NormalizedHeaders.Contains(idKey, StringComparer.OrdinalIgnoreCase)) return;
+            object? raw = resolved.ReadRow()("Staff ID");
+            staffId = raw is double d ? (long)d : long.TryParse(Convert.ToString(raw, CultureInfo.InvariantCulture), NumberStyles.Any, CultureInfo.InvariantCulture, out var l) ? l : 0;
+        }
+        catch { return; }
+        if (staffId <= 0) return;
+
+        DateOnly date = SheetMapper.LoadedDate ?? Events.CurrentDate();
+        dynamic? entriesSheet = ResolveEntriesSheet();
+        if (entriesSheet == null) return;
+
+        var rows = FindWorkerDayRows((object)entriesSheet, staffId, date);
+        if (rows.Count == 0)
+        {
+            snap.SourceJumps.Add(new SKSB_App.Core.RuntimeUI.Guide.SourceJumpItem($"No attendance entries for {date:yyyy-MM-dd}", null, null, null, null));
+            return;
+        }
+
+        string sheetName = "Attendance Entries";
+        try { sheetName = (string)entriesSheet.Name; } catch { }
+        foreach (var (row, e) in rows)
+        {
+            string proofTag = HasProof(e) ? (e.ReviewStatus switch { ReviewStatus.Approved => "Proof: Approved", ReviewStatus.Rejected => "Proof: Rejected", _ => "Proof: Pending" }) : "No proof";
+            string label = $"{e.Time:HH:mm} {e.EntryType} ({e.Source})";
+            int targetRow = row; long targetStaffId = staffId; DateOnly targetDate = date;
+            snap.SourceJumps.Add(new SKSB_App.Core.RuntimeUI.Guide.SourceJumpItem(label, proofTag, sheetName, SheetMapper.EntriesTableName, ProofHeader,
+                targetRow, () => ExcelAsyncUtil.QueueAsMacro(() => JumpToAttendanceEntryRow(targetRow, targetStaffId, targetDate)), "Open in Entries"));
+        }
     }
 
-    internal static FileButtonState ClassifyDailyProofLabel(string? text)
-    {
-        string t = (text ?? string.Empty).Trim();
-        if (t.Length == 0) return FileButtonState.Empty;
-        if (t.StartsWith("⚠", StringComparison.Ordinal)) return FileButtonState.Pending;
-        if (t.StartsWith("↑", StringComparison.Ordinal)) return FileButtonState.Upload;
-        return FileButtonState.Preview;
-    }
-
-    internal static void StyleDailyProofColumn(dynamic attendanceSheet)
+    private static void JumpToAttendanceEntryRow(int sheetRow, long staffId, DateOnly date)
     {
         try
         {
-            using var _ = SheetOperations.Freeze();
-            FileButtonCellStyler.StyleTableColumns(attendanceSheet, SheetMapper.MasterTableName, new[] { DailyProofHeader },
-                (Func<string, FileButtonState>)ClassifyDailyProofLabel);
+            dynamic? entriesSheet = ResolveEntriesSheet();
+            if (entriesSheet == null) return;
+            TryReadRowAt((object)entriesSheet, sheetRow, out AttendanceEntry _, out int proofCol, out int _);
+            entriesSheet.Activate();
+            entriesSheet.Cells[sheetRow, proofCol > 0 ? proofCol : 1].Select();
+            FocusEntryInFileTree(entriesSheet, sheetRow, focusTree: false);
         }
         catch (Exception ex)
         {
-            AppLogger.Warn($"[ScheduleFiles] Style daily proof column failed: {ex.Message}");
+            AppLogger.Warn($"[ScheduleFiles] Jump to entry row {sheetRow} (staff {staffId}, {date:yyyy-MM-dd}) failed: {ex.Message}");
         }
-    }
-
-    /// <summary>True iff DailyAttendanceTable has a "Proof" column.</summary>
-    internal static bool HasDailyProofColumn(dynamic? attendanceSheet)
-    {
-        if (attendanceSheet == null) return false;
-        try
-        {
-            dynamic lo = attendanceSheet.ListObjects[SheetMapper.MasterTableName];
-            string want = TableMapper.NormalizeHeader(DailyProofHeader);
-            int n = (int)lo.ListColumns.Count;
-            for (int i = 1; i <= n; i++)
-                if (string.Equals(TableMapper.NormalizeHeader(Convert.ToString(lo.ListColumns[i].Name) ?? string.Empty), want, StringComparison.OrdinalIgnoreCase))
-                    return true;
-        }
-        catch { }
-        return false;
     }
 
     /// <summary>Re-styles manually edited/cleared "Photo / Proof" cells (small edits only).</summary>
@@ -673,32 +674,6 @@ internal static class ScheduleFilesCoordinator
             AppLogger.Warn($"[ScheduleFiles] Restyle edited proof cells failed: {ex.Message}");
         }
     }
-
-    /// <summary>Resolves a DailyAttendanceTable["Proof"] body cell to its sheet row, Staff ID and the loaded working date.</summary>
-    internal static bool TryResolveDailyProofCell(dynamic cell, out int sheetRow, out long staffId, out DateOnly date)
-    {
-        sheetRow = 0;
-        staffId = 0;
-        date = SheetMapper.LoadedDate ?? Events.CurrentDate();
-        string proofKey = TableMapper.NormalizeHeader(DailyProofHeader);
-        if (!TableMapper.TryResolveDataCell((object)cell,
-                name => string.Equals(name, SheetMapper.MasterTableName, StringComparison.OrdinalIgnoreCase),
-                h => string.Equals(h, proofKey, StringComparison.OrdinalIgnoreCase), out ResolvedTableCell resolved))
-            return false;
-        try
-        {
-            string idKey = TableMapper.NormalizeHeader("Staff ID");
-            if (!resolved.NormalizedHeaders.Contains(idKey, StringComparer.OrdinalIgnoreCase)) return false;
-            object? raw = resolved.ReadRow()("Staff ID");
-            staffId = raw is double d ? (long)d : long.TryParse(Convert.ToString(raw, CultureInfo.InvariantCulture), NumberStyles.Any, CultureInfo.InvariantCulture, out var l) ? l : 0;
-            if (staffId <= 0) return false;
-            sheetRow = resolved.Row;
-            return true;
-        }
-        catch { return false; }
-    }
-
-    private static bool IsDailyProofCell(dynamic cell) => TryResolveDailyProofCell(cell, out int _, out long _, out DateOnly _);
 
     private static dynamic? ResolveEntriesSheet()
     {
@@ -764,117 +739,6 @@ internal static class ScheduleFilesCoordinator
     {
         string proof = HasProof(e) ? (e.ReviewStatus switch { ReviewStatus.Approved => "  ✓ proof (Approved)", ReviewStatus.Rejected => "  ✕ proof (Rejected)", _ => "  ⚠ proof (Pending Review)" }) : "  (no proof)";
         return $"{Roster.NameOf(e.StaffID, e.StaffName)}  —  {e.Date:dd MMM} {e.Time:HH:mm}  {e.EntryType}  ({e.Source}){proof}";
-    }
-
-    /// <summary>
-    /// Daily Attendances["Proof"]: opens the proof dialog for the worker's working day directly when there is one proof
-    /// (or one entry), otherwise asks which entry first. Macro thread.
-    /// </summary>
-    internal static void OpenProofDialogForDailyWorker(long staffId, DateOnly date)
-    {
-        try
-        {
-            dynamic? entriesSheet = ResolveEntriesSheet();
-            if (entriesSheet == null) return;
-            var rows = FindWorkerDayRows((object)entriesSheet, staffId, date);
-            if (rows.Count == 0)
-            {
-                using (LoadingOverlay.Suspend())
-                {
-                    SheetOperations.UnfreezeForModal();
-                    MessageBox.Show(ExcelOwnerWindow.TryCreate(),
-                        $"{Roster.NameOf(staffId)} (#{staffId}) has no attendance entries on {date:dd MMM yyyy}.\nAdd or sync an entry on 'Attendance Entries' first.",
-                        "Attendance Proof", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                }
-                return;
-            }
-
-            var proofRows = rows.Where(x => HasProof(x.Entry)).ToList();
-            int? row = proofRows.Count == 1 ? proofRows[0].Row
-                : proofRows.Count == 0 && rows.Count == 1 ? rows[0].Row
-                : null;
-            if (row == null)
-            {
-                var choices = proofRows.Count > 1 ? proofRows : rows;
-                using (LoadingOverlay.Suspend())
-                {
-                    SheetOperations.UnfreezeForModal();
-                    row = PickEntryRow($"Attendance Proof — {Roster.NameOf(staffId)} — {date:yyyy-MM-dd}",
-                        "Select the attendance entry to view:", "Open", choices);
-                }
-            }
-            if (row is int r)
-            {
-                FocusEntryInFileTree(entriesSheet, r, focusTree: false);
-                OpenProofDialogForRow(entriesSheet, r);
-            }
-        }
-        catch (Exception ex)
-        {
-            AppLogger.Error("[ScheduleFiles] Daily proof dialog failed", ex);
-        }
-    }
-
-    private static CustomDropdownResult? BuildDailyProofDropdown(dynamic cell)
-    {
-        try
-        {
-            if (!TryResolveDailyProofCell(cell, out int _, out long staffId, out DateOnly date)) return null;
-            dynamic? entriesSheet = ResolveEntriesSheet();
-            if (entriesSheet == null) return null;
-            var rows = FindWorkerDayRows((object)entriesSheet, staffId, date);
-            if (rows.Count == 0) return null;
-
-            var options = rows.Select(x => new DropdownOption
-            {
-                Raw = DailyActionRowPrefix + x.Row.ToString(CultureInfo.InvariantCulture),
-                Display = $"{(HasProof(x.Entry) ? (x.Entry.ReviewStatus switch { ReviewStatus.Approved => "👁", ReviewStatus.Rejected => "✕", _ => "⚠" }) : "•")} {x.Entry.Time:HH:mm} {x.Entry.EntryType} ({x.Entry.Source}){(HasProof(x.Entry) ? string.Empty : " — no proof")}",
-                Section = 0,
-                IsValid = true
-            }).ToList();
-            if (!AuthContext.IsCurrentWorkbookReadOnly)
-                options.Add(new DropdownOption { Raw = DailyActionAttach, Display = "↑ Upload / Attach Proof Photo...", Section = 1, IsValid = true });
-            return new CustomDropdownResult(options, (c, opt) => CommitDailyProofDropdown(staffId, date, opt.Raw), AllowOnLockedCell: true);
-        }
-        catch (Exception ex)
-        {
-            AppLogger.Warn($"[ScheduleFiles] Daily proof dropdown failed: {ex.Message}");
-            return null;
-        }
-    }
-
-    private static void CommitDailyProofDropdown(long staffId, DateOnly date, string raw)
-    {
-        try
-        {
-            dynamic? entriesSheet = ResolveEntriesSheet();
-            if (entriesSheet == null) return;
-            if (raw.StartsWith(DailyActionRowPrefix, StringComparison.Ordinal) &&
-                int.TryParse(raw[DailyActionRowPrefix.Length..], NumberStyles.Integer, CultureInfo.InvariantCulture, out int row))
-            {
-                FocusEntryInFileTree(entriesSheet, row, focusTree: false);
-                OpenProofDialogForRow(entriesSheet, row);
-                return;
-            }
-            if (raw == DailyActionAttach && !AuthContext.IsCurrentWorkbookReadOnly)
-            {
-                var rows = FindWorkerDayRows((object)entriesSheet, staffId, date);
-                if (rows.Count == 0) return;
-                int? target = rows.Count == 1 ? rows[0].Row : null;
-                if (target == null)
-                {
-                    var withoutProof = rows.Where(x => !HasProof(x.Entry)).ToList();
-                    SheetOperations.UnfreezeForModal();
-                    target = PickEntryRow($"Upload Proof Photo — {date:yyyy-MM-dd}", "Select the attendance entry to attach the proof photo to:", "Choose Photo…",
-                        withoutProof.Count > 0 ? withoutProof : rows);
-                }
-                if (target is int t) UploadProofForRowInteractive(entriesSheet, t);
-            }
-        }
-        catch (Exception ex)
-        {
-            AppLogger.Error("[ScheduleFiles] Daily proof dropdown commit failed", ex);
-        }
     }
 
     // =========================================================================

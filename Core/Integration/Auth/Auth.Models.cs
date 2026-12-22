@@ -307,6 +307,22 @@ public sealed class ProfileComplianceItem
     public string Status { get; set; } = string.Empty;
 }
 
+/// <summary>Read-only Job Description / Job Scope document reference for My Profile.</summary>
+public sealed class ProfileJobDocument
+{
+    public long FileId { get; set; }
+    public string DisplayName { get; set; } = string.Empty;
+    public string OriginalName { get; set; } = string.Empty;
+    public DateTime? DocumentDate { get; set; }
+    public DateTime UploadedAt { get; set; }
+    public string Category { get; set; } = string.Empty;
+
+    public string EffectiveName =>
+        !string.IsNullOrWhiteSpace(DisplayName) ? DisplayName.Trim()
+        : !string.IsNullOrWhiteSpace(OriginalName) ? OriginalName.Trim()
+        : $"Document #{FileId}";
+}
+
 /// <summary>Self-service My Profile view. STRICT PRIVACY: no NRIC, passport number, salary, bank, EPF/SOCSO/tax or permit numbers/costs.</summary>
 public sealed class MyProfileSnapshot
 {
@@ -328,6 +344,7 @@ public sealed class MyProfileSnapshot
     public string ContractStatus { get; set; } = string.Empty;
     public DateTime? PassportExpiryDate { get; set; }
     public List<ProfileComplianceItem> ComplianceItems { get; set; } = new();
+    public List<ProfileJobDocument> JobDescriptionFiles { get; set; } = new();
 
     // Editable
     public string Nickname { get; set; } = string.Empty;
@@ -362,6 +379,7 @@ public sealed class UserPermissionRow
     public int UserId { get; set; }
     public string ManagerKey { get; set; } = string.Empty;
     public string AccessLevel { get; set; } = "none";
+    public bool CanApprove { get; set; }
     public string UpdatedBy { get; set; } = string.Empty;
     public DateTime UpdatedAt { get; set; }
 }
@@ -373,6 +391,7 @@ public sealed class AccessDelegation
     public int ToUserId { get; set; }
     public string? ManagerKey { get; set; }
     public string GrantedLevel { get; set; } = "edit";
+    public bool CanApprove { get; set; }
     public DateTime StartsOn { get; set; }
     public DateTime EndsOn { get; set; }
     public string Reason { get; set; } = string.Empty;
@@ -440,6 +459,10 @@ public sealed class AuthSessionSnapshot
     public string MachineGuid { get; set; } = string.Empty;
     public Dictionary<string, ManagerAccessLevel> Permissions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, string> CoverageGrants { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Per-manager orthogonal approve flag (independent of <see cref="Permissions"/> level).</summary>
+    public Dictionary<string, bool> ApprovePermissions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Per-manager edit signature text (delegation / fallback detail) used for provenance "via".</summary>
+    public Dictionary<string, string> AccessSignatures { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public DateTime IssuedAtUtc { get; set; } = DateTime.UtcNow;
     public ProjectFocusConfig? EffectiveProjectFocus { get; set; }
 }

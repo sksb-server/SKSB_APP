@@ -176,6 +176,9 @@ internal static partial class SheetMapper
                         $"Already synced to SQL Accounting{pv}. Changed: {changedSummary}. Edit directly in SQL Accounting or click 'Load from System' to revert."));
                 }
             }
+            // can_approve rules (EditNoApprove / ApproveOnly); may reset edited Approved rows to Pending before validation.
+            ServerSyncCommands.EnforceApprovalPermission(data, msg =>
+                errors.Add(new ValidationIssue(ValidationSeverity.Error, OutSheetName, OutTableName, 0, 0, HdrApproved, msg)));
             ValidateClaims(data, grids, errors, warnings);
         }
         return (data, errors, warnings);

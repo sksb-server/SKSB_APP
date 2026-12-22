@@ -302,6 +302,59 @@ WHERE COALESCE(category, '') <> 'Site_Photo'
         if (hasUsers)
             Exec(CommentsRepository.LoadSchemaSql(), out _);
 
+        // Bug reports are never mirrored (production data); recreate them empty so the bot/gatekeeper keep working.
+        Exec(@"DO $$
+BEGIN
+    IF to_regclass('public.bug_reports') IS NOT NULL THEN
+        CREATE TABLE debug.bug_reports (LIKE public.bug_reports INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING INDEXES);
+        IF to_regclass('public.bug_reports_bug_id_seq') IS NOT NULL THEN
+            CREATE SEQUENCE debug.bug_reports_bug_id_seq;
+            ALTER TABLE debug.bug_reports ALTER COLUMN bug_id SET DEFAULT nextval('debug.bug_reports_bug_id_seq'::regclass);
+            ALTER SEQUENCE debug.bug_reports_bug_id_seq OWNED BY debug.bug_reports.bug_id;
+        END IF;
+    END IF;
+    IF to_regclass('public.bug_report_attachments') IS NOT NULL THEN
+        CREATE TABLE debug.bug_report_attachments (LIKE public.bug_report_attachments INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING INDEXES);
+        IF to_regclass('public.bug_report_attachments_attachment_id_seq') IS NOT NULL THEN
+            CREATE SEQUENCE debug.bug_report_attachments_attachment_id_seq;
+            ALTER TABLE debug.bug_report_attachments ALTER COLUMN attachment_id SET DEFAULT nextval('debug.bug_report_attachments_attachment_id_seq'::regclass);
+            ALTER SEQUENCE debug.bug_report_attachments_attachment_id_seq OWNED BY debug.bug_report_attachments.attachment_id;
+        END IF;
+        IF to_regclass('debug.bug_reports') IS NOT NULL THEN
+            ALTER TABLE debug.bug_report_attachments ADD CONSTRAINT bug_report_attachments_bug_id_fkey FOREIGN KEY (bug_id) REFERENCES debug.bug_reports(bug_id) ON DELETE CASCADE;
+        END IF;
+    END IF;
+END $$;", out _);
+
+        // DROP SCHEMA CASCADE wipes grants; re-mirror public grants onto debug for the bot/AI roles.
+        Exec(@"DO $$
+DECLARE
+    r record;
+    g record;
+BEGIN
+    FOR r IN SELECT rolname FROM pg_roles WHERE rolname IN ('sksb_bot_writer', 'sksb_ai_reader') LOOP
+        EXECUTE format('GRANT USAGE ON SCHEMA debug TO %I', r.rolname);
+        FOR g IN
+            SELECT DISTINCT tg.table_name, tg.privilege_type
+            FROM information_schema.role_table_grants tg
+            WHERE tg.table_schema = 'public' AND tg.grantee = r.rolname
+              AND tg.privilege_type IN ('SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER')
+              AND to_regclass(format('debug.%I', tg.table_name)) IS NOT NULL
+        LOOP
+            EXECUTE format('GRANT %s ON TABLE debug.%I TO %I', g.privilege_type, g.table_name, r.rolname);
+        END LOOP;
+        FOR g IN
+            SELECT DISTINCT ug.object_name, ug.privilege_type
+            FROM information_schema.role_usage_grants ug
+            WHERE ug.object_schema = 'public' AND ug.object_type = 'SEQUENCE' AND ug.grantee = r.rolname
+              AND ug.privilege_type IN ('USAGE','SELECT','UPDATE')
+              AND to_regclass(format('debug.%I', ug.object_name)) IS NOT NULL
+        LOOP
+            EXECUTE format('GRANT %s ON SEQUENCE debug.%I TO %I', g.privilege_type, g.object_name, r.rolname);
+        END LOOP;
+    END LOOP;
+END $$;", out _);
+
         trans.Commit();
         tableCount = tables.Count + (hasProjectFiles ? 1 : 0);
     }

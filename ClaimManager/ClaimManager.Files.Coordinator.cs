@@ -307,6 +307,25 @@ internal static class ClaimFilesCoordinator
         return updated;
     }
 
+    /// <summary>Layer-2 provenance for imported claims whose id was unknown at queue time (ClaimId 0): stamps row source + receipt file once uploaded.</summary>
+    private static void RecordImportProvenance(long claimId, List<(ClaimFileLink Link, PendingClaimFile Item)> uploaded)
+    {
+        try
+        {
+            var imp = uploaded.FirstOrDefault(u => u.Item.Source == SourceImport);
+            if (imp.Link == null || claimId <= 0) return;
+            string key = claimId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            string user = SKSB_App.Core.Integration.Auth.AuthContext.ResolvedUsername;
+            if (!SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.TryGetRow("ClaimsTable", key, out var row) || string.IsNullOrWhiteSpace(row.RowSource))
+                SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.MarkRowSource("ClaimsTable", key,
+                    SKSB_App.Core.Types.Attributes.FileExtractors.ClaimImport, user);
+            if (!SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.TryGetField("ClaimsTable", key, "Receipt File", out _))
+                SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.RecordFile("ClaimsTable", key, "Receipt File", imp.Link.FileId,
+                    imp.Link.FileName, user, SKSB_App.Core.Types.Attributes.FileExtractors.ClaimImport);
+        }
+        catch (Exception ex) { AppLogger.Warn($"[ClaimFiles] Import provenance skipped: {ex.Message}"); }
+    }
+
     private static int FlushPendingUploadsCore(IEnumerable<ClaimRecord>? savedList, List<ClaimRecord>? updated)
     {
         var snapshot = _files.SnapshotAll();
@@ -440,6 +459,7 @@ internal static class ClaimFilesCoordinator
                     continue;
                 }
                 foreach (var u in uploaded) Remove(u.Item);
+                RecordImportProvenance(claim.ClaimId, uploaded);
                 linked += uploaded.Count;
                 updated?.Add(fresh);
             }

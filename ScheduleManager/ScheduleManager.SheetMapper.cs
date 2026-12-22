@@ -3,6 +3,7 @@
 using System.Globalization;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.RuntimeUI.DropDown;
 using SKSB_App.Core.RuntimeUI.Progress;
@@ -139,7 +140,74 @@ internal static partial class SheetMapper
             e.EntryType, e.Source,
             (e.OverrideReason ?? string.Empty).Trim(),
             e.ReviewStatus,
+            (e.WhatsAppPicture ?? string.Empty).Trim(),
+            (e.CheckInLocation ?? string.Empty).Trim());
+
+    // -------------------------------------------------------------------------
+    // can_approve enforcement (EditNoApprove / ApproveOnly) on Attendance Entries
+    // -------------------------------------------------------------------------
+    private static readonly ApprovalBaseline<string> EntryApprovalBaseline = new();
+    private static bool _hasEntryApprovalBaseline;
+
+    /// <summary>Set when the user edits Preference / Lookups tables (not by auto-staging); reset with the unsaved flags.</summary>
+    private static bool _preferencesEditedByUser;
+
+    /// <summary>Device-synced punches (Thumbprint) and generated Admin entries are always auto-approved and never subject to can_approve checks.</summary>
+    private static bool IsApprovalExempt(AttendanceEntry e) =>
+        e.StaffID <= 0 || e.Source is AttendanceSource.Thumbprint or AttendanceSource.Admin;
+
+    /// <summary>Every entry field except the review state / reason / reviewer trail.</summary>
+    private static string EntryDataFingerprint(AttendanceEntry e) =>
+        string.Join("|",
+            e.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            e.Time.ToString("HH:mm:ss.FFFFFFF", CultureInfo.InvariantCulture),
+            e.StaffID,
+            (e.ProjectID ?? string.Empty).Trim().ToUpperInvariant(),
+            e.EntryType, e.Source,
+            (e.OverrideReason ?? string.Empty).Trim(),
             (e.WhatsAppPicture ?? string.Empty).Trim());
+
+    private static void CaptureEntryApprovalBaseline(IEnumerable<AttendanceEntry> entries)
+    {
+        EntryApprovalBaseline.Capture(entries, ScheduleFilesCoordinator.EntryKey, e => ApprovalGuard.ReviewState(e), EntryDataFingerprint,
+            e => !IsApprovalExempt(e));
+        _hasEntryApprovalBaseline = true;
+    }
+
+    /// <summary>
+    /// Applies the user's can_approve rules to the Attendance Entries (may reset edited Approved entries to Pending_Review).
+    /// ApproveOnly additionally blocks edits to the dispatch board and Preference tables.
+    /// </summary>
+    private static void EnforceApprovalPermission(ScheduleRecord record, DateOnly date, List<ValidationIssue> errors)
+    {
+        var mode = ApprovalGuard.GetMode(ManagerKeys.Schedule);
+        if (mode == ApprovalMode.Full) return;
+        void Add(string sheet, string table, string header, string msg) =>
+            errors.Add(new ValidationIssue(ValidationSeverity.Error, sheet, table, 0, 0, header, msg));
+
+        if (_hasEntryApprovalBaseline)
+        {
+            var rows = (record.AttendanceEntries ?? new List<AttendanceEntry>()).Where(e => e != null && !IsApprovalExempt(e)).ToList();
+            ApprovalGuard.Enforce(mode, "Schedule Manager", rows, EntryApprovalBaseline, ScheduleFilesCoordinator.EntryKey,
+                e => !EntryApprovalBaseline.TryGet(ScheduleFilesCoordinator.EntryKey(e), out _),
+                e => ApprovalGuard.ReviewState(e), EntryDataFingerprint, e => ApprovalGuard.ResetReview(e),
+                e => $"Attendance Entries: {e.Date:dd/MM/yyyy} {e.Time:HH:mm} {e.EntryType} (Staff #{e.StaffID})",
+                msg => Add("Attendance Entries", EntriesTableName, "Review Status", msg),
+                k => $"Attendance Entries: {k.Replace('|', ' ')}");
+        }
+
+        if (mode != ApprovalMode.ApproveOnly) return;
+        if (_renderedBaselineDate == date)
+        {
+            var cur = ByKey(record.Projects.Where(s => !IsIgnorableSlot(s))).ToDictionary(kv => kv.Key, kv => SlotSignature(kv.Value), StringComparer.OrdinalIgnoreCase);
+            var bas = ByKey(_renderedBaselineProjects.Where(s => !IsIgnorableSlot(s))).ToDictionary(kv => kv.Key, kv => SlotSignature(kv.Value), StringComparer.OrdinalIgnoreCase);
+            bool same = cur.Count == bas.Count && cur.All(kv => bas.TryGetValue(kv.Key, out var sig) && sig == kv.Value);
+            if (!same)
+                Add(ScheduleBoardMapper.DefaultSheetName, string.Empty, "Project", "Project Schedule: you only have Approve permission on Schedule Manager; the dispatch board cannot be edited.");
+        }
+        if (_preferencesEditedByUser)
+            Add("Preference", string.Empty, string.Empty, "Preference: you only have Approve permission on Schedule Manager; Preference / lookup tables cannot be edited.");
+    }
 
     internal static IEnumerable<DateOnly> GetModifiedAttendanceEntryDates(IEnumerable<AttendanceEntry> current) =>
         current.Where(e => !_loadedEntryFingerprints.Contains(EntryFingerprint(e))).Select(e => e.Date).Distinct().ToList();
@@ -154,9 +222,11 @@ internal static partial class SheetMapper
         _loadedEntryFingerprints = new HashSet<string>(list.Select(EntryFingerprint), StringComparer.Ordinal);
         _hasUnsavedRecordEdits = false;
         _hasUnsavedGlobalEdits = false;
+        _preferencesEditedByUser = false;
 
         if (persistedToServer)
         {
+            CaptureEntryApprovalBaseline(list);
             _persistedEntryFingerprints = new HashSet<string>(list.Select(EntryFingerprint), StringComparer.Ordinal);
             _hasPersistedBaseline = true;
             _serverBaselineEntryFps = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -320,6 +390,9 @@ internal static partial class SheetMapper
                 if (slot.TeamLeaderStaffID is not > 0 && slot.Workers.Count > 0)
                     slot.TeamLeaderStaffID = Roster.FindAttendanceStaff(slot.Workers[0], date.Value)?.Id;
             record.DismissedProjects = ScheduleBoardMapper.GetDismissedProjects();
+
+            // can_approve rules (EditNoApprove / ApproveOnly); before the delta list so reset entries are re-saved.
+            EnforceApprovalPermission(record, date.Value, errors);
 
             // Delta upsert: only entries that differ from the known server copy. No baseline => null => full upsert.
             record.ModifiedAttendanceEntries = _hasPersistedBaseline
@@ -814,6 +887,7 @@ internal static partial class SheetMapper
             object[,] data = TableMapper.GetRange2DValues(body, rows, cols);
             var column = new object?[rows, 1];
             bool dirty = false;
+            bool noApprove = ApprovalGuard.GetMode(ManagerKeys.Schedule) == ApprovalMode.EditNoApprove;
             for (int r = 1; r <= rows; r++)
             {
                 object? current = data[r, approvedCol];
@@ -822,8 +896,10 @@ internal static partial class SheetMapper
 
                 if ((current == null || string.IsNullOrWhiteSpace(current.ToString())) && rowHasData && source.Length > 0)
                 {
-                    bool approved = !(source.Equals(nameof(AttendanceSource.WhatsApp), StringComparison.OrdinalIgnoreCase) ||
-                                      source.Equals(nameof(AttendanceSource.Telegram), StringComparison.OrdinalIgnoreCase));
+                    // Users with Edit but no Approve permission cannot self-approve: their manual entries start Pending (Thumbprint stays Approved).
+                    bool approved = source.Equals(nameof(AttendanceSource.Thumbprint), StringComparison.OrdinalIgnoreCase)
+                        || (!noApprove && !(source.Equals(nameof(AttendanceSource.WhatsApp), StringComparison.OrdinalIgnoreCase) ||
+                                            source.Equals(nameof(AttendanceSource.Telegram), StringComparison.OrdinalIgnoreCase)));
                     column[r - 1, 0] = legacyBool ? approved : (approved ? nameof(ReviewStatus.Approved) : nameof(ReviewStatus.Pending_Review));
                     dirty = true;
                 }
@@ -969,6 +1045,7 @@ internal static partial class SheetMapper
                 _loadedDate = date;
                 _hasUnsavedRecordEdits = false;
                 _hasUnsavedGlobalEdits = false;
+                _preferencesEditedByUser = false;
 
                 // SkillsTable: an empty record (first load / fresh server) keeps the template-seeded rows instead of wiping them.
                 bool writeSkills = record.Skills.Count > 0;
@@ -1369,20 +1446,11 @@ internal static partial class SheetMapper
         }
     }
 
-    /// <summary>Fills the UI-only <see cref="DailyWorkerAttendance.ProofDisplay"/> button text from the working day's entries.</summary>
-    private static void ApplyProofDisplay(List<DailyWorkerAttendance> rows, DateOnly date, IReadOnlyList<AttendanceEntry> dayEntries)
-    {
-        foreach (var r in rows)
-            r.ProofDisplay = r.StaffID > 0 ? ScheduleFilesCoordinator.FormatDailyProofLabel(r.StaffID, date, dayEntries) : string.Empty;
-    }
-
     private static void WriteAttendanceRows(dynamic attendanceSheet, List<DailyWorkerAttendance> rows, IReadOnlyList<DailyProjectSchedule> slots,
         DateOnly date, IReadOnlyList<AttendanceEntry> dayEntries)
     {
         foreach (var r in rows) r.StaffName = Roster.NameOf(r.StaffID, r.StaffName);
-        ApplyProofDisplay(rows, date, dayEntries);
         TableMapper.PopulateTableSafe<DailyWorkerAttendance>((object)attendanceSheet!, MasterTableName, rows);
-        ScheduleFilesCoordinator.StyleDailyProofColumn(attendanceSheet);
         try { GreyOffBoardPlannedProjects(attendanceSheet, rows, slots); }
         catch (Exception ex) { AppLogger.Warn($"[ScheduleManager] Planned Projects greying failed: {ex.Message}"); }
         try { StyleAttendanceTimeAndOtCells(attendanceSheet, rows); }
@@ -1655,9 +1723,7 @@ internal static partial class SheetMapper
                         dayEntries,
                         slots, existing, BoardContext.DayStartTime, BoardContext.LateCutOff, BoardContext.OTStartTime, BoardContext.NextDayStartTime,
                         LeavesFor(date.Value), ScheduleBoardMapper.GetAutoAddedWorkerKeys());
-                    ApplyProofDisplay(rows, date.Value, dayEntries);
-                    bool hasProofCol = ScheduleFilesCoordinator.HasDailyProofColumn(attendanceSheet);
-                    if (Signature(rows, hasProofCol) != Signature(existing, hasProofCol)) WriteAttendanceRows(attendanceSheet, rows, slots, date.Value, dayEntries);
+                    if (Signature(rows) != Signature(existing)) WriteAttendanceRows(attendanceSheet, rows, slots, date.Value, dayEntries);
                     else
                     {
                         // A removed / re-added slot can change only the grey styling, not the row values.
@@ -1682,9 +1748,9 @@ internal static partial class SheetMapper
         }
     }
 
-    private static string Signature(IEnumerable<DailyWorkerAttendance> rows, bool includeProof = true) =>
+    private static string Signature(IEnumerable<DailyWorkerAttendance> rows) =>
         string.Join("|", rows.OrderBy(r => r.StaffID).Select(r =>
-            $"{r.StaffID}:{r.AttendanceStatus}:{r.ClockInTime:HH:mm}:{r.ClockOutTime:HH:mm}:{r.ClockInDisplayFormat}:{r.ClockOutDisplayFormat}:{r.ClockInIsFallback}:{r.ClockOutIsFallback}:{r.ProjectCheckIns}:{r.PlannedProjects}:{r.RegularShift}:{r.AdditionalShifts}:{r.OTHours}:{r.AdditionalOTHours}:{r.TotalFlattenedHours}:{r.IsAllocated}:{(includeProof ? r.ProofDisplay : string.Empty)}"));
+            $"{r.StaffID}:{r.AttendanceStatus}:{r.ClockInTime:HH:mm}:{r.ClockOutTime:HH:mm}:{r.ClockInDisplayFormat}:{r.ClockOutDisplayFormat}:{r.ClockInIsFallback}:{r.ClockOutIsFallback}:{r.ProjectCheckIns}:{r.PlannedProjects}:{r.RegularShift}:{r.AdditionalShifts}:{r.OTHours}:{r.AdditionalOTHours}:{r.TotalFlattenedHours}:{r.IsAllocated}"));
 
     internal static void QueueRefresh(bool reloadContext, bool rollup)
     {
@@ -1785,6 +1851,8 @@ internal static partial class SheetMapper
 
             if (isEntries || (isAttendance && row >= 4)) RegisterRecordEdit();
 
+            if (isEntries && Events.TryRevertCheckInLocationEdit((object)sheet, (object)target)) return;
+
             if (isEntries)
             {
                 object entriesObj = sheet;
@@ -1796,6 +1864,7 @@ internal static partial class SheetMapper
                      name.Equals("Lookups", StringComparison.OrdinalIgnoreCase))
             {
                 _hasUnsavedGlobalEdits = true;
+                _preferencesEditedByUser = true;
                 QueueRefresh(reloadContext: true, rollup: false);
             }
             else if (MasterSheetAliases.Any(a => a.Equals(name, StringComparison.OrdinalIgnoreCase)) && row <= 2) QueueRefresh(reloadContext: true, rollup: true);
@@ -2091,7 +2160,7 @@ internal static partial class SheetMapper
         if (staffId > 0) SheetOperations.ShowStatusConfirmation($"Staff #{staffId} has no row on Daily Attendances for {_loadedDate:yyyy-MM-dd}.");
     }
 
-    /// <summary>Activates 'Daily Attendances' and selects the worker's Proof (or Staff ID) cell. Bulk read of the Staff ID column.</summary>
+    /// <summary>Activates 'Daily Attendances' and selects the worker's Staff ID cell. Bulk read of the Staff ID column.</summary>
     private static bool SelectDailyAttendanceRow(object wbObj, long staffId)
     {
         dynamic? sheet = SheetMapperHelper.ResolveSheetSafely(wbObj, MasterSheetAliases, "Daily Attendances");
@@ -2103,12 +2172,11 @@ internal static partial class SheetMapper
         int rows = (int)body.Rows.Count;
         int cols = (int)table.ListColumns.Count;
         object[,] header = TableMapper.GetRange2DValues(table.HeaderRowRange, 1, cols);
-        int idCol = 0, proofCol = 0;
+        int idCol = 0;
         for (int c = 1; c <= cols; c++)
         {
             string h = TableMapper.NormalizeHeader(header[1, c]?.ToString() ?? string.Empty);
-            if (h.Equals(TableMapper.NormalizeHeader("Staff ID"), StringComparison.OrdinalIgnoreCase)) idCol = c;
-            else if (h.Equals(TableMapper.NormalizeHeader(ScheduleFilesCoordinator.DailyProofHeader), StringComparison.OrdinalIgnoreCase)) proofCol = c;
+            if (h.Equals(TableMapper.NormalizeHeader("Staff ID"), StringComparison.OrdinalIgnoreCase)) { idCol = c; break; }
         }
         if (idCol == 0) return false;
 
@@ -2119,7 +2187,7 @@ internal static partial class SheetMapper
             long v = raw is double d ? (long)d : long.TryParse(raw?.ToString(), NumberStyles.Any, CultureInfo.InvariantCulture, out var l) ? l : 0;
             if (v != staffId) continue;
             sheet.Activate();
-            body.Cells[r, proofCol > 0 ? proofCol : idCol].Select();
+            body.Cells[r, idCol].Select();
             return true;
         }
         return false;

@@ -76,7 +76,7 @@ public static class SaveEntry
     public static bool TrySaveForAutoLogout<T>(SaveContract<T> contract)
     {
         if (SheetOperations.IsMasterTemplateFile() || SheetOperations.IsTemplateEditMode) return false;
-        if (AuthContext.IsCurrentWorkbookReadOnly) return true;
+        if (!AuthContext.CanCurrentWorkbookSave) return true;
 
         dynamic xlApp = ExcelDnaUtil.Application;
         bool origUpdating = true;
@@ -176,7 +176,7 @@ public static class SaveEntry
         bool isUpdateShutdown = false)
     {
         if (SheetOperations.IsMasterTemplateFile() || SheetOperations.IsTemplateEditMode) return false;
-        if (AuthContext.IsCurrentWorkbookReadOnly)
+        if (!AuthContext.CanCurrentWorkbookSave)
         {
             SheetOperations.ShowStatusConfirmation("Read-Only mode: saving is disabled.");
             return false;
@@ -878,7 +878,7 @@ public static class SaveEntry
         }
         if (SheetOperations.IsMasterTemplateFile() || SheetOperations.IsTemplateEditMode) return;
 
-        if (AuthContext.IsCurrentWorkbookReadOnly)
+        if (!AuthContext.CanCurrentWorkbookSave)
         {
             try { wb.Saved = true; } catch { }
             try { unEventHooks(); } catch { }

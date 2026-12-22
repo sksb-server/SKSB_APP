@@ -562,12 +562,12 @@ public static class ProvenanceApprovalStyler
                     return true;
                 }
                 if (forcedValue.HasValue) WriteApprovalCell(cell, true);
-                ProvenanceTracker.ApproveRow(ctx.TableName, rk, User, DateTime.UtcNow);
+                ProvenanceTracker.ApproveRow(ctx.TableName, rk, User, DateTime.UtcNow, AuthContext.GetAccessSignature());
             }
             else
             {
                 if (forcedValue.HasValue) WriteApprovalCell(cell, false);
-                ProvenanceTracker.UnapproveRow(ctx.TableName, rk, User, DateTime.UtcNow);
+                ProvenanceTracker.UnapproveRow(ctx.TableName, rk, User, DateTime.UtcNow, AuthContext.GetAccessSignature());
             }
             ApplyRowColors(sheet, table, row);
             return true;

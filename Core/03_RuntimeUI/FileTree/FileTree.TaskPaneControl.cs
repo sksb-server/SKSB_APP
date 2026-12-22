@@ -91,6 +91,9 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
     private string? _pendingFocusEntityId;
     private string? _pendingFocusSubfolderHint;
     private bool _pendingFocusStealFocus;
+    private bool _pendingFocusRetriedRefresh;
+    private string? _focusNotice;
+    private string? _pendingFocusFileNameHint;
 
     private static readonly string[] Filters = { "All", "New / Evaluating", "Drafts (Waiting for File)", "Pre-existing", "Failed" };
 
@@ -428,6 +431,11 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
     private static bool IsSeparator(TreeNode? n) => n != null && ReferenceEquals(n.Tag, SeparatorTag);
     private static TreeNode CreateSeparatorNode() => new(string.Empty) { Tag = SeparatorTag };
 
+    private static readonly object LazyPlaceholderTag = new();
+    private static bool IsLazyPlaceholder(TreeNode? n) => n != null && ReferenceEquals(n.Tag, LazyPlaceholderTag);
+    private static TreeNode CreateLazyPlaceholderNode() => new(string.Empty) { Tag = LazyPlaceholderTag };
+    private static bool HasLazyPlaceholder(TreeNode n) => n.Nodes.Count == 1 && IsLazyPlaceholder(n.Nodes[0]);
+
     private static int GetPinnedRank(FileTreeNodeDto dto)
     {
         if (!dto.IsFolder) return -1;
@@ -447,6 +455,7 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
     private void Tree_DrawNode(object? sender, DrawTreeNodeEventArgs e)
     {
         if (e.Node == null || e.Bounds.IsEmpty) return;
+        if (IsLazyPlaceholder(e.Node)) return;
         if (!IsSeparator(e.Node))
         {
             e.DrawDefault = false;
@@ -491,6 +500,7 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         _tree.AllowDrop = true;
         _tree.DrawMode = TreeViewDrawMode.OwnerDrawText;
         _tree.DrawNode += Tree_DrawNode;
+        _tree.BeforeExpand += (_, e) => { if (e.Node != null) MaterializeChildren(e.Node); };
         _tree.BeforeSelect += (_, e) => { if (IsSeparator(e.Node)) e.Cancel = true; };
         _tree.AfterSelect += (_, _) => { UpdateTargetLabel(); UpdateOneDriveButtonState(); };
         _tree.NodeMouseDoubleClick += async (_, e) =>
@@ -807,6 +817,7 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         if (_lastTree == null) { UpdateStatusText(); return; }
 
         string[] terms = _searchBox.Text.Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        bool lazy = terms.Length == 0;
 
         string? keepPath = (_tree.SelectedNode?.Tag as FileTreeNodeDto)?.RelativePath;
         var expanded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -822,11 +833,11 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
                 .Where(x => x.Rank >= 0).OrderBy(x => x.Rank).ThenBy(x => x.Index).Select(x => x.Dto).ToList();
             var regular = visibleRoots.Where(d => GetPinnedRank(d) < 0).ToList();
             foreach (var dto in pinned)
-                _tree.Nodes.Add(CreateNode(dto, terms, false));
+                _tree.Nodes.Add(CreateNode(dto, terms, false, lazy));
             if (pinned.Count > 0 && regular.Count > 0)
                 _tree.Nodes.Add(CreateSeparatorNode());
             foreach (var dto in regular)
-                _tree.Nodes.Add(CreateNode(dto, terms, false));
+                _tree.Nodes.Add(CreateNode(dto, terms, false, lazy));
 
             TreeNode? toSelect = null;
             if (terms.Length > 0)
@@ -850,13 +861,16 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
     // 4b. FOCUS ENTITY FOLDER
     // =========================================================================
     /// <summary>Selects/expands the folder for <paramref name="entityId"/> (applied once the tree is loaded).</summary>
-    public void FocusEntity(string entityId, string? subfolderHint = null, bool focusTree = false)
+    public void FocusEntity(string entityId, string? subfolderHint = null, bool focusTree = false, string? fileNameHint = null)
     {
         entityId = (entityId ?? string.Empty).Trim();
-        if (entityId.Length == 0) return;
+        if (entityId.Length == 0 && string.IsNullOrWhiteSpace(fileNameHint)) return;
         _pendingFocusEntityId = entityId;
         _pendingFocusSubfolderHint = subfolderHint;
+        _pendingFocusFileNameHint = string.IsNullOrWhiteSpace(fileNameHint) ? null : fileNameHint.Trim();
         _pendingFocusStealFocus = focusTree;
+        _pendingFocusRetriedRefresh = false;
+        _focusNotice = null;
         if (_lastTree != null) TryApplyPendingFocus();
     }
 
@@ -864,13 +878,16 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
     /// Queues the focus and reloads the tree. Unlike <see cref="FocusEntity"/> it does not apply the focus to the
     /// stale <c>_lastTree</c>; <c>RebuildTree()</c> applies it once the fresh tree (with the new upload) arrives.
     /// </summary>
-    public void QueueFocusAndRefresh(string entityId, string? subfolderHint = null, bool focusTree = false)
+    public void QueueFocusAndRefresh(string entityId, string? subfolderHint = null, bool focusTree = false, string? fileNameHint = null)
     {
         entityId = (entityId ?? string.Empty).Trim();
-        if (entityId.Length == 0) return;
+        if (entityId.Length == 0 && string.IsNullOrWhiteSpace(fileNameHint)) return;
         _pendingFocusEntityId = entityId;
         _pendingFocusSubfolderHint = subfolderHint;
+        _pendingFocusFileNameHint = string.IsNullOrWhiteSpace(fileNameHint) ? null : fileNameHint.Trim();
         _pendingFocusStealFocus = focusTree;
+        _pendingFocusRetriedRefresh = true;
+        _focusNotice = null;
         _ = LoadTreeAsync(refresh: true);
     }
 
@@ -894,29 +911,106 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
 
     private TreeNode? FindEntityNode(string id)
     {
-        var all = Descendants(_tree.Nodes).ToList();
+        if (_lastTree == null) return null;
+        return MaterializeDtoPath(FindEntityDtoPath(_lastTree.Nodes, id));
+    }
+
+    /// <summary>Materializes lazy children down a DTO path and returns the matching tree node (null when filtered out).</summary>
+    private TreeNode? MaterializeDtoPath(List<FileTreeNodeDto>? path)
+    {
+        if (path == null || path.Count == 0) return null;
+
+        TreeNode? cur = null;
+        TreeNodeCollection level = _tree.Nodes;
+        foreach (var dto in path)
+        {
+            if (cur != null) MaterializeChildren(cur);
+            TreeNode? next = null;
+            foreach (TreeNode n in level)
+                if (ReferenceEquals(n.Tag, dto)) { next = n; break; }
+            if (next == null) return null; // filtered out of the current view
+            cur = next;
+            level = cur.Nodes;
+        }
+        return cur;
+    }
+
+    /// <summary>
+    /// DTO path (root → file) of the first non-folder node whose name / file name equals <paramref name="fileNameHint"/>
+    /// (or whose normalized relative path equals it when the hint contains a path separator).
+    /// </summary>
+    private static List<FileTreeNodeDto>? FindFileDtoPath(IEnumerable<FileTreeNodeDto> roots, string fileNameHint)
+    {
+        const StringComparison cmp = StringComparison.OrdinalIgnoreCase;
+        string hint = fileNameHint.Trim();
+        if (hint.Length == 0) return null;
+        bool hasPath = hint.Contains('/') || hint.Contains('\\');
+        string hintPath = hasPath ? NormalizeRelPath(hint) : string.Empty;
+
+        List<FileTreeNodeDto>? Walk(IEnumerable<FileTreeNodeDto> nodes, List<FileTreeNodeDto> parent)
+        {
+            foreach (var d in nodes)
+            {
+                var p = new List<FileTreeNodeDto>(parent) { d };
+                if (!d.IsFolder)
+                {
+                    string rel = (d.RelativePath ?? string.Empty).Replace('\\', '/');
+                    if (string.Equals(d.Name, hint, cmp)
+                        || string.Equals(Path.GetFileName(rel), hint, cmp)
+                        || (hasPath && string.Equals(NormalizeRelPath(rel), hintPath, cmp)))
+                        return p;
+                }
+                if (d.Children.Count > 0)
+                {
+                    var r = Walk(d.Children, p);
+                    if (r != null) return r;
+                }
+            }
+            return null;
+        }
+        return Walk(roots, new List<FileTreeNodeDto>());
+    }
+
+    private List<FileTreeNodeDto>? FindEntityDtoPath(IEnumerable<FileTreeNodeDto> roots, string id)
+    {
+        var all = new List<(FileTreeNodeDto Dto, List<FileTreeNodeDto> Path)>();
+        void Walk(IEnumerable<FileTreeNodeDto> nodes, List<FileTreeNodeDto> parent)
+        {
+            foreach (var d in nodes)
+            {
+                var p = new List<FileTreeNodeDto>(parent) { d };
+                all.Add((d, p));
+                if (d.Children.Count > 0) Walk(d.Children, p);
+            }
+        }
+        Walk(roots, new List<FileTreeNodeDto>());
+
         if (long.TryParse(id, out long fid))
         {
-            var fileNode = all.FirstOrDefault(n => n.Tag is FileTreeNodeDto d && !d.IsFolder && d.FileId == fid);
-            if (fileNode != null) return fileNode;
+            var f = all.FirstOrDefault(x => !x.Dto.IsFolder && x.Dto.FileId == fid);
+            if (f.Dto != null) return f.Path;
         }
-        var hit =all.FirstOrDefault(n => n.Tag is FileTreeNodeDto { IsFolder: true } d &&
-            string.Equals(d.LinkedEntityId, id, StringComparison.OrdinalIgnoreCase));
-        if (hit != null) return hit;
+        var hit = all.FirstOrDefault(x => x.Dto.IsFolder &&
+            string.Equals(x.Dto.LinkedEntityId, id, StringComparison.OrdinalIgnoreCase));
+        if (hit.Dto != null) return hit.Path;
 
-        hit = all.FirstOrDefault(n => n.Tag is FileTreeNodeDto { IsFolder: true } d && NameMatchesEntity(d.Name ?? string.Empty, id));
-        if (hit != null) return hit;
+        hit = all.FirstOrDefault(x => x.Dto.IsFolder && NameMatchesEntity(x.Dto.Name ?? string.Empty, id));
+        if (hit.Dto != null) return hit.Path;
 
-        var any = all.FirstOrDefault(n => n.Tag is FileTreeNodeDto d &&
-            string.Equals(d.LinkedEntityId, id, StringComparison.OrdinalIgnoreCase));
-        if (any != null) return FolderOf(any.Tag is FileTreeNodeDto { IsFolder: true } ? any : any.Parent ?? any);
+        var any = all.FirstOrDefault(x => string.Equals(x.Dto.LinkedEntityId, id, StringComparison.OrdinalIgnoreCase));
+        if (any.Dto != null)
+        {
+            var p = any.Path;
+            for (int i = p.Count - 1; i >= 0; i--)
+                if (p[i].IsFolder) return p.GetRange(0, i + 1);
+            return p;
+        }
 
         // Relative path (e.g. "AttendanceProofs/2026/2026-12/2026-12-15" or a file path).
         string wantPath = NormalizeRelPath(id);
         if (wantPath.Length == 0) return null;
-        hit = all.FirstOrDefault(n => n.Tag is FileTreeNodeDto d &&
-            string.Equals(NormalizeRelPath(d.RelativePath), wantPath, StringComparison.OrdinalIgnoreCase));
-        if (hit != null) return hit;
+        hit = all.FirstOrDefault(x => string.Equals(NormalizeRelPath(x.Dto.RelativePath), wantPath, StringComparison.OrdinalIgnoreCase));
+        if (hit.Dto != null) return hit.Path;
 
         // Schedule: worker subfolder not uploaded yet -> fall back to its parent date folder.
         if (IsScheduleMode())
@@ -925,9 +1019,9 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
             if (slash > 0)
             {
                 string parentPath = wantPath[..slash];
-                hit = all.FirstOrDefault(n => n.Tag is FileTreeNodeDto { IsFolder: true } d &&
-                    string.Equals(NormalizeRelPath(d.RelativePath), parentPath, StringComparison.OrdinalIgnoreCase));
-                if (hit != null) return hit;
+                hit = all.FirstOrDefault(x => x.Dto.IsFolder &&
+                    string.Equals(NormalizeRelPath(x.Dto.RelativePath), parentPath, StringComparison.OrdinalIgnoreCase));
+                if (hit.Dto != null) return hit.Path;
             }
         }
         return null;
@@ -936,9 +1030,34 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
     private void TryApplyPendingFocus()
     {
         string? id = _pendingFocusEntityId;
-        if (string.IsNullOrEmpty(id) || IsDisposed) return;
+        string? fileHint = _pendingFocusFileNameHint;
+        bool hasFileHint = !string.IsNullOrWhiteSpace(fileHint);
+        if ((string.IsNullOrEmpty(id) && !hasFileHint) || IsDisposed) return;
+        id ??= string.Empty;
 
-        var target = FindEntityNode(id);
+        var target = id.Length > 0 ? FindEntityNode(id) : null;
+        bool exactFile = false;
+        if (hasFileHint && _lastTree != null)
+        {
+            if (target != null && IsFolderNode(target))
+            {
+                var prefix = new List<FileTreeNodeDto>();
+                for (var t = target; t != null; t = t.Parent)
+                    if (t.Tag is FileTreeNodeDto td) prefix.Insert(0, td);
+                var sub = prefix.Count > 0 ? FindFileDtoPath(prefix[^1].Children, fileHint!) : null;
+                if (sub != null)
+                {
+                    var fileNode = MaterializeDtoPath(prefix.Concat(sub).ToList());
+                    if (fileNode != null) { target = fileNode; exactFile = true; }
+                }
+            }
+            else if (target == null)
+            {
+                var fileNode = MaterializeDtoPath(FindFileDtoPath(_lastTree.Nodes, fileHint!));
+                if (fileNode != null) { target = fileNode; exactFile = true; }
+            }
+        }
+
         if (target == null)
         {
             if (_filterCombo.SelectedIndex != 0)
@@ -946,24 +1065,43 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
                 _filterCombo.SelectedIndex = 0; // triggers RebuildTree(), which retries
                 return;
             }
+            string label = id.Length > 0 ? id : fileHint!;
+            if (!_pendingFocusRetriedRefresh)
+            {
+                _pendingFocusRetriedRefresh = true;
+                SetStatus($"Refreshing to look for '{label}'...");
+                _ = LoadTreeAsync(refresh: true);
+                return;
+            }
             _pendingFocusEntityId = null;
             _pendingFocusSubfolderHint = null;
+            _pendingFocusFileNameHint = null;
             _pendingFocusStealFocus = false;
-            SetStatus($"Folder for '{id}' not found in tree yet.");
+            _pendingFocusRetriedRefresh = false;
+            _focusNotice = $"Folder for '{label}' not found on server (local draft or no folder yet).";
+            SetStatus(_focusNotice);
             return;
         }
+
+        _pendingFocusRetriedRefresh = false;
+        _focusNotice = null;
 
         string? hint = _pendingFocusSubfolderHint;
         bool stealFocus = _pendingFocusStealFocus;
         _pendingFocusStealFocus = false;
         _pendingFocusEntityId = null;
         _pendingFocusSubfolderHint = null;
+        _pendingFocusFileNameHint = null;
 
-        if (!string.IsNullOrWhiteSpace(hint))
+        if (!exactFile)
         {
-            var child = target.Nodes.Cast<TreeNode>().FirstOrDefault(c => c.Tag is FileTreeNodeDto { IsFolder: true } d &&
-                (d.Name ?? string.Empty).Contains(hint, StringComparison.OrdinalIgnoreCase));
-            if (child != null) target = child;
+            MaterializeChildren(target);
+            if (!string.IsNullOrWhiteSpace(hint))
+            {
+                var child = target.Nodes.Cast<TreeNode>().FirstOrDefault(c => c.Tag is FileTreeNodeDto { IsFolder: true } d &&
+                    (d.Name ?? string.Empty).Contains(hint, StringComparison.OrdinalIgnoreCase));
+                if (child != null) target = child;
+            }
         }
 
         for (var p = target.Parent; p != null; p = p.Parent) p.Expand();
@@ -978,7 +1116,7 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         foreach (TreeNode n in nodes)
         {
             if (n.IsExpanded && n.Tag is FileTreeNodeDto d) set.Add(d.RelativePath);
-            CollectExpanded(n.Nodes, set);
+            if (!HasLazyPlaceholder(n)) CollectExpanded(n.Nodes, set);
         }
     }
 
@@ -999,16 +1137,21 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
             || name.StartsWith("Blocked", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static void RestoreState(TreeNodeCollection nodes, HashSet<string> expanded, string? keepPath, bool expandTop, ref TreeNode? sel)
+    private void RestoreState(TreeNodeCollection nodes, HashSet<string> expanded, string? keepPath, bool expandTop, ref TreeNode? sel)
     {
         foreach (TreeNode n in nodes)
         {
             if (n.Tag is FileTreeNodeDto d)
             {
-                if (expanded.Contains(d.RelativePath) || (expandTop && ShouldAutoExpandOnFirstLoad(d))) n.Expand();
+                if (expanded.Contains(d.RelativePath) || (expandTop && ShouldAutoExpandOnFirstLoad(d)))
+                {
+                    MaterializeChildren(n);
+                    n.Expand();
+                }
                 if (keepPath != null && string.Equals(d.RelativePath, keepPath, StringComparison.OrdinalIgnoreCase)) sel = n;
             }
-            RestoreState(n.Nodes, expanded, keepPath, expandTop, ref sel);
+            if (!HasLazyPlaceholder(n))
+                RestoreState(n.Nodes, expanded, keepPath, expandTop, ref sel);
         }
     }
 
@@ -1020,7 +1163,7 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
                 "1. ATTENDANCE PROOFS\n" +
                 "   Telegram / WhatsApp check-in photos and manually attached proofs are filed under AttendanceProofs / <Year> / <Month> / <Date>/ (files prefixed with the Staff ID). Schedule sheets go under ScheduleSheets / <Year> / <Month> / <Date>/. Newest dates are listed first.\n\n" +
                 "2. VIEW OR ATTACH PROOF FROM EXCEL\n" +
-                "   Double-click (or use the ▾ dropdown on) a 'Proof' cell in Daily Attendances or a 'Photo / Proof' cell in Attendance Entries to view the photo, AI verification and GPS pin, approve the entry, or attach a missing proof. Selecting the cell highlights its folder here.\n\n" +
+                "   Double-click (or use the ▾ dropdown on) a 'Photo / Proof' cell in Attendance Entries (jump there from any Daily Attendances cell via Details → Source tab) to view the photo, AI verification and GPS pin, approve the entry, or attach a missing proof. Selecting the cell highlights its folder here.\n\n" +
                 "3. SCHEDULE SHEETS\n" +
                 "   Clicking Print Schedule or Push Schedule (Telegram) automatically saves a combined historical PDF copy (Schedule_<Date>.pdf) under ScheduleSheets / <Year> / <Month> / <Date>/ while keeping database records as the source of truth. You can also drop hand-written or scanned schedule sheets here.\n\n" +
                 "4. BROWSING FILES\n" +
@@ -1075,7 +1218,7 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         MessageBox.Show(this, body, title, MessageBoxButtons.OK, MessageBoxIcon.Information);
     }
 
-    private TreeNode CreateNode(FileTreeNodeDto dto, string[] terms, bool ancestorMatchedSearch)
+    private TreeNode CreateNode(FileTreeNodeDto dto, string[] terms, bool ancestorMatchedSearch, bool lazy = false)
     {
         bool selfSearch = ancestorMatchedSearch || MatchesSearchTerms(dto, terms);
         bool yearGroup = IsYearGroup(dto);
@@ -1123,13 +1266,32 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
             node.ToolTipText = IsReadOnly()
                 ? dto.Name
                 : $"{dto.Name}\nDrop receipts/invoices here to upload directly into 05_Claims.";
+        string? LastEvaluatedLine()
+        {
+            if (dto.EvaluatedAt.HasValue)
+            {
+                var localEval = dto.EvaluatedAt.Value.Kind == DateTimeKind.Local
+                    ? dto.EvaluatedAt.Value
+                    : DateTime.SpecifyKind(dto.EvaluatedAt.Value, DateTimeKind.Utc).ToLocalTime();
+                return $"Last evaluated: {localEval:yyyy-MM-dd HH:mm}";
+            }
+            if (!dto.IsFolder && (dto.TrackingState == "Failed" ||
+                dto.RelativePath.Contains("/Unmatched_Uploads/") ||
+                dto.RelativePath.Contains("/Blocked_Uploads/") ||
+                dto.TrackingState is "New" or "Evaluating"))
+                return "Last evaluated: Never";
+            return null;
+        }
+
         if (dto.TrackingState == "Failed")
         {
             string rawErr = string.IsNullOrWhiteSpace(dto.EvalError) ? "Unknown evaluation error." : dto.EvalError.Trim();
+            string? evalLine = LastEvaluatedLine();
             node.ToolTipText =
                 "AI evaluation failed. How to proceed:\n" +
                 "1. Right-click this file → 'Re-evaluate File with AI' (retries in high-detail Vision mode).\n" +
                 "2. If it still fails (e.g. blurry scan or server spike), key the project/claim manually in Excel (it saves as Pending), then drag this file into its [Pending] folder to confirm it.\n\n" +
+                (evalLine != null ? evalLine + "\n\n" : string.Empty) +
                 "Technical details (Gemini):\n" + rawErr;
         }
         else if (!dto.IsFolder)
@@ -1143,6 +1305,9 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
                 modText = $" — {localMod:yyyy-MM-dd HH:mm}";
             }
             node.ToolTipText = $"{dto.Name} ({FormatSize(dto.FileSize)})" + modText;
+            string? evalLine = LastEvaluatedLine();
+            if (evalLine != null)
+                node.ToolTipText += "\n" + evalLine;
             if (!string.IsNullOrWhiteSpace(dto.EvalNote))
                 node.ToolTipText += "\n\n" + dto.EvalNote.Trim();
         }
@@ -1150,13 +1315,37 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
             string.Equals(dto.Name, "UNASSIGNED", StringComparison.OrdinalIgnoreCase))
             node.ToolTipText = "Documents where AI could not detect a printed vehicle plate on the page.\nHover over individual files to see the reason and source PDF.";
 
+        if (lazy && dto.IsFolder)
+        {
+            if (dto.Children.Any(c => HasVisibleNode(c, terms, selfSearch)))
+                node.Nodes.Add(CreateLazyPlaceholderNode());
+            return node;
+        }
+
         IEnumerable<FileTreeNodeDto> children = dto.Children.Where(c => HasVisibleNode(c, terms, selfSearch));
         // AttendanceProofs / ScheduleSheets: newest date folder first (whole subtree in Schedule Manager).
         if (dto.IsFolder && (IsDatedScheduleRoot(dto) || (IsScheduleMode() && IsUnderDatedScheduleRoot(dto))))
             children = SortDateDescending(children);
         foreach (var child in children)
-            node.Nodes.Add(CreateNode(child, terms, selfSearch));
+            node.Nodes.Add(CreateNode(child, terms, selfSearch, lazy: false));
         return node;
+    }
+
+    private void MaterializeChildren(TreeNode node)
+    {
+        if (!HasLazyPlaceholder(node) || node.Tag is not FileTreeNodeDto dto) return;
+        var terms = Array.Empty<string>();
+        _tree.BeginUpdate();
+        try
+        {
+            node.Nodes.Clear();
+            IEnumerable<FileTreeNodeDto> children = dto.Children.Where(c => HasVisibleNode(c, terms, false));
+            if (IsDatedScheduleRoot(dto) || (IsScheduleMode() && IsUnderDatedScheduleRoot(dto)))
+                children = SortDateDescending(children);
+            foreach (var child in children)
+                node.Nodes.Add(CreateNode(child, terms, false, lazy: true));
+        }
+        finally { _tree.EndUpdate(); }
     }
 
     private static string FormatSize(long bytes) => bytes switch
@@ -1172,6 +1361,7 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
     {
         if (IsDisposed) return;
         if (_offlineNotice != null) { _statusLabel.Text = _offlineNotice; return; }
+        if (_focusNotice != null) { _statusLabel.Text = _focusNotice; return; }
         if (_lastTree == null) { _statusLabel.Text = "Not loaded"; return; }
         _statusLabel.Text =
             $"New {_lastTree.NewCount} · Evaluating {_lastTree.EvaluatingCount} · Drafts {_lastTree.DraftFoldersCount} · Failed {_lastTree.FailedCount} · {DateTime.Now:HH:mm:ss}";

@@ -5,7 +5,7 @@ using SKSB_App.Core.RuntimeUI.FileButton;
 using SKSB_App.Core.WorkbookOpen.Sheet;
 
 // =========================================================================
-// IN-COLUMN PROOF BUTTONS: AttendanceEntriesTable["Photo / Proof"] + DailyAttendanceTable["Proof"]
+// IN-COLUMN PROOF BUTTON: AttendanceEntriesTable["Photo / Proof"]
 //   Selection     -> highlight the proof / worker folder in the Server Files pane (when it is open)
 //   Double-click  -> open the proof dialog (+ focus the Server Files pane)
 // =========================================================================
@@ -33,11 +33,7 @@ internal static class ScheduleFileActionOverlay
         {
             object ws = sh;
             ScheduleFilesCoordinator.FocusEntryInFileTree(ws, row, focusTree: false);
-            return;
         }
-
-        if (ScheduleFilesCoordinator.TryResolveDailyProofCell(target, out int _, out long staffId, out DateOnly date))
-            ScheduleFilesCoordinator.FocusWorkerInFileTree(date, staffId, focusTree: false);
     }
 
     private static Action? TryMatchDoubleClick(dynamic sh, dynamic target)
@@ -49,15 +45,6 @@ internal static class ScheduleFileActionOverlay
             {
                 ScheduleFilesCoordinator.FocusEntryInFileTree(ws, row, focusTree: true);
                 ScheduleFilesCoordinator.OpenProofDialogForRow(ws, row);
-            };
-        }
-
-        if (ScheduleFilesCoordinator.TryResolveDailyProofCell(target, out int _, out long staffId, out DateOnly date))
-        {
-            return () =>
-            {
-                ScheduleFilesCoordinator.FocusWorkerInFileTree(date, staffId, focusTree: true);
-                ScheduleFilesCoordinator.OpenProofDialogForDailyWorker(staffId, date);
             };
         }
         return null;

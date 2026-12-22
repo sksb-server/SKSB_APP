@@ -19,6 +19,7 @@ public sealed class SelfDelegationDialog : Form
     private readonly DateTimePicker _dtpStart = new();
     private readonly DateTimePicker _dtpEnd = new();
     private readonly TextBox _txtReason = new();
+    private readonly CheckBox _chkApprove = new() { Text = "Can approve", AutoSize = true };
     private readonly Button _btnDelegate = new();
     private readonly Button _btnRevoke = new();
     private readonly Button _btnClose = new();
@@ -43,8 +44,8 @@ public sealed class SelfDelegationDialog : Form
         ClientSize = new Size(760, 560);
         Padding = new Padding(16);
 
-        var top = new GroupBox { Text = "Delegate Duty (Primary Edit Managers Only)", Dock = DockStyle.Top, Height = 270, Padding = new Padding(10) };
-        var form = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 7 };
+        var top = new GroupBox { Text = "Delegate Duty (Primary Edit Managers Only)", Dock = DockStyle.Top, Height = 300, Padding = new Padding(10) };
+        var form = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 8 };
         form.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 120));
         form.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
 
@@ -97,6 +98,8 @@ public sealed class SelfDelegationDialog : Form
         Row(4, "Start Date", _dtpStart);
         Row(5, "End Date", _dtpEnd);
         Row(6, "Reason", _txtReason);
+        Row(7, "Approval", _chkApprove);
+        _cmbManager.SelectedIndexChanged += (_, _) => UpdateApproveState();
         top.Controls.Add(form);
 
         var bottom = new GroupBox { Text = "My Delegations", Dock = DockStyle.Fill, Padding = new Padding(10) };
@@ -155,6 +158,7 @@ public sealed class SelfDelegationDialog : Form
             _cmbManager.Enabled = _cmbUser.Enabled = _cmbLevel.Enabled = _dtpStart.Enabled = _dtpEnd.Enabled =
                 _txtReason.Enabled = _btnDelegate.Enabled = can;
             _lblInfo.Visible = !can;
+            UpdateApproveState();
             if (!can)
                 _lblInfo.Text = managers.Count == 0
                     ? "You hold no primary Edit manager, so there is nothing you can delegate."
@@ -166,6 +170,14 @@ public sealed class SelfDelegationDialog : Form
             MessageBox.Show(this, ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
             _btnDelegate.Enabled = _btnRevoke.Enabled = false;
         }
+    }
+
+    private void UpdateApproveState()
+    {
+        bool allowed = _cmbManager.Enabled && _cmbManager.SelectedItem is Item m
+            && (_session.IsAdmin || (_session.ApprovePermissions.TryGetValue(m.Key, out var a) && a));
+        _chkApprove.Enabled = allowed;
+        if (!allowed) _chkApprove.Checked = false;
     }
 
     private void RefreshGrid()
@@ -185,7 +197,7 @@ public sealed class SelfDelegationDialog : Form
                     "edit" => "Edit (Limited)",
                     "read_full" => "Read-Only (Full) + Comment",
                     _ => "Read-Only (Limited) + Comment"
-                },
+                } + (d.CanApprove ? " + Approve" : string.Empty),
                 d.StartsOn.ToString("yyyy-MM-dd"), d.EndsOn.ToString("yyyy-MM-dd"), status, d.Reason);
             _grid.Rows[i].Tag = d.DelegationId;
         }
@@ -205,7 +217,7 @@ public sealed class SelfDelegationDialog : Form
         {
             if (!AuthRepository.CreateSelfDelegation(_session.UserId, int.Parse(u.Key), m.Key, level,
                     DateOnly.FromDateTime(_dtpStart.Value.Date), DateOnly.FromDateTime(_dtpEnd.Value.Date),
-                    _txtReason.Text.Trim(), out string? err))
+                    _txtReason.Text.Trim(), out string? err, _chkApprove.Checked))
             {
                 MessageBox.Show(this, err ?? "Delegation failed.", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;

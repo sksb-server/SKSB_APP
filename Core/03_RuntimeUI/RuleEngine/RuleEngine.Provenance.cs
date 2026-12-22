@@ -34,7 +34,8 @@ public sealed record TablePolicyInfo(
     bool HistoryGuard,
     bool IsPersisted,
     string? PrimaryKeyHeader,
-    string? RequiredFileHeader);
+    string? RequiredFileHeader,
+    FileAttachmentRole FileRole = FileAttachmentRole.None);
 
 public static partial class RuleRegistry
 {
@@ -115,7 +116,7 @@ public static partial class RuleRegistry
             {
                 if (UsesWorkflowStatusApproval(tableName)) continue;
                 if (!RequiresRowApprovalCore(tableName) ||!TryResolveTableDictionary(tableName, out var dict)) continue;
-                if (dict.ContainsKey(NormalizeIdentifier("Is Approved")) || dict.ContainsKey(NormalizeIdentifier("Approved"))) continue;
+                if (dict.ContainsKey(NormalizeIdentifier("Is Approved")) || dict.ContainsKey(NormalizeIdentifier("Approved")) || dict.ContainsKey(NormalizeIdentifier("Review Status"))) continue;
                 dict[NormalizeIdentifier(SyntheticApprovalHeader)] = new PropertyRuleDescriptor
                 {
                     TableName = tableName,
@@ -151,7 +152,8 @@ public static partial class RuleRegistry
             policy.HistoryGuard,
             policy.IsPersisted,
             string.IsNullOrWhiteSpace(policy.PrimaryKeyHeader) ? null : policy.PrimaryKeyHeader,
-            string.IsNullOrWhiteSpace(policy.RequiredFileHeader) ? null : policy.RequiredFileHeader);
+            string.IsNullOrWhiteSpace(policy.RequiredFileHeader) ? null : policy.RequiredFileHeader,
+            policy.FileRole);
     }
 
     // =========================================================================

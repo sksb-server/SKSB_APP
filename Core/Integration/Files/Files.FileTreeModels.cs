@@ -15,6 +15,7 @@ public sealed class FileTreeNodeDto
     public string? LinkedEntityId { get; set; }
     public string? EvalError { get; set; }
     public string? EvalNote { get; set; }
+    public DateTime? EvaluatedAt { get; set; }
     public List<FileTreeNodeDto> Children { get; set; } = new();
 }
 

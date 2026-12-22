@@ -2,10 +2,12 @@ namespace SKSB_App.VehicleManager;
 
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
 using SKSB_App.Core.WorkbookSave.Storage;
+using SKSB_App.Core.WorkbookSave.Validation;
 using System.Globalization;
 
 internal static class ServerSyncCommands
@@ -235,22 +237,100 @@ internal static class ServerSyncCommands
         CaptureChild(OdometerBaseline, "vehicle_odometers", v => v.OdometerLogs, o => o.OdometerID, OdometerFingerprint, OdometerCoreFingerprint);
 
         CaptureReviewBaselines(serverList, failedChildTables);
+        CaptureApprovalBaselines(serverList, failedChildTables);
+    }
+
+    // -------------------------------------------------------------------------
+    // can_approve enforcement (EditNoApprove / ApproveOnly)
+    // -------------------------------------------------------------------------
+    private static readonly ApprovalBaseline<string> VehicleApprovalBaseline = new();
+    private static readonly ApprovalBaseline<long> PermitApprovalBaseline = new(), RoadTaxApprovalBaseline = new(),
+        InspectionApprovalBaseline = new(), InsuranceApprovalBaseline = new(), OdometerApprovalBaseline = new(),
+        MaintenanceApprovalBaseline = new(), ServiceApprovalBaseline = new(), InsuranceClaimApprovalBaseline = new();
+
+    private static void CaptureApprovalBaselines(List<VehicleRecord> serverList, ISet<string> failedChildTables)
+    {
+        static RowApproval Pending<T>(T _) => RowApproval.Pending;
+        var vs = serverList.Where(v => v != null).ToList();
+        VehicleApprovalBaseline.Capture(vs, v => RowDelta.NormUpperKey(v.VehiclePlate), v => ApprovalGuard.ReviewState(v), VehicleFingerprint,
+            v => !string.IsNullOrWhiteSpace(v.VehiclePlate));
+        void Child<T>(ApprovalBaseline<long> bl, string table, Func<VehicleRecord, IEnumerable<T>?> sel, Func<T, long> key,
+            Func<T, RowApproval> state, Func<T, string> fp) =>
+            bl.Capture(failedChildTables.Contains(table) ? null : vs.SelectMany(v => sel(v) ?? Enumerable.Empty<T>()), key, state, fp, r => key(r) > 0);
+        Child(PermitApprovalBaseline, "vehicle_permits", v => v.Permits, p => p.PermitID, p => ApprovalGuard.ReviewState(p), PermitFingerprint);
+        Child(RoadTaxApprovalBaseline, "vehicle_road_taxes", v => v.RoadTaxes, r => r.RoadTaxID, r => ApprovalGuard.ReviewState(r), RoadTaxFingerprint);
+        Child(InspectionApprovalBaseline, "vehicle_inspections", v => v.Inspections, i => i.InspectionID, i => ApprovalGuard.ReviewState(i), InspectionFingerprint);
+        Child(InsuranceApprovalBaseline, "vehicle_insurances", v => v.Insurances, i => i.InsuranceID, i => ApprovalGuard.ReviewState(i), InsuranceFingerprint);
+        Child(OdometerApprovalBaseline, "vehicle_odometers", v => v.OdometerLogs, o => o.OdometerID, o => ApprovalGuard.ReviewState(o), OdometerFingerprint);
+        Child(MaintenanceApprovalBaseline, "vehicle_maintenance", v => v.Maintenances, m => m.MaintenanceID, Pending, MaintenanceFingerprint);
+        Child(ServiceApprovalBaseline, "vehicle_services", v => v.Services, s => s.ServiceID, Pending, ServiceFingerprint);
+        Child(InsuranceClaimApprovalBaseline, "vehicle_insurance_claims", v => v.InsuranceClaims, c => c.ClaimID, Pending, InsuranceClaimFingerprint);
+    }
+
+    /// <summary>
+    /// Applies the user's can_approve rules to the vehicle master and the review-bearing child tables (permit, road_tax, inspection,
+    /// insurance, odometer). ApproveOnly additionally locks maintenance / services / insurance claims. <paramref name="addIssue"/> receives (table label, message).
+    /// </summary>
+    internal static void EnforceApprovalPermission(IReadOnlyList<VehicleRecord> vehicles, Action<string, string> addIssue)
+    {
+        var mode = ApprovalGuard.GetMode(ManagerKeys.Vehicle);
+        if (mode == ApprovalMode.Full) return;
+        var all = vehicles.Where(v => v != null && !string.IsNullOrWhiteSpace(v.VehiclePlate)).ToList();
+        static string Plate(string? p) => (p ?? string.Empty).Trim().ToUpperInvariant();
+
+        void Review<T>(string label, IEnumerable<T> rows, ApprovalBaseline<long> bl, Func<T, long> id, Func<T, string> fp) where T : IReviewableRow =>
+            ApprovalGuard.Enforce(mode, "Vehicle Manager", rows.Where(r => r != null).ToList(), bl, id, r => id(r) <= 0,
+                r => ApprovalGuard.ReviewState(r), fp, r => ApprovalGuard.ResetReview(r),
+                r => id(r) > 0 ? $"{label} #{id(r)}" : $"{label} (new row)", msg => addIssue(label, msg), k => $"{label} #{k}");
+        void Locked<T>(string label, IEnumerable<T> rows, ApprovalBaseline<long> bl, Func<T, long> id, Func<T, string> fp)
+        {
+            if (mode != ApprovalMode.ApproveOnly) return;
+            ApprovalGuard.Enforce(mode, "Vehicle Manager", rows.Where(r => r != null).ToList(), bl, id, r => id(r) <= 0,
+                _ => RowApproval.Pending, fp, _ => { }, r => id(r) > 0 ? $"{label} #{id(r)}" : $"{label} (new row)",
+                msg => addIssue(label, msg), k => $"{label} #{k}");
+        }
+
+        ApprovalGuard.Enforce(mode, "Vehicle Manager", all, VehicleApprovalBaseline, v => Plate(v.VehiclePlate),
+            v => VehicleApprovalBaseline.HasBaseline && !VehicleApprovalBaseline.TryGet(Plate(v.VehiclePlate), out _),
+            v => ApprovalGuard.ReviewState(v), VehicleFingerprint, v => ApprovalGuard.ResetReview(v),
+            v => $"All Vehicles: {Plate(v.VehiclePlate)}", msg => addIssue("All Vehicles", msg), k => $"All Vehicles: {k}");
+        Review("Permits", all.SelectMany(v => v.Permits ?? new()), PermitApprovalBaseline, p => p.PermitID, PermitFingerprint);
+        Review("Road Taxes", all.SelectMany(v => v.RoadTaxes ?? new()), RoadTaxApprovalBaseline, r => r.RoadTaxID, RoadTaxFingerprint);
+        Review("Inspections", all.SelectMany(v => v.Inspections ?? new()), InspectionApprovalBaseline, i => i.InspectionID, InspectionFingerprint);
+        Review("Insurances", all.SelectMany(v => v.Insurances ?? new()), InsuranceApprovalBaseline, i => i.InsuranceID, InsuranceFingerprint);
+        Review("Odometer Logs", all.SelectMany(v => v.OdometerLogs ?? new()), OdometerApprovalBaseline, o => o.OdometerID, OdometerFingerprint);
+        Locked("Maintenance", all.SelectMany(v => v.Maintenances ?? new()), MaintenanceApprovalBaseline, m => m.MaintenanceID, MaintenanceFingerprint);
+        Locked("Services", all.SelectMany(v => v.Services ?? new()), ServiceApprovalBaseline, s => s.ServiceID, ServiceFingerprint);
+        Locked("Insurance Claims", all.SelectMany(v => v.InsuranceClaims ?? new()), InsuranceClaimApprovalBaseline, c => c.ClaimID, InsuranceClaimFingerprint);
     }
 
     // -------------------------------------------------------------------------
     // Baseline review status (lets SheetMapper stamp ReviewedBy / ReviewedAt only when the status actually changed)
     // -------------------------------------------------------------------------
     private static readonly Dictionary<(string Table, long Id), ReviewStatus> _baselineReviews = new();
+    private static readonly Dictionary<string, ReviewStatus> _baselineVehicleReviews = new();
     private static readonly object _reviewSync = new();
+
+    internal static bool TryGetBaselineVehicleReview(string plate, out ReviewStatus status)
+    {
+        lock (_reviewSync)
+        {
+            if (!string.IsNullOrWhiteSpace(plate) && _baselineVehicleReviews.TryGetValue(plate.Trim().ToUpperInvariant(), out status)) return true;
+        }
+        status = default;
+        return false;
+    }
 
     private static void CaptureReviewBaselines(List<VehicleRecord> serverList, ISet<string> failedChildTables)
     {
         lock (_reviewSync)
         {
             _baselineReviews.Clear();
+            _baselineVehicleReviews.Clear();
             foreach (var v in serverList)
             {
                 if (v == null) continue;
+                if (!string.IsNullOrWhiteSpace(v.VehiclePlate)) _baselineVehicleReviews[v.VehiclePlate.Trim().ToUpperInvariant()] = v.ReviewStatus;
                 if (!failedChildTables.Contains("vehicle_permits"))
                     foreach (var p in v.Permits ?? new()) if (p.PermitID > 0) _baselineReviews[("permit", p.PermitID)] = p.ReviewStatus;
                 if (!failedChildTables.Contains("vehicle_road_taxes"))

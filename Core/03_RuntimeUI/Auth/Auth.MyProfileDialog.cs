@@ -3,6 +3,7 @@ namespace SKSB_App.Core.RuntimeUI.Auth;
 using System.Diagnostics;
 using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
+using SKSB_App.Core.Integration.Files;
 using SKSB_App.Core.Localization;
 
 /// <summary>
@@ -71,6 +72,8 @@ public sealed class MyProfileDialog : Form
     private readonly Panel _cardEmployment;
     private readonly TableLayoutPanel _gridInfo = new();
     private readonly ListView _lvCompliance = new();
+    private readonly Label _lblJdEmpty = new();
+    private readonly FlowLayoutPanel _flpJobDocs = new();
 
     // Footer
     private readonly Label _lblError = new();
@@ -302,6 +305,37 @@ public sealed class MyProfileDialog : Form
         _lvCompliance.Columns.Add(Loc.T("profile.col.expiry"), 100);
         _lvCompliance.Columns.Add(Loc.T("profile.col.status"), 150);
         body.Controls.Add(_lvCompliance, 0, 1);
+
+        var jdPanel = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Dock = DockStyle.Top,
+            Margin = new Padding(0)
+        };
+        jdPanel.Controls.Add(new Label
+        {
+            Text = Loc.T("profile.jd.header"),
+            AutoSize = true,
+            Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+            ForeColor = SlateText,
+            Margin = new Padding(0, 10, 0, 4)
+        });
+        _lblJdEmpty.Text = Loc.T("profile.jd.empty");
+        _lblJdEmpty.AutoSize = true;
+        _lblJdEmpty.ForeColor = SlateMuted;
+        jdPanel.Controls.Add(_lblJdEmpty);
+        _flpJobDocs.FlowDirection = FlowDirection.TopDown;
+        _flpJobDocs.WrapContents = false;
+        _flpJobDocs.AutoSize = true;
+        _flpJobDocs.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        _flpJobDocs.Dock = DockStyle.Top;
+        _flpJobDocs.Margin = new Padding(0);
+        _flpJobDocs.Visible = false;
+        jdPanel.Controls.Add(_flpJobDocs);
+        body.Controls.Add(jdPanel, 0, 2);
         card.Visible = false;
         return card;
     }
@@ -512,6 +546,53 @@ public sealed class MyProfileDialog : Form
             }));
         }
         _lvCompliance.EndUpdate();
+
+        foreach (Control c in _flpJobDocs.Controls.Cast<Control>().ToList()) { _flpJobDocs.Controls.Remove(c); c.Dispose(); }
+        bool hasDocs = s.JobDescriptionFiles.Count > 0;
+        _lblJdEmpty.Visible = !hasDocs;
+        _flpJobDocs.Visible = hasDocs;
+        foreach (var doc in s.JobDescriptionFiles)
+        {
+            var d = doc;
+            var link = new LinkLabel
+            {
+                Text = d.EffectiveName + (d.DocumentDate.HasValue ? $" ({d.DocumentDate.Value:yyyy-MM-dd})" : string.Empty),
+                AutoSize = true,
+                Margin = new Padding(0, 0, 0, 2)
+            };
+            link.LinkClicked += async (_, _) => await OpenJobDocumentAsync(d);
+            _flpJobDocs.Controls.Add(link);
+        }
+    }
+
+    private async Task OpenJobDocumentAsync(ProfileJobDocument doc)
+    {
+        var prev = Cursor;
+        try
+        {
+            Cursor = Cursors.WaitCursor;
+            string ext = Path.GetExtension(doc.OriginalName ?? string.Empty);
+            if (string.IsNullOrWhiteSpace(ext)) ext = ".pdf";
+            string baseName = FileShellHelper.SafeFileName(Path.GetFileNameWithoutExtension(doc.EffectiveName), "job_description");
+            string safeName = baseName + ext;
+            string destPath = Path.Combine(Path.GetTempPath(), "SKSB_ProfileJD", $"{doc.FileId}_{safeName}");
+            Directory.CreateDirectory(Path.GetDirectoryName(destPath)!);
+            if (File.Exists(destPath))
+            {
+                try { File.SetAttributes(destPath, FileAttributes.Normal); File.Delete(destPath); } catch { }
+            }
+            await StaffFileClient.DownloadFileToPathAsync(doc.FileId, destPath, makeReadOnly: true, _cts.Token);
+            FileShellHelper.OpenWithShell(destPath);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
+        {
+            if (!IsDisposed) ShowError(Loc.T("profile.jd.openFailed", ex.Message));
+        }
+        finally
+        {
+            if (!IsDisposed) Cursor = prev;
+        }
     }
 
     private static string ExpiryHint(DateTime? d) => d == null ? "—" : d.Value.Date < DateTime.Today ? "Expired" : "Valid";

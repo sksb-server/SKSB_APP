@@ -3,9 +3,12 @@ namespace SKSB_App.ProjectManager;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Ai;
+using SKSB_App.Core.Integration.Auth;
+using SKSB_App.Core.WorkbookSave.Validation;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Integration.Erp;
 using SKSB_App.Core.Integration.Files;
+using SKSB_App.Core.RuntimeUI.Progress;
 using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Sync;
@@ -127,6 +130,7 @@ internal static class ServerSyncCommands
 
             AppLogger.Info(
                 $"[ProjectManager.SaveProjectsWithDelta] force={forceOverwrite}, Projects={projects.Count}, Companies={companies.Count}, Renames={codeRenames.Count}");
+            LogProjectDeltaFieldDiffs(payload.Projects.Modified);
 
             // 1b. Folder-path changes (rename / category / start date / project name) relocate stored files after commit.
             var categoryChanges = new List<(string ProjectCode, ProjectCategory OldCategory, ProjectCategory NewCategory)>();
@@ -191,10 +195,15 @@ internal static class ServerSyncCommands
             }
 
             // 2. PostgreSQL: single transaction, companies first so project rows can resolve them (rolled back on any conflict).
+            LoadingOverlay.Report(
+                $"Saving {payload.Projects.Added.Count + payload.Projects.Modified.Count} project(s) and {payload.Companies.Added.Count + payload.Companies.Modified.Count} company(s)...",
+                "Writing changes to database...");
             ServerDispatcher.PersistProjectDelta(payload, forceOverwrite);
             SheetMapper.ClearPendingCodeRenames();
 
             // 2b. Relocate stored files / folders whose path changed (best-effort; the DB save is already committed).
+            if (relocateTargets.Count > 0)
+                LoadingOverlay.Report($"Relocating files for {relocateTargets.Count} project(s)...", "Updating server folders...");
             foreach (var t in relocateTargets)
             {
                 var reloc = Task.Run(() => ProjectFileClient.RelocateProjectFilesAsync(
@@ -206,15 +215,36 @@ internal static class ServerSyncCommands
             // 2-eval. Server-side status evaluation (best-effort; never breaks Save). RefreshAfterSave fetches the result.
             if (!ServerEnvironment.IsOffline)
             {
-                foreach (var p in payload.Projects.Added.Concat(payload.Projects.Modified.Select(m => m.Record)))
+                var evalCodes = payload.Projects.Added.Concat(payload.Projects.Modified.Select(m => m.Record))
+                    .Where(p => p.ProjectDetails.Status != ProjectStatus.Cancelled && !string.IsNullOrWhiteSpace(p.ProjectCode))
+                    .Select(p => p.ProjectCode)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                if (evalCodes.Count > 10)
                 {
-                    if (p.ProjectDetails.Status == ProjectStatus.Cancelled) continue;
-                    try
+                    // Bulk edits: never block Excel's UI thread; the next refresh picks the results up.
+                    AppLogger.Info($"[ProjectManager] Queuing background status re-evaluation for {evalCodes.Count} project(s).");
+                    _ = Task.Run(async () =>
                     {
-                        string evalCode = p.ProjectCode;
-                        Task.Run(() => ProjectFileClient.ReEvaluateProjectStatusAsync(evalCode, clearManualCancel: false)).GetAwaiter().GetResult();
+                        using var gate = new SemaphoreSlim(4);
+                        await Task.WhenAll(evalCodes.Select(async code =>
+                        {
+                            await gate.WaitAsync().ConfigureAwait(false);
+                            try { await ProjectFileClient.ReEvaluateProjectStatusAsync(code, clearManualCancel: false).ConfigureAwait(false); }
+                            catch (Exception ex) { AppLogger.Warn($"[ProjectManager] Status re-evaluation skipped for '{code}': {ex.Message}"); }
+                            finally { gate.Release(); }
+                        })).ConfigureAwait(false);
+                    });
+                }
+                else if (evalCodes.Count > 0)
+                {
+                    LoadingOverlay.Report($"Re-evaluating status for {evalCodes.Count} project(s)...", "Checking server file status...");
+                    foreach (string evalCode in evalCodes)
+                    {
+                        try { Task.Run(() => ProjectFileClient.ReEvaluateProjectStatusAsync(evalCode, clearManualCancel: false)).GetAwaiter().GetResult(); }
+                        catch (Exception ex) { AppLogger.Warn($"[ProjectManager] Status re-evaluation skipped for '{evalCode}': {ex.Message}"); }
                     }
-                    catch (Exception ex) { AppLogger.Warn($"[ProjectManager] Status re-evaluation skipped for '{p.ProjectCode}': {ex.Message}"); }
                 }
             }
 
@@ -253,19 +283,102 @@ internal static class ServerSyncCommands
 
     private static Dictionary<string, SavedProjectPathMeta> _savedProjectPathMeta = new(StringComparer.OrdinalIgnoreCase);
 
+    // Baseline ReviewStatus per project code (lets SheetMapper stamp ReviewedBy / ReviewedAt only when the status changed).
+    private static Dictionary<string, ReviewStatus> _baselineReviews = new(StringComparer.OrdinalIgnoreCase);
+
+    // Baseline ProjectFingerprint per project code (diagnostics only: shows which fields made a row "Modified").
+    private static Dictionary<string, string> _baselineFingerprints = new(StringComparer.OrdinalIgnoreCase);
+
+    // Must stay in the same order as the fields joined by ProjectFingerprint.
+    private static readonly string[] ProjectFingerprintFieldNames =
+    {
+        "ProjectCode", "Category", "ProjectName", "ReferenceNo", "ProjectType", "Priority", "Status", "ScheduleMode",
+        "CompanyID", "CompanyName", "SqlAccountProjectCode", "StaffID", "PIC", "District", "Address", "StartDate",
+        "TargetEndDate", "ActualEndDate", "EstimatedCost", "PromisedReturn", "ActualReturn", "Remarks",
+        "ProjectSpecification", "PremixHoles", "Workers", "Vehicles"
+    };
+
+    private static void LogProjectDeltaFieldDiffs(IReadOnlyList<ModifiedRow<ProjectRecord>> modified)
+    {
+        if (modified.Count == 0) return;
+        try
+        {
+            static string Cut(string s) => s.Length <= 40 ? s : s[..40] + "…";
+            var lines = new List<string>();
+            foreach (var m in modified.Take(5))
+            {
+                string key = RowDelta.NormUpperKey(m.Record.ProjectCode);
+                string? oldFp;
+                lock (_savedCodesSync) _baselineFingerprints.TryGetValue(key, out oldFp);
+                if (oldFp == null) { lines.Add($"{key}: (no baseline)"); continue; }
+                var o = oldFp.Split(RowDelta.FieldSeparator);
+                var n = ProjectFingerprint(m.Record).Split(RowDelta.FieldSeparator);
+                var diffs = new List<string>();
+                for (int i = 0; i < Math.Min(o.Length, n.Length); i++)
+                {
+                    if (o[i] == n[i]) continue;
+                    string name = i < ProjectFingerprintFieldNames.Length ? ProjectFingerprintFieldNames[i] : $"#{i}";
+                    diffs.Add($"{name}[{i}]: '{Cut(o[i])}' -> '{Cut(n[i])}'");
+                }
+                lines.Add($"{key}: {(diffs.Count == 0 ? "(fingerprint equal; timestamp/other)" : string.Join("; ", diffs))}");
+            }
+            AppLogger.Info($"[ProjectManager] Modified delta sample ({Math.Min(5, modified.Count)} of {modified.Count}): " + string.Join(" | ", lines));
+        }
+        catch (Exception ex) { AppLogger.Warn($"[ProjectManager] Delta diff logging skipped: {ex.Message}"); }
+    }
+
+    internal static bool TryGetBaselineReview(string? code, out ReviewStatus status)
+    {
+        string key = RowDelta.NormUpperKey(code);
+        lock (_savedCodesSync)
+        {
+            if (key.Length > 0 && _baselineReviews.TryGetValue(key, out status)) return true;
+        }
+        status = default;
+        return false;
+    }
+
     private static SavedProjectPathMeta ToPathMeta(ProjectRecord p) =>
         new(p.Category, p.ProjectDetails.StartDate, p.ProjectDetails.ProjectName ?? string.Empty);
 
+    // -------------------------------------------------------------------------
+    // can_approve enforcement (EditNoApprove / ApproveOnly)
+    // -------------------------------------------------------------------------
+    private static readonly ApprovalBaseline<string> ProjectApprovalBaseline = new();
+
+    /// <summary>Applies the user's can_approve rules to the sheet projects. <paramref name="addIssue"/> receives (project category table name, message).</summary>
+    internal static void EnforceApprovalPermission(IReadOnlyList<ProjectRecord> projects, Action<ProjectRecord?, string> addIssue)
+    {
+        var mode = ApprovalGuard.GetMode(ManagerKeys.Project);
+        if (mode == ApprovalMode.Full) return;
+        var rows = projects.Where(p => p != null && !string.IsNullOrWhiteSpace(p.ProjectCode)).ToList();
+        var byKey = rows.GroupBy(p => RowDelta.NormUpperKey(p.ProjectCode)).ToDictionary(g => g.Key, g => g.First());
+        ApprovalGuard.Enforce(mode, "Project Manager", rows, ProjectApprovalBaseline, p => RowDelta.NormUpperKey(p.ProjectCode),
+            p => ProjectApprovalBaseline.HasBaseline && !ProjectApprovalBaseline.TryGet(RowDelta.NormUpperKey(p.ProjectCode), out _),
+            p => ApprovalGuard.ReviewState(p), ApprovalDataFingerprint, p => ApprovalGuard.ResetReview(p),
+            p => $"Project {RowDelta.NormUpperKey(p.ProjectCode)}", msg => addIssue(null, msg), k => $"Project {k}");
+    }
+
+    private static string ApprovalDataFingerprint(ProjectRecord p)
+    {
+        InheritSavedCrew(p); // same crew alignment the delta save applies, so blank-crew sheets never look edited
+        return ProjectFingerprint(p);
+    }
+
     private static void CaptureProjectBaseline(List<ProjectRecord> projects)
     {
+        ProjectApprovalBaseline.Capture(projects, p => RowDelta.NormUpperKey(p.ProjectCode), p => ApprovalGuard.ReviewState(p),
+            ProjectFingerprint, p => !string.IsNullOrWhiteSpace(p.ProjectCode));
         ProjectBaseline.Capture(projects, p => p.ProjectCode, ProjectFingerprint, p => p.ServerUpdatedAt);
         var codes = new HashSet<string>(projects.Select(p => RowDelta.NormUpperKey(p.ProjectCode)).Where(c => c.Length > 0), StringComparer.OrdinalIgnoreCase);
         var meta = new Dictionary<string, SavedProjectPathMeta>(StringComparer.OrdinalIgnoreCase);
         var crew = new Dictionary<string, (List<string> Workers, List<string> Vehicles)>(StringComparer.OrdinalIgnoreCase);
+        var reviews = new Dictionary<string, ReviewStatus>(StringComparer.OrdinalIgnoreCase);
+        var fingerprints = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var p in projects)
         {
             string code = RowDelta.NormUpperKey(p.ProjectCode);
-            if (code.Length > 0) meta[code] = ToPathMeta(p);
+            if (code.Length > 0) { meta[code] = ToPathMeta(p); reviews[code] = p.ReviewStatus; fingerprints[code] = ProjectFingerprint(p); }
             RememberCrew(crew, p);
         }
         lock (_savedCodesSync)
@@ -273,6 +386,8 @@ internal static class ServerSyncCommands
             _savedProjectCodes = codes;
             _savedProjectPathMeta = meta;
             _savedCrew = crew;
+            _baselineReviews = reviews;
+            _baselineFingerprints = fingerprints;
         }
     }
 
@@ -281,12 +396,16 @@ internal static class ServerSyncCommands
         // Server re-reads (BuildProject) carry no crew: keep the last known crew so the fingerprint stays aligned.
         InheritSavedCrew(p);
         ProjectBaseline.UpsertEntry(p.ProjectCode, ProjectFingerprint(p), p.ServerUpdatedAt);
+        if (!string.IsNullOrWhiteSpace(p.ProjectCode))
+            ProjectApprovalBaseline.Set(RowDelta.NormUpperKey(p.ProjectCode), ApprovalGuard.ReviewState(p), ProjectFingerprint(p));
         string code = RowDelta.NormUpperKey(p.ProjectCode);
         if (code.Length > 0)
             lock (_savedCodesSync)
             {
                 _savedProjectCodes.Add(code);
                 _savedProjectPathMeta[code] = ToPathMeta(p);
+                _baselineReviews[code] = p.ReviewStatus;
+                _baselineFingerprints[code] = ProjectFingerprint(p);
                 RememberCrew(_savedCrew, p);
             }
     }
@@ -860,21 +979,25 @@ internal static class ServerSyncCommands
     // 2b. DERIVED REFERENCE NO PROVENANCE (hover tooltip)
     // =========================================================================
     /// <summary>Seeds a non-dirty letter/iJob file provenance entry for "Reference No" when none is stored yet.</summary>
-    private static void SeedReferenceNoFileProvenance(string projectCode, string referenceNoSource)
+    private static void SeedReferenceNoFileProvenance(string projectCode, string referenceNoSource, string? fileName = null)
     {
         try
         {
             if (referenceNoSource.Length == 0 || referenceNoSource.StartsWith("Manual", StringComparison.OrdinalIgnoreCase)) return;
             string? rowKey = ProvenanceTracker.NormalizeRowKey(projectCode);
             if (rowKey == null) return;
+
+            // Non-dirty; preserves any existing RowSource.
+            ProvenanceTracker.SeedRowSource("AllProjectsTable", rowKey, referenceNoSource);
             if (ProvenanceTracker.TryGetField("AllProjectsTable", rowKey, "Reference No", out _)) return;
 
             ProvenanceTracker.TryGetRow("AllProjectsTable", rowKey, out var row);
             row ??= new RowProvenanceRecord { TableKey = ProvenanceTracker.ResolveTableKey("AllProjectsTable"), RowKey = rowKey };
+            if (string.IsNullOrWhiteSpace(row.RowSource)) row.RowSource = referenceNoSource;
             row.Fields["Reference No"] = new FieldProvenanceEntry
             {
                 Origin = FieldProvenanceEntry.File,
-                FileName = referenceNoSource,
+                FileName = !string.IsNullOrWhiteSpace(fileName) ? fileName : referenceNoSource,
                 ExternalSystem = FileExtractors.LetterIJob
             };
             ProvenanceTracker.LoadBatch(new[] { row });
@@ -930,7 +1053,8 @@ internal static class ServerSyncCommands
                 if (refNo.Length == 0) continue;
                 string code = project.ProjectCode;
                 string src = (d.ReferenceNoSource ?? string.Empty).Trim();
-                SeedReferenceNoFileProvenance(code, src);
+                string seedSource = string.Empty;
+                string? seedFile = null;
                 bool hasIjob = ijobs.TryGetValue(code, out var ij);
                 var sb = new System.Text.StringBuilder("Reference No Source");
 
@@ -959,6 +1083,7 @@ internal static class ServerSyncCommands
                     else if (src.Length > 0) sb.Append("\nSource: ").Append(src);
                     else sb.Append("\nSource: Air Selangor iJob (imported)");
                     sb.Append(PortalIds());
+                    seedSource = "Air Selangor iJob";
                 }
                 else if (orders.TryGetValue(code, out var ord) && ord.No.Length > 0
                          && (string.Equals(ord.No, refNo, StringComparison.OrdinalIgnoreCase)
@@ -968,10 +1093,12 @@ internal static class ServerSyncCommands
                     sb.Append("\nSource: Oracle Supplier Portal — Purchase Order");
                     sb.Append("\nOrder: ").Append(ord.No);
                     if (ord.Date.HasValue) sb.Append($" ({ord.Date.Value:yyyy-MM-dd})");
+                    seedSource = "Oracle Portal";
                 }
                 else if (src.Length > 0)
                 {
                     sb.Append("\nSource: ").Append(src);
+                    seedSource = src;
                 }
                 else if (files.TryGetValue(code, out var f))
                 {
@@ -987,9 +1114,12 @@ internal static class ServerSyncCommands
                     };
                     sb.Append("\nSource: ").Append(friendly);
                     sb.Append($"\nFile: {f.Name} ({f.Category})");
+                    seedSource = friendly;
+                    seedFile = f.Name;
                 }
                 else sb.Append("\nSource: Manual entry");
 
+                if (seedSource.Length > 0) SeedReferenceNoFileProvenance(code, seedSource, seedFile);
                 d.ReferenceNoTooltip = sb.ToString();
             }
         }

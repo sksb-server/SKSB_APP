@@ -110,10 +110,36 @@ public static class AuthContext
 
     public static bool CanEdit(string managerKey) => GetAccess(managerKey) >= ManagerAccessLevel.Edit;
     public static bool IsReadOnly(string managerKey) => GetAccess(managerKey) is ManagerAccessLevel.ReadOnly or ManagerAccessLevel.ReadFull;
+    public static bool CanApprove(string managerKey)
+    {
+        if (GetAccess(managerKey) == ManagerAccessLevel.None || SimulateReadOnly) return false;
+        if (IsAdmin) return true;
+        return CurrentSession?.ApprovePermissions.TryGetValue(managerKey.Trim().ToLowerInvariant(), out var a) == true && a;
+    }
+    public static bool IsApproveOnly(string managerKey) => IsReadOnly(managerKey) && CanApprove(managerKey);
+    public static bool CanSave(string managerKey) => CanEdit(managerKey) || CanApprove(managerKey);
     public static bool CanComment(string managerKey) => GetAccess(managerKey) >= ManagerAccessLevel.ReadOnly;
     public static bool CanViewSensitive(string managerKey) => IsAdmin || GetAccess(managerKey) is ManagerAccessLevel.ReadFull or ManagerAccessLevel.EditFull;
     public static bool CanModerateComments(string managerKey) => GetAccess(managerKey) >= ManagerAccessLevel.Edit;
     public static bool IsProjectFocusHardGated => !IsAdmin && (EffectiveProjectFocus?.HardGate ?? false);
+
+    /// <summary>Edit signature (delegation / auto-fallback / switched-user) for the manager; null for plain direct edits.</summary>
+    public static string? GetAccessSignature(string? managerKey = null)
+    {
+        var s = CurrentSession;
+        if (s == null) return null;
+        string key = string.IsNullOrWhiteSpace(managerKey)
+            ? (AppDomain.CurrentDomain.GetData(ModuleKey) as string ?? string.Empty)
+            : managerKey;
+        key = key.Trim().ToLowerInvariant();
+        var parts = new List<string>();
+        if (key.Length > 0 && s.AccessSignatures != null
+            && s.AccessSignatures.TryGetValue(key, out var sig) && !string.IsNullOrWhiteSpace(sig))
+            parts.Add(sig);
+        if (s.IsSwitchedUser && !string.IsNullOrWhiteSpace(s.DefaultUsername))
+            parts.Add($"switched from {s.DefaultUsername}");
+        return parts.Count == 0 ? null : string.Join("; ", parts);
+    }
 
     public static string ActiveModuleKey
     {
@@ -123,4 +149,13 @@ public static class AuthContext
 
     public static bool IsCurrentWorkbookReadOnly =>
         !string.IsNullOrEmpty(ActiveModuleKey) && GetAccess(ActiveModuleKey) < ManagerAccessLevel.Edit;
+
+    public static bool CanCurrentWorkbookApprove =>
+        !string.IsNullOrEmpty(ActiveModuleKey) && CanApprove(ActiveModuleKey);
+
+    public static bool IsCurrentWorkbookApproveOnly =>
+        !string.IsNullOrEmpty(ActiveModuleKey) && IsApproveOnly(ActiveModuleKey);
+
+    public static bool CanCurrentWorkbookSave =>
+        !string.IsNullOrEmpty(ActiveModuleKey) && CanSave(ActiveModuleKey);
 }

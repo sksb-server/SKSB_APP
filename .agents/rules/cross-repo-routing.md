@@ -27,6 +27,6 @@ Keep `SKSB_App` and `DMZ_Bots` strictly separated by ownership, regardless of wh
 3. **Target Repo Rules & Verification:**
    - Before editing the sibling repo, read its `CODEBASE_MAP.md`, `GEMINI.md`, and `CLAUDE.md`.
    - Delegate code/SQL/config edits to Claude Hands targeting the owning repo's directory, and run that repo's own verification (`dotnet build` for `SKSB_App`; `pytest` / `ruff` for `DMZ_Bots`).
-4. **No Live Deploys During Debug / Development:**
-   - Never push files to `dmz-bot` or `sksb-server`, restart prod services (`dmz-bot.service`, `db-gatekeeper.service`, `sksb-ai-service.service`), or run `DMZ_Bots\scripts\publish.ps1` without `-DryRun` / `-Target debug` while coding or debugging either repo.
-   - Live `DMZ_Bots` redeploys happen **only** on explicit publish (typically alongside `SKSB_App` `/publish-release`) with `-ConfirmLive` after user confirmation.
+4. **Debug-First Auto-Deploy (No Unapproved Live Deploys):**
+   - After local `ruff` / targeted `pytest` pass for `DMZ_Bots` changes, **automatically deploy to the persistent debug bot stack** via `DMZ_Bots\scripts\publish.ps1 -Target debug -SkipTests` (`db-gatekeeper-debug.service` + `dmz-bot-debug.service`, backed by `debug.*` schema).
+   - Never restart prod services (`dmz-bot.service`, `db-gatekeeper.service`, `sksb-ai-service.service`) or run `publish.ps1` with `-ConfirmLive` without explicit user confirmation.

@@ -371,7 +371,22 @@ internal static class ServerSyncCommands
 
             var (newEntries, duplicates, unknown) = DeviceSyncManager.BuildEntries(punches, existing, id => knownStaffIds.Contains(id), DayStartFor);
             int saved = newEntries.Count > 0 ? ServerDispatcher.InsertAttendanceEntries(newEntries) : 0;
-            AppLogger.Info($"[{Module}] Terminal sync on Load: {punches.Count} punch(es), {saved} new saved, {duplicates} duplicate(s), {unknown} unknown/other.");
+            int exported = 0;
+            if (saved > 0)
+            {
+                try
+                {
+                    var affectedDates = newEntries.Select(e => DeviceSyncManager.WorkingDate(e.Date, e.Time, DayStartFor)).Distinct().ToList();
+                    var allThumbprint = existing.Concat(newEntries).ToList();
+                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                    exported = Task.Run(() => ThumbprintProofExporter.ExportAndAttachAsync(allThumbprint, affectedDates, DayStartFor, cts.Token)).GetAwaiter().GetResult();
+                }
+                catch (Exception pex)
+                {
+                    AppLogger.Warn($"[{Module}] Thumbprint proof export skipped: {pex.Message}");
+                }
+            }
+            AppLogger.Info($"[{Module}] Terminal sync on Load: {punches.Count} punch(es), {saved} new saved, {duplicates} duplicate(s), {unknown} unknown/other, {exported} proof PDF(s) uploaded.");
         }
         catch (Exception ex)
         {
@@ -684,18 +699,11 @@ internal static class ServerSyncCommands
 
         // Windowed load [date-7, date+1] (overnight shifts + 1 week context); older history stays on the server untouched
         // (SaveSchedule upserts only ModifiedAttendanceEntries). Every date switch re-fetches via FetchSchedule.
-        // review_status / review_reason / reviewed_by / reviewed_at come from review_status_migration.sql; before it runs the
-        // query falls back to the legacy is_approved flag (ReviewPolicy.FromLegacyApproval).
+        // Review state comes from review_status / review_reason / reviewed_by / reviewed_at (legacy is_approved retired).
         const string sqlEntries = @"
         SELECT entry_id, entry_date, entry_time, staff_id, project_id, entry_type, source, override_reason,
-               is_approved, review_status, review_reason, reviewed_by, reviewed_at,
-               whatsapp_picture, proof_metadata::text AS proof_metadata
-        FROM attendance_entries
-        WHERE entry_date >= @EntryStart AND entry_date <= @EntryEnd
-        ORDER BY entry_date, entry_time, entry_id;";
-        const string sqlEntriesLegacy = @"
-        SELECT entry_id, entry_date, entry_time, staff_id, project_id, entry_type, source, override_reason,
-               is_approved, whatsapp_picture, proof_metadata::text AS proof_metadata
+               review_status, review_reason, reviewed_by, reviewed_at,
+               whatsapp_picture, proof_metadata::text AS proof_metadata, checkin_location
         FROM attendance_entries
         WHERE entry_date >= @EntryStart AND entry_date <= @EntryEnd
         ORDER BY entry_date, entry_time, entry_id;";
@@ -704,15 +712,12 @@ internal static class ServerSyncCommands
             EntryStart = date.AddDays(-7).ToDateTime(TimeOnly.MinValue),
             EntryEnd = date.AddDays(1).ToDateTime(TimeOnly.MinValue)
         };
-        List<dynamic> entryRows;
-        try { entryRows = db.Query<dynamic>(sqlEntries, entryWindow).ToList(); }
-        catch (Exception ex)
-        {
-            AppLogger.Warn($"[ScheduleServerSync] review_status columns unavailable, using is_approved fallback: {ex.Message}");
-            entryRows = db.Query<dynamic>(sqlEntriesLegacy, entryWindow).ToList();
-        }
+        List<dynamic> entryRows = db.Query<dynamic>(sqlEntries, entryWindow).ToList();
         foreach (var r in entryRows)
         {
+            string? proofJson = ((IDictionary<string, object>)r).TryGetValue("proof_metadata", out var pm) && pm != null
+                ? pm.ToString() : null;
+            var entrySource = Parse(r.source, AttendanceSource.Manual);
             record.AttendanceEntries.Add(new AttendanceEntry
             {
                 EntryId = Convert.ToInt64(r.entry_id),
@@ -721,15 +726,15 @@ internal static class ServerSyncCommands
                 StaffID = Convert.ToInt64(r.staff_id),
                 ProjectID = AttendanceRollupService.NormalizeProjectId(Text(r.project_id)),
                 EntryType = Parse(r.entry_type, AttendanceEntryType.CheckIn),
-                Source = Parse(r.source, AttendanceSource.Manual),
+                Source = entrySource,
+                CheckInLocation = AttendanceEntry.ResolveDisplayLocation(entrySource, Text(ServerSyncHelper.Col((object)r, "checkin_location")), proofJson),
                 OverrideReason = Text(r.override_reason),
                 ReviewStatus = ReadReviewStatus((object)r),
                 ReviewReason = Text(ServerSyncHelper.Col((object)r, "review_reason")),
                 ReviewedBy = Text(ServerSyncHelper.Col((object)r, "reviewed_by")),
                 ReviewedAt = ReadReviewedAt((object)r),
                 WhatsAppPicture = Text(r.whatsapp_picture),
-                ProofMetadataJson = ((IDictionary<string, object>)r).TryGetValue("proof_metadata", out var pm) && pm != null
-                    ? pm.ToString() : null
+                ProofMetadataJson = proofJson
             });
         }
 
@@ -1083,13 +1088,9 @@ internal static class ServerSyncCommands
         return list;
     }
 
-    /// <summary><c>review_status</c> when present and parseable, else the legacy <c>is_approved</c> flag.</summary>
-    private static ReviewStatus ReadReviewStatus(object row)
-    {
-        if (Enum.TryParse<ReviewStatus>(ServerSyncHelper.ColumnText(row, "review_status").Trim(), true, out var rs)) return rs;
-        object? legacy = ServerSyncHelper.Col(row, "is_approved");
-        return ReviewPolicy.FromLegacyApproval(legacy is not bool b || b);
-    }
+    /// <summary><c>review_status</c> when present and parseable, else <see cref="ReviewStatus.Approved"/>.</summary>
+    private static ReviewStatus ReadReviewStatus(object row) =>
+        Enum.TryParse<ReviewStatus>(ServerSyncHelper.ColumnText(row, "review_status").Trim(), true, out var rs) ? rs : ReviewStatus.Approved;
 
     private static DateTime? ReadReviewedAt(object row) => ServerSyncHelper.Col(row, "reviewed_at") switch
     {

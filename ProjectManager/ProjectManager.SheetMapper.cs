@@ -93,12 +93,32 @@ internal static partial class SheetMapper
     {
         var result = WorkbookMapper.ExtractMasterAndChildrenWithDiagnostics(Mapping);
         var (data, _, warnings) = result;
+        if (data != null) StampReviewChanges(data);
+        if (data != null)
+            // can_approve rules (EditNoApprove / ApproveOnly); resets edited Approved projects to Pending.
+            ServerSyncCommands.EnforceApprovalPermission(data, (_, msg) =>
+                result.Errors.Add(new ValidationIssue(ValidationSeverity.Error, MasterSheetName, MasterTableName, 0, 0, "Review Status", msg)));
         if (data != null && !ServerEnvironment.IsOffline)
         {
             try { EnforceDraftUntilFile(data!, warnings); }
             catch (Exception ex) { AppLogger.Warn($"[ProjectManager] Draft-until-file check skipped: {ex.Message}"); }
         }
         return result;
+    }
+
+    /// <summary>Stamps ReviewedBy / ReviewedAt on projects whose ReviewStatus differs from the saved baseline (or new rows entered non-Approved).</summary>
+    private static void StampReviewChanges(List<ProjectRecord> data)
+    {
+        foreach (var p in data)
+        {
+            if (p == null || string.IsNullOrWhiteSpace(p.ProjectCode)) continue;
+            bool changed = ServerSyncCommands.TryGetBaselineReview(p.ProjectCode, out var baseline)
+                ? baseline != p.ReviewStatus
+                : p.ReviewStatus != ReviewStatus.Approved;
+            if (!changed) continue;
+            p.ReviewedBy = SKSB_App.Core.Integration.Auth.AuthContext.ResolvedUsername;
+            p.ReviewedAt = DateTime.UtcNow;
+        }
     }
 
     private static void EnforceDraftUntilFile(List<ProjectRecord> data, List<ValidationIssue> warnings)
@@ -184,12 +204,42 @@ internal static partial class SheetMapper
     {
         TableSortEngine.RegisterDefaultFilter(GeneralTableName, () => AuthContext.EffectiveProjectFocus?.ToTableFilterSpec(false));
         TableSortEngine.RegisterDefaultFilter(InternalTableName, () => AuthContext.EffectiveProjectFocus?.ToTableFilterSpec(true));
+        TableSortEngine.RegisterFilterPresets(GeneralTableName, BuildGeneralFocusPresets);
+        TableSortEngine.RegisterFilterPresets(InternalTableName, BuildInternalFocusPresets);
+    }
+
+    private static IReadOnlyList<TableFilterPreset> BuildGeneralFocusPresets()
+    {
+        var list = new List<TableFilterPreset>();
+        var mine = AuthContext.EffectiveProjectFocus?.ToTableFilterSpec(false);
+        if (mine != null) list.Add(new TableFilterPreset(SKSB_App.Core.Localization.Loc.T("sortDialog.myFocus"), mine));
+        foreach (var cat in new[] { "iJob", "MWO", "PVT", "Other" })
+        {
+            var spec = new ProjectFocusConfig { General = new() { $"{cat}:*" } }.ToTableFilterSpec(false);
+            if (spec != null) list.Add(new TableFilterPreset(cat, spec));
+        }
+        return list;
+    }
+
+    private static IReadOnlyList<TableFilterPreset> BuildInternalFocusPresets()
+    {
+        var list = new List<TableFilterPreset>();
+        var mine = AuthContext.EffectiveProjectFocus?.ToTableFilterSpec(true);
+        if (mine != null) list.Add(new TableFilterPreset(SKSB_App.Core.Localization.Loc.T("sortDialog.myFocus"), mine));
+        foreach (var grp in new[] { "Vehicle", "Office", "Other" })
+        {
+            var spec = new ProjectFocusConfig { Internal = new() { grp } }.ToTableFilterSpec(true);
+            if (spec != null) list.Add(new TableFilterPreset(grp, spec));
+        }
+        return list;
     }
 
     internal static void UnregisterFocusFilterHooks()
     {
         TableSortEngine.UnregisterDefaultFilter(GeneralTableName);
         TableSortEngine.UnregisterDefaultFilter(InternalTableName);
+        TableSortEngine.UnregisterFilterPresets(GeneralTableName);
+        TableSortEngine.UnregisterFilterPresets(InternalTableName);
     }
 
     /// <summary>Activates the sheet holding <paramref name="projectCode"/> and selects its Project Code cell (Excel macro thread).</summary>
@@ -788,7 +838,8 @@ internal static partial class SheetMapper
                 string? tip;
                 lock (_statusSync) _knownReferenceTooltips.TryGetValue(code, out tip);
                 if (string.IsNullOrWhiteSpace(tip)) continue;
-                SetReferenceNoCellNote(refBody.Cells[r, 1], tip);
+                // Column comments were already cleared above; skip the redundant per-cell ClearComments.
+                SetReferenceNoCellNote(refBody.Cells[r, 1], tip, alreadyCleared: true);
             }
         }
         catch (Exception ex)
@@ -797,30 +848,13 @@ internal static partial class SheetMapper
         }
     }
 
-    private static void SetReferenceNoCellNote(dynamic cell, string noteText)
+    private static void SetReferenceNoCellNote(dynamic cell, string noteText, bool alreadyCleared = false)
     {
-        try { cell.ClearComments(); } catch { }
+        if (!alreadyCleared) { try { cell.ClearComments(); } catch { } }
         if (string.IsNullOrWhiteSpace(noteText)) return;
         try
         {
-            dynamic comment = cell.AddComment(noteText);
-            try { comment.Visible = false; } catch { }
-            try
-            {
-                dynamic shape = comment.Shape;
-                try { shape.Fill.ForeColor.RGB = 0xEEF5F7; } catch { }       // #F7F5EE (BGR)
-                try { shape.Line.ForeColor.RGB = 0xA8BFC5; } catch { }       // #C5BFA8 (BGR)
-                try { shape.Line.Weight = 0.75; } catch { }
-                try { shape.TextFrame.AutoSize = true; } catch { }
-                try
-                {
-                    dynamic font = shape.TextFrame.Characters().Font;
-                    font.Name = "Segoe UI";
-                    font.Size = 9;
-                }
-                catch { }
-            }
-            catch { }
+            cell.AddComment(noteText);
         }
         catch (Exception ex)
         {
@@ -993,6 +1027,14 @@ internal static partial class SheetMapper
                 {
                     st = evalSt;
                     reason = result.Reason ?? string.Empty;
+                    if (code.Length > 0 &&
+                        !SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.TryGetField("AllProjectsTable", code, "Status", out _))
+                    {
+                        SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.RecordFile(
+                            "AllProjectsTable", code, "Status", null,
+                            string.IsNullOrWhiteSpace(reason) ? "Status re-evaluation" : reason,
+                            "AI (re-evaluate)", "StatusReEval");
+                    }
                 }
                 else
                 {

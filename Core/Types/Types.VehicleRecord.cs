@@ -98,7 +98,9 @@ public record VehicleRecord : IReviewableRow
     [DataDetail]
     public VehicleDetail VehicleDetail { get; set; } = new();
 
-    // Review fields are JSON / DB only on the record (no [ExcelColumn]), like StaffRecord.
+    /// <summary>Unified review state (<c>review_status</c>); defaults to Approved. Optional column: templates without it still bind.</summary>
+    [ExcelColumn("Review Status")]
+    [ColumnRule("ReviewStatusList", IsRequired = false)]
     public ReviewStatus ReviewStatus { get; set; } = ReviewStatus.Approved;
     public string ReviewReason { get; set; } = string.Empty;
     public string ReviewedBy { get; set; } = string.Empty;

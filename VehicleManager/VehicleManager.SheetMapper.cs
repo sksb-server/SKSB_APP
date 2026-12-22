@@ -182,6 +182,9 @@ internal static partial class SheetMapper
         if (result.Data != null)
         {
             foreach (var v in result.Data) StampReviewChanges(v);
+            // can_approve rules (EditNoApprove / ApproveOnly); resets edited Approved rows to Pending.
+            ServerSyncCommands.EnforceApprovalPermission(result.Data, (table, msg) =>
+                result.Errors.Add(new ValidationIssue(ValidationSeverity.Error, table, table, 0, 0, "Review Status", msg)));
             try { EnforceVehiclePendingDocumentUntilFile(result.Data, result.Warnings); }
             catch (Exception ex) { SKSB_App.Core.Diagnostics.AppLogger.Warn($"[VehicleManager] Draft gate skipped: {ex.Message}"); }
             try { AppendProofWarnings(result.Data, result.Errors, result.Warnings); }
@@ -202,6 +205,17 @@ internal static partial class SheetMapper
             if (!changed) return;
             r.ReviewedBy = SKSB_App.Core.Integration.Auth.AuthContext.ResolvedUsername;
             r.ReviewedAt = DateTime.UtcNow;
+        }
+        if (!string.IsNullOrWhiteSpace(v.VehiclePlate))
+        {
+            bool masterChanged = ServerSyncCommands.TryGetBaselineVehicleReview(v.VehiclePlate, out var vb)
+                ? vb != v.ReviewStatus
+                : v.ReviewStatus != ReviewStatus.Approved;
+            if (masterChanged)
+            {
+                v.ReviewedBy = SKSB_App.Core.Integration.Auth.AuthContext.ResolvedUsername;
+                v.ReviewedAt = DateTime.UtcNow;
+            }
         }
         foreach (var p in v.Permits ?? new()) Stamp("permit", p.PermitID, p);
         foreach (var r in v.RoadTaxes ?? new()) Stamp("road_tax", r.RoadTaxID, r);

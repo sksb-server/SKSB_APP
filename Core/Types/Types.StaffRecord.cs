@@ -100,7 +100,9 @@ public interface IStaffSourceFileRow
 [ExcelTable("AllStaffsTable")]
 public record StaffRecord : IReviewableRow
 {
-    // AllStaffsTable columns are bound through StaffDetails, so the review fields live on the record (JSON / DB only) and carry no [ExcelColumn].
+    /// <summary>Unified review state (<c>review_status</c>); defaults to Approved. Optional column: templates without it still bind.</summary>
+    [ExcelColumn("Review Status")]
+    [ColumnRule("ReviewStatusList", IsRequired = false)]
     public ReviewStatus ReviewStatus { get; set; } = ReviewStatus.Approved;
     public string ReviewReason { get; set; } = string.Empty;
     public string ReviewedBy { get; set; } = string.Empty;

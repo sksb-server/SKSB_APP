@@ -260,7 +260,9 @@ public class SaveContract<T> : ISaveContract
                 caption = ServerEnvironment.IsOffline ? $"{WindowCaption} [OFFLINE MODE]" : WindowCaption;
 #endif
             }
-            if (AuthContext.IsCurrentWorkbookReadOnly) caption += " — [READ-ONLY]";
+            if (AuthContext.IsCurrentWorkbookApproveOnly) caption += " — [APPROVE-ONLY]";
+            else if (AuthContext.CanEdit(AuthContext.ActiveModuleKey) && !AuthContext.CanApprove(AuthContext.ActiveModuleKey)) caption += " — [EDIT — NO APPROVE]";
+            else if (AuthContext.IsCurrentWorkbookReadOnly) caption += " — [READ-ONLY]";
             xlApp.ActiveWindow.Caption = caption;
         }
         catch { }

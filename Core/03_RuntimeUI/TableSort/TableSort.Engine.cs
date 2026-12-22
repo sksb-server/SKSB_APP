@@ -189,7 +189,7 @@ public static class TableSortEngine
     {
         if (criteria == null || criteria.Count == 0) return Loc.T("ribbon.sort.statusDefault");
         string text = string.Join(", ", criteria.Take(maxItems)
-            .Select(c => $"{c.ColumnHeader} {(c.Direction == SortDirection.Descending ? "â†“" : "â†‘")}"));
+            .Select(c => $"{c.ColumnHeader} {(c.Direction == SortDirection.Descending ? "↓" : "↑")}"));
         if (criteria.Count > maxItems) text += $" (+{criteria.Count - maxItems})";
         return text;
     }
@@ -509,6 +509,34 @@ public static class TableSortEngine
         {
             AppLogger.Warn($"[TableSort] Default filter provider failed on '{tableName}' ({ex.GetType().Name}: {ex.Message})");
             return null;
+        }
+    }
+
+    private static readonly Dictionary<string, Func<IReadOnlyList<TableFilterPreset>>> _filterPresets = new(StringComparer.OrdinalIgnoreCase);
+
+    public static void RegisterFilterPresets(string tableName, Func<IReadOnlyList<TableFilterPreset>> provider)
+    {
+        if (string.IsNullOrWhiteSpace(tableName) || provider is null) return;
+        lock (_hookSync) _filterPresets[tableName] = provider;
+    }
+
+    public static void UnregisterFilterPresets(string tableName)
+    {
+        if (string.IsNullOrWhiteSpace(tableName)) return;
+        lock (_hookSync) _filterPresets.Remove(tableName);
+    }
+
+    public static IReadOnlyList<TableFilterPreset> GetFilterPresets(string? tableName)
+    {
+        if (string.IsNullOrWhiteSpace(tableName)) return Array.Empty<TableFilterPreset>();
+        Func<IReadOnlyList<TableFilterPreset>>? provider;
+        lock (_hookSync) _filterPresets.TryGetValue(tableName, out provider);
+        if (provider is null) return Array.Empty<TableFilterPreset>();
+        try { return provider() ?? Array.Empty<TableFilterPreset>(); }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[TableSort] Filter preset provider failed on '{tableName}' ({ex.GetType().Name}: {ex.Message})");
+            return Array.Empty<TableFilterPreset>();
         }
     }
 

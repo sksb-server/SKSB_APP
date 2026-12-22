@@ -18,6 +18,7 @@ using SKSB_App.Core.RuntimeUI.TableSort;
 using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookOpen.Sync;
 using SKSB_App.Core.WorkbookSave.Entry;
+using SKSB_App.Core.WorkbookSave.SheetMapper;
 
 // COM event signatures. Declared at namespace level (not nested in the generic base) so the
 // delegate types themselves stay non-generic for late-bound COM event subscription.
@@ -303,7 +304,7 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
                 return;
             }
 
-            if (AuthContext.IsCurrentWorkbookReadOnly)
+            if (!AuthContext.CanCurrentWorkbookSave)
             {
                 ack(UpdateSaveOutcome.Ok, null);
                 ForceCloseWorkbook(wbObj);
@@ -458,13 +459,18 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
         object? wbObj = null;
         StartupResult startupResult = default!;
         bool accessDenied = false;
-        // Freeze is the outermost scope: it is disposed (state restored) only after the overlay is hidden.
-        using (var freeze = SheetOperations.Freeze((object)xlApp))
-        using (var progress = LoadingOverlay.BeginScope(
+        // Overlay is the outermost scope: Freeze is disposed first (recalc/repaint restored) while the overlay is still up.
+        IDisposable? progress = LoadingOverlay.BeginScope(
             Loc.T("startup.overlay.title", Loc.ModuleDisplayName(contract.ModuleName)),
             Loc.T("startup.overlay.verifyingSession"),
             operationKey: $"{contract.ModuleName} — Starting Up",
-            startupManagerKey: managerKey))
+            startupManagerKey: managerKey);
+        bool progressHandedOff = false;
+        try
+        {
+        {
+        using var cfDefer = WorkbookMapper.DeferCfRefreshScope();
+        using (var freeze = SheetOperations.Freeze((object)xlApp))
         using (var syncScope = SyncHelper.BeginSynchronousScope())
         {
             ResolveSession();
@@ -496,17 +502,9 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
             }
         }
 
-        if (accessDenied)
+        if (!accessDenied && wbObj != null && !SheetOperations.IsTemplateEditMode)
         {
-            MessageBox.Show(
-                "You do not have access to " + contract.ModuleName + ". Please sign in through Portal or contact an administrator.",
-                "Access Denied", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            ForceCloseWorkbook((object)xlApp.ActiveWorkbook);
-            return;
-        }
-
-        if (wbObj != null && !SheetOperations.IsTemplateEditMode)
-        {
+            WorkbookMapper.FlushPendingCfRefresh((object)xlApp);
             AppLogger.Info($"[{contract.ModuleName}] Auth check: user='{AuthContext.CurrentSession?.Username}', isAdmin={AuthContext.IsAdmin}, switched={AuthContext.IsSwitchedUser}, offline={AuthContext.IsOfflineSession}, activeKey='{AuthContext.ActiveModuleKey}', access={AuthContext.GetAccess(managerKey)}, simReadOnly={AuthContext.SimulateReadOnly}");
             if (AuthContext.IsCurrentWorkbookReadOnly)
             {
@@ -552,19 +550,54 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
                 AppLogger.Warn($"[{contract.ModuleName}] Auto-open File Tree failed: {ex.Message}");
             }
 
+            ConsumeAndApplyPendingDisplayIntent(managerKey);
+        }
+        }
+
+        if (accessDenied)
+        {
+            progress?.Dispose();
+            progress = null;
+            MessageBox.Show(
+                "You do not have access to " + contract.ModuleName + ". Please sign in through Portal or contact an administrator.",
+                "Access Denied", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            ForceCloseWorkbook((object)xlApp.ActiveWorkbook);
+            return;
+        }
+
+        if (wbObj != null && !SheetOperations.IsTemplateEditMode)
+        {
             bool showDraftIssues = startupResult.ShowDraftIssues;
 
             var postLoadDialogs = startupResult.PostLoadDialogs;
             bool hasDialogs = postLoadDialogs != null && postLoadDialogs.Count > 0;
             bool runHook = !startupResult.ShowDraftIssues && startupResult.LoadedData;
             {
-                ExcelAsyncUtil.QueueAsMacro(() =>
+                // Hand the overlay to the deferred callback so it stays up until Excel's post-load repaint burst has run.
+                var deferredProgress = progress;
+                progressHandedOff = true;
+                try
                 {
-                    if (runHook) OfflineSave.RunAfterLoadHook(contract);
-                    ConsumeAndApplyPendingDisplayIntent(managerKey);
-                    try { ManagerRibbonBase.BringStartupGuideToFront(); }
-                    catch (Exception ex) { AppLogger.Warn($"[{contract.ModuleName}] Bring workflow guide to front failed: {ex.Message}"); }
-                });
+                    ExcelAsyncUtil.QueueAsMacro(() =>
+                    {
+                        try
+                        {
+                            if (runHook) OfflineSave.RunAfterLoadHook(contract);
+                            try { ManagerRibbonBase.BringStartupGuideToFront(); }
+                            catch (Exception ex) { AppLogger.Warn($"[{contract.ModuleName}] Bring workflow guide to front failed: {ex.Message}"); }
+                        }
+                        finally
+                        {
+                            deferredProgress?.Dispose();
+                        }
+                    });
+                }
+                catch
+                {
+                    // QueueAsMacro threw synchronously, so the lambda never runs: dispose here to avoid a leak.
+                    deferredProgress?.Dispose();
+                    throw;
+                }
             }
 
             if (showDraftIssues || hasDialogs)
@@ -594,6 +627,11 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
                     }
                 }));
             }
+        }
+        }
+        finally
+        {
+            if (!progressHandedOff) progress?.Dispose();
         }
     }
 }

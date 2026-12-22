@@ -70,7 +70,7 @@ internal static class ScheduleBoardMapper
     /// <summary>OLE (BGR) colour of auto-fallback times: shared app-wide auto-default blue (#1D4ED8).</summary>
     internal static readonly int AutoFallbackBlueColor = SKSB_App.Core.RuntimeUI.RuleEngine.RuleEvaluator.AutoDefaultFontOle;
     /// <summary>OLE (BGR) amber header font for <see cref="HeaderStyle.Draft"/> projects.</summary>
-    private const int DraftHeaderAmberColor = 0x0065B4;
+    internal const int DraftHeaderAmberColor = 0x0065B4;
 
     private const string TimeFormat = "hh:mm";
     private static readonly string FallbackTimeFormat = $"\"{AttendanceRollupService.FallbackIcon} \"hh:mm";
@@ -93,6 +93,36 @@ internal static class ScheduleBoardMapper
 
     private static (TimeOnly? Start, TimeOnly? End) ManualTimesFor(Shifts shift, string projectId) =>
         _manualTimes.TryGetValue((shift, TimeKey(projectId)), out var t) ? t : (null, null);
+
+    /// <summary>Read-only accessor for the Cell Guide: manual project Start / End for the shown date.</summary>
+    internal static (TimeOnly? Start, TimeOnly? End) GetManualTimesFor(Shifts shift, string projectId) => ManualTimesFor(shift, projectId);
+
+    /// <summary>Read-only accessor for the Cell Guide: project slot was auto-added from an approved check-in this session.</summary>
+    internal static bool IsAutoAddedSlot(Shifts shift, string projectId) =>
+        _sessionAutoAddedSlots.Contains((shift, (projectId ?? string.Empty).Trim()));
+
+    /// <summary>Cell Guide helper: resolves band / slot / column-within-slot for any board cell (Locate stays unchanged).</summary>
+    internal static bool TryLocateAny(object wsObj, int row, int column, out Shifts shift, out int slot, out int within, out int bandRow, out char section)
+    {
+        shift = Shifts.None; slot = 0; within = 0; bandRow = 0; section = ' ';
+        if (column < FirstSlotColumn || column > LastBoardColumnFor(wsObj)) return false;
+        slot = (column - FirstSlotColumn) / SlotWidth;
+        within = (column - FirstSlotColumn) % SlotWidth;
+        foreach (var b in Bands)
+        {
+            if (row == b.HeaderRow) { shift = b.Shift; bandRow = b.HeaderRow; section = 'H'; return true; }
+            if (row >= b.FirstWorkerRow && row <= b.LastWorkerRow) { shift = b.Shift; bandRow = b.HeaderRow; section = 'W'; return true; }
+            if (row >= b.FirstVehicleRow && row <= b.LastVehicleRow) { shift = b.Shift; bandRow = b.HeaderRow; section = 'V'; return true; }
+        }
+        return false;
+    }
+
+    /// <summary>Header text of a slot (macro thread); empty on failure.</summary>
+    internal static string GetSlotHeaderText(object wsObj, int bandHeaderRow, int slot)
+    {
+        try { return Convert.ToString(((dynamic)wsObj).Cells[bandHeaderRow, SlotColumn(slot)].Value2) ?? string.Empty; }
+        catch { return string.Empty; }
+    }
 
     private static void SetManualTime(Shifts shift, string projectId, bool isStart, TimeOnly? value)
     {

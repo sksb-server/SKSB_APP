@@ -6,6 +6,7 @@ using SKSB_App.Core.RuntimeUI.DropDown;
 using SKSB_App.Core.RuntimeUI.RuleEngine;
 using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Entry;
+using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookSave.Entry;
 using SKSB_App.Core.WorkbookSave.Storage;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
@@ -152,7 +153,9 @@ public class Events : ManagerEventsBase<ScheduleRecord>
         ScheduleBoardMapper.RegisterDropdowns();
         SheetMapper.RegisterPreferenceDropdowns();
         ScheduleFilesCoordinator.RegisterProofDropdown();
+        ScheduleFilesCoordinator.RegisterSourceTabProvider();
         ScheduleFileActionOverlay.Register();
+        ScheduleBoardCellGuide.Register();
         RuleEvaluator.RegisterTodayDefaultProvider(SheetMapper.EntriesTableName, () => SheetMapper.LoadedDate ?? CurrentDate());
         ParameterCells.RegisterChangeObserver(SheetObserver);
         _boardHooked = true;
@@ -162,11 +165,73 @@ public class Events : ManagerEventsBase<ScheduleRecord>
     {
         ParameterCells.UnregisterChangeObserver(SheetObserver);
         ScheduleFileActionOverlay.Unregister();
+        ScheduleBoardCellGuide.Unregister();
+        ScheduleFilesCoordinator.UnregisterSourceTabProvider();
         RuleEvaluator.UnregisterTodayDefaultProvider(SheetMapper.EntriesTableName);
         CustomDropdowns.Clear();
         PastRecordGuard.ResetEditSession(SheetMapper.GuardSession);
         _boardHooked = false;
         base.AutoClose();
+    }
+
+    // =========================================================================
+    // 2b. READ-ONLY "Check-In Location" COLUMN GUARD
+    // =========================================================================
+    private const string CheckInLocationHeader = "Check-In Location";
+    private static bool _isRevertingLocation;
+
+    /// <summary>
+    /// When a user edit touches the Check-In Location column of AttendanceEntriesTable, queues an Undo (events off) and
+    /// returns true so the caller skips normal processing. Programmatic writes (frozen/refresh) never reach here.
+    /// </summary>
+    internal static bool TryRevertCheckInLocationEdit(object sheetObj, object targetObj)
+    {
+        if (_isRevertingLocation) return true;
+        try
+        {
+            dynamic sheet = sheetObj, target = targetObj;
+            dynamic table = sheet.ListObjects[SheetMapper.EntriesTableName];
+            dynamic header = table.HeaderRowRange;
+            int firstCol = (int)header.Column;
+            int colCount = (int)header.Columns.Count;
+            int locCol = -1;
+            for (int i = 1; i <= colCount; i++)
+            {
+                if (string.Equals(Convert.ToString(header.Cells[1, i].Value2)?.Trim(), CheckInLocationHeader, StringComparison.OrdinalIgnoreCase))
+                { locCol = firstCol + i - 1; break; }
+            }
+            if (locCol < 0) return false;
+
+            int tFirst = (int)target.Column;
+            int tLast = tFirst + (int)target.Columns.Count - 1;
+            if (locCol < tFirst || locCol > tLast) return false;
+            // Only revert when the edit is confined to that column; mixed pastes are left to normal processing.
+            if (tFirst != tLast) return false;
+        }
+        catch { return false; }
+
+        ExcelAsyncUtil.QueueAsMacro(() =>
+        {
+            dynamic? xlApp = null;
+            bool prevEvents = true;
+            try
+            {
+                _isRevertingLocation = true;
+                xlApp = ExcelDnaUtil.Application;
+                try { prevEvents = (bool)xlApp.EnableEvents; } catch { }
+                try { xlApp.EnableEvents = false; } catch { }
+                try { xlApp.Undo(); }
+                catch (Exception ex) { AppLogger.Warn($"[ScheduleManager] Check-In Location undo failed: {ex.Message}"); }
+                SheetOperations.ShowStatusConfirmation("Check-In Location is read-only.");
+            }
+            catch (Exception ex) { AppLogger.Warn($"[ScheduleManager] Check-In Location revert warning: {ex.Message}"); }
+            finally
+            {
+                try { if (xlApp != null) xlApp.EnableEvents = prevEvents; } catch { }
+                _isRevertingLocation = false;
+            }
+        });
+        return true;
     }
 
     // =========================================================================

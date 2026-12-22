@@ -893,6 +893,17 @@ internal static partial class SheetMapper
                 string? key = SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.NormalizeRowKey(o.OdometerID);
                 if (key == null) continue;
                 string file = !string.IsNullOrWhiteSpace(o.SourceFileName) ? o.SourceFileName : OdometerFilesCoordinator.DisplayFor(o);
+                bool hasRowSource = SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.TryGetRow("OdometersTable", key, out var oRow)
+                    && !string.IsNullOrWhiteSpace(oRow.RowSource);
+                if (!hasRowSource)
+                {
+                    if (o.SourceFileId is > 0)
+                        SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.SeedRowSource("OdometersTable", key,
+                            SKSB_App.Core.Types.Attributes.FileExtractors.FuelStatementImport);
+                    else if ((o.Remarks ?? string.Empty).Contains('['))
+                        SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.SeedRowSource("OdometersTable", key,
+                            SKSB_App.Core.Types.Attributes.FileExtractors.OdometerReconcile);
+                }
                 if (!string.IsNullOrWhiteSpace(file) && o.SourceFileId is > 0)
                 {
                     foreach (string h in FuelStatementHeaders)

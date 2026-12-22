@@ -237,6 +237,13 @@ public record AttendanceEntry : IReviewableRow
     [ColumnSync("Staff ID", "StaffNameList", "StaffIDList")]
     public string StaffName { get; set; } = string.Empty;
 
+    public const string DefaultThumbprintLocation = "15, Jalan 51/215, Seksyen 51, 46050 Petaling Jaya, Selangor";
+
+    /// <summary>Read-only in Excel (reverted by ScheduleManager.Events); populated from the server / proof metadata.</summary>
+    [ExcelColumn("Check-In Location")]
+    [ColumnRule(IsRequired = false)]
+    public string CheckInLocation { get; set; } = string.Empty;
+
     [ExcelColumn("Project ID")]
     [ColumnRule("ProjectIDList", IsRequired = false, IsWarningOnly = true)]
     public string ProjectID { get; set; } = string.Empty;
@@ -284,6 +291,26 @@ public record AttendanceEntry : IReviewableRow
 
     /// <summary>Raw <c>proof_metadata</c> JSONB text written by the Telegram bot (no Excel column; kept in JSON snapshots).</summary>
     public string? ProofMetadataJson { get; set; }
+
+    /// <summary>Display location: stored value, else Thumbprint default, else derived from Telegram proof metadata.</summary>
+    public static string ResolveDisplayLocation(AttendanceSource source, string? storedLocation, string? proofMetadataJson)
+    {
+        if (!string.IsNullOrWhiteSpace(storedLocation)) return storedLocation.Trim();
+        if (source == AttendanceSource.Thumbprint) return DefaultThumbprintLocation;
+
+        var eval = AttendanceProofMetadata.TryParse(proofMetadataJson)?.Eval;
+        if (eval == null) return string.Empty;
+
+        if (!string.IsNullOrWhiteSpace(eval.ProjectAddress)) return eval.ProjectAddress.Trim();
+        bool hasSite = !string.IsNullOrWhiteSpace(eval.NearestSiteName);
+        if (hasSite && !eval.HasGpsException()) return eval.NearestSiteName!.Trim();
+        if (eval.GpsLat.HasValue && eval.GpsLng.HasValue)
+        {
+            string coords = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{eval.GpsLat.Value:F5}, {eval.GpsLng.Value:F5}");
+            return hasSite ? $"{eval.NearestSiteName!.Trim()} ({coords})" : coords;
+        }
+        return string.Empty;
+    }
 }
 
 /// <summary>Parsed <see cref="AttendanceEntry.ProofMetadataJson"/>.</summary>
@@ -484,15 +511,6 @@ public record DailyWorkerAttendance
 
     /// <summary>Persisted for DB / JSON compatibility; no longer an Excel column (replaced by <see cref="PlannedProjects"/>).</summary>
     public bool IsAllocated { get; set; }
-
-    /// <summary>
-    /// UI-only in-column proof button ("👁 View Proof", "⚠ Review Proof", "↑ Attach"), derived from the working day's
-    /// Attendance Entries. Never persisted; double-click / dropdown opens the proof dialog.
-    /// </summary>
-    [JsonIgnore]
-    [ExcelColumn("Proof")]
-    [ColumnRule(IsRequired = false, IsReadOnly = true)]
-    public string ProofDisplay { get; set; } = string.Empty;
 
     // ---- UI-only display / tooltip metadata (not Excel columns, not serialized) ----
 

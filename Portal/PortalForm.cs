@@ -1209,12 +1209,12 @@ public class PortalForm : Form
                 float titleW = g.MeasureString(card.GetTitle(), titleFont).Width;
                 float subW = g.MeasureString(card.GetSubtitle(), subFont).Width;
                 float badgeW = 0f;
-                string? badge = GetCardBadgeText(card.ManagerKey, AuthContext.GetAccess(card.ManagerKey));
+                var badges = GetCardBadges(card.ManagerKey, AuthContext.GetAccess(card.ManagerKey));
                 using var badgeFont = new Font("Segoe UI", 7.5f, FontStyle.Bold);
                 float launchW = g.MeasureString(Loc.T("portal.launchingBadge"), badgeFont).Width + (12f * scale);
                 float openW = g.MeasureString(Loc.T("portal.openBadge"), badgeFont).Width + (12f * scale) + (10f * scale);
                 badgeW = Math.Max(launchW, openW) + (20f * scale);
-                if (badge != null) badgeW += g.MeasureString(badge, badgeFont).Width + (12f * scale) + (6f * scale);
+                foreach (var b in badges) badgeW += g.MeasureString(b.Text, badgeFont).Width + (12f * scale) + (6f * scale);
                 int needed = (int)Math.Ceiling(textX + Math.Max(titleW, subW) + (16f * scale) + badgeW);
                 required = Math.Max(required, needed);
             }
@@ -2213,13 +2213,21 @@ public class PortalForm : Form
         return path;
     }
 
-    private static string? GetCardBadgeText(string managerKey, ManagerAccessLevel level)
+    private static List<(string Text, Color Fill, Color Fore)> GetCardBadges(string managerKey, ManagerAccessLevel level)
     {
-        if (level == ManagerAccessLevel.ReadOnly) return Loc.T("portal.user.badgeReadOnly");
-        if (level == ManagerAccessLevel.Edit
-            && AuthContext.CurrentSession?.CoverageGrants.ContainsKey(managerKey) == true)
-            return Loc.T("portal.user.badgeCoverage");
-        return null;
+        var list = new List<(string Text, Color Fill, Color Fore)>();
+        if (AuthContext.IsApproveOnly(managerKey))
+            list.Add((Loc.T("portal.user.badgeApproveOnly"), Color.FromArgb(254, 243, 199), Color.FromArgb(146, 64, 14)));
+        else if (AuthContext.IsReadOnly(managerKey))
+            list.Add((Loc.T("portal.user.badgeReadOnly"), Color.FromArgb(226, 232, 240), Color.FromArgb(71, 85, 105)));
+        else if (level >= ManagerAccessLevel.Edit)
+        {
+            if (AuthContext.CurrentSession?.CoverageGrants.ContainsKey(managerKey) == true)
+                list.Add((Loc.T("portal.user.badgeCoverage"), Color.FromArgb(209, 250, 229), Color.FromArgb(4, 120, 87)));
+            if (AuthContext.CanApprove(managerKey))
+                list.Add((Loc.T("portal.user.badgeApprover"), Color.FromArgb(224, 231, 255), Color.FromArgb(55, 48, 163)));
+        }
+        return list;
     }
 
     private void RefreshAuthUi(bool fit = true)
@@ -2238,7 +2246,7 @@ public class PortalForm : Form
             if (level == ManagerAccessLevel.None) { btn.Visible = false; continue; }
             visible++;
             btn.Visible = true;
-            bool ro = level == ManagerAccessLevel.ReadOnly;
+            bool ro = AuthContext.IsReadOnly(card.ManagerKey) && !AuthContext.CanApprove(card.ManagerKey);
             btn.BackColor = ro ? Color.FromArgb(241, 245, 249) : Color.White;
             btn.FlatAppearance.BorderColor = ro ? Color.FromArgb(203, 213, 225) : Color.FromArgb(226, 232, 240);
             btn.Invalidate();
@@ -3002,7 +3010,7 @@ public class PortalForm : Form
             float scale = btn.DeviceDpi / 96f;
             int barWidth = Math.Max(4, (int)Math.Round(6f * scale));
             var access = AuthContext.GetAccess(binding.ManagerKey);
-            bool readOnly = access == ManagerAccessLevel.ReadOnly;
+            bool readOnly = AuthContext.IsReadOnly(binding.ManagerKey) && !AuthContext.CanApprove(binding.ManagerKey);
             Color bar = readOnly ? DesaturateColor(accentColor) : accentColor;
             using (var accentBrush = new SolidBrush(bar))
             {
@@ -3015,7 +3023,7 @@ public class PortalForm : Form
             }
             bool launching = _launchingManagerKeys.Contains(binding.ManagerKey);
             bool isOpen = !launching && _openManagerKeys.Contains(binding.ManagerKey);
-            string? accessBadge = GetCardBadgeText(binding.ManagerKey, access);
+            var accessBadges = GetCardBadges(binding.ManagerKey, access);
             using var badgeFont = new Font("Segoe UI", 7.5f, FontStyle.Bold);
             float right = btn.ClientSize.Width - (10f * scale);
             float gap = 6f * scale;
@@ -3042,10 +3050,8 @@ public class PortalForm : Form
                 DrawPill(Loc.T("portal.launchingBadge"), Color.FromArgb(224, 242, 254), Color.FromArgb(3, 105, 161), false);
             else if (isOpen)
                 DrawPill(Loc.T("portal.openBadge"), Color.FromArgb(220, 252, 231), Color.FromArgb(21, 128, 61), true);
-            if (accessBadge != null)
-                DrawPill(accessBadge,
-                    readOnly ? Color.FromArgb(226, 232, 240) : Color.FromArgb(209, 250, 229),
-                    readOnly ? Color.FromArgb(71, 85, 105) : Color.FromArgb(4, 120, 87), false);
+            foreach (var b in accessBadges)
+                DrawPill(b.Text, b.Fill, b.Fore, false);
 
             float x = barWidth + (12f * scale);
             float titleY = 8f * scale;

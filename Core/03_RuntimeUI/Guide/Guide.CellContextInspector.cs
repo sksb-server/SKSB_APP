@@ -1,5 +1,6 @@
 namespace SKSB_App.Core.RuntimeUI.Guide;
 
+using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Localization;
 using SKSB_App.Core.RuntimeUI.RuleEngine;
 using SKSB_App.Core.RuntimeUI.TableRowManager;
@@ -39,6 +40,42 @@ public static class CellContextInspector
         lock (_workflowGuideLock) _workflowGuides.Remove(tableName);
     }
 
+    /// <summary>Module hook that appends extra <see cref="SourceJumpItem"/>s to the Source tab for a table.</summary>
+    public delegate void SourceTabProvider(dynamic sheet, dynamic cell, dynamic table, CellGuideSnapshot snapshot);
+
+    private static readonly object _sourceTabLock = new();
+    private static readonly Dictionary<string, SourceTabProvider> _sourceTabProviders = new(StringComparer.OrdinalIgnoreCase);
+
+    public static void RegisterSourceTabProvider(string tableName, SourceTabProvider provider)
+    {
+        if (string.IsNullOrWhiteSpace(tableName) || provider == null) return;
+        lock (_sourceTabLock) _sourceTabProviders[tableName] = provider;
+    }
+
+    public static void UnregisterSourceTabProvider(string tableName)
+    {
+        if (string.IsNullOrWhiteSpace(tableName)) return;
+        lock (_sourceTabLock) _sourceTabProviders.Remove(tableName);
+    }
+
+    /// <summary>Module hook for cells outside any ListObject (e.g. the Schedule board). Return null to fall back to OutsideTable.</summary>
+    public delegate CellGuideSnapshot? OutsideTableContextProvider(dynamic sheet, dynamic cell, CellGuideSnapshot baseSnapshot);
+
+    private static readonly object _outsideTableLock = new();
+    private static readonly Dictionary<string, OutsideTableContextProvider> _outsideTableProviders = new(StringComparer.OrdinalIgnoreCase);
+
+    public static void RegisterOutsideTableProvider(string key, OutsideTableContextProvider provider)
+    {
+        if (string.IsNullOrWhiteSpace(key) || provider == null) return;
+        lock (_outsideTableLock) _outsideTableProviders[key] = provider;
+    }
+
+    public static void UnregisterOutsideTableProvider(string key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return;
+        lock (_outsideTableLock) _outsideTableProviders.Remove(key);
+    }
+
     public static CellGuideSnapshot Inspect(dynamic? sheet, dynamic? targetRange)
     {
         var snap = new CellGuideSnapshot();
@@ -59,6 +96,18 @@ public static class CellContextInspector
         try { table = cell.ListObject; } catch { }
         if (table == null)
         {
+            ReadExcelValidation(cell, snap);
+            OutsideTableContextProvider[] providers;
+            lock (_outsideTableLock) providers = _outsideTableProviders.Values.ToArray();
+            foreach (var p in providers)
+            {
+                try
+                {
+                    var custom = p(sheet, cell, snap);
+                    if (custom != null) return custom;
+                }
+                catch { }
+            }
             snap.Zone = CellZone.OutsideTable;
             return snap;
         }
@@ -128,6 +177,10 @@ public static class CellContextInspector
         if (rule != null && snap.Zone is CellZone.Header or CellZone.Data)
         {
             try { ReadProvenance(sheet, cell, table, tableName, rule, snap); } catch { }
+        }
+        if (snap.Zone == CellZone.Data && !string.IsNullOrWhiteSpace(tableName))
+        {
+            try { ReadSourceTab(sheet, cell, table, tableName, snap); } catch { }
         }
 
         if (snap.Zone == CellZone.Data)
@@ -216,8 +269,17 @@ public static class CellContextInspector
         snap.AllowManualOverride = o.AllowManualOverride;
         var policy = RuleRegistry.GetTablePolicy(tableName);
         snap.RequiredFileHeader = o.SourceFileHeader ?? policy?.RequiredFileHeader;
+        snap.SupportsAiOrFileInput = o.Kind == DataOriginKind.FromFile ||
+            (policy != null && policy.FileRole == FileAttachmentRole.DataSource && !string.IsNullOrWhiteSpace(policy.RequiredFileHeader)
+             && (o.Kind is DataOriginKind.Manual or DataOriginKind.Default)
+             && !string.Equals(rule.HeaderName, "Review Status", StringComparison.OrdinalIgnoreCase));
+        snap.FileExtractorName = o.Kind == DataOriginKind.FromFile ? o.Extractor : null;
         snap.ProvenanceRuleLine = BuildStaticRuleLine(rule, snap);
-        if (snap.Zone != CellZone.Data) return;
+        if (snap.Zone != CellZone.Data)
+        {
+            AddStaticRuleTags(rule, snap);
+            return;
+        }
 
         var cr = ProvenanceHooks.TryResolveCell((object)sheet, (object)table, (object)cell);
         FieldProvenanceEntry? entry = null;
@@ -252,6 +314,23 @@ public static class CellContextInspector
                         parts.Add($"{h} = {Truncate(values[i]?.ToString()?.Trim() ?? "—", 40)}");
                 }
             }
+            bool derivedLookup = o.Detail.StartsWith("Looked up", StringComparison.OrdinalIgnoreCase);
+            snap.ProvenanceTags.Add(new ProvenanceTag(
+                Loc.Tip(derivedLookup ? "guide.prov.tag.lookup" : "guide.prov.tag.calculated"), ProvenanceTagTone.Derived, snap.ProvenanceRuleLine));
+            if (headers != null && values != null)
+            {
+                foreach (var h in upstream.Take(4))
+                {
+                    int i = RuleEvaluator.FindColumnByHeader(headers, h);
+                    if (i >= 1 && i < values.Length)
+                        snap.ProvenanceTags.Add(new ProvenanceTag($"{h} = {Truncate(values[i]?.ToString()?.Trim() ?? "—", 24)}"));
+                }
+            }
+            if (!string.IsNullOrWhiteSpace(rule.DisplayFormula))
+                snap.ProvenanceTags.Add(new ProvenanceTag(Loc.Tip("guide.prov.tag.formula", Truncate(rule.DisplayFormula!, 48)), ProvenanceTagTone.Neutral, rule.DisplayFormula));
+            else if (snap.RollupDescriptions.Count > 0)
+                snap.ProvenanceTags.Add(new ProvenanceTag(Loc.Tip("guide.prov.tag.rollup", string.Join(", ", snap.RollupDescriptions))));
+
             var lines = new List<string>();
             if (parts.Count > 0) lines.Add(Loc.Tip("guide.prov.derived.inputs", string.Join(", ", parts)));
             if (!string.IsNullOrWhiteSpace(rule.DisplayFormula)) lines.Add(Loc.Tip("guide.prov.derived.formula", Truncate(rule.DisplayFormula!, 160)));
@@ -261,6 +340,9 @@ public static class CellContextInspector
         else if (entry != null)
         {
             snap.ProvenanceHeadline = BuildLiveHeadline(entry);
+            AddLiveEntryTags(entry, snap);
+            snap.LiveOriginKind = entry.Origin;
+            if (!string.IsNullOrWhiteSpace(rowRec?.RowSource)) snap.LiveRowSource = rowRec!.RowSource;
         }
         else if (hasValue && o.Kind is DataOriginKind.Manual or DataOriginKind.Default or DataOriginKind.FromFile or DataOriginKind.ExternalSystem)
         {
@@ -278,10 +360,16 @@ public static class CellContextInspector
                 int ri = RuleEvaluator.FindColumnByHeader(headers, "Remarks");
                 if (ri >= 1 && ri < values.Length) rowSource = values[ri]?.ToString()?.Trim();
             }
+            if (!string.IsNullOrWhiteSpace(rowSource)) snap.LiveRowSource = rowSource;
             snap.ProvenanceHeadline = !string.IsNullOrWhiteSpace(rowSource)
                 ? Loc.Tip("guide.prov.legacy.rowSource", rowSource!)
                 : Loc.Tip("guide.prov.legacy.manual");
+            snap.ProvenanceTags.Add(new ProvenanceTag(Loc.Tip("guide.prov.tag.preTracking"), ProvenanceTagTone.Neutral, snap.ProvenanceHeadline));
+            if (!string.IsNullOrWhiteSpace(rowSource))
+                snap.ProvenanceTags.Add(new ProvenanceTag(Loc.Tip("guide.prov.tag.source", rowSource!)));
         }
+
+        if (derived || entry == null) AddStaticRuleTags(rule, snap);
 
         try
         {
@@ -303,6 +391,8 @@ public static class CellContextInspector
                     approvalLine = Loc.Tip(hasFile ? "guide.prov.pendingApproval" : "guide.prov.draftNoFile");
                 }
                 if (approvalLine != null)
+                    AddApprovalTags(snap, rowRec, entry, approvalLine);
+                if (approvalLine != null)
                     snap.ProvenanceDetail = string.IsNullOrWhiteSpace(snap.ProvenanceDetail) ? approvalLine : snap.ProvenanceDetail + "\n" + approvalLine;
             }
         }
@@ -315,13 +405,263 @@ public static class CellContextInspector
             {
                 string cby = rowRec.CreatedBy ?? Loc.Tip("guide.prov.unknownUser");
                 rl.Add(Loc.Tip("guide.prov.row.created", cby, FormatWhen(rowRec.CreatedAt)));
+                snap.RowProvenanceTags.Add(new ProvenanceTag(Loc.Tip("guide.prov.tag.rowCreated", FormatWhen(rowRec.CreatedAt), cby)));
             }
             if (!string.IsNullOrWhiteSpace(rowRec.UpdatedAt) && rowRec.UpdatedAt != rowRec.CreatedAt)
-                rl.Add(Loc.Tip("guide.prov.row.updated", rowRec.UpdatedBy ?? Loc.Tip("guide.prov.unknownUser"), FormatWhen(rowRec.UpdatedAt)));
+            {
+                string uby = rowRec.UpdatedBy ?? Loc.Tip("guide.prov.unknownUser");
+                rl.Add(Loc.Tip("guide.prov.row.updated", uby, FormatWhen(rowRec.UpdatedAt)));
+                snap.RowProvenanceTags.Add(new ProvenanceTag(Loc.Tip("guide.prov.tag.rowUpdated", FormatWhen(rowRec.UpdatedAt), uby)));
+            }
             if (!string.IsNullOrWhiteSpace(rowRec.RowSource))
+            {
                 rl.Add(Loc.Tip("guide.prov.row.source", rowRec.RowSource!));
+                snap.RowProvenanceTags.Add(new ProvenanceTag(Loc.Tip("guide.prov.tag.source", rowRec.RowSource!)));
+            }
             if (rl.Count > 0) snap.RowProvenanceLine = string.Join("  •  ", rl);
         }
+    }
+
+    private static readonly string[] SourceFileHeaders = { "Claim Files", "Photo / Proof", "Files", "Source File", "Receipt", "Attachment" };
+
+    /// <summary>Populates the Source tab (jump targets, linked/original file, approval state). Macro thread only.</summary>
+    private static void ReadSourceTab(dynamic sheet, dynamic cell, dynamic table, string tableName, CellGuideSnapshot snap)
+    {
+        var cr = ProvenanceHooks.TryResolveCell((object)sheet, (object)table, (object)cell);
+        FieldProvenanceEntry? entry = null;
+        RowProvenanceRecord? rowRec = null;
+        if (cr != null && ProvenanceTracker.TryGetRow(cr.TableName, cr.RowKey, out var rr))
+        {
+            rowRec = rr;
+            rr.Fields.TryGetValue(cr.Header, out entry);
+        }
+
+        string[]? headers; object?[]? values;
+        ReadRowSlice(sheet, table, cell, out headers, out values);
+
+        // Data source jumps
+        foreach (var h in snap.CalculatedFromSources.Concat(snap.SyncedFromSources).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            string? preview = null;
+            if (headers != null && values != null)
+            {
+                int i = RuleEvaluator.FindColumnByHeader(headers, h);
+                if (i >= 1 && i < values.Length) preview = Truncate(values[i]?.ToString()?.Trim() ?? "—", 40);
+            }
+            snap.SourceJumps.Add(new SourceJumpItem(h, preview, snap.SheetName, tableName, h));
+        }
+        foreach (var d in snap.RollupDescriptions)
+            snap.SourceJumps.Add(new SourceJumpItem(d, null, null, null, null));
+
+        // Row file slot
+        if (headers != null && values != null)
+        {
+            var candidates = new List<string>();
+            if (!string.IsNullOrWhiteSpace(snap.RequiredFileHeader)) candidates.Add(snap.RequiredFileHeader!);
+            candidates.AddRange(SourceFileHeaders);
+            foreach (var fh in candidates)
+            {
+                int i = RuleEvaluator.FindColumnByHeader(headers, fh);
+                if (i >= 1 && i < values.Length)
+                {
+                    snap.RowFileSlotHeader = headers[i];
+                    snap.RowFileSlotText = values[i]?.ToString()?.Trim();
+                    break;
+                }
+            }
+        }
+
+        if (entry != null && (entry.FileId.HasValue || !string.IsNullOrWhiteSpace(entry.FileName)))
+            snap.LinkedFile = new SourceFileItem(entry.FileName ?? $"File #{entry.FileId}", entry.FileId, null, false, null);
+        else if (ProvenanceApprovalStyler.IsFileAttachedText(snap.RowFileSlotText))
+            snap.LinkedFile = new SourceFileItem(snap.RowFileSlotText!, null, null, false, null);
+
+        if (entry != null && entry.Origin == FieldProvenanceEntry.Manual && !string.IsNullOrWhiteSpace(entry.Previous))
+        {
+            string summary = entry.Previous!;
+            var extra = new List<string>();
+            if (!string.IsNullOrWhiteSpace(entry.By)) extra.Add(entry.By!);
+            if (!string.IsNullOrWhiteSpace(entry.At)) extra.Add(FormatWhen(entry.At));
+            if (!string.IsNullOrWhiteSpace(entry.Via)) extra.Add(entry.Via!);
+            snap.EditedFromSummary = extra.Count > 0 ? $"{summary} ({string.Join(" • ", extra)})" : summary;
+            if (summary.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+            {
+                string prevName = summary.Substring(5).Trim();
+                if (prevName.Length > 0)
+                    snap.OriginalSourceFile = new SourceFileItem(prevName, entry.PreviousFileId, null, true, "Original file before manual edit");
+            }
+        }
+
+        // Approval
+        try { snap.SupportsRowApproval = ProvenanceApprovalStyler.RequiresRowApproval(tableName); } catch { }
+        snap.RowHasRequiredFile = headers == null || values == null || ProvenanceApprovalStyler.RowHasFile(tableName, headers, values);
+        bool sheetApproved = false;
+        string? sheetApprovedBy = null;
+        if (headers != null && values != null)
+        {
+            string? CellText(string header, out bool found)
+            {
+                int ci = RuleEvaluator.FindColumnByHeader(headers, header);
+                found = ci >= 1 && ci < values.Length;
+                return found ? values[ci]?.ToString()?.Trim() : null;
+            }
+            string? rs = CellText("Review Status", out bool hasReview);
+            if (hasReview)
+                sheetApproved = string.Equals(rs, "Approved", StringComparison.OrdinalIgnoreCase);
+            else
+            {
+                string? ia = CellText("Is Approved", out bool hasIa);
+                if (!hasIa) ia = CellText("Approved", out hasIa);
+                if (hasIa && ia != null)
+                    sheetApproved = ia.Equals("true", StringComparison.OrdinalIgnoreCase) || ia.Equals("yes", StringComparison.OrdinalIgnoreCase)
+                        || ia == "1" || ia.Equals("approved", StringComparison.OrdinalIgnoreCase);
+            }
+            string? ab = CellText("Approved By", out _);
+            if (!string.IsNullOrWhiteSpace(ab)) sheetApprovedBy = ab;
+        }
+        bool provApproved = !string.IsNullOrWhiteSpace(rowRec?.ApprovedBy) || !string.IsNullOrWhiteSpace(entry?.ApprovedBy);
+        snap.IsRowApproved = sheetApproved || provApproved;
+        snap.RowApprovedBy = !string.IsNullOrWhiteSpace(rowRec?.ApprovedBy) ? rowRec!.ApprovedBy
+            : !string.IsNullOrWhiteSpace(entry?.ApprovedBy) ? entry!.ApprovedBy : sheetApprovedBy;
+        snap.RowApprovedAt = !string.IsNullOrWhiteSpace(rowRec?.ApprovedBy) ? rowRec!.ApprovedAt : entry?.ApprovedAt;
+        bool readOnly = false;
+        try { readOnly = SKSB_App.Core.Integration.Auth.AuthContext.IsCurrentWorkbookReadOnly; } catch { }
+        snap.CanApproveRow = snap.SupportsRowApproval && !readOnly && (snap.IsRowApproved || snap.RowHasRequiredFile);
+        snap.RowKeyForApproval = cr?.RowKey;
+        // FileTree.FindEntityNode matches: numeric FileId, folder LinkedEntityId, folder name prefix. Prefer FileId, then PK value, then RowKey.
+        string? entityId = snap.LinkedFile?.FileId is long lfid ? lfid.ToString() : null;
+        if (string.IsNullOrWhiteSpace(entityId) && headers != null && values != null)
+        {
+            try
+            {
+                string? pk = RuleRegistry.GetTablePolicy(tableName)?.PrimaryKeyHeader;
+                if (!string.IsNullOrWhiteSpace(pk))
+                {
+                    int pi = RuleEvaluator.FindColumnByHeader(headers, pk!);
+                    if (pi >= 1 && pi < values.Length) entityId = values[pi]?.ToString()?.Trim();
+                }
+            }
+            catch { }
+        }
+        if (string.IsNullOrWhiteSpace(entityId)) entityId = cr?.RowKey;
+        snap.EntityIdForFileTree = string.IsNullOrWhiteSpace(entityId) ? null : entityId!.Trim();
+        snap.TableNameForApproval = tableName;
+        snap.SheetNameForApproval = snap.SheetName;
+        try { snap.RowIndexInTable = Convert.ToInt32(cell.Row) - Convert.ToInt32(table.DataBodyRange.Row) + 1; } catch { }
+
+        SourceTabProvider? provider;
+        lock (_sourceTabLock) _sourceTabProviders.TryGetValue(tableName, out provider);
+        if (provider != null)
+        {
+            try { provider(sheet, cell, table, snap); }
+            catch (Exception ex) { AppLogger.Warn($"[CellGuide] Source tab provider for '{tableName}' failed: {ex.Message}"); }
+        }
+    }
+
+    private static void AddStaticRuleTags(PropertyRuleDescriptor rule, CellGuideSnapshot snap)
+    {
+        var o = rule.Origin;
+        string? tip = snap.ProvenanceRuleLine;
+        bool lookup = o.Detail.StartsWith("Looked up", StringComparison.OrdinalIgnoreCase);
+        string sources = string.Join(", ", snap.SyncedFromSources);
+        if (string.IsNullOrWhiteSpace(sources) && lookup) sources = o.Detail.Substring("Looked up from".Length).Trim();
+
+        void Add(string key, ProvenanceTagTone tone, params object[] args)
+        {
+            string text = Loc.Tip(key, args);
+            if (snap.ProvenanceTags.Any(t => t.Text == text)) return;
+            snap.ProvenanceTags.Add(new ProvenanceTag(text, tone, tip));
+        }
+
+        if (o.IsSyncLookupPartner && o.SyncPartnerHeaders.Length > 0)
+            Add("guide.prov.tag.rule.partner", ProvenanceTagTone.Auto, string.Join(", ", o.SyncPartnerHeaders));
+        else
+        {
+            switch (o.Kind)
+            {
+                case DataOriginKind.Manual: Add("guide.prov.tag.rule.manual", ProvenanceTagTone.Manual); break;
+                case DataOriginKind.Derived when lookup: Add("guide.prov.tag.rule.lookup", ProvenanceTagTone.Derived, sources); break;
+                case DataOriginKind.Derived: Add("guide.prov.tag.rule.calculated", ProvenanceTagTone.Derived); break;
+                case DataOriginKind.Default when lookup: Add("guide.prov.tag.rule.lookup", ProvenanceTagTone.Default, sources); break;
+                case DataOriginKind.Default:
+                    Add("guide.prov.tag.rule.default", ProvenanceTagTone.Default, string.IsNullOrWhiteSpace(o.DefaultRuleSummary) ? "—" : o.DefaultRuleSummary!);
+                    break;
+                case DataOriginKind.FromFile: Add("guide.prov.tag.rule.fromFile", ProvenanceTagTone.File, o.SourceFileHeader ?? "—"); break;
+                case DataOriginKind.FileSlot: Add("guide.prov.tag.rule.fileSlot", ProvenanceTagTone.File); break;
+                case DataOriginKind.ExternalSystem: Add("guide.prov.tag.rule.external", ProvenanceTagTone.External, o.ExternalSystem ?? "—"); break;
+                case DataOriginKind.SystemId: Add("guide.prov.tag.rule.systemId", ProvenanceTagTone.Auto); break;
+            }
+        }
+
+        bool editabilityApplies = o.Kind is DataOriginKind.Derived or DataOriginKind.FromFile or DataOriginKind.ExternalSystem
+            || (o.Kind == DataOriginKind.Default && lookup);
+        if (editabilityApplies)
+        {
+            if (o.AllowManualOverride) Add("guide.prov.tag.overridable", ProvenanceTagTone.Overridable);
+            else Add("guide.prov.tag.locked", ProvenanceTagTone.Locked);
+        }
+    }
+
+    private static void AddLiveEntryTags(FieldProvenanceEntry e, CellGuideSnapshot snap)
+    {
+        var tags = snap.ProvenanceTags;
+        string by = string.IsNullOrWhiteSpace(e.By) ? Loc.Tip("guide.prov.unknownUser") : e.By!;
+        string at = FormatWhen(e.At);
+        string? tip = snap.ProvenanceHeadline;
+        switch (e.Origin)
+        {
+            case FieldProvenanceEntry.Default:
+                tags.Add(new ProvenanceTag(Loc.Tip("guide.prov.tag.default"), ProvenanceTagTone.Default, tip));
+                if (!string.IsNullOrWhiteSpace(e.DefaultText)) tags.Add(new ProvenanceTag(e.DefaultText!));
+                tags.Add(new ProvenanceTag(at));
+                break;
+            case FieldProvenanceEntry.File:
+                string fn = string.IsNullOrWhiteSpace(e.FileName) ? "—" : e.FileName!;
+                tags.Add(new ProvenanceTag(Loc.Tip("guide.prov.tag.file"), ProvenanceTagTone.File, tip));
+                tags.Add(new ProvenanceTag(Truncate(fn, 28), ProvenanceTagTone.Neutral, fn));
+                tags.Add(new ProvenanceTag(Loc.Tip("guide.prov.tag.by", by)));
+                tags.Add(new ProvenanceTag(at));
+                break;
+            case FieldProvenanceEntry.External:
+                tags.Add(new ProvenanceTag(Loc.Tip("guide.prov.tag.external"), ProvenanceTagTone.External, tip));
+                tags.Add(new ProvenanceTag(string.IsNullOrWhiteSpace(e.ExternalSystem) ? "—" : e.ExternalSystem!));
+                tags.Add(new ProvenanceTag(at));
+                break;
+            default:
+                tags.Add(new ProvenanceTag(Loc.Tip("guide.prov.tag.manual"), ProvenanceTagTone.Manual, tip));
+                tags.Add(new ProvenanceTag(Loc.Tip("guide.prov.tag.by", by)));
+                tags.Add(new ProvenanceTag(at));
+                string? prev = e.Previous;
+                if (!string.IsNullOrWhiteSpace(prev))
+                {
+                    int i = prev!.IndexOf(':');
+                    string kind = i > 0 ? prev.Substring(0, i) : prev;
+                    string detail = i > 0 ? prev.Substring(i + 1) : string.Empty;
+                    if (detail.Length > 0 && kind is FieldProvenanceEntry.Default or FieldProvenanceEntry.File or FieldProvenanceEntry.External)
+                        tags.Add(new ProvenanceTag(Loc.Tip("guide.prov.tag.replaced", Truncate(detail, 24)), ProvenanceTagTone.Pending, detail));
+                }
+                break;
+        }
+    }
+
+    private static void AddApprovalTags(CellGuideSnapshot snap, RowProvenanceRecord? rowRec, FieldProvenanceEntry? entry, string approvalLine)
+    {
+        var tags = snap.ProvenanceTags;
+        string? approvedBy = !string.IsNullOrWhiteSpace(rowRec?.ApprovedBy) ? rowRec!.ApprovedBy
+            : !string.IsNullOrWhiteSpace(entry?.ApprovedBy) ? entry!.ApprovedBy : null;
+        if (approvedBy != null)
+        {
+            string? when = !string.IsNullOrWhiteSpace(rowRec?.ApprovedBy) ? rowRec!.ApprovedAt : entry?.ApprovedAt;
+            tags.Add(new ProvenanceTag(Loc.Tip("guide.prov.tag.approved"), ProvenanceTagTone.Approved, approvalLine));
+            tags.Add(new ProvenanceTag(Loc.Tip("guide.prov.tag.by", approvedBy)));
+            tags.Add(new ProvenanceTag(FormatWhen(when)));
+        }
+        else if (entry?.Origin == FieldProvenanceEntry.Default)
+            tags.Add(new ProvenanceTag(Loc.Tip("guide.prov.tag.unconfirmedDefault"), ProvenanceTagTone.Default, approvalLine));
+        else if (approvalLine == Loc.Tip("guide.prov.draftNoFile"))
+            tags.Add(new ProvenanceTag(Loc.Tip("guide.prov.tag.draftNoFile"), ProvenanceTagTone.Draft, approvalLine));
+        else
+            tags.Add(new ProvenanceTag(Loc.Tip("guide.prov.tag.pendingApproval"), ProvenanceTagTone.Pending, approvalLine));
     }
 
     private static void ReadRowSlice(dynamic sheet, dynamic table, dynamic cell, out string[]? headers, out object?[]? values)

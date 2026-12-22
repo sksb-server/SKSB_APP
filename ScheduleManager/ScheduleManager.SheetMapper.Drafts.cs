@@ -113,6 +113,7 @@ internal static partial class SheetMapper
             foreach (var e in serverEntries.Where(e => e.StaffID > 0))
                 _serverBaselineEntryFps[ScheduleFilesCoordinator.EntryKey(e)] = EntryFingerprint(e);
             _hasEntryBaseline = true;
+            CaptureEntryApprovalBaseline(serverEntries.Where(e => e.StaffID > 0));
         }
     }
 

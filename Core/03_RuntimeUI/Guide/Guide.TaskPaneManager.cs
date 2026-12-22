@@ -8,15 +8,15 @@ using SKSB_App.Core.RuntimeUI.Ribbon;
 
 /// <summary>
 /// Owns the floating, drag-dockable "Cell Guide" Custom Task Pane (one per workbook window).
-/// The pane starts FLOATING so it never fights the bottom-docked Validation Issues pane; users can drag it
-/// to any edge (Excel's native CTP docking). All public members must be called on Excel's macro thread.
+/// The pane defaults to RIGHT-docked; users can drag it out to float (idle transparency applies) or to any edge
+/// (Excel's native CTP docking). It hosts the Details and History tabs. All public members must be called on Excel's macro thread.
 /// </summary>
 public static class GuideTaskPaneManager
 {
     // =========================================================================
     // 1. PANE REGISTRY
     // =========================================================================
-    private const int DefaultPaneWidth = 340;
+    private const int DefaultPaneWidth = 380;
     private const int DefaultPaneHeight = 480;
 
     private sealed class PaneEntry
@@ -119,10 +119,18 @@ public static class GuideTaskPaneManager
         _dockPositionChangedHandler ??= OnPaneDockPositionChanged;
 
         // Created without an explicit parent: Excel attaches it to the active window.
-        CustomTaskPane pane = CustomTaskPaneFactory.CreateCustomTaskPane(typeof(GuideTaskPaneControl), Loc.Tip("guide.pane.title"));
-        pane.DockPosition = MsoCTPDockPosition.msoCTPDockPositionFloating;
-        try { pane.Width = DefaultPaneWidth; } catch { }
-        try { pane.Height = DefaultPaneHeight; } catch { }
+        CustomTaskPane pane;
+        try
+        {
+            pane = CustomTaskPaneFactory.CreateCustomTaskPane(typeof(GuideTaskPaneControl), Loc.Tip("guide.pane.title"));
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("[GuideTaskPane] CreateCustomTaskPane failed", ex);
+            throw;
+        }
+        try { pane.DockPosition = MsoCTPDockPosition.msoCTPDockPositionRight; }
+        catch (Exception ex) { AppLogger.Warn($"[GuideTaskPane] Setting DockPosition failed: {ex.Message}"); }
         pane.VisibleStateChange += _visibleStateChangedHandler;
         pane.DockPositionStateChange += _dockPositionChangedHandler;
 
@@ -131,6 +139,12 @@ public static class GuideTaskPaneManager
             Pane = pane,
             Control = (GuideTaskPaneControl)pane.ContentControl
         };
+        try
+        {
+            float dpi = entry.Control.DeviceDpi > 0 ? entry.Control.DeviceDpi : 96f;
+            pane.Width = Math.Clamp((int)Math.Round(DefaultPaneWidth * dpi / 96f), 280, 520);
+        }
+        catch { }
         entry.Control.ConfigureHostWindow(
             ExcelDnaUtil.WindowHandle,
             pane.DockPosition == MsoCTPDockPosition.msoCTPDockPositionFloating);
@@ -258,7 +272,12 @@ public static class GuideTaskPaneManager
             }
             _anyPaneVisible = true;
             if (persistPreference) PersistGuidePreference(true);
-            AppLogger.Info($"[{moduleName}] Cell Guide pane shown.");
+            try { entry.Control.Invalidate(true); } catch { }
+            try
+            {
+                AppLogger.Info($"[{moduleName}] Cell Guide pane shown (visible={entry.Pane.Visible}, dock={entry.Pane.DockPosition}, width={entry.Pane.Width}, handle={entry.Control.IsHandleCreated}, dpi={entry.Control.DeviceDpi}).");
+            }
+            catch { }
         }
         catch (Exception ex)
         {

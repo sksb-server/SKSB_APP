@@ -654,6 +654,34 @@ public static class AuthRepository
             catch (PostgresException) { }
         }
 
+        // STRICT PRIVACY: own job-description documents only; never broaden to other staff_files categories.
+        try
+        {
+            snap.JobDescriptionFiles.AddRange(conn.Query<ProfileJobDocument>(@"
+                SELECT file_id AS FileId,
+                       COALESCE(display_name, '') AS DisplayName,
+                       COALESCE(original_name, '') AS OriginalName,
+                       document_date AS DocumentDate,
+                       uploaded_at AS UploadedAt,
+                       COALESCE(category, '') AS Category
+                FROM public.staff_files
+                WHERE staff_id = @sid
+                  AND is_deleted = false
+                  AND (
+                      category = 'Job_Description'
+                      OR display_name ILIKE '%job%scope%'
+                      OR original_name ILIKE '%job%scope%'
+                      OR display_name ILIKE '%jobscope%'
+                      OR original_name ILIKE '%jobscope%'
+                      OR display_name ILIKE '%job%responsib%'
+                      OR original_name ILIKE '%job%responsib%'
+                      OR display_name ILIKE '%job%desc%'
+                      OR original_name ILIKE '%job%desc%'
+                  )
+                ORDER BY COALESCE(document_date, uploaded_at::date) DESC, file_id DESC", new { sid }));
+        }
+        catch (PostgresException) { }
+
         try
         {
             var link = conn.Query($"SELECT {TelegramCols} FROM public.staff_telegram_links WHERE staff_id = @sid", new { sid })
@@ -795,18 +823,39 @@ public static class AuthRepository
         return result;
     }
 
-    public static void SetUserPermissions(int userId, Dictionary<string, ManagerAccessLevel> perms, string updatedBy)
+    public static Dictionary<string, bool> GetUserApprovePermissions(int userId)
+    {
+        using var conn = OpenEnsured();
+        return ReadApprovePermissions(conn, userId);
+    }
+
+    private static Dictionary<string, bool> ReadApprovePermissions(NpgsqlConnection conn, int userId)
+    {
+        var result = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        foreach (var row in conn.Query<UserPermissionRow>(
+            "SELECT user_id, manager_key, access_level, can_approve FROM app.user_permissions WHERE user_id = @userId", new { userId }))
+            result[row.ManagerKey.Trim().ToLowerInvariant()] = row.CanApprove;
+        return result;
+    }
+
+    /// <summary>Upserts access levels; <paramref name="approvePerms"/> (optional) sets <c>can_approve</c> per manager (missing key = false; null = keep existing).</summary>
+    public static void SetUserPermissions(int userId, Dictionary<string, ManagerAccessLevel> perms, string updatedBy,
+        Dictionary<string, bool>? approvePerms = null)
     {
         using var conn = OpenEnsured();
         using var tx = conn.BeginTransaction();
         foreach (var kv in perms)
         {
+            string key = kv.Key.Trim().ToLowerInvariant();
+            bool approve = approvePerms != null && kv.Value != ManagerAccessLevel.None
+                && approvePerms.TryGetValue(key, out var a) && a;
             conn.Execute(@"
-                INSERT INTO app.user_permissions (user_id, manager_key, access_level, updated_by)
-                VALUES (@userId, @key, @level, @by)
+                INSERT INTO app.user_permissions (user_id, manager_key, access_level, can_approve, updated_by)
+                VALUES (@userId, @key, @level, @approve, @by)
                 ON CONFLICT (user_id, manager_key) DO UPDATE SET access_level = EXCLUDED.access_level,
+                    can_approve = CASE WHEN @setApprove THEN EXCLUDED.can_approve ELSE app.user_permissions.can_approve END,
                     updated_by = EXCLUDED.updated_by, updated_at = CURRENT_TIMESTAMP",
-                new { userId, key = kv.Key.Trim().ToLowerInvariant(), level = LevelToDb(kv.Value), by = updatedBy ?? string.Empty }, tx);
+                new { userId, key, level = LevelToDb(kv.Value), approve, setApprove = approvePerms != null, by = updatedBy ?? string.Empty }, tx);
         }
         tx.Commit();
     }
@@ -900,22 +949,22 @@ public static class AuthRepository
     {
         using var conn = OpenEnsured();
         return conn.Query<AccessDelegation>(@"
-            SELECT delegation_id, from_user_id, to_user_id, manager_key, granted_level, starts_on, ends_on,
+            SELECT delegation_id, from_user_id, to_user_id, manager_key, granted_level, can_approve, starts_on, ends_on,
                    reason, revoked_at, created_by, created_at
             FROM app.access_delegations ORDER BY created_at DESC").ToList();
     }
 
     public static long CreateDelegation(int fromUserId, int toUserId, string? managerKey, ManagerAccessLevel level,
-        DateTime startsOn, DateTime endsOn, string reason, string createdBy)
+        DateTime startsOn, DateTime endsOn, string reason, string createdBy, bool canApprove = false)
     {
         using var conn = OpenEnsured();
         return conn.ExecuteScalar<long>(@"
-            INSERT INTO app.access_delegations (from_user_id, to_user_id, manager_key, granted_level, starts_on, ends_on, reason, created_by)
-            VALUES (@fromUserId, @toUserId, @managerKey, @level, @s, @e, @reason, @createdBy)
+            INSERT INTO app.access_delegations (from_user_id, to_user_id, manager_key, granted_level, can_approve, starts_on, ends_on, reason, created_by)
+            VALUES (@fromUserId, @toUserId, @managerKey, @level, @canApprove, @s, @e, @reason, @createdBy)
             RETURNING delegation_id",
             new
             {
-                fromUserId, toUserId,
+                fromUserId, toUserId, canApprove,
                 managerKey = string.IsNullOrWhiteSpace(managerKey) ? null : managerKey.Trim().ToLowerInvariant(),
                 level = LevelToDb(level) is var lv && lv != "none" ? lv : "read_only",
                 s = startsOn.Date, e = endsOn.Date,
@@ -956,14 +1005,14 @@ public static class AuthRepository
     {
         using var conn = OpenEnsured();
         return conn.Query<AccessDelegation>(@"
-            SELECT delegation_id, from_user_id, to_user_id, manager_key, granted_level, starts_on, ends_on,
+            SELECT delegation_id, from_user_id, to_user_id, manager_key, granted_level, can_approve, starts_on, ends_on,
                    reason, revoked_at, created_by, created_at
             FROM app.access_delegations WHERE from_user_id = @fromUserId ORDER BY created_at DESC",
             new { fromUserId }).ToList();
     }
 
     public static bool CreateSelfDelegation(int fromUserId, int toUserId, string managerKey, ManagerAccessLevel grantedLevel,
-        DateOnly startsOn, DateOnly endsOn, string reason, out string? errorMessage)
+        DateOnly startsOn, DateOnly endsOn, string reason, out string? errorMessage, bool canApprove = false)
     {
         errorMessage = null;
         string key = (managerKey ?? string.Empty).Trim().ToLowerInvariant();
@@ -981,15 +1030,19 @@ public static class AuthRepository
             "SELECT EXISTS (SELECT 1 FROM app.user_permissions WHERE user_id = @fromUserId AND manager_key = @key AND access_level IN ('edit', 'edit_full'))",
             new { fromUserId, key });
         if (!primaryEdit) { errorMessage = "You do not hold primary Edit access to this manager."; return false; }
+        if (canApprove && !conn.ExecuteScalar<bool>(
+                "SELECT EXISTS (SELECT 1 FROM app.user_permissions WHERE user_id = @fromUserId AND manager_key = @key AND can_approve)",
+                new { fromUserId, key }))
+        { errorMessage = "You cannot delegate approval for a manager where you do not hold Approve."; return false; }
         var toUser = conn.QueryFirstOrDefault<UserAccount>($"SELECT {UserCols} FROM {UsersFrom} WHERE u.user_id = @toUserId", new { toUserId });
         if (toUser == null || !toUser.IsActive || toUser.IsAdmin) { errorMessage = "Covering user must be an active non-admin user."; return false; }
 
         conn.Execute(@"
-            INSERT INTO app.access_delegations (from_user_id, to_user_id, manager_key, granted_level, starts_on, ends_on, reason, created_by)
-            VALUES (@fromUserId, @toUserId, @key, @level, @s, @e, @reason, @createdBy)",
+            INSERT INTO app.access_delegations (from_user_id, to_user_id, manager_key, granted_level, can_approve, starts_on, ends_on, reason, created_by)
+            VALUES (@fromUserId, @toUserId, @key, @level, @canApprove, @s, @e, @reason, @createdBy)",
             new
             {
-                fromUserId, toUserId, key,
+                fromUserId, toUserId, key, canApprove,
                 level = LevelToDb(grantedLevel),
                 s = startsOn.ToDateTime(TimeOnly.MinValue), e = endsOn.ToDateTime(TimeOnly.MinValue),
                 reason = reason ?? string.Empty, createdBy = fromUser.Username
@@ -1013,33 +1066,62 @@ public static class AuthRepository
     // =========================================================================
     // 6. EFFECTIVE PERMISSIONS
     // =========================================================================
+    private sealed class DelegationSigRow
+    {
+        public long DelegationId { get; set; }
+        public int FromUserId { get; set; }
+        public int ToUserId { get; set; }
+        public string? ManagerKey { get; set; }
+        public string? GrantedLevel { get; set; }
+        public bool CanApprove { get; set; }
+        public DateTime StartsOn { get; set; }
+        public DateTime EndsOn { get; set; }
+        public string? FromUsername { get; set; }
+    }
+
     public static Dictionary<string, ManagerAccessLevel> ResolveEffectivePermissions(UserAccount user, out Dictionary<string, string> coverageGrants)
+        => ResolveEffectivePermissions(user, out coverageGrants, out _);
+
+    public static Dictionary<string, ManagerAccessLevel> ResolveEffectivePermissions(UserAccount user,
+        out Dictionary<string, string> coverageGrants, out Dictionary<string, string> accessSignatures)
+        => ResolveEffectivePermissions(user, out coverageGrants, out accessSignatures, out _);
+
+    public static Dictionary<string, ManagerAccessLevel> ResolveEffectivePermissions(UserAccount user,
+        out Dictionary<string, string> coverageGrants, out Dictionary<string, string> accessSignatures,
+        out Dictionary<string, bool> approvePerms)
     {
         coverageGrants = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        accessSignatures = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        approvePerms = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         var result = new Dictionary<string, ManagerAccessLevel>(StringComparer.OrdinalIgnoreCase);
-        foreach (string k in ManagerKeys.All) result[k] = ManagerAccessLevel.None;
+        foreach (string k in ManagerKeys.All) { result[k] = ManagerAccessLevel.None; approvePerms[k] = false; }
 
         if (user.IsAdmin)
         {
-            foreach (string k in ManagerKeys.All) result[k] = ManagerAccessLevel.EditFull;
+            foreach (string k in ManagerKeys.All) { result[k] = ManagerAccessLevel.EditFull; approvePerms[k] = true; }
             return result;
         }
 
         using var conn = OpenEnsured();
         foreach (var kv in ReadPermissions(conn, user.UserId))
             if (result.ContainsKey(kv.Key)) result[kv.Key] = kv.Value;
+        foreach (var kv in ReadApprovePermissions(conn, user.UserId))
+            if (approvePerms.ContainsKey(kv.Key) && kv.Value) approvePerms[kv.Key] = true;
 
         // Manual delegations
-        var delegations = conn.Query<AccessDelegation>(@"
-            SELECT delegation_id, from_user_id, to_user_id, manager_key, granted_level
-            FROM app.access_delegations
-            WHERE to_user_id = @uid AND revoked_at IS NULL AND CURRENT_DATE BETWEEN starts_on AND ends_on",
+        var delegations = conn.Query<DelegationSigRow>(@"
+            SELECT d.delegation_id, d.from_user_id, d.to_user_id, d.manager_key, d.granted_level, d.can_approve, d.starts_on, d.ends_on,
+                   u.username AS from_username
+            FROM app.access_delegations d
+            LEFT JOIN app.users u ON u.user_id = d.from_user_id
+            WHERE d.to_user_id = @uid AND d.revoked_at IS NULL AND CURRENT_DATE BETWEEN d.starts_on AND d.ends_on",
             new { uid = user.UserId }).ToList();
         foreach (var d in delegations)
         {
             var granted = LevelFromDb(d.GrantedLevel);
             if (granted == ManagerAccessLevel.None) granted = ManagerAccessLevel.ReadOnly;
             var fromPerms = ReadPermissions(conn, d.FromUserId);
+            var fromApprove = d.CanApprove ? ReadApprovePermissions(conn, d.FromUserId) : null;
             IEnumerable<string> keys = string.IsNullOrWhiteSpace(d.ManagerKey)
                 ? ManagerKeys.All.Where(k => fromPerms.TryGetValue(k, out var l) && l >= ManagerAccessLevel.ReadOnly)
                 : [d.ManagerKey.Trim().ToLowerInvariant()];
@@ -1048,10 +1130,15 @@ public static class AuthRepository
                 if (!result.ContainsKey(k)) continue;
                 var cap = fromPerms.TryGetValue(k, out var fl) ? fl : ManagerAccessLevel.None;
                 var eff = (ManagerAccessLevel)Math.Min((int)granted, (int)cap);
+                if (eff > ManagerAccessLevel.None && fromApprove != null
+                    && fromApprove.TryGetValue(k, out var fa) && fa)
+                    approvePerms[k] = true;
                 if (eff > result[k])
                 {
                     result[k] = eff;
                     coverageGrants[k] = "Delegation";
+                    string fromName = string.IsNullOrWhiteSpace(d.FromUsername) ? $"user#{d.FromUserId}" : d.FromUsername!;
+                    accessSignatures[k] = $"delegated by {fromName} (#{d.DelegationId}, {d.StartsOn:yyyy-MM-dd}..{d.EndsOn:yyyy-MM-dd})";
                 }
             }
         }
@@ -1067,15 +1154,17 @@ public static class AuthRepository
                 foreach (string m in ManagerKeys.All)
                 {
                     if (!fallback.Contains(m) || result[m] >= ManagerAccessLevel.Edit) continue;
-                    var holders = conn.Query<long>(@"
-                        SELECT u.staff_id FROM app.users u
+                    var holders = conn.Query<(long staff_id, string username, bool can_approve)>(@"
+                        SELECT u.staff_id, u.username, p.can_approve FROM app.users u
                         JOIN app.user_permissions p ON p.user_id = u.user_id
                         WHERE u.is_active AND NOT u.is_admin AND u.staff_id IS NOT NULL
                           AND p.manager_key = @m AND p.access_level IN ('edit', 'edit_full')", new { m }).ToList();
-                    if (holders.Count > 0 && holders.All(onLeave.Contains))
+                    if (holders.Count > 0 && holders.All(h => onLeave.Contains(h.staff_id)))
                     {
                         result[m] = result[m] == ManagerAccessLevel.ReadFull ? ManagerAccessLevel.EditFull : ManagerAccessLevel.Edit;
+                        if (holders.Any(h => h.can_approve)) approvePerms[m] = true;
                         coverageGrants[m] = CoverageText;
+                        accessSignatures[m] = $"fallback (on leave: {string.Join(", ", holders.Select(h => h.username))})";
                     }
                 }
             }
@@ -1197,7 +1286,7 @@ public static class AuthRepository
 
     private static AuthSessionSnapshot BuildSession(UserAccount user, bool isSwitched, string? defaultUsername)
     {
-        var perms = ResolveEffectivePermissions(user, out var coverage);
+        var perms = ResolveEffectivePermissions(user, out var coverage, out var signatures, out var approvePerms);
         ProjectFocusConfig? focus = null;
         try
         {
@@ -1218,7 +1307,9 @@ public static class AuthRepository
             DefaultUsername = defaultUsername,
             MachineGuid = MachineIdentity.GetMachineGuid(),
             Permissions = perms,
+            ApprovePermissions = approvePerms,
             CoverageGrants = coverage,
+            AccessSignatures = signatures,
             EffectiveProjectFocus = focus,
             IssuedAtUtc = DateTime.UtcNow
         };

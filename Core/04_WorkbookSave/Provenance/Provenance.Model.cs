@@ -19,6 +19,8 @@ public sealed class FieldProvenanceEntry
     [JsonPropertyName("by")] public string? By { get; set; }
     /// <summary>ISO-8601 UTC.</summary>
     [JsonPropertyName("at")] public string? At { get; set; }
+    /// <summary>Edit signature (delegation / auto-fallback / switched-user); null for plain direct edits.</summary>
+    [JsonPropertyName("via")] public string? Via { get; set; }
     [JsonPropertyName("fileId")] public long? FileId { get; set; }
     [JsonPropertyName("file")] public string? FileName { get; set; }
     [JsonPropertyName("ext")] public string? ExternalSystem { get; set; }
@@ -29,6 +31,10 @@ public sealed class FieldProvenanceEntry
     /// <summary>User who approved this value against its source file (null = unapproved).</summary>
     [JsonPropertyName("apprBy")] public string? ApprovedBy { get; set; }
     [JsonPropertyName("apprAt")] public string? ApprovedAt { get; set; }
+    /// <summary>Access signature (delegation / switched-user) of the approver; null for plain direct approvals.</summary>
+    [JsonPropertyName("apprVia")] public string? ApprovedVia { get; set; }
+    /// <summary>FileId of the original file this manual edit replaced (when known).</summary>
+    [JsonPropertyName("prevFileId")] public long? PreviousFileId { get; set; }
 }
 
 /// <summary>Per-row provenance bundle (Layer 2).</summary>

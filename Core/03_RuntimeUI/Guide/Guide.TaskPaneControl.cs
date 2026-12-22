@@ -2,8 +2,12 @@
 
 using System.Runtime.InteropServices;
 using System.Text;
+using ExcelDna.Integration;
+using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Localization;
+using SKSB_App.Core.RuntimeUI.History;
+using SKSB_App.Core.RuntimeUI.Ribbon;
 using SKSB_App.Core.RuntimeUI.TableRowManager;
 using SKSB_App.Core.Types.Attributes;
 
@@ -43,6 +47,9 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
     private static readonly (Color Back, Color Fore) BadgeDropdown = (Color.FromArgb(0xE6, 0xEC, 0xF3), Color.FromArgb(0x34, 0x4E, 0x6D));
     private static readonly (Color Back, Color Fore) BadgeSync = (Color.FromArgb(0xED, 0xF0, 0xE9), Color.FromArgb(0x53, 0x61, 0x42));
     private static readonly (Color Back, Color Fore) BadgeAutoDefault = (Color.FromArgb(0xE6, 0xEC, 0xF3), Color.FromArgb(0x34, 0x4E, 0x6D));
+    private static readonly (Color Back, Color Fore) BadgeDraft = (Color.FromArgb(0xF1, 0xEA, 0xF7), Color.FromArgb(0x5B, 0x35, 0x7A));
+    private static readonly (Color Back, Color Fore) BadgeApproved = (Color.FromArgb(0xE8, 0xF3, 0xEA), Color.FromArgb(0x2E, 0x62, 0x39));
+    private readonly ToolTip _provenanceTip = new();
     private static readonly (Color Back, Color Fore) BadgeType = (Color.FromArgb(0xEF, 0xF2, 0xE5), Color.FromArgb(0x33, 0x3A, 0x1C));
 
     private static readonly string[] GeneralTipIds =
@@ -144,6 +151,8 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
     private static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
 
     private readonly Panel _scrollHost;
+    private readonly Panel _tipHost;
+    private int _lastTipWidth = -1;
     private readonly TableLayoutPanel _content;
     private readonly System.Windows.Forms.Timer _fadeTimer;
     private CellGuideSnapshot _snapshot = CellGuideSnapshot.Empty();
@@ -189,6 +198,18 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
 
         _scrollHost.Controls.Add(_content);
         Controls.Add(_scrollHost);
+        BuildTabBar(); // added after Fill => docks above it
+
+        _tipHost = new Panel
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = PaneBack,
+            Padding = new Padding(10, 8, 10, 4),
+            Margin = Padding.Empty
+        };
+        Controls.Add(_tipHost); // added last => very top, above the tab bar
 
         _scrollHost.Resize += OnHostResize;
         _scrollHost.MouseEnter += OnScrollHostMouseEnter;
@@ -198,6 +219,140 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         _fadeTimer.Start();
 
         Render();
+    }
+
+    // =========================================================================
+    // 2b. DETAILS | HISTORY TABS
+    // =========================================================================
+    private Panel? _tabBar;
+    private enum GuideTab { Details, Source, History }
+    private Button? _tabDetails;
+    private Button? _tabSource;
+    private Button? _tabHistory;
+    private Font? _tabFontActive;
+    private Font? _tabFontInactive;
+    private HistoryTaskPaneControl? _historyControl;
+    private GuideTab _activeTab = GuideTab.Details;
+    private bool _historyActive => _activeTab == GuideTab.History;
+    private string _fullModuleName = string.Empty;
+
+    private float DpiScale => (DeviceDpi > 0 ? DeviceDpi : 96f) / 96f;
+    private int S(int px) => Math.Max(1, (int)Math.Round(px * DpiScale));
+
+    private void BuildTabBar()
+    {
+        _tabFontActive = new Font("Segoe UI Semibold", 9F, FontStyle.Regular, GraphicsUnit.Point);
+        _tabFontInactive = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
+
+        _tabBar = new Panel { Dock = DockStyle.Top, Height = S(32), BackColor = Color.White, Margin = Padding.Empty };
+        _tabBar.Paint += (_, e) =>
+        {
+            using var pen = new Pen(CardBorder);
+            e.Graphics.DrawLine(pen, 0, _tabBar!.Height - 1, _tabBar.Width, _tabBar.Height - 1);
+        };
+
+        _tabDetails = MakeTabButton(Loc.T("guide.tab.details"));
+        _tabSource = MakeTabButton(Loc.T("guide.tab.source"));
+        _tabHistory = MakeTabButton(Loc.T("ribbon.support.history.label"));
+        _tabDetails.Click += (_, _) => SelectTab(GuideTab.Details);
+        _tabSource.Click += (_, _) => SelectTab(GuideTab.Source);
+        _tabHistory.Click += (_, _) => SelectTab(GuideTab.History);
+
+        void LayoutTabs()
+        {
+            int w = _tabBar.ClientSize.Width;
+            if (w <= 0 || _tabBar.Height <= 1) return;
+            int third = w / 3;
+            _tabDetails.SetBounds(0, 0, third, _tabBar.Height - 1);
+            _tabSource.SetBounds(third, 0, third, _tabBar.Height - 1);
+            _tabHistory.SetBounds(third * 2, 0, w - third * 2, _tabBar.Height - 1);
+        }
+        _tabBar.Resize += (_, _) => LayoutTabs();
+        _tabBar.Controls.Add(_tabDetails);
+        _tabBar.Controls.Add(_tabSource);
+        _tabBar.Controls.Add(_tabHistory);
+        Controls.Add(_tabBar);
+        LayoutTabs();
+        UpdateTabStyles();
+    }
+
+    private Button MakeTabButton(string text)
+    {
+        var b = new Button
+        {
+            Text = text,
+            FlatStyle = FlatStyle.Flat,
+            BackColor = Color.White,
+            UseVisualStyleBackColor = false,
+            TabStop = false,
+            Cursor = Cursors.Hand
+        };
+        b.FlatAppearance.BorderSize = 0;
+        b.FlatAppearance.MouseOverBackColor = Color.FromArgb(243, 244, 246);
+        b.FlatAppearance.MouseDownBackColor = Color.FromArgb(235, 238, 242);
+        b.MouseEnter += (_, _) => MarkActive();
+        b.Paint += (s, e) =>
+        {
+            if (s is not Button btn) return;
+            bool active = ReferenceEquals(btn, TabButton(_activeTab));
+            if (!active) return;
+            using var bar = new SolidBrush(Accent);
+            int h = S(2);
+            if (btn.Width <= 0 || btn.Height <= h) return;
+            e.Graphics.FillRectangle(bar, 0, btn.Height - h, btn.Width, h);
+        };
+        return b;
+    }
+
+    private void UpdateTabStyles()
+    {
+        if (_tabDetails == null || _tabSource == null || _tabHistory == null) return;
+        foreach (var (tab, btn) in new[] { (GuideTab.Details, _tabDetails), (GuideTab.Source, _tabSource), (GuideTab.History, _tabHistory) })
+        {
+            bool on = _activeTab == tab;
+            btn.ForeColor = on ? Accent : TextMuted;
+            btn.Font = (on ? _tabFontActive : _tabFontInactive)!;
+            btn.Invalidate();
+        }
+    }
+
+    private Button? TabButton(GuideTab tab) => tab switch
+    {
+        GuideTab.Source => _tabSource,
+        GuideTab.History => _tabHistory,
+        _ => _tabDetails
+    };
+
+    private void SelectTab(GuideTab tab)
+    {
+        if (IsDisposed) return;
+        try
+        {
+            _activeTab = tab;
+            if (tab == GuideTab.History)
+            {
+                if (_historyControl == null)
+                {
+                    _historyControl = new HistoryTaskPaneControl { Dock = DockStyle.Fill, Visible = false };
+                    _historyControl.SetEmbeddedMode(true);
+                    Controls.Add(_historyControl);
+                    Controls.SetChildIndex(_historyControl, 0); // index 0 => docked last (Fill), below tip host + tab bar
+                }
+                RenderTipHost(TipHostWidth);
+                _scrollHost.Visible = false;
+                _historyControl.Visible = true;
+                PushCellContextToHistory();
+            }
+            else
+            {
+                if (_historyControl != null) _historyControl.Visible = false;
+                _scrollHost.Visible = true;
+                Render();
+            }
+            UpdateTabStyles();
+            MarkActive();
+        }
+        catch (Exception ex) { AppLogger.Warn($"[GuideTaskPane] SelectTab({tab}) failed: {ex.Message}"); }
     }
 
     /// <summary>Configures the Excel main window guard handle and initial floating state. Safe to call from any thread.</summary>
@@ -221,6 +376,13 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         {
             try { BeginInvoke(new Action(() => SetModuleName(moduleName))); } catch { }
             return;
+        }
+        string full = moduleName ?? string.Empty;
+        bool fullChanged = !string.Equals(full, _fullModuleName, StringComparison.Ordinal);
+        _fullModuleName = full;
+        if (fullChanged && _historyActive && _historyControl != null)
+        {
+            try { PushCellContextToHistory(); } catch { }
         }
         string normalized = NormalizeModuleId(moduleName);
         if (string.Equals(normalized, _moduleId, StringComparison.Ordinal)) return;
@@ -429,6 +591,37 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         _preferGeneralTipForCurrentCell = false;
         MarkActive();
         Render();
+        if (_historyActive && _historyControl != null)
+        {
+            try { PushCellContextToHistory(); } catch { }
+        }
+    }
+
+    /// <summary>Passes the selected data cell (table/row key/field) to the embedded History control.</summary>
+    private void PushCellContextToHistory()
+    {
+        if (_historyControl == null) return;
+        bool data = _snapshot.Zone == CellZone.Data;
+        static string? First(params string?[] v) => v.FirstOrDefault(x => !string.IsNullOrWhiteSpace(x));
+        string? approved = null;
+        if (data && _snapshot.IsRowApproved && !string.IsNullOrWhiteSpace(_snapshot.RowApprovedBy))
+        {
+            approved = string.IsNullOrWhiteSpace(_snapshot.RowApprovedAt)
+                ? string.Format(Loc.T("history.label.approvedBy"), _snapshot.RowApprovedBy)
+                : $"{string.Format(Loc.T("history.label.approvedBy"), _snapshot.RowApprovedBy)} · {_snapshot.RowApprovedAt}";
+        }
+        _historyControl.SetSourceInfo(
+            data ? First(_snapshot.LiveOriginKind, _snapshot.LiveRowSource, _snapshot.StaticOriginKind) : null,
+            data ? First(_snapshot.ProvenanceHeadline, _snapshot.ProvenanceRuleLine) : null,
+            data ? (_snapshot.LinkedFile?.DisplayName ?? _snapshot.OriginalSourceFile?.DisplayName ?? _snapshot.RowFileSlotText) : null,
+            data ? _snapshot.RowProvenanceLine : null,
+            approved);
+        _historyControl.SetCellContext(
+            _fullModuleName,
+            data ? (_snapshot.TableNameForApproval ?? _snapshot.TableName) : null,
+            data ? _snapshot.RowKeyForApproval : null,
+            data ? _snapshot.ColumnHeader : null,
+            data && !string.IsNullOrWhiteSpace(_snapshot.ColumnHeader) ? _snapshot.ColumnHeader : null);
     }
 
     /// <summary>Re-renders the current snapshot in the newly active language.</summary>
@@ -442,6 +635,7 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         }
         MarkActive();
         Render();
+        _historyControl?.RefreshLanguage();
     }
 
     /// <summary>Advances to the next general workflow tip. Safe to call from any thread.</summary>
@@ -458,13 +652,44 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
             _tipIndex = (_tipIndex + 1) % allTipKeys.Count;
         _preferGeneralTipForCurrentCell = false;
         MarkActive();
-        if (!_tipDismissed) Render();
+        if (!_tipDismissed) { RenderTipHost(TipHostWidth); Render(); }
     }
 
     private void OnHostResize(object? sender, EventArgs e)
     {
         int width = ContentWidth;
         if (Math.Abs(width - _lastRenderWidth) > 4) Render();
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        if (_tipHost == null || IsDisposed) return;
+        int w = TipHostWidth;
+        if (Math.Abs(w - _lastTipWidth) > 4) RenderTipHost(w);
+    }
+
+    private int TipHostWidth => Math.Max(160, ClientSize.Width - 20);
+
+    /// <summary>Renders the Daily Tip card / Show-tip link pinned above the tab bar.</summary>
+    private void RenderTipHost(int width)
+    {
+        if (IsDisposed || _tipHost == null) return;
+        _lastTipWidth = width;
+        _tipHost.SuspendLayout();
+        try
+        {
+            var old = _tipHost.Controls.Cast<Control>().ToList();
+            _tipHost.Controls.Clear();
+            foreach (var c in old) c.Dispose();
+            Control next;
+            if (!_tipDismissed) next = BuildSpotlightTipCard(width);
+            else { CurrentSpotlightTipKey = null; next = BuildShowTipLink(width); }
+            next.Dock = DockStyle.Top;
+            _tipHost.Controls.Add(next);
+        }
+        catch (Exception ex) { AppLogger.Warn($"[GuideTaskPane] RenderTipHost failed: {ex.Message}"); }
+        finally { _tipHost.ResumeLayout(true); }
     }
 
     private int ContentWidth
@@ -484,6 +709,7 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         if (IsDisposed) return;
         int width = ContentWidth;
         _lastRenderWidth = width;
+        RenderTipHost(_historyActive ? TipHostWidth : width);
 
         _content.SuspendLayout();
         try
@@ -494,16 +720,11 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
             foreach (var c in old) c.Dispose();
 
             var s = _snapshot;
-            if (!_tipDismissed)
+            if (_activeTab == GuideTab.Source)
             {
-                AddRow(BuildSpotlightTipCard(width));
+                BuildSourceTab(s, width);
+                return;
             }
-            else
-            {
-                CurrentSpotlightTipKey = null;
-                AddRow(BuildShowTipLink(width));
-            }
-
             switch (s.Zone)
             {
                 case CellZone.None:
@@ -517,10 +738,279 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
                     break;
             }
         }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[GuideTaskPane] Render failed: {ex.Message}");
+        }
         finally
         {
             _content.ResumeLayout(true);
         }
+    }
+
+    // =========================================================================
+    // 3b. SOURCE TAB (Data Source | Source Files | Verification & Approval)
+    // =========================================================================
+    private static readonly Color WarnBack = Color.FromArgb(255, 247, 224);
+    private static readonly Color WarnFore = Color.FromArgb(146, 94, 0);
+
+    private Button MakeActionButton(string text, bool enabled, Action onClick)
+    {
+        var b = new Button
+        {
+            Text = text,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            FlatStyle = FlatStyle.Flat,
+            BackColor = Color.White,
+            ForeColor = enabled ? Accent : TextMuted,
+            UseVisualStyleBackColor = false,
+            Enabled = enabled,
+            Cursor = enabled ? Cursors.Hand : Cursors.Default,
+            Margin = new Padding(0, 2, 0, 4),
+            Padding = new Padding(S(6), S(1), S(6), S(1)),
+            Font = new Font("Segoe UI", 8.5F, FontStyle.Regular, GraphicsUnit.Point)
+        };
+        b.FlatAppearance.BorderColor = enabled ? Accent : CardBorder;
+        b.Click += (_, _) => { MarkActive(); try { onClick(); } catch { } };
+        return b;
+    }
+
+    private void BuildSourceTab(CellGuideSnapshot s, int width)
+    {
+        if (s.Zone == CellZone.None) { AddRow(BuildBannerCard("guide.banner.noSelection", width)); return; }
+        if (s.Zone != CellZone.Data) { AddRow(BuildBannerCard("guide.banner.outside", width)); return; }
+        int inner = CardInner(width);
+
+        // ---- 1. Data Source ----
+        var ds = NewCard(width);
+        ds.Controls.Add(MakeSectionHeader(Loc.T("guide.source.card.dataSource"), inner));
+        bool hasLive = !string.IsNullOrWhiteSpace(s.LiveOriginKind);
+        bool hasRowSrc = !hasLive && !string.IsNullOrWhiteSpace(s.LiveRowSource);
+        bool hasFile = !hasLive && !hasRowSrc && s.SupportsAiOrFileInput
+            && (s.LinkedFile != null || !string.IsNullOrWhiteSpace(s.RowFileSlotText) || s.OriginalSourceFile != null);
+        if (hasLive)
+        {
+            if (s.ProvenanceTags.Count > 0)
+                ds.Controls.Add(BuildTagPanel(s.ProvenanceTags, inner));
+            else
+                ds.Controls.Add(MakeLabel(s.LiveOriginKind!, inner, TextPrimary, bold: true));
+            if (!string.IsNullOrWhiteSpace(s.ProvenanceHeadline))
+                ds.Controls.Add(MakeLabel(s.ProvenanceHeadline!, inner, TextMuted));
+        }
+        else if (hasRowSrc)
+        {
+            ds.Controls.Add(MakeLabel(s.LiveRowSource!, inner, TextPrimary, bold: true));
+            if (!string.IsNullOrWhiteSpace(s.ProvenanceHeadline))
+                ds.Controls.Add(MakeLabel(s.ProvenanceHeadline!, inner, TextMuted));
+        }
+        else if (hasFile)
+        {
+            var tags = new List<ProvenanceTag> { new(Loc.Tip("guide.input.tag.file"), ProvenanceTagTone.File) };
+            string? ex = s.FileExtractorName;
+            if (string.Equals(ex, SKSB_App.Core.Types.Attributes.FileExtractors.LetterIJob, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(ex, SKSB_App.Core.Types.Attributes.FileExtractors.ClaimImport, StringComparison.OrdinalIgnoreCase))
+                tags.Add(new(Loc.Tip("guide.input.tag.ai"), ProvenanceTagTone.File));
+            ds.Controls.Add(BuildTagPanel(tags, inner));
+            string fname = s.LinkedFile?.DisplayName ?? s.OriginalSourceFile?.DisplayName ?? s.RowFileSlotText ?? string.Empty;
+            if (!string.IsNullOrWhiteSpace(fname))
+                ds.Controls.Add(MakeLabel(StripUnsuitableGlyphs(fname), inner, TextMuted));
+        }
+        else
+        {
+            if (!string.IsNullOrWhiteSpace(s.StaticOriginKind))
+                ds.Controls.Add(MakeLabel(s.StaticOriginKind, inner, TextPrimary, bold: true));
+            if (!string.IsNullOrWhiteSpace(s.ProvenanceRuleLine))
+                ds.Controls.Add(MakeLabel(s.ProvenanceRuleLine!, inner, TextMuted));
+        }
+        if (s.SourceJumps.Count == 0 && !hasLive && !hasRowSrc && !hasFile)
+            ds.Controls.Add(MakeLabel(Loc.T("guide.source.noSources"), inner, TextMuted, italic: true));
+        foreach (var j in s.SourceJumps)
+        {
+            string text = string.IsNullOrWhiteSpace(j.ValuePreview) ? j.Label : $"{j.Label} = {j.ValuePreview}";
+            ds.Controls.Add(MakeLabel(text, inner, TextPrimary));
+            if (j.CustomAction != null)
+            {
+                var action = j.CustomAction;
+                ds.Controls.Add(MakeActionButton(j.ActionLabel ?? Loc.T("guide.source.btn.jump"), true, () => action()));
+            }
+            else if (!string.IsNullOrWhiteSpace(j.TargetColumnHeader))
+            {
+                var item = j;
+                int rowIdx = s.RowIndexInTable;
+                ds.Controls.Add(MakeActionButton(Loc.T("guide.source.btn.jump"), true, () => JumpTo(item, rowIdx, item.TargetSheetRow)));
+            }
+        }
+        AddRow(ds);
+
+        // ---- 2. Linked file / original source ----
+        var fc = NewCard(width);
+        fc.Controls.Add(MakeSectionHeader(Loc.T("guide.source.card.files"), inner));
+        if (!string.IsNullOrWhiteSpace(s.EditedFromSummary))
+        {
+            var warn = MakeLabel($"{Loc.T("guide.source.editedBanner")}\n{s.EditedFromSummary}", inner, WarnFore);
+            warn.BackColor = WarnBack;
+            warn.Padding = new Padding(4, 2, 4, 2);
+            fc.Controls.Add(warn);
+        }
+        if (s.OriginalSourceFile != null)
+            fc.Controls.Add(MakeLabel(StripUnsuitableGlyphs(s.OriginalSourceFile.DisplayName), inner, TextPrimary, bold: true));
+        string linkedRaw = s.LinkedFile?.DisplayName ?? s.RowFileSlotText ?? string.Empty;
+        string linkedClean = StripUnsuitableGlyphs(linkedRaw);
+        string linkedText = !string.IsNullOrWhiteSpace(linkedClean) ? linkedClean
+            : s.LinkedFile != null ? linkedRaw : Loc.T("guide.source.noFile");
+        fc.Controls.Add(MakeLabel(linkedText, inner, s.LinkedFile != null ? TextPrimary : TextMuted, bold: s.LinkedFile != null, italic: s.LinkedFile == null));
+        string? entityId = s.EntityIdForFileTree;
+        string? fileNameHint = null;
+        if (!string.IsNullOrWhiteSpace(s.LinkedFile?.RelativePath)) fileNameHint = s.LinkedFile!.RelativePath.Trim();
+        else
+        {
+            string dn = (StripUnsuitableGlyphs(s.LinkedFile?.DisplayName) ?? string.Empty).Trim();
+            if (dn.Length > 0 && !dn.StartsWith("File #", StringComparison.OrdinalIgnoreCase)) fileNameHint = dn;
+        }
+        fc.Controls.Add(MakeActionButton(Loc.T("guide.source.btn.openFile"), !string.IsNullOrWhiteSpace(entityId) || !string.IsNullOrWhiteSpace(fileNameHint), () =>
+        {
+            string id = entityId ?? string.Empty;
+            AppLogger.Info($"[GuideTaskPane] Show in Server Files clicked: entityId='{id}', fileHint='{fileNameHint}', table='{s.TableNameForApproval}'");
+            ExcelAsyncUtil.QueueAsMacro(() =>
+            {
+                try { ManagerRibbonBase.FocusFileTreeEntity(id, subfolderHint: null, focusTree: true, refreshIfVisible: false, fileNameHint: fileNameHint); }
+                catch (Exception ex) { AppLogger.Warn($"[GuideTaskPane] Show in Server Files failed: {ex.Message}"); }
+            });
+        }));
+        fc.Controls.Add(MakeLabel(Loc.T("guide.source.serverFilesHint"), inner, TextMuted, size: 8F, italic: true));
+        AddRow(fc);
+
+        // ---- 3. Approval ----
+        if (s.SupportsRowApproval)
+        {
+            var ap = NewCard(width);
+            ap.Controls.Add(MakeSectionHeader(Loc.T("guide.source.card.approval"), inner));
+            bool noWho = string.IsNullOrWhiteSpace(s.RowApprovedBy) && string.IsNullOrWhiteSpace(s.RowApprovedAt);
+            string statusText = s.IsRowApproved
+                ? (noWho ? "Approved" : Loc.Tip("guide.prov.approved", s.RowApprovedBy ?? "?", s.RowApprovedAt ?? "?"))
+                : s.RowHasRequiredFile ? Loc.T("guide.source.pendingApproval") : Loc.T("guide.source.draftNoFile");
+            ap.Controls.Add(MakeLabel(statusText, inner, s.IsRowApproved ? TextPrimary : TextMuted));
+            bool approved = s.IsRowApproved;
+            var snapCopy = s;
+            ap.Controls.Add(MakeActionButton(Loc.T(approved ? "guide.source.btn.unapprove" : "guide.source.btn.approve"), s.CanApproveRow,
+                () => ToggleApproval(snapCopy, !approved)));
+            ap.Controls.Add(MakeLabel(Loc.T("guide.source.saveNote"), inner, TextMuted, size: 8F, italic: true));
+            AddRow(ap);
+        }
+    }
+
+    /// <summary>Removes surrogate pairs (emoji), variation selectors and ZWJ that render as boxes in WinForms labels.</summary>
+    private static string StripUnsuitableGlyphs(string? s)
+    {
+        if (string.IsNullOrEmpty(s)) return string.Empty;
+        var sb = new StringBuilder(s.Length);
+        foreach (char ch in s)
+        {
+            if (char.IsSurrogate(ch) || ch == '️' || ch == '‍' || ch == '⃣') continue;
+            if (ch >= '←' && ch <= '⯿') continue; // arrows, symbols, dingbats, geometric shapes
+            sb.Append(ch);
+        }
+        return sb.ToString().Trim();
+    }
+
+    /// <summary>Selects the target column on the same table row. Marshalled onto Excel's macro thread.</summary>
+    private static void JumpTo(SourceJumpItem item, int rowIndex, int? targetSheetRow = null)
+    {
+        string? sheetName = item.TargetSheet, tableName = item.TargetTable, header = item.TargetColumnHeader;
+        ExcelAsyncUtil.QueueAsMacro(() =>
+        {
+            try
+            {
+                dynamic app = ExcelDnaUtil.Application;
+                dynamic ws = !string.IsNullOrWhiteSpace(sheetName) ? app.Worksheets[sheetName] : app.ActiveSheet;
+                if (!string.IsNullOrWhiteSpace(sheetName)) ws.Activate();
+                dynamic? lo = null;
+                foreach (dynamic t in ws.ListObjects)
+                    if (string.Equals((string)t.Name, tableName, StringComparison.OrdinalIgnoreCase)) { lo = t; break; }
+                if (lo == null) return;
+                int col = 0, i = 0;
+                foreach (dynamic c in lo.HeaderRowRange.Cells)
+                {
+                    i++;
+                    if (string.Equals(Convert.ToString(c.Value2)?.Trim(), header, StringComparison.OrdinalIgnoreCase)) { col = i; break; }
+                }
+                if (col < 1) return;
+                dynamic target;
+                if (targetSheetRow.HasValue)
+                {
+                    int sheetCol = (int)lo.Range.Column + col - 1;
+                    target = ws.Cells[targetSheetRow.Value, sheetCol];
+                }
+                else
+                {
+                    int r = Math.Max(1, rowIndex);
+                    target = lo.DataBodyRange.Cells[r, col];
+                }
+                target.Select();
+            }
+            catch { }
+        });
+    }
+
+    private void ToggleApproval(CellGuideSnapshot s, bool approve)
+    {
+        string? tableName = s.TableNameForApproval, rowKey = s.RowKeyForApproval, sheetName = s.SheetNameForApproval;
+        int rowIdx = s.RowIndexInTable;
+        if (string.IsNullOrWhiteSpace(tableName) || string.IsNullOrWhiteSpace(rowKey)) return;
+        ExcelAsyncUtil.QueueAsMacro(() =>
+        {
+            try
+            {
+                dynamic app = ExcelDnaUtil.Application;
+                bool cellWritten = false;
+                try
+                {
+                    dynamic ws = app.ActiveSheet;
+                    if (!string.IsNullOrWhiteSpace(sheetName))
+                    {
+                        try { ws = app.Worksheets[sheetName]; } catch { ws = app.ActiveSheet; }
+                    }
+                    foreach (dynamic lo in ws.ListObjects)
+                    {
+                        if (!string.Equals((string)lo.Name, tableName, StringComparison.OrdinalIgnoreCase)) continue;
+                        int reviewCol = 0, boolCol = 0, i = 0;
+                        foreach (dynamic c in lo.HeaderRowRange.Cells)
+                        {
+                            i++;
+                            string h = Convert.ToString(c.Value2)?.Trim() ?? string.Empty;
+                            if (h.Equals("Review Status", StringComparison.OrdinalIgnoreCase)) reviewCol = i;
+                            else if (boolCol == 0 && (h.Equals("Is Approved", StringComparison.OrdinalIgnoreCase) || h.Equals("Approved", StringComparison.OrdinalIgnoreCase))) boolCol = i;
+                        }
+                        // Edit hook (Provenance.Hooks) performs the file guard + ApproveRow/UnapproveRow + recolour.
+                        if (reviewCol > 0)
+                        {
+                            lo.DataBodyRange.Cells[Math.Max(1, rowIdx), reviewCol].Value2 = approve ? "Approved" : "Pending_Review";
+                            cellWritten = true;
+                        }
+                        else if (boolCol > 0)
+                        {
+                            lo.DataBodyRange.Cells[Math.Max(1, rowIdx), boolCol].Value2 = approve;
+                            cellWritten = true;
+                        }
+                        break;
+                    }
+                }
+                catch (Exception ex) { AppLogger.Warn($"[GuideTaskPane] ToggleApproval cell write failed: {ex.Message}"); }
+
+                if (!cellWritten)
+                {
+                    string user = SKSB_App.Core.Integration.Auth.AuthContext.ResolvedUsername;
+                    string? via = SKSB_App.Core.Integration.Auth.AuthContext.GetAccessSignature();
+                    if (approve) SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.ApproveRow(tableName!, rowKey!, user, DateTime.UtcNow, via);
+                    else SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.UnapproveRow(tableName!, rowKey!, user, DateTime.UtcNow, via);
+                }
+
+                var fresh = CellContextInspector.Inspect(app.ActiveSheet, app.Selection);
+                UpdateContext(fresh);
+            }
+            catch (Exception ex) { AppLogger.Warn($"[GuideTaskPane] ToggleApproval failed: {ex.Message}"); }
+        });
     }
 
     private void BuildTableSections(CellGuideSnapshot s, int width)
@@ -542,6 +1032,11 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         var (displayName, description) = Loc.ResolveColumnGuide(s.TableName, s.ColumnHeader);
         string header = string.IsNullOrWhiteSpace(s.ColumnHeader) ? Loc.Tip("guide.label.unnamedColumn") : s.ColumnHeader!;
         string title = displayName ?? header;
+
+        if ((s.Zone == CellZone.Header || s.Zone == CellZone.Data) &&
+            (s.ProvenanceTags.Count > 0 || s.RowProvenanceTags.Count > 0
+                || !string.IsNullOrWhiteSpace(s.ProvenanceHeadline) || !string.IsNullOrWhiteSpace(s.ProvenanceRuleLine)))
+            AddRow(BuildProvenanceCard(s, width));
 
         // ---- Main field card (friendly, actionable) ----
         var card = NewCard(width, showAccentStripe: true);
@@ -590,10 +1085,6 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         card.Controls.Add(BuildInspectToggle(inner, CardBack, topMargin: 6));
         AddRow(card);
 
-        if ((s.Zone == CellZone.Header || s.Zone == CellZone.Data) &&
-            (!string.IsNullOrWhiteSpace(s.ProvenanceHeadline) || !string.IsNullOrWhiteSpace(s.ProvenanceRuleLine)))
-            AddRow(BuildProvenanceCard(s, width));
-
         if (_showDetailedInspect)
             BuildDetailSections(s, width, header, title);
     }
@@ -605,16 +1096,121 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         var card = NewCard(width, showAccentStripe: true);
         card.Controls.Add(MakeLabel(Loc.Tip("guide.prov.card.title"), inner, TextPrimary, size: 11.5F, bold: true));
 
-        if (!string.IsNullOrWhiteSpace(s.ProvenanceHeadline))
-            card.Controls.Add(MakeLabel(s.ProvenanceHeadline!, inner, TextPrimary));
-        if (!string.IsNullOrWhiteSpace(s.ProvenanceDetail))
-            card.Controls.Add(MakeLabel(s.ProvenanceDetail!, inner, TextMuted));
-        if (!string.IsNullOrWhiteSpace(s.ProvenanceRuleLine))
-            card.Controls.Add(MakeLabel(s.ProvenanceRuleLine!, inner, TextMuted, italic: !string.IsNullOrWhiteSpace(s.ProvenanceHeadline)));
-        if (!string.IsNullOrWhiteSpace(s.RowProvenanceLine))
-            card.Controls.Add(MakeLabel(s.RowProvenanceLine!, inner, TextMuted, size: 9F));
+        string kind = s.StaticOriginKind;
+        string fileHint = string.IsNullOrWhiteSpace(s.RequiredFileHeader) ? string.Empty : s.RequiredFileHeader!;
+        var origins = new List<ProvenanceTag>();
+        void Add(string text, ProvenanceTagTone tone, string? tip = null) =>
+            origins.Add(new ProvenanceTag(text, tone, tip));
+        string Lock() => Loc.Tip("guide.prov.tag.locked");
+        string Over() => Loc.Tip("guide.prov.tag.overridable");
+
+        if (kind == "Derived")
+        {
+            Add(Loc.Tip(s.HasExcelFormula ? "guide.prov.tag.calculated" : "guide.prov.tag.lookup"), ProvenanceTagTone.Derived);
+            Add(Lock(), ProvenanceTagTone.Locked);
+        }
+        else if (kind == "SystemId")
+        {
+            Add(Loc.Tip("guide.input.tag.systemId"), ProvenanceTagTone.Auto);
+            Add(Lock(), ProvenanceTagTone.Locked);
+        }
+        else if (kind == "FileSlot")
+            Add(Loc.Tip("guide.input.tag.fileAttachment"), ProvenanceTagTone.File);
+        else if (kind == "ExternalSystem")
+        {
+            Add(Loc.Tip("guide.prov.tag.external"), ProvenanceTagTone.External, s.ProvenanceRuleLine);
+            Add(s.AllowManualOverride ? Over() : Lock(), s.AllowManualOverride ? ProvenanceTagTone.Overridable : ProvenanceTagTone.Locked);
+        }
+        else if (s.SupportsAiOrFileInput)
+        {
+            if (kind == "FromFile")
+            {
+                Add(Loc.Tip("guide.input.tag.file"), ProvenanceTagTone.File, fileHint);
+                string? ex = s.FileExtractorName;
+                if (string.Equals(ex, SKSB_App.Core.Types.Attributes.FileExtractors.LetterIJob, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(ex, SKSB_App.Core.Types.Attributes.FileExtractors.ClaimImport, StringComparison.OrdinalIgnoreCase))
+                    Add(Loc.Tip("guide.input.tag.ai"), ProvenanceTagTone.File, fileHint);
+                Add(s.AllowManualOverride ? Over() : Lock(), s.AllowManualOverride ? ProvenanceTagTone.Overridable : ProvenanceTagTone.Locked);
+            }
+            else
+            {
+                if (kind == "Default") Add(Loc.Tip("guide.prov.tag.default"), ProvenanceTagTone.Default);
+                else Add(Loc.Tip("guide.input.tag.manual"), ProvenanceTagTone.Manual);
+                Add(Loc.Tip("guide.input.tag.file"), ProvenanceTagTone.File, fileHint);
+            }
+        }
+        else if (kind == "Default")
+        {
+            Add(Loc.Tip("guide.prov.tag.default"), ProvenanceTagTone.Default);
+            Add(s.AllowManualOverride ? Over() : Lock(), s.AllowManualOverride ? ProvenanceTagTone.Overridable : ProvenanceTagTone.Locked);
+        }
+        else
+            Add(Loc.Tip("guide.input.tag.manual"), ProvenanceTagTone.Manual);
+
+        card.Controls.Add(BuildTagPanel(origins, inner));
+        if (kind == "Derived" && !string.IsNullOrWhiteSpace(s.ProvenanceRuleLine))
+            card.Controls.Add(MakeLabel(s.ProvenanceRuleLine!, inner, TextMuted));
+
+        if (!s.IsLocked && kind != "Derived" && kind != "SystemId" && kind != "FileSlot")
+        {
+            var fields = new List<ProvenanceTag>();
+            if (s.IsMultiSelect) fields.Add(new ProvenanceTag(Loc.Tip("guide.input.type.multiSelect"), ProvenanceTagTone.Manual));
+            else if (s.HasDropdown) fields.Add(new ProvenanceTag(Loc.Tip("guide.input.type.dropdown"), ProvenanceTagTone.Manual));
+            fields.Add(new ProvenanceTag(
+                Loc.Tip(s.IsDateColumn ? "guide.input.type.date" : s.IsNumericColumn ? "guide.input.type.number" : "guide.input.type.text"),
+                ProvenanceTagTone.Overridable));
+            fields.Add(new ProvenanceTag(
+                Loc.Tip(s.IsRequired ? "guide.input.req.required" : s.IsWarningOnly ? "guide.input.req.warning" : "guide.input.req.optional"),
+                s.IsRequired || s.IsWarningOnly ? ProvenanceTagTone.Pending : ProvenanceTagTone.Overridable));
+            if (!string.IsNullOrWhiteSpace(s.ExcelNumberFormat) && !string.Equals(s.ExcelNumberFormat, "General", StringComparison.OrdinalIgnoreCase))
+                fields.Add(new ProvenanceTag(s.ExcelNumberFormat!, ProvenanceTagTone.Overridable));
+            if (s.HasDefaultValue && !string.IsNullOrWhiteSpace(s.DefaultKindDescription))
+                fields.Add(new ProvenanceTag(s.DefaultKindDescription!, ProvenanceTagTone.Default));
+            card.Controls.Add(BuildTagPanel(fields, inner));
+        }
         return card;
     }
+
+    private Control BuildTagPanel(List<ProvenanceTag> tags, int width)
+    {
+        var panel = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = true,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = CardBack,
+            Margin = new Padding(0, 4, 0, 0),
+            MaximumSize = new Size(width, 0)
+        };
+        foreach (var tag in tags)
+        {
+            if (string.IsNullOrWhiteSpace(tag.Text)) continue;
+            var badge = MakeBadge(tag.Text, ToneColors(tag.Tone));
+            if (!string.IsNullOrWhiteSpace(tag.TooltipText))
+            {
+                try { _provenanceTip.SetToolTip(badge, tag.TooltipText); } catch { }
+            }
+            panel.Controls.Add(badge);
+        }
+        return panel;
+    }
+
+    private static (Color Back, Color Fore) ToneColors(ProvenanceTagTone tone) => tone switch
+    {
+        ProvenanceTagTone.Manual => BadgeDropdown,
+        ProvenanceTagTone.Auto => BadgeSync,
+        ProvenanceTagTone.File => BadgeType,
+        ProvenanceTagTone.External => BadgeWarning,
+        ProvenanceTagTone.Derived => BadgeSync,
+        ProvenanceTagTone.Approved => BadgeApproved,
+        ProvenanceTagTone.Pending => BadgeWarning,
+        ProvenanceTagTone.Draft => BadgeDraft,
+        ProvenanceTagTone.Default => BadgeAutoDefault,
+        ProvenanceTagTone.Locked => BadgeLocked,
+        ProvenanceTagTone.Overridable => BadgeOptional,
+        _ => BadgeOptional
+    };
 
     /// <summary>Concise "How it's calculated / filled / to enter" + "What it affects" lines for a data cell.</summary>
     private static void AddFriendlyGuidance(FlowLayoutPanel card, CellGuideSnapshot s, int inner)
@@ -1506,8 +2102,11 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
                 _fadeTimer.Dispose();
             }
             catch { }
+            try { _provenanceTip.Dispose(); } catch { }
             try { _scrollHost.Resize -= OnHostResize; } catch { }
             try { _scrollHost.MouseEnter -= OnScrollHostMouseEnter; } catch { }
+            try { _tabFontActive?.Dispose(); } catch { }
+            try { _tabFontInactive?.Dispose(); } catch { }
             try { RestoreOpacity(); } catch { }
             _lastFloatingRootHwnd = IntPtr.Zero;
         }

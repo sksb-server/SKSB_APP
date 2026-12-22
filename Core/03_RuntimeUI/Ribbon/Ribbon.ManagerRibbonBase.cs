@@ -142,7 +142,7 @@ public abstract class ManagerRibbonBase : ExcelRibbon
                           getLabel='GetSaveButtonLabel'
                           size='large'
                           imageMso='FileSave'
-                          getEnabled='GetEditActionEnabled'
+                          getEnabled='GetSaveActionEnabled'
                           getScreentip='GetSaveButtonScreentip'
                           getSupertip='GetSaveButtonSupertip'
                           onAction='OnSaveClicked' />
@@ -553,7 +553,8 @@ public abstract class ManagerRibbonBase : ExcelRibbon
         return _persistenceFallbackText.TryGetValue($"{id}.{kind}", out string? fallback) ? fallback : string.Empty;
     }
 
-    public string GetLocalizedLabel(IRibbonControl control) => ResolveSharedControlText(control, "label");
+    public string GetLocalizedLabel(IRibbonControl control) =>
+        (ResolveSharedControlText(control, "label") ?? string.Empty).Replace("&&", "&").Replace("&", "&&");
     public string GetLocalizedScreentip(IRibbonControl control) => ResolveSharedControlText(control, "screentip");
     public string GetLocalizedSupertip(IRibbonControl control) => ResolveSharedControlText(control, "supertip");
 
@@ -794,7 +795,7 @@ public abstract class ManagerRibbonBase : ExcelRibbon
     }
 
     /// <summary>Opens the Server Files pane (if needed) and focuses the folder for <paramref name="entityId"/>.</summary>
-    public static void FocusFileTreeEntity(string entityId, string? subfolderHint = null, bool focusTree = false, bool refreshIfVisible = false)
+    public static void FocusFileTreeEntity(string entityId, string? subfolderHint = null, bool focusTree = false, bool refreshIfVisible = false, string? fileNameHint = null)
     {
         var ribbon = _activeRibbon;
         if (ribbon == null || string.IsNullOrWhiteSpace(ribbon.FileTreeManagerKey)) return;
@@ -806,7 +807,8 @@ public abstract class ManagerRibbonBase : ExcelRibbon
             ribbon.OnFileTreeNavigateToEntity,
             () => ribbon.OnLoadClicked(null!),
             focusTree,
-            refreshIfVisible);
+            refreshIfVisible,
+            fileNameHint);
     }
 
     /// <summary>Navigates the active manager to <paramref name="entityId"/> (no-op when blank or no active ribbon).</summary>
@@ -857,6 +859,7 @@ public abstract class ManagerRibbonBase : ExcelRibbon
 
     public string GetServerPendingLabel(IRibbonControl control)
     {
+        if (AuthContext.IsCurrentWorkbookApproveOnly) return "Access: APPROVE-ONLY";
         if (AuthContext.IsCurrentWorkbookReadOnly) return "Access: READ-ONLY";
         bool hasLocalDraft = Contract.HasLocalDraft;
         int draftCount = 0;
@@ -874,6 +877,9 @@ public abstract class ManagerRibbonBase : ExcelRibbon
 
     /// <summary>False for Read-Only users (also in template edit mode) so DB / import / push / upload actions stay disabled.</summary>
     public bool GetEditActionEnabled(IRibbonControl control) => !AuthContext.IsCurrentWorkbookReadOnly;
+
+    /// <summary>True for Edit users and Approve-Only users (pending approvals must be saveable).</summary>
+    public bool GetSaveActionEnabled(IRibbonControl control) => AuthContext.CanCurrentWorkbookSave;
 
 #if DEBUG
     public bool GetDebugAdminEnabled(IRibbonControl control) => AuthContext.IsAdmin;

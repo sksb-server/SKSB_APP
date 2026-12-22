@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Text;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Integration.Erp;
 using SKSB_App.Core.Localization;
@@ -14,6 +15,7 @@ using SKSB_App.Core.Types;
 using SKSB_App.Core.Types.Attributes;
 using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookSave.Storage;
+using SKSB_App.Core.WorkbookSave.Validation;
 
 public static class ServerSyncCommands
 {
@@ -150,8 +152,77 @@ public static class ServerSyncCommands
         RowDelta.Norm(l.LeaveDay),
         l.Status.ToString());
 
+    // -------------------------------------------------------------------------
+    // can_approve enforcement (EditNoApprove / ApproveOnly)
+    // -------------------------------------------------------------------------
+    private static readonly ApprovalBaseline<long> LeaveApprovalBaseline = new();
+    private static readonly ApprovalBaseline<long> StaffApprovalBaseline = new();
+    private static readonly ApprovalBaseline<long> VehicleLicenseApprovalBaseline = new();
+    private static readonly ApprovalBaseline<long> SkillLicenseApprovalBaseline = new();
+    private static readonly ApprovalBaseline<long> WorkPermitApprovalBaseline = new();
+    private static readonly ApprovalBaseline<long> SalaryApprovalBaseline = new();
+
+    private static RowApproval LeaveApprovalState(StaffLeave l) => l.Status switch
+    {
+        StaffLeaveStatus.Approved => RowApproval.Approved,
+        StaffLeaveStatus.Rejected => RowApproval.Rejected,
+        _ => RowApproval.Pending
+    };
+
+    /// <summary>Every leave field except the approval state / trail (Unapproved, Pending_Claims, Approved and Rejected are equivalent here).</summary>
+    private static string LeaveDataFingerprint(StaffLeave l) => RowDelta.JoinFields(
+        RowDelta.Norm(l.StaffID), RowDelta.Norm(l.LeaveDate), RowDelta.Norm(l.LeaveType), RowDelta.Norm(l.LeaveDay), RowDelta.Norm(l.Description));
+
+    private static void CaptureApprovalBaselines(List<StaffRecord> serverList)
+    {
+        static RowApproval Pending<T>(T _) => RowApproval.Pending;
+        var staff = serverList.Where(s => s != null).ToList();
+        StaffApprovalBaseline.Capture(staff, s => s.StaffID, Pending, StaffFingerprint, s => s.StaffID > 0);
+        VehicleLicenseApprovalBaseline.Capture(staff.SelectMany(s => s.VehicleLicenses ?? new()), l => l.VehicleLicenseID, Pending, VehicleLicenseFingerprint, l => l.VehicleLicenseID > 0);
+        SkillLicenseApprovalBaseline.Capture(staff.SelectMany(s => s.SkillLicenses ?? new()), l => l.SkillLicenseID, Pending, SkillLicenseFingerprint, l => l.SkillLicenseID > 0);
+        WorkPermitApprovalBaseline.Capture(staff.SelectMany(s => s.WorkPermits ?? new()), p => p.PermitID, Pending, WorkPermitFingerprint, p => p.PermitID > 0);
+        SalaryApprovalBaseline.Capture(staff.SelectMany(s => s.Salaries ?? new()), w => w.SalaryID, Pending, StaffSalaryFingerprint, w => w.SalaryID > 0);
+        LeaveApprovalBaseline.Capture(staff.SelectMany(s => s.Leaves ?? new()), l => l.LeaveID, LeaveApprovalState, LeaveDataFingerprint, l => l.LeaveID > 0);
+    }
+
+    /// <summary>
+    /// Applies the user's can_approve rules. EditNoApprove: leaves cannot be newly Approved / Rejected, and editing an Approved leave
+    /// resets it to Pending. ApproveOnly: only leave approval fields may change (any other table edit / added / deleted row is blocked).
+    /// <paramref name="addIssue"/> receives (table label, message).
+    /// </summary>
+    internal static void EnforceApprovalPermission(IReadOnlyList<StaffRecord> staff, Action<string, string> addIssue)
+    {
+        var mode = ApprovalGuard.GetMode(ManagerKeys.Staff);
+        if (mode == ApprovalMode.Full) return;
+        var all = staff.Where(s => s != null).ToList();
+
+        ApprovalGuard.Enforce(mode, "Staff Manager", all.SelectMany(s => s.Leaves ?? new()).Where(l => l != null).ToList(), LeaveApprovalBaseline,
+            l => l.LeaveID, l => l.LeaveID <= 0, LeaveApprovalState, LeaveDataFingerprint,
+            l =>
+            {
+                l.Status = StaffLeaveStatus.Unapproved;
+                l.ReviewStatus = ReviewStatus.Pending_Review;
+                l.ApprovedBy = string.Empty; l.ApprovedDate = null;
+                l.ReviewedBy = string.Empty; l.ReviewedAt = null;
+            },
+            l => l.LeaveID > 0 ? $"Staff Leaves: Leave #{l.LeaveID}" : $"Staff Leaves: new leave (Staff #{l.StaffID})",
+            msg => addIssue("StaffLeavesTable", msg), id => $"Staff Leaves: Leave #{id}");
+
+        if (mode != ApprovalMode.ApproveOnly) return;
+        static RowApproval Pending<T>(T _) => RowApproval.Pending;
+        void Locked<T>(string label, IEnumerable<T> rows, ApprovalBaseline<long> bl, Func<T, long> id, Func<T, string> fp) =>
+            ApprovalGuard.Enforce(mode, "Staff Manager", rows.Where(r => r != null).ToList(), bl, id, r => id(r) <= 0, Pending, fp,
+                _ => { }, r => $"{label}: {(id(r) > 0 ? "#" + id(r) : "new row")}", msg => addIssue(label, msg), k => $"{label}: #{k}");
+        Locked("Staff Details", all, StaffApprovalBaseline, s => s.StaffID, StaffFingerprint);
+        Locked("Vehicle Licenses", all.SelectMany(s => s.VehicleLicenses ?? new()), VehicleLicenseApprovalBaseline, l => l.VehicleLicenseID, VehicleLicenseFingerprint);
+        Locked("Skill Licenses", all.SelectMany(s => s.SkillLicenses ?? new()), SkillLicenseApprovalBaseline, l => l.SkillLicenseID, SkillLicenseFingerprint);
+        Locked("Work Permits", all.SelectMany(s => s.WorkPermits ?? new()), WorkPermitApprovalBaseline, p => p.PermitID, WorkPermitFingerprint);
+        Locked("Staff Salaries", all.SelectMany(s => s.Salaries ?? new()), SalaryApprovalBaseline, w => w.SalaryID, StaffSalaryFingerprint);
+    }
+
     private static void CaptureBaselines(List<StaffRecord> serverList)
     {
+        CaptureApprovalBaselines(serverList);
         StaffBaseline.Capture(serverList, s => s.StaffID, StaffFingerprint, s => s.ServerUpdatedAt);
         VehicleLicenseBaseline.Capture(serverList.SelectMany(s => s.VehicleLicenses), l => l.VehicleLicenseID, VehicleLicenseFingerprint, l => l.ServerUpdatedAt, VehicleLicenseCoreFingerprint);
         SkillLicenseBaseline.Capture(serverList.SelectMany(s => s.SkillLicenses), l => l.SkillLicenseID, SkillLicenseFingerprint, l => l.ServerUpdatedAt, SkillLicenseCoreFingerprint);
@@ -160,7 +231,34 @@ public static class ServerSyncCommands
         StaffLeaveBaseline.Capture(serverList.SelectMany(s => s.Leaves), l => l.LeaveID, StaffLeaveFingerprint, l => l.ServerUpdatedAt, StaffLeaveCoreFingerprint);
         CaptureLeaveApprovals(serverList.SelectMany(s => s.Leaves ?? new List<StaffLeave>()));
         CaptureReviewBaselines(serverList);
+        CaptureStaffDetailsBaselines(serverList);
         RememberPayrollLeaveKeys(serverList);
+    }
+
+    // -------------------------------------------------------------------------
+    // Baseline StaffDetails (restores columns missing from older workbooks so saves don't blank staff_master)
+    // -------------------------------------------------------------------------
+    private static readonly Dictionary<long, StaffDetails> _baselineStaffDetails = new();
+    private static readonly object _baselineStaffDetailsLock = new();
+
+    private static void CaptureStaffDetailsBaselines(List<StaffRecord> serverList)
+    {
+        lock (_baselineStaffDetailsLock)
+        {
+            _baselineStaffDetails.Clear();
+            foreach (var s in serverList)
+                if (s != null && s.StaffID > 0 && s.StaffDetails != null) _baselineStaffDetails[s.StaffID] = s.StaffDetails with { };
+        }
+    }
+
+    internal static bool TryGetBaselineStaffDetails(long staffId, out StaffDetails details)
+    {
+        lock (_baselineStaffDetailsLock)
+        {
+            if (staffId > 0 && _baselineStaffDetails.TryGetValue(staffId, out var d) && d != null) { details = d; return true; }
+        }
+        details = null!;
+        return false;
     }
 
     // -------------------------------------------------------------------------
@@ -177,6 +275,7 @@ public static class ServerSyncCommands
             foreach (var s in serverList)
             {
                 if (s == null) continue;
+                if (s.StaffID > 0) _baselineReviews[("staff", s.StaffID)] = s.ReviewStatus;
                 foreach (var l in s.VehicleLicenses ?? new()) if (l.VehicleLicenseID > 0) _baselineReviews[("vehicle", l.VehicleLicenseID)] = l.ReviewStatus;
                 foreach (var l in s.SkillLicenses ?? new()) if (l.SkillLicenseID > 0) _baselineReviews[("skill", l.SkillLicenseID)] = l.ReviewStatus;
                 foreach (var p in s.WorkPermits ?? new()) if (p.PermitID > 0) _baselineReviews[("permit", p.PermitID)] = p.ReviewStatus;
@@ -272,7 +371,7 @@ public static class ServerSyncCommands
             foreach (var l in staffList.SelectMany(s => s.Leaves ?? new List<StaffLeave>()))
             {
                 bool isPayroll = l.LeaveID > 0 && l.LeaveID < StaffLeave.ManualLeaveIdFloor &&
-                    (l.PayrollDocKey == l.LeaveID || _payrollLeaveDocKeys.Contains(l.LeaveID));
+                    (l.PayrollDocKey == l.LeaveID || _payrollLeaveDocKeys.Contains(l.LeaveID) || !HasServerBaseline);
                 l.PayrollDocKey = isPayroll ? l.LeaveID : null;
             }
         }

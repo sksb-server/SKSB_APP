@@ -45,6 +45,7 @@ public sealed class UsersAdminPanel : UserControl
     private ComboBox _cboNotify = null!;
     private CheckBox _chkActive = null!, _chkAdmin = null!, _chkMustChange = null!;
     private readonly Dictionary<string, ComboBox> _matrix = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, CheckBox> _approve = new(StringComparer.OrdinalIgnoreCase);
 
     private ListBox _lstPcs = null!;
     private Button _btnBindPc = null!, _btnUnlinkPc = null!, _btnAddDeleg = null!, _btnRevokeDeleg = null!;
@@ -235,7 +236,20 @@ public sealed class UsersAdminPanel : UserControl
                 scroll.AutoScrollPosition = new Point(-scroll.AutoScrollPosition.X, Math.Max(0, -scroll.AutoScrollPosition.Y - step));
             };
             _matrix[key] = cbo;
-            AddRow(matrixTbl, char.ToUpperInvariant(key[0]) + key[1..], cbo);
+            var chkApprove = new CheckBox { Text = "Approve", AutoSize = true, Enabled = false, Anchor = AnchorStyles.Left };
+            cbo.SelectedIndexChanged += (s, e) =>
+            {
+                bool none = FromMatrixIndex(cbo.SelectedIndex) == ManagerAccessLevel.None;
+                chkApprove.Enabled = !none;
+                if (none) chkApprove.Checked = false;
+            };
+            _approve[key] = chkApprove;
+            var matrixRow = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, RowCount = 1, Margin = new Padding(0) };
+            matrixRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            matrixRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            matrixRow.Controls.Add(cbo, 0, 0);
+            matrixRow.Controls.Add(chkApprove, 1, 0);
+            AddRow(matrixTbl, char.ToUpperInvariant(key[0]) + key[1..], matrixRow);
         }
         matrixGroup.Controls.Add(matrixTbl);
         AddSpan(editor, matrixGroup);
@@ -814,17 +828,20 @@ public sealed class UsersAdminPanel : UserControl
         _chkAdmin.Checked = u?.IsAdmin ?? false;
 
         foreach (var cbo in _matrix.Values) cbo.SelectedIndex = 0;
+        foreach (var chk in _approve.Values) chk.Checked = false;
         foreach (var chk in _fallback.Values) chk.Checked = false;
         if (saved)
         {
             try
             {
                 var perms = AuthRepository.GetUserPermissions(u!.UserId);
+                var approves = AuthRepository.GetUserApprovePermissions(u.UserId);
                 var fallbacks = ManagerKeys.ParseFallbackCsv(u.FallbackManagers).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 foreach (string key in ManagerKeys.All)
                 {
                     perms.TryGetValue(key, out var level);
                     _matrix[key].SelectedIndex = ToMatrixIndex(level);
+                    _approve[key].Checked = _approve[key].Enabled && approves.TryGetValue(key, out var ap) && ap;
                     _fallback[key].Checked = fallbacks.Contains(key);
                 }
             }
@@ -1102,7 +1119,8 @@ public sealed class UsersAdminPanel : UserControl
                 : today < d.StartsOn.Date ? "Scheduled"
                 : today > d.EndsOn.Date ? "Expired" : "Active";
             string scope = string.IsNullOrWhiteSpace(d.ManagerKey) ? "All" : ManagerKeys.DisplayName(d.ManagerKey);
-            string level = d.GrantedLevel.Equals("edit", StringComparison.OrdinalIgnoreCase) ? "Edit" : "Read-Only";
+            string level = (d.GrantedLevel.Equals("edit", StringComparison.OrdinalIgnoreCase) ? "Edit" : "Read-Only")
+                + (d.CanApprove ? " + Approve" : string.Empty);
             int i = _delegGrid.Rows.Add(UserName(d.FromUserId), UserName(d.ToUserId), scope, level,
                 d.StartsOn.ToString("yyyy-MM-dd"), d.EndsOn.ToString("yyyy-MM-dd"), status, d.Reason);
             _delegGrid.Rows[i].Tag = d;
@@ -1134,6 +1152,7 @@ public sealed class UsersAdminPanel : UserControl
         var dtStart = new DateTimePicker { Format = DateTimePickerFormat.Short, Value = DateTime.Today, Dock = DockStyle.Fill };
         var dtEnd = new DateTimePicker { Format = DateTimePickerFormat.Short, Value = DateTime.Today.AddDays(7), Dock = DockStyle.Fill };
         var txtReason = new TextBox { Dock = DockStyle.Fill };
+        var chkCanApprove = new CheckBox { Text = "Can approve", AutoSize = true };
         AddRow(table, "From User", cboFrom);
         AddRow(table, "Covering User", cboTo);
         AddRow(table, "Manager", cboMgr);
@@ -1141,6 +1160,7 @@ public sealed class UsersAdminPanel : UserControl
         AddRow(table, "Start Date", dtStart);
         AddRow(table, "End Date", dtEnd);
         AddRow(table, "Reason", txtReason);
+        AddRow(table, "Approval", chkCanApprove);
         if (!ConfirmDialog(dlg, table)) return;
 
         if (cboFrom.SelectedIndex == cboTo.SelectedIndex) { SetStatus("From and Covering user must differ.", true); return; }
@@ -1150,7 +1170,7 @@ public sealed class UsersAdminPanel : UserControl
             string? key = cboMgr.SelectedIndex == 0 ? null : ManagerKeys.All[cboMgr.SelectedIndex - 1];
             AuthRepository.CreateDelegation(active[cboFrom.SelectedIndex].UserId, active[cboTo.SelectedIndex].UserId, key,
                 FromMatrixIndex(cboLvl.SelectedIndex + 1),
-                dtStart.Value, dtEnd.Value, txtReason.Text.Trim(), AuthContext.ResolvedUsername);
+                dtStart.Value, dtEnd.Value, txtReason.Text.Trim(), AuthContext.ResolvedUsername, chkCanApprove.Checked);
             RefreshData();
             SetStatus("Delegation added.", false);
         }
@@ -1229,10 +1249,12 @@ public sealed class UsersAdminPanel : UserControl
             string email = _txtEmail.Text.Trim();
             string erp = _txtErp.Text.Trim();
             var perms = new Dictionary<string, ManagerAccessLevel>(StringComparer.OrdinalIgnoreCase);
+            var approvePerms = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
             var fallbackKeys = new List<string>();
             foreach (string key in ManagerKeys.All)
             {
                 perms[key] = FromMatrixIndex(_matrix[key].SelectedIndex);
+                approvePerms[key] = perms[key] != ManagerAccessLevel.None && _approve[key].Checked;
                 if (_fallback[key].Checked) fallbackKeys.Add(key);
             }
             var u = new UserAccount
@@ -1251,7 +1273,7 @@ public sealed class UsersAdminPanel : UserControl
                 ProjectFocusJson = ReadProjectFocusFromTree()
             };
             int id = AuthRepository.UpsertUser(u);
-            AuthRepository.SetUserPermissions(id, perms, AuthContext.ResolvedUsername);
+            AuthRepository.SetUserPermissions(id, perms, AuthContext.ResolvedUsername, approvePerms);
             string? warn = null;
             try
             {

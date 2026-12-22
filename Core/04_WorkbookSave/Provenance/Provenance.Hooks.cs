@@ -95,7 +95,7 @@ public static class ProvenanceHooks
     {
         bool empty = value == null || (value is string s && string.IsNullOrWhiteSpace(s));
         if (empty) ProvenanceTracker.ClearField(tableName, rowKey, header);
-        else ProvenanceTracker.RecordManual(tableName, rowKey, header, User, DateTimeOffset.UtcNow);
+        else ProvenanceTracker.RecordManual(tableName, rowKey, header, User, DateTimeOffset.UtcNow, AuthContext.GetAccessSignature());
     }
 
     /// <summary>Resolves (table, row key, header, rule) of a data cell; null for header/non-tracked tables.</summary>

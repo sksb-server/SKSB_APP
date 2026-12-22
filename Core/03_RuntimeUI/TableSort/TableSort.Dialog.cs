@@ -26,6 +26,8 @@ public sealed class TableSortDialog : Form
     private readonly Panel _pnlSortRows = new();
     private readonly Button _btnAddSort = new();
     private readonly Label _lblFilterSection = new();
+    private readonly Label _lblPresets = new();
+    private readonly FlowLayoutPanel _pnlPresets = new();
     private readonly Panel _pnlFilterRows = new();
     private readonly Button _btnAddFilter = new();
     private readonly Button _btnReset = new();
@@ -34,6 +36,8 @@ public sealed class TableSortDialog : Form
     private readonly Button _btnCancel = new();
     private readonly List<SortRow> _sortRows = new();
     private readonly List<FilterRow> _filterRows = new();
+    private readonly List<(CheckBox Button, TableFilterPreset Preset, bool IsExclusive)> _presetButtons = new();
+    private bool _suppressPresetEvents;
     private bool _loading;
 
     public string? SelectedTableName { get; private set; }
@@ -79,7 +83,7 @@ public sealed class TableSortDialog : Form
         _isFilteredProvider = isFilteredProvider;
         _distinctValuesProvider = distinctValuesProvider;
 
-        AutoScaleMode = AutoScaleMode.Dpi;
+        SuspendLayout();
         Font = new Font("Segoe UI", 9f);
         Text = Loc.T("sortDialog.title");
         StartPosition = FormStartPosition.CenterParent;
@@ -87,50 +91,60 @@ public sealed class TableSortDialog : Form
         MaximizeBox = false;
         MinimizeBox = false;
         ShowInTaskbar = false;
-        ClientSize = new Size(640, 678);
+        ClientSize = new Size(640, 708);
 
         var lblTable = new Label { Text = Loc.T("sortDialog.table"), Location = new Point(12, 16), AutoSize = true };
         _cmbTable.DropDownStyle = ComboBoxStyle.DropDownList;
-        _cmbTable.Location = new Point(110, 12);
-        _cmbTable.Size = new Size(518, 24);
+        _cmbTable.Location = new Point(132, 12);
+        _cmbTable.Size = new Size(496, 24);
         foreach (var t in _tables) _cmbTable.Items.Add($"{t.SheetName}  ›  {t.TableName}");
         _cmbTable.Enabled = _tables.Count > 1;
         _cmbTable.SelectedIndexChanged += (_, _) => { if (!_loading) LoadSelectedTable(); };
 
         _lblActive.Location = new Point(12, 44);
-        _lblActive.Size = new Size(616, 20);
+        _lblPresets.Text = Loc.T("sortDialog.presets");
+        _lblPresets.AutoSize = true;
+        _lblPresets.ForeColor = SystemColors.GrayText;
+        _lblPresets.Location = new Point(110, 292);
+        _lblPresets.Visible = false;
+        _pnlPresets.WrapContents = true;
+        _pnlPresets.AutoSize = false;
+        _pnlPresets.Location = new Point(176, 286);
+        _pnlPresets.Size = new Size(452, 30);
+        _pnlPresets.Visible = false;
+        _lblActive.Size = new Size(616, 24);
         _lblActive.ForeColor = SystemColors.GrayText;
         _lblActive.AutoEllipsis = true;
 
         // --- Section 1: Sort ---
         _lblSortSection.Text = Loc.T("sortDialog.sortSection");
         _lblSortSection.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
-        _lblSortSection.Location = new Point(12, 70);
+        _lblSortSection.Location = new Point(12, 74);
         _lblSortSection.AutoSize = true;
 
-        _pnlSortRows.Location = new Point(12, 90);
+        _pnlSortRows.Location = new Point(12, 94);
         _pnlSortRows.Size = new Size(616, 150);
         _pnlSortRows.AutoScroll = true;
         _pnlSortRows.BorderStyle = BorderStyle.FixedSingle;
 
         _btnAddSort.Text = "+ " + Loc.T("sortDialog.addLevel");
-        _btnAddSort.Location = new Point(12, 246);
+        _btnAddSort.Location = new Point(12, 250);
         _btnAddSort.Size = new Size(170, 28);
         _btnAddSort.Click += (_, _) => { AddSortRow(null); RelayoutSortRows(); };
 
         // --- Section 2: Filter ---
         _lblFilterSection.Text = Loc.T("sortDialog.filterSection");
         _lblFilterSection.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
-        _lblFilterSection.Location = new Point(12, 284);
+        _lblFilterSection.Location = new Point(12, 292);
         _lblFilterSection.AutoSize = true;
 
-        _pnlFilterRows.Location = new Point(12, 304);
+        _pnlFilterRows.Location = new Point(12, 324);
         _pnlFilterRows.Size = new Size(616, 150);
         _pnlFilterRows.AutoScroll = true;
         _pnlFilterRows.BorderStyle = BorderStyle.FixedSingle;
 
         _btnAddFilter.Text = "+ " + Loc.T("sortDialog.addFilter");
-        _btnAddFilter.Location = new Point(12, 460);
+        _btnAddFilter.Location = new Point(12, 480);
         _btnAddFilter.Size = new Size(170, 28);
         _btnAddFilter.Click += (_, _) => { AddFilterRow(null, false, null); RelayoutFilterRows(); };
 
@@ -139,12 +153,12 @@ public sealed class TableSortDialog : Form
         // --- Section 3: Hide Columns ---
         _lblHideSection.Text = Loc.T("sortDialog.hideSection");
         _lblHideSection.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
-        _lblHideSection.Location = new Point(12, 498);
+        _lblHideSection.Location = new Point(12, 518);
         _lblHideSection.AutoSize = true;
 
         _btnUnhideAll.Text = Loc.T("sortDialog.unhideAll");
         _btnUnhideAll.Size = new Size(110, 24);
-        _btnUnhideAll.Location = new Point(628 - 110, 494);
+        _btnUnhideAll.Location = new Point(628 - 110, 514);
         _btnUnhideAll.Click += (_, _) =>
         {
             for (int i = 0; i < _chkHideColumns.Items.Count; i++)
@@ -157,13 +171,13 @@ public sealed class TableSortDialog : Form
         };
         _chkHideColumns.CheckOnClick = true;
         _chkHideColumns.MultiColumn = true;
-        _chkHideColumns.ColumnWidth = 185;
+        _chkHideColumns.ColumnWidth = 190;
         _chkHideColumns.IntegralHeight = false;
-        _chkHideColumns.Location = new Point(12, 522);
-        _chkHideColumns.Size = new Size(616, 105);
+        _chkHideColumns.Location = new Point(12, 542);
+        _chkHideColumns.Size = new Size(616, 120);
 
-        _btnReset.Location = new Point(196, 638);
-        _btnReset.Size = new Size(134, 28);
+        _btnReset.Location = new Point(170, 672);
+        _btnReset.Size = new Size(160, 28);
         _btnReset.Click += (_, _) =>
         {
             SelectedTableName = CurrentTableName();
@@ -173,7 +187,7 @@ public sealed class TableSortDialog : Form
         };
 
         _btnShowAll.Text = Loc.T("sortDialog.showAll");
-        _btnShowAll.Location = new Point(336, 638);
+        _btnShowAll.Location = new Point(336, 672);
         _btnShowAll.Size = new Size(110, 28);
         _btnShowAll.Click += (_, _) =>
         {
@@ -184,12 +198,12 @@ public sealed class TableSortDialog : Form
         };
 
         _btnApply.Text = Loc.T("sortDialog.apply");
-        _btnApply.Location = new Point(458, 638);
+        _btnApply.Location = new Point(458, 672);
         _btnApply.Size = new Size(84, 28);
         _btnApply.Click += (_, _) => ApplyAndClose();
 
         _btnCancel.Text = Loc.T("sortDialog.cancel");
-        _btnCancel.Location = new Point(548, 638);
+        _btnCancel.Location = new Point(548, 672);
         _btnCancel.Size = new Size(80, 28);
         _btnCancel.DialogResult = DialogResult.Cancel;
 
@@ -199,7 +213,7 @@ public sealed class TableSortDialog : Form
         {
             lblTable, _cmbTable, _lblActive,
             _lblSortSection, _pnlSortRows, _btnAddSort,
-            _lblFilterSection, _pnlFilterRows, _btnAddFilter,
+            _lblFilterSection, _lblPresets, _pnlPresets, _pnlFilterRows, _btnAddFilter,
             _lblHideSection, _btnUnhideAll, _chkHideColumns,
             _btnReset, _btnShowAll, _btnApply, _btnCancel
         });
@@ -221,6 +235,10 @@ public sealed class TableSortDialog : Form
         {
             _btnApply.Enabled = _btnReset.Enabled = _btnShowAll.Enabled = _btnAddSort.Enabled = _btnAddFilter.Enabled = false;
         }
+
+        AutoScaleDimensions = new SizeF(96f, 96f);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        ResumeLayout(true);
     }
 
     private const string LockedSuffix = " [Locked]";
@@ -306,6 +324,137 @@ public sealed class TableSortDialog : Form
             }
         }
         RelayoutFilterRows();
+        LoadPresets(table);
+    }
+
+    private void LoadPresets(SheetTableInfo table)
+    {
+        _presetButtons.Clear();
+        foreach (Control c in _pnlPresets.Controls.Cast<Control>().ToList()) { _pnlPresets.Controls.Remove(c); c.Dispose(); }
+        var presets = TableSortEngine.GetFilterPresets(table.TableName);
+        bool show = presets.Count > 0;
+        _lblPresets.Visible = _pnlPresets.Visible = show;
+        if (!show) return;
+
+        bool gated = AuthContext.IsProjectFocusHardGated && TableSortEngine.HasDefaultFilter(table.TableName);
+        for (int i = 0; i < presets.Count; i++)
+        {
+            var preset = presets[i];
+            bool isExclusive = IsExclusivePreset(preset);
+            var sz = TextRenderer.MeasureText(preset.Label, Font);
+            var btn = new CheckBox
+            {
+                Appearance = Appearance.Button,
+                FlatStyle = FlatStyle.Standard,
+                UseVisualStyleBackColor = true,
+                Text = preset.Label,
+                AutoSize = false,
+                Size = new Size(sz.Width + 20, Math.Max(24, sz.Height + 8)),
+                Margin = new Padding(0, 0, 6, 2),
+                TextAlign = ContentAlignment.MiddleCenter,
+                Enabled = !gated || i == 0
+            };
+            _presetButtons.Add((btn, preset, isExclusive));
+            btn.CheckedChanged += (_, _) => OnPresetToggled(btn, preset, isExclusive, table);
+            _pnlPresets.Controls.Add(btn);
+        }
+
+        // Sync initial check-state with the current filter (single group, single condition only)
+        var cur = BuildFilter();
+        if (cur is { Groups.Count: 1 } && cur.Groups[0]?.Conditions is { Count: 1 } curConds)
+        {
+            var cc = curConds[0];
+            _suppressPresetEvents = true;
+            try
+            {
+                foreach (var (button, preset, exclusive) in _presetButtons)
+                {
+                    if (exclusive) continue;
+                    var pc = preset.Filter!.Groups[0].Conditions[0];
+                    if (string.Equals(pc.ColumnHeader, cc.ColumnHeader, StringComparison.OrdinalIgnoreCase)
+                        && pc.Mode == cc.Mode
+                        && pc.Values.All(v => cc.Values.Contains(v, StringComparer.OrdinalIgnoreCase)))
+                        button.Checked = true;
+                }
+            }
+            finally { _suppressPresetEvents = false; }
+        }
+    }
+
+    private static bool IsExclusivePreset(TableFilterPreset preset)
+    {
+        if (string.Equals(preset.Label, Loc.T("sortDialog.myFocus"), StringComparison.Ordinal)) return true;
+        if (preset.Filter is not { IsEmpty: false } f) return true;
+        if (f.Groups.Count != 1) return true;
+        return f.Groups[0]?.Conditions?.Count != 1;
+    }
+
+    private void ClearFilterRows()
+    {
+        foreach (var r in _filterRows) RemoveControls(_pnlFilterRows, r.All);
+        _filterRows.Clear();
+    }
+
+    private void OnPresetToggled(CheckBox sender, TableFilterPreset preset, bool isExclusive, SheetTableInfo table)
+    {
+        if (_suppressPresetEvents) return;
+
+        if (isExclusive)
+        {
+            if (sender.Checked)
+            {
+                _suppressPresetEvents = true;
+                try { foreach (var p in _presetButtons) if (p.Button != sender) p.Button.Checked = false; }
+                finally { _suppressPresetEvents = false; }
+                ApplyPreset(preset, table);
+            }
+            else if (!_presetButtons.Any(p => p.Button.Checked))
+            {
+                ClearFilterRows();
+                RelayoutFilterRows();
+            }
+            return;
+        }
+
+        _suppressPresetEvents = true;
+        try { foreach (var p in _presetButtons) if (p.IsExclusive) p.Button.Checked = false; }
+        finally { _suppressPresetEvents = false; }
+
+        var conds = _presetButtons
+            .Where(p => !p.IsExclusive && p.Button.Checked)
+            .Select(p => p.Preset.Filter!.Groups[0].Conditions[0])
+            .ToList();
+        ClearFilterRows();
+        if (conds.Count > 0)
+        {
+            var merged = conds
+                .GroupBy(c => (Header: c.ColumnHeader.ToUpperInvariant(), c.Mode))
+                .Select(g => new TableFilterCondition(g.First().ColumnHeader,
+                    g.SelectMany(c => c.Values).Distinct(StringComparer.OrdinalIgnoreCase).ToList(), g.Key.Mode));
+            foreach (var m in merged)
+            {
+                if (_filterRows.Count >= MaxFilters) break;
+                AddFilterRow(m, false, table);
+            }
+        }
+        RelayoutFilterRows();
+    }
+
+    private void ApplyPreset(TableFilterPreset preset, SheetTableInfo table)
+    {
+        foreach (var r in _filterRows) RemoveControls(_pnlFilterRows, r.All);
+        _filterRows.Clear();
+        if (preset.Filter is { IsEmpty: false } f)
+        {
+            for (int g = 0; g < f.Groups.Count; g++)
+            {
+                var conds = f.Groups[g]?.Conditions;
+                if (conds == null) continue;
+                for (int c = 0; c < conds.Count; c++)
+                    AddFilterRow(conds[c], g > 0 && c == 0, table);
+            }
+        }
+        RelayoutFilterRows();
     }
 
     // =========================================================================
@@ -331,7 +480,7 @@ public sealed class TableSortDialog : Form
         row.Column.SelectedIndex = ci;
 
         row.Direction.DropDownStyle = ComboBoxStyle.DropDownList;
-        row.Direction.Size = new Size(140, 24);
+        row.Direction.Size = new Size(178, 24);
         row.Direction.Items.Add(Loc.T("sortDialog.asc"));
         row.Direction.Items.Add(Loc.T("sortDialog.desc"));
         row.Direction.SelectedIndex = preset?.Direction == SortDirection.Descending ? 1 : 0;
@@ -367,9 +516,9 @@ public sealed class TableSortDialog : Form
             r.Priority.Location = new Point(6, y);
             r.Column.Location = new Point(34, y);
             r.Direction.Location = new Point(260, y);
-            r.Up.Location = new Point(406, y);
-            r.Down.Location = new Point(436, y);
-            r.Remove.Location = new Point(466, y);
+            r.Up.Location = new Point(444, y);
+            r.Down.Location = new Point(474, y);
+            r.Remove.Location = new Point(504, y);
             r.Up.Enabled = i > 0;
             r.Down.Enabled = i < _sortRows.Count - 1;
             r.Remove.Enabled = true;

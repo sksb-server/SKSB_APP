@@ -13,6 +13,8 @@ using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookOpen.Sync;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
 using SKSB_App.Core.WorkbookSave.Storage;
+using SKSB_App.Core.WorkbookSave.Validation;
+using SKSB_App.Core.Integration.Auth;
 
 internal static class ServerSyncCommands
 {
@@ -155,7 +157,45 @@ internal static class ServerSyncCommands
             _baselineRecords = map;
             _lastServerMaxUpdatedAt = max;
             _lastServerCount = list.Count;
+            CaptureApprovalBaseline(map.Values);
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // can_approve enforcement (EditNoApprove / ApproveOnly): baseline + helpers
+    // -------------------------------------------------------------------------
+    private static readonly ApprovalBaseline<long> ClaimApprovalBaseline = new();
+
+    /// <summary>ERP-synced / SQL Accounting rows are server-owned and excluded from approval enforcement.</summary>
+    private static bool IsApprovalExempt(ClaimRecord c) => c.IsFromSqlAccounting || IsClaimSyncedToErp(c);
+
+    private static RowApproval ClaimApprovalState(ClaimRecord c) =>
+        c.Status == ClaimStatus.Rejected ? RowApproval.Rejected : c.IsApproved ? RowApproval.Approved : RowApproval.Pending;
+
+    /// <summary>Fingerprint of every non-approval field (Approved / By / Date and the Rejected status are ignored; Remarks included).</summary>
+    private static string ClaimDataFingerprint(ClaimRecord c) => RowDelta.JoinFields(
+        RowDelta.Norm(c.ReceiptDate), RowDelta.NormUpperKey(c.ProjectId), RowDelta.Norm(c.PaymentMethodGl), RowDelta.Norm(c.StaffId),
+        RowDelta.Norm(c.OtherStaffs), (c.ResolvedGlCode ?? string.Empty).Trim().ToUpperInvariant(), VehicleGlAccountRecord.NormalizePlateKey(c.VehiclePlate),
+        RowDelta.Norm(c.Description), RowDelta.Norm(c.VendorName), RowDelta.Norm(c.ReceiptNo), RowDelta.Norm(c.Amount), RowDelta.Norm(c.TaxCode),
+        RowDelta.Norm(c.TaxAmount), (c.Status == ClaimStatus.Rejected ? ClaimStatus.Pending_Approval : c.Status).ToString(),
+        RowDelta.Norm(c.PvNo), RowDelta.Norm(c.PayoutDate), ServerDispatcher.NormalizeClaimSource(c.SubmittedVia),
+        ServerDispatcher.NormalizeClaimDirection(c.Direction), ServerDispatcher.NormalizeClaimFlowType(c.FlowType),
+        RowDelta.Norm(c.DueDate), RowDelta.Norm(c.Remarks));
+
+    private static void CaptureApprovalBaseline(IEnumerable<ClaimRecord> rows) =>
+        ClaimApprovalBaseline.Capture(rows, c => c.ClaimId, ClaimApprovalState, ClaimDataFingerprint, c => c.ClaimId > 0 && !IsApprovalExempt(c));
+
+    /// <summary>Applies the user's can_approve rules to the sheet claims (blocking messages to <paramref name="addIssue"/>). PV sync is NOT gated.</summary>
+    internal static void EnforceApprovalPermission(IEnumerable<ClaimRecord> claims, Action<string> addIssue)
+    {
+        var mode = ApprovalGuard.GetMode(ManagerKeys.Claim);
+        if (mode == ApprovalMode.Full) return;
+        var rows = claims.Where(c => !IsApprovalExempt(c) && !(c.ClaimId <= 0 && c.Status == ClaimStatus.Draft)).ToList();
+        ApprovalGuard.Enforce(mode, "Claim Manager", rows, ClaimApprovalBaseline, c => c.ClaimId, c => c.ClaimId <= 0,
+            ClaimApprovalState, ClaimDataFingerprint,
+            c => { c.IsApproved = false; c.ApprovedBy = string.Empty; c.ApprovedDate = null; },
+            c => c.ClaimId > 0 ? $"Claim {c.ClaimId.ToString(CultureInfo.InvariantCulture)}" : "New claim",
+            addIssue, id => $"Claim {id.ToString(CultureInfo.InvariantCulture)}");
     }
 
     /// <summary>Merges fresh server rows into the baseline records (surgical save / single-row re-baseline).</summary>
@@ -172,6 +212,7 @@ internal static class ServerSyncCommands
                     _lastServerMaxUpdatedAt = c.ServerUpdatedAt;
             }
             _baselineRecords = map;
+            CaptureApprovalBaseline(map.Values);
             if (newMax.HasValue && (!_lastServerMaxUpdatedAt.HasValue || newMax.Value > _lastServerMaxUpdatedAt.Value))
                 _lastServerMaxUpdatedAt = newMax;
             if (newCount.HasValue) _lastServerCount = newCount;

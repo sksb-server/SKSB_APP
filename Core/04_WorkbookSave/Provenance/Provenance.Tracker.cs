@@ -165,7 +165,7 @@ public static class ProvenanceTracker
     // RECORD
     // =========================================================================
 
-    public static void RecordManual(string tableName, string rowKey, string header, string? user, DateTimeOffset? at = null)
+    public static void RecordManual(string tableName, string rowKey, string header, string? user, DateTimeOffset? at = null, string? via = null)
     {
         if (BlockManual) return;
         string stamp = (at ?? DateTimeOffset.UtcNow).ToUniversalTime().ToString("o", CultureInfo.InvariantCulture);
@@ -176,7 +176,8 @@ public static class ProvenanceTracker
             r.Fields.TryGetValue(h, out var old);
             // Keep the replaced default/file/external; a repeated manual edit keeps the ORIGINAL replaced origin.
             string? prev = old != null && old.Origin != FieldProvenanceEntry.Manual ? Summarize(old) : old?.Previous;
-            r.Fields[h] = new FieldProvenanceEntry { Origin = FieldProvenanceEntry.Manual, By = user, At = stamp, Previous = prev };
+            long? prevFileId = old != null && old.Origin != FieldProvenanceEntry.Manual ? old.FileId : old?.PreviousFileId;
+            r.Fields[h] = new FieldProvenanceEntry { Origin = FieldProvenanceEntry.Manual, By = user, At = stamp, Previous = prev, PreviousFileId = prevFileId, Via = string.IsNullOrWhiteSpace(via) ? null : via };
             r.ApprovedBy = null; r.ApprovedAt = null;
             r.RemovedFields.Remove(h);
             Touch(r, user, stamp);
@@ -237,21 +238,22 @@ public static class ProvenanceTracker
     }
 
     /// <summary>Stamps row-level and per-field approval (verified against the attached source file).</summary>
-    public static void ApproveRow(string tableKey, string rowKey, string user, DateTime utcNow)
+    public static void ApproveRow(string tableKey, string rowKey, string user, DateTime utcNow, string? via = null)
     {
         if (IsDisabled) return;
         string iso = new DateTimeOffset(DateTime.SpecifyKind(utcNow, DateTimeKind.Utc)).ToString("o", CultureInfo.InvariantCulture);
+        string? cleanVia = string.IsNullOrWhiteSpace(via) ? null : via;
         Mutate(tableKey, rowKey, r =>
         {
             r.ApprovedBy = user; r.ApprovedAt = iso;
             foreach (var f in r.Fields.Values)
-                if (string.IsNullOrWhiteSpace(f.ApprovedBy)) { f.ApprovedBy = user; f.ApprovedAt = iso; }
+                if (string.IsNullOrWhiteSpace(f.ApprovedBy)) { f.ApprovedBy = user; f.ApprovedAt = iso; f.ApprovedVia = cleanVia; }
             r.CreatedBy ??= user; r.CreatedAt ??= iso;
             r.UpdatedBy = user; r.UpdatedAt = iso; r.IsDirty = true;
         });
     }
 
-    public static void UnapproveRow(string tableKey, string rowKey, string user, DateTime utcNow)
+    public static void UnapproveRow(string tableKey, string rowKey, string user, DateTime utcNow, string? via = null)
     {
         if (IsDisabled) return;
         if (!Store().ContainsKey(MakeKey(ResolveTableKey(tableKey), rowKey))) return;
@@ -259,7 +261,7 @@ public static class ProvenanceTracker
         Mutate(tableKey, rowKey, r =>
         {
             r.ApprovedBy = null; r.ApprovedAt = null;
-            foreach (var f in r.Fields.Values) { f.ApprovedBy = null; f.ApprovedAt = null; }
+            foreach (var f in r.Fields.Values) { f.ApprovedBy = null; f.ApprovedAt = null; f.ApprovedVia = null; }
             r.UpdatedBy = user; r.UpdatedAt = iso; r.IsDirty = true;
         });
     }
