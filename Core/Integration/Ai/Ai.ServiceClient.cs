@@ -41,6 +41,7 @@ public static class AiServiceClient
         [JsonPropertyName("turn_index")] public int TurnIndex { get; set; }
         [JsonPropertyName("help_context")] public string? HelpContext { get; set; }
         [JsonPropertyName("recent_errors_context")] public string? RecentErrorsContext { get; set; }
+        [JsonPropertyName("recent_activity_context")] public string? RecentActivityContext { get; set; }
         [JsonPropertyName("available_commands")] public List<CommandItemDto>? AvailableCommands { get; set; }
     }
 
@@ -82,6 +83,8 @@ public static class AiServiceClient
         [JsonPropertyName("target_date")] public string? TargetDate { get; set; }
         [JsonPropertyName("sort")] public SortDto? Sort { get; set; }
         [JsonPropertyName("hidden_columns")] public List<string>? HiddenColumns { get; set; }
+        [JsonPropertyName("sheet")] public string? Sheet { get; set; }
+        [JsonPropertyName("table")] public string? Table { get; set; }
     }
 
     private sealed class AskResponseDto
@@ -105,6 +108,64 @@ public static class AiServiceClient
         [JsonPropertyName("mentioned_names")] public List<string>? MentionedNames { get; set; }
         [JsonPropertyName("body")] public string? Body { get; set; }
         [JsonPropertyName("priority")] public string? Priority { get; set; }
+        [JsonPropertyName("file_ids")] public List<long>? FileIds { get; set; }
+        [JsonPropertyName("relative_paths")] public List<string>? RelativePaths { get; set; }
+        [JsonPropertyName("watch_id")] public int? WatchId { get; set; }
+        [JsonPropertyName("watch_sql")] public string? WatchSql { get; set; }
+        [JsonPropertyName("watch_label")] public string? WatchLabel { get; set; }
+        [JsonPropertyName("watch_channel")] public string? WatchChannel { get; set; }
+        [JsonPropertyName("watch_mode")] public string? WatchMode { get; set; }
+        [JsonPropertyName("watch_interval_minutes")] public int? WatchIntervalMinutes { get; set; }
+        [JsonPropertyName("watch_expires_days")] public int? WatchExpiresDays { get; set; }
+    }
+
+    private sealed class CreateWatchRequestDto
+    {
+        [JsonPropertyName("label")] public string Label { get; set; } = string.Empty;
+        [JsonPropertyName("query_sql")] public string QuerySql { get; set; } = string.Empty;
+        [JsonPropertyName("channel")] public string Channel { get; set; } = string.Empty;
+        [JsonPropertyName("mode")] public string Mode { get; set; } = string.Empty;
+        [JsonPropertyName("interval_minutes")] public int? IntervalMinutes { get; set; }
+        [JsonPropertyName("expires_days")] public int? ExpiresDays { get; set; }
+    }
+
+    private sealed class CreateWatchResponseDto
+    {
+        [JsonPropertyName("ok")] public bool Ok { get; set; }
+        [JsonPropertyName("watch_id")] public int? WatchId { get; set; }
+        [JsonPropertyName("baseline_count")] public int? BaselineCount { get; set; }
+        [JsonPropertyName("message")] public string? Message { get; set; }
+        [JsonPropertyName("error_message")] public string? ErrorMessage { get; set; }
+        [JsonPropertyName("detail")] public string? Detail { get; set; }
+    }
+
+    private sealed class CancelWatchRequestDto
+    {
+        [JsonPropertyName("watch_id")] public int WatchId { get; set; }
+    }
+
+    private sealed class CancelWatchResponseDto
+    {
+        [JsonPropertyName("ok")] public bool Ok { get; set; }
+        [JsonPropertyName("watch_id")] public int? WatchId { get; set; }
+        [JsonPropertyName("message")] public string? Message { get; set; }
+        [JsonPropertyName("error_message")] public string? ErrorMessage { get; set; }
+        [JsonPropertyName("detail")] public string? Detail { get; set; }
+    }
+
+    private sealed class ReevaluateFilesRequestDto
+    {
+        [JsonPropertyName("manager_key")] public string ManagerKey { get; set; } = string.Empty;
+        [JsonPropertyName("file_ids")] public List<long> FileIds { get; set; } = new();
+        [JsonPropertyName("relative_paths")] public List<string> RelativePaths { get; set; } = new();
+    }
+
+    private sealed class ReevaluateFilesResponseDto
+    {
+        [JsonPropertyName("manager_key")] public string? ManagerKey { get; set; }
+        [JsonPropertyName("queued_count")] public int QueuedCount { get; set; }
+        [JsonPropertyName("message")] public string? Message { get; set; }
+        [JsonPropertyName("detail")] public string? Detail { get; set; }
     }
 
     private sealed class PostCommentRequestDto
@@ -138,7 +199,7 @@ public static class AiServiceClient
         int userId, string question, string surface, IReadOnlyList<AiChatTurn>? history,
         string? activeWorkbookContext, Guid sessionId, int turnIndex, string? helpContext,
         CancellationToken ct = default, string? recentErrorsContext = null,
-        IReadOnlyList<AiCommandItem>? availableCommands = null)
+        IReadOnlyList<AiCommandItem>? availableCommands = null, string? recentActivityContext = null)
     {
         try
         {
@@ -155,6 +216,7 @@ public static class AiServiceClient
                 TurnIndex = turnIndex,
                 HelpContext = helpContext,
                 RecentErrorsContext = string.IsNullOrWhiteSpace(recentErrorsContext) ? null : recentErrorsContext,
+                RecentActivityContext = string.IsNullOrWhiteSpace(recentActivityContext) ? null : recentActivityContext,
                 AvailableCommands = availableCommands is { Count: > 0 }
                     ? availableCommands.Select(c => new CommandItemDto { Id = c.Id, Label = c.Label, Manager = c.Manager, Tier = c.Tier, Description = c.Description }).ToList()
                     : null
@@ -245,6 +307,113 @@ public static class AiServiceClient
         catch (Exception ex)
         {
             AppLogger.Warn($"[AiService] post-comment failed ({ex.GetType().Name}: {ex.Message})");
+            return (false, ex.Message);
+        }
+    }
+
+    public static async Task<(bool Ok, string Message)> CreateWatchAsync(int userId, AiPendingAction action, CancellationToken ct = default)
+    {
+        try
+        {
+            if (ServerEnvironment.IsOffline) return (false, "Offline.");
+            var (baseUrl, token) = AiSettingsRepository.GetAiServiceConfig();
+            if (string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(token)) return (false, "AI service is not configured.");
+
+            var dto = new CreateWatchRequestDto
+            {
+                Label = action.WatchLabel ?? string.Empty,
+                QuerySql = action.WatchSql ?? string.Empty,
+                Channel = action.WatchChannel ?? string.Empty,
+                Mode = action.WatchMode ?? string.Empty,
+                IntervalMinutes = action.WatchIntervalMinutes,
+                ExpiresDays = action.WatchExpiresDays
+            };
+            using var req = BuildRequest(baseUrl + "/internal/ai/create-watch", token, userId, dto);
+            using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+            string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            CreateWatchResponseDto? r = null;
+            try { r = JsonSerializer.Deserialize<CreateWatchResponseDto>(body, _json); } catch { }
+            if (!resp.IsSuccessStatusCode || r is { Ok: false })
+            {
+                string err = r?.ErrorMessage ?? r?.Detail ?? $"HTTP {(int)resp.StatusCode}";
+                AppLogger.Warn($"[AiService] create-watch failed: {err}");
+                return (false, err);
+            }
+            return (true, !string.IsNullOrWhiteSpace(r?.Message) ? r!.Message! : $"Alert #{r?.WatchId} enabled.");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[AiService] create-watch failed ({ex.GetType().Name}: {ex.Message})");
+            return (false, ex.Message);
+        }
+    }
+
+    public static async Task<(bool Ok, string Message)> CancelWatchAsync(int userId, AiPendingAction action, CancellationToken ct = default)
+    {
+        try
+        {
+            if (ServerEnvironment.IsOffline) return (false, "Offline.");
+            var (baseUrl, token) = AiSettingsRepository.GetAiServiceConfig();
+            if (string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(token)) return (false, "AI service is not configured.");
+            if (action.WatchId is not int watchId) return (false, "Missing watch id.");
+
+            var dto = new CancelWatchRequestDto { WatchId = watchId };
+            using var req = BuildRequest(baseUrl + "/internal/ai/cancel-watch", token, userId, dto);
+            using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+            string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            CancelWatchResponseDto? r = null;
+            try { r = JsonSerializer.Deserialize<CancelWatchResponseDto>(body, _json); } catch { }
+            if (!resp.IsSuccessStatusCode || r is { Ok: false })
+            {
+                string err = r?.ErrorMessage ?? r?.Detail ?? $"HTTP {(int)resp.StatusCode}";
+                AppLogger.Warn($"[AiService] cancel-watch failed: {err}");
+                return (false, err);
+            }
+            return (true, !string.IsNullOrWhiteSpace(r?.Message) ? r!.Message! : $"Alert #{watchId} stopped.");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[AiService] cancel-watch failed ({ex.GetType().Name}: {ex.Message})");
+            return (false, ex.Message);
+        }
+    }
+
+    public static async Task<(bool Ok, string Message)> ReevaluateFilesAsync(int userId, AiPendingAction action, CancellationToken ct = default)
+    {
+        try
+        {
+            if (ServerEnvironment.IsOffline) return (false, "Offline.");
+            var (baseUrl, token) = AiSettingsRepository.GetAiServiceConfig();
+            if (string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(token)) return (false, "AI service is not configured.");
+
+            var dto = new ReevaluateFilesRequestDto
+            {
+                ManagerKey = action.ManagerKey,
+                FileIds = action.FileIds ?? new List<long>(),
+                RelativePaths = action.RelativePaths ?? new List<string>()
+            };
+            using var req = BuildRequest(baseUrl + "/internal/ai-data/reevaluate-files", token, userId, dto);
+            using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+            string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            if (resp.StatusCode == System.Net.HttpStatusCode.Unauthorized || resp.StatusCode == System.Net.HttpStatusCode.Forbidden)
+                return (false, "You do not have edit access to re-evaluate files in this manager.");
+            ReevaluateFilesResponseDto? r = null;
+            try { r = JsonSerializer.Deserialize<ReevaluateFilesResponseDto>(body, _json); } catch { }
+            if (!resp.IsSuccessStatusCode)
+            {
+                string err = r?.Detail ?? r?.Message ?? $"HTTP {(int)resp.StatusCode}";
+                AppLogger.Warn($"[AiService] reevaluate-files failed: {err}");
+                return (false, err);
+            }
+            int queued = r?.QueuedCount ?? 0;
+            return (true, string.IsNullOrWhiteSpace(r?.Message) ? $"Queued {queued} file(s) for AI re-evaluation." : r!.Message!);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[AiService] reevaluate-files failed ({ex.GetType().Name}: {ex.Message})");
             return (false, ex.Message);
         }
     }
@@ -369,8 +538,11 @@ public static class AiServiceClient
             }
             string? date = string.IsNullOrWhiteSpace(d.TargetDate) ? null : d.TargetDate.Trim();
             var hidden = d.HiddenColumns?.Select(h => (h ?? string.Empty).Trim()).Where(h => h.Length > 0).ToList();
+            string? targetSheet = string.IsNullOrWhiteSpace(d.Sheet) ? null : d.Sheet.Trim();
+            string? targetTable = string.IsNullOrWhiteSpace(d.Table) ? null : d.Table.Trim();
             action = new AiDisplayAction(d.Manager.Trim().ToLowerInvariant(), d.ProjectIds ?? new List<string>(), date, null, sort,
-                HiddenColumns: hidden is { Count: > 0 } ? hidden : null);
+                HiddenColumns: hidden is { Count: > 0 } ? hidden : null,
+                TargetSheet: targetSheet, TargetTable: targetTable);
         }
 
         AiPendingAction? pending = null;
@@ -378,7 +550,9 @@ public static class AiServiceClient
         if (p != null && !string.IsNullOrWhiteSpace(p.ActionType))
             pending = new AiPendingAction(p.ActionType.Trim(), (p.ManagerKey ?? string.Empty).Trim().ToLowerInvariant(),
                 p.RecordKey ?? string.Empty, p.MentionedUserIds ?? new List<int>(), p.MentionedNames ?? new List<string>(),
-                p.Body ?? string.Empty, string.IsNullOrWhiteSpace(p.Priority) ? "normal" : p.Priority!);
+                p.Body ?? string.Empty, string.IsNullOrWhiteSpace(p.Priority) ? "normal" : p.Priority!,
+                p.FileIds, p.RelativePaths, p.WatchId, p.WatchSql, p.WatchLabel, p.WatchChannel, p.WatchMode,
+                p.WatchIntervalMinutes, p.WatchExpiresDays);
 
         AiCommandAction? command = null;
         var c = r.CommandAction;

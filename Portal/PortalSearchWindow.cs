@@ -456,9 +456,9 @@ public sealed class PortalSearchWindow : Form
         {
             int pad = S(12);
             int maxW = Math.Max(S(220), (int)(avail * 0.8));
-            var sz = TextRenderer.MeasureText(Norm(text), _fBody, new Size(maxW - 2 * pad, int.MaxValue / 4), MeasureFlags);
+            var sz = body.GetPreferredSize(new Size(Math.Max(S(20), maxW - 2 * pad), 0));
             body.Location = new Point(pad, pad);
-            body.Size = new Size(sz.Width + S(6), sz.Height + S(2));
+            body.Size = new Size(sz.Width + S(2), sz.Height + S(2));
             bubble.Size = new Size(body.Width + 2 * pad, body.Height + 2 * pad);
             var hs = hdr.PreferredSize;
             hdr.Location = new Point(Math.Max(0, avail - hs.Width), 0);
@@ -473,6 +473,7 @@ public sealed class PortalSearchWindow : Form
     {
         try { AiManagerDisplayDispatcher.WritePendingIntent(AttachChatHandoff(a)); } catch { }
         _launchManager(a.ManagerKey);
+        try { if (!IsDisposed) Close(); } catch { }
     }
 
     private AiDisplayAction AttachChatHandoff(AiDisplayAction action)
@@ -486,7 +487,9 @@ public sealed class PortalSearchWindow : Form
     {
         var root = NewCardRoot();
         var hdr = NewHeaderLabel($"{Loc.T("aiSearch.assistantTitle")} · {DateTime.Now:HH:mm}", Color.White);
-        var txt = NewSelectableText(text);
+        var shownText = Norm(text);
+        var txt = SKSB_App.Core.RuntimeUI.AiSearch.AiMarkdownText.Create(shownText, _fBody, Ink, Color.White);
+        txt.MouseWheel += (s, e) => ScrollThread(e.Delta);
         root.Controls.Add(hdr);
         root.Controls.Add(txt);
 
@@ -523,6 +526,39 @@ public sealed class PortalSearchWindow : Form
                     var (ok, msg) = await AiServiceClient.PostCommentWithFallbackAsync(_userId, captured);
                     lp.Text = ok ? "✓ Posted — " + msg : msg;
                     if (ok) bc.Text = "✓ Posted";
+                    else bc.Enabled = bx.Enabled = true;
+                }
+                catch (Exception ex) { lp.Text = ex.Message; bc.Enabled = bx.Enabled = true; }
+            };
+            bx.Click += (s, e) => { bc.Enabled = bx.Enabled = false; lp.Text = "Cancelled"; };
+            root.Controls.Add(lblPending);
+            root.Controls.Add(btnConfirm);
+            root.Controls.Add(btnCancel);
+        }
+        else if (pendingAction != null && string.Equals(pendingAction.ActionType, "reevaluate_files", StringComparison.OrdinalIgnoreCase))
+        {
+            var captured = pendingAction;
+            string label = !string.IsNullOrWhiteSpace(captured.Body)
+                ? captured.Body
+                : $"Re-evaluate unmatched files in {ManagerDisplay(captured.ManagerKey)}"
+                  + (captured.FileIds is { Count: > 0 } ? $" ({captured.FileIds.Count} file(s))" : string.Empty);
+            lblPending = new Label
+            {
+                Text = label,
+                AutoSize = false, Font = _fBody, ForeColor = Ink, BackColor = Color.White, UseMnemonic = false
+            };
+            btnConfirm = MakeButton("Confirm & Re-evaluate", Color.FromArgb(22, 163, 74), Color.White, Color.Empty, Color.FromArgb(21, 128, 61), bold: true);
+            btnCancel = MakeButton("Cancel", Color.White, Ink, BorderGray, IndigoSoft);
+            var bc = btnConfirm; var bx = btnCancel; var lp = lblPending;
+            bc.Click += async (s, e) =>
+            {
+                bc.Enabled = bx.Enabled = false;
+                lp.Text = "Queuing re-evaluation…";
+                try
+                {
+                    var (ok, msg) = await AiServiceClient.ReevaluateFilesAsync(_userId, captured);
+                    lp.Text = ok ? "✓ " + msg : msg;
+                    if (ok) bc.Text = "✓ Queued";
                     else bc.Enabled = bx.Enabled = true;
                 }
                 catch (Exception ex) { lp.Text = ex.Message; bc.Enabled = bx.Enabled = true; }
@@ -655,7 +691,7 @@ public sealed class PortalSearchWindow : Form
             y += hs.Height + S(4);
 
             txt.Location = new Point(x0, y);
-            txt.Size = new Size(w, MeasureH(txt.Text, _fBody, w - S(8)) + S(6));
+            txt.Size = new Size(w, MeasureH(SKSB_App.Core.RuntimeUI.AiSearch.AiMarkdownText.StripForMeasure(shownText), _fBody, w - S(8)) + S(6));
             y += txt.Height + S(6);
 
             if (btnAction != null)
@@ -668,7 +704,7 @@ public sealed class PortalSearchWindow : Form
                 lblPending.Location = new Point(x0, y);
                 lblPending.Size = new Size(w, MeasureH(lblPending.Text, _fBody, w - S(8)) + S(4));
                 y += lblPending.Height + S(4);
-                btnConfirm.Size = new Size(TextRenderer.MeasureText("Confirm & Post Comment", _fBody).Width + S(32), S(28));
+                btnConfirm.Size = new Size(TextRenderer.MeasureText(btnConfirm.Text.Length > "Confirm & Post Comment".Length ? btnConfirm.Text : "Confirm & Post Comment", _fBody).Width + S(32), S(28));
                 btnCancel.Size = new Size(S(80), S(28));
                 btnConfirm.Location = new Point(x0, y);
                 btnCancel.Location = new Point(x0 + btnConfirm.Width + S(8), y);

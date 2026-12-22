@@ -73,13 +73,13 @@ public class CommentsTaskPaneControl : UserControl, ICommentsTaskPaneControl
     // =========================================================================
     // 3. CONTROLS
     // =========================================================================
-    private readonly Panel _header = new();
+    private readonly TableLayoutPanel _header = new();
     private readonly Label _titleLabel = new();
     private readonly Label _subtitleLabel = new();
     private readonly Label _statusPill = new();
     private readonly Button _refreshButton = new();
 
-    private readonly Panel _filterPanel = new();
+    private readonly TableLayoutPanel _filterPanel = new();
     private readonly Button[] _scopeButtons = { new(), new(), new() };
     private readonly ComboBox _statusCombo = new();
     private readonly Label _selectionLabel = new();
@@ -88,11 +88,11 @@ public class CommentsTaskPaneControl : UserControl, ICommentsTaskPaneControl
     private readonly FlowLayoutPanel _feed = new();
     private readonly Label _emptyLabel = new();
 
-    private readonly Panel _composer = new();
-    private readonly Panel _replyBanner = new();
+    private readonly TableLayoutPanel _composer = new();
+    private readonly FlowLayoutPanel _replyBanner = new();
     private readonly Label _replyLabel = new();
     private readonly LinkLabel _replyCancel = new();
-    private readonly Panel _scopeRow = new();
+    private readonly TableLayoutPanel _scopeRow = new();
     private readonly Label _scopeCaption = new();
     private readonly ComboBox _scopeCombo = new();
     private readonly Label _errorLabel = new();
@@ -108,13 +108,35 @@ public class CommentsTaskPaneControl : UserControl, ICommentsTaskPaneControl
     public CommentsTaskPaneControl()
     {
         AutoScaleMode = AutoScaleMode.Dpi;
+        AutoScaleDimensions = new SizeF(96f, 96f);
         Font = new Font("Segoe UI", 9f);
         BackColor = PaneBack;
         ForeColor = TextPrimary;
-        MinimumSize = new Size(260, 300);
+        MinimumSize = new Size(S(260), S(300));
         BuildLayout();
         RefreshLanguage();
         ApplyComposerState();
+    }
+
+    private int S(int v) => (int)Math.Round(v * DeviceDpi / 96.0);
+
+    private static void ConfigureStack(TableLayoutPanel t, DockStyle dock)
+    {
+        t.Dock = dock;
+        t.AutoSize = true;
+        t.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        t.ColumnCount = 1;
+        t.RowCount = 0;
+        t.Margin = new Padding(0);
+        t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+    }
+
+    private static void AddRow(TableLayoutPanel t, Control c)
+    {
+        t.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        c.Dock = DockStyle.Fill;
+        t.Controls.Add(c, 0, t.RowCount);
+        t.RowCount++;
     }
 
     private static string T(string key, string fallback, params object[] args)
@@ -152,14 +174,19 @@ public class CommentsTaskPaneControl : UserControl, ICommentsTaskPaneControl
         SuspendLayout();
 
         // ---- Composer (bottom) ----
-        _composer.Dock = DockStyle.Bottom;
+        ConfigureStack(_composer, DockStyle.Bottom);
         _composer.BackColor = CardBack;
-        _composer.Padding = new Padding(8, 8, 8, 8);
-        _composer.Paint += (_, e) => e.Graphics.DrawLine(new Pen(CardBorder), 0, 0, _composer.Width, 0);
+        _composer.Padding = new Padding(S(8));
+        _composer.Paint += (_, e) => { using var pen = new Pen(CardBorder); e.Graphics.DrawLine(pen, 0, 0, _composer.Width, 0); };
+        _composer.Resize += (_, _) =>
+        {
+            int w = Math.Max(S(40), _composer.ClientSize.Width - _composer.Padding.Horizontal);
+            _errorLabel.MaximumSize = new Size(w, 0);
+        };
 
         _postButton.Text = "Post";
         _postButton.Dock = DockStyle.Right;
-        _postButton.Width = 64;
+        _postButton.Width = S(64);
         _postButton.FlatStyle = FlatStyle.Flat;
         _postButton.FlatAppearance.BorderSize = 0;
         _postButton.BackColor = Accent;
@@ -170,7 +197,7 @@ public class CommentsTaskPaneControl : UserControl, ICommentsTaskPaneControl
 
         _input.Multiline = true;
         _input.MaxLength = 2000;
-        _input.Height = 64;
+        _input.Height = S(64);
         _input.Dock = DockStyle.Fill;
         _input.ScrollBars = ScrollBars.Vertical;
         _input.PlaceholderText = "Add a comment... (Ctrl+Enter to post)";
@@ -180,51 +207,57 @@ public class CommentsTaskPaneControl : UserControl, ICommentsTaskPaneControl
             if (e.Control && e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; PostFromComposer(); }
         };
 
-        var inputRow = new Panel { Dock = DockStyle.Top, Height = 64 };
+        var inputRow = new Panel { Height = S(64), Margin = new Padding(0) };
         inputRow.Controls.Add(_input);
-        inputRow.Controls.Add(new Panel { Dock = DockStyle.Right, Width = 6 });
+        inputRow.Controls.Add(new Panel { Dock = DockStyle.Right, Width = S(6) });
         inputRow.Controls.Add(_postButton);
         // Dock order: Right controls added after Fill so they claim space first.
         _input.BringToFront();
 
-        _errorLabel.Dock = DockStyle.Top;
-        _errorLabel.AutoSize = false;
-        _errorLabel.Height = 0;
+        _errorLabel.AutoSize = true;
         _errorLabel.ForeColor = DangerText;
+        _errorLabel.Padding = new Padding(0, S(2), 0, S(4));
+        _errorLabel.Margin = new Padding(0);
         _errorLabel.Visible = false;
 
-        _scopeRow.Dock = DockStyle.Top;
-        _scopeRow.Height = 28;
+        _scopeRow.ColumnCount = 2;
+        _scopeRow.RowCount = 1;
+        _scopeRow.AutoSize = true;
+        _scopeRow.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        _scopeRow.Padding = new Padding(0, 0, 0, S(4));
+        _scopeRow.Margin = new Padding(0);
+        _scopeRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _scopeRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        _scopeRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         _scopeCaption.AutoSize = true;
-        _scopeCaption.Location = new Point(0, 6);
+        _scopeCaption.Anchor = AnchorStyles.Left;
+        _scopeCaption.Margin = new Padding(0, 0, S(6), 0);
         _scopeCaption.ForeColor = TextMuted;
         _scopeCombo.DropDownStyle = ComboBoxStyle.DropDownList;
-        _scopeCombo.Location = new Point(70, 2);
-        _scopeCombo.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-        _scopeCombo.Width = 200;
-        _scopeRow.Controls.Add(_scopeCaption);
-        _scopeRow.Controls.Add(_scopeCombo);
-        _scopeRow.Resize += (_, _) => _scopeCombo.Width = Math.Max(80, _scopeRow.ClientSize.Width - _scopeCombo.Left);
+        _scopeCombo.Dock = DockStyle.Fill;
+        _scopeCombo.Margin = new Padding(0);
+        _scopeRow.Controls.Add(_scopeCaption, 0, 0);
+        _scopeRow.Controls.Add(_scopeCombo, 1, 0);
 
-        _replyBanner.Dock = DockStyle.Top;
-        _replyBanner.Height = 26;
+        _replyBanner.AutoSize = true;
+        _replyBanner.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        _replyBanner.WrapContents = true;
+        _replyBanner.Margin = new Padding(0, 0, 0, S(4));
         _replyBanner.Visible = false;
         _replyLabel.AutoSize = true;
-        _replyLabel.Location = new Point(0, 5);
+        _replyLabel.Margin = new Padding(0, 0, S(10), 0);
         _replyLabel.ForeColor = Accent;
         _replyLabel.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
         _replyCancel.AutoSize = true;
-        _replyCancel.Location = new Point(200, 5);
+        _replyCancel.Margin = new Padding(0);
         _replyCancel.LinkClicked += (_, _) => { _replyToComment = null; ApplyComposerState(); };
         _replyBanner.Controls.Add(_replyLabel);
         _replyBanner.Controls.Add(_replyCancel);
-        _replyBanner.Layout += (_, _) => _replyCancel.Left = _replyLabel.Right + 10;
 
-        _composer.Height = 8 + 26 + 28 + 64 + 8 + 4;
-        _composer.Controls.Add(inputRow);
-        _composer.Controls.Add(_errorLabel);
-        _composer.Controls.Add(_scopeRow);
-        _composer.Controls.Add(_replyBanner);
+        AddRow(_composer, _replyBanner);
+        AddRow(_composer, _scopeRow);
+        AddRow(_composer, _errorLabel);
+        AddRow(_composer, inputRow);
 
         // ---- Feed (fill) ----
         _feed.Dock = DockStyle.Fill;
@@ -232,7 +265,7 @@ public class CommentsTaskPaneControl : UserControl, ICommentsTaskPaneControl
         _feed.BackColor = PaneBack;
         _feed.FlowDirection = FlowDirection.TopDown;
         _feed.WrapContents = false;
-        _feed.Padding = new Padding(8, 6, 8, 6);
+        _feed.Padding = new Padding(S(8), S(6), S(8), S(6));
         _feed.SizeChanged += (_, _) =>
         {
             int w = FeedInnerWidth();
@@ -241,25 +274,30 @@ public class CommentsTaskPaneControl : UserControl, ICommentsTaskPaneControl
 
         _emptyLabel.AutoSize = true;
         _emptyLabel.ForeColor = TextMuted;
-        _emptyLabel.Margin = new Padding(4, 12, 4, 0);
+        _emptyLabel.Margin = new Padding(S(4), S(12), S(4), 0);
 
         // ---- Offline banner ----
         _offlineBanner.Dock = DockStyle.Top;
-        _offlineBanner.AutoSize = false;
-        _offlineBanner.Height = 44;
+        _offlineBanner.AutoSize = true;
+        _offlineBanner.MinimumSize = new Size(0, S(28));
         _offlineBanner.BackColor = BannerBack;
         _offlineBanner.ForeColor = BannerFore;
-        _offlineBanner.Padding = new Padding(8, 4, 8, 4);
+        _offlineBanner.Padding = new Padding(S(8), S(4), S(8), S(4));
         _offlineBanner.Visible = false;
+        _offlineBanner.Resize += (_, _) =>
+        {
+            var max = new Size(Math.Max(S(40), _offlineBanner.Width), 0);
+            if (_offlineBanner.MaximumSize != max) _offlineBanner.MaximumSize = max;
+        };
 
         // ---- Filter panel ----
-        _filterPanel.Dock = DockStyle.Top;
-        _filterPanel.Height = 94;
+        ConfigureStack(_filterPanel, DockStyle.Top);
         _filterPanel.BackColor = CardBack;
-        _filterPanel.Padding = new Padding(8, 6, 8, 6);
-        _filterPanel.Paint += (_, e) => e.Graphics.DrawLine(new Pen(CardBorder), 0, _filterPanel.Height - 1, _filterPanel.Width, _filterPanel.Height - 1);
+        _filterPanel.Padding = new Padding(S(8), S(6), S(8), S(6));
+        _filterPanel.Paint += (_, e) => { using var pen = new Pen(CardBorder); e.Graphics.DrawLine(pen, 0, _filterPanel.Height - 1, _filterPanel.Width, _filterPanel.Height - 1); };
+        _filterPanel.Resize += (_, _) => _filterPanel.Invalidate();
 
-        var scopeFlow = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 28, WrapContents = false, FlowDirection = FlowDirection.LeftToRight };
+        var scopeFlow = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, FlowDirection = FlowDirection.LeftToRight, Margin = new Padding(0) };
         for (int i = 0; i < _scopeButtons.Length; i++)
         {
             var b = _scopeButtons[i];
@@ -268,64 +306,75 @@ public class CommentsTaskPaneControl : UserControl, ICommentsTaskPaneControl
             b.FlatAppearance.BorderColor = CardBorder;
             b.AutoSize = true;
             b.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            b.Margin = new Padding(0, 0, 4, 0);
+            b.Margin = new Padding(0, 0, S(4), 0);
             b.Cursor = Cursors.Hand;
             b.Click += (_, _) => { _scopeFilter = filter; UpdateScopeButtons(); RenderFeed(); };
             scopeFlow.Controls.Add(b);
         }
 
         _statusCombo.DropDownStyle = ComboBoxStyle.DropDownList;
-        _statusCombo.Dock = DockStyle.Top;
+        _statusCombo.Margin = new Padding(0, S(4), 0, S(4));
         _statusCombo.SelectedIndexChanged += (_, _) => { if (_suppressUi) return; UpdateScopeButtons(); RenderFeed(); };
 
-        _selectionLabel.Dock = DockStyle.Top;
         _selectionLabel.AutoSize = false;
-        _selectionLabel.Height = 20;
+        _selectionLabel.Height = Math.Max(S(20), _selectionLabel.Font.Height + S(4));
+        _selectionLabel.Margin = new Padding(0);
         _selectionLabel.ForeColor = TextMuted;
         _selectionLabel.AutoEllipsis = true;
         _selectionLabel.TextAlign = ContentAlignment.MiddleLeft;
 
-        // Dock-top controls stack in reverse add order.
-        _filterPanel.Controls.Add(_selectionLabel);
-        _filterPanel.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 4 });
-        _filterPanel.Controls.Add(_statusCombo);
-        _filterPanel.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 4 });
-        _filterPanel.Controls.Add(scopeFlow);
+        AddRow(_filterPanel, scopeFlow);
+        AddRow(_filterPanel, _statusCombo);
+        AddRow(_filterPanel, _selectionLabel);
 
         // ---- Header ----
         _header.Dock = DockStyle.Top;
-        _header.Height = 52;
+        _header.AutoSize = true;
+        _header.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        _header.ColumnCount = 2;
+        _header.RowCount = 2;
+        _header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        _header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        _header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        _header.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         _header.BackColor = CardBack;
-        _header.Padding = new Padding(8, 6, 8, 4);
+        _header.Padding = new Padding(S(8), S(6), S(8), S(4));
         _titleLabel.Font = new Font("Segoe UI", 10.5f, FontStyle.Bold);
-        _titleLabel.AutoSize = true;
-        _titleLabel.Location = new Point(8, 6);
+        _titleLabel.AutoSize = false;
+        _titleLabel.AutoEllipsis = true;
+        _titleLabel.Dock = DockStyle.Fill;
+        _titleLabel.TextAlign = ContentAlignment.MiddleLeft;
+        _titleLabel.Margin = new Padding(0);
+        _titleLabel.MinimumSize = new Size(0, _titleLabel.Font.Height + S(6));
         _subtitleLabel.AutoSize = true;
         _subtitleLabel.ForeColor = TextMuted;
-        _subtitleLabel.Location = new Point(8, 28);
+        _subtitleLabel.Margin = new Padding(0, S(2), 0, 0);
 
         _refreshButton.Text = "↻";
         _refreshButton.FlatStyle = FlatStyle.Flat;
         _refreshButton.FlatAppearance.BorderColor = CardBorder;
-        _refreshButton.Size = new Size(28, 26);
+        _refreshButton.Size = new Size(S(28), S(26));
         _refreshButton.Cursor = Cursors.Hand;
-        _refreshButton.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        _refreshButton.Margin = new Padding(S(6), 0, 0, 0);
         _refreshButton.Click += (_, _) => TriggerRefresh();
 
         _statusPill.AutoSize = true;
-        _statusPill.Padding = new Padding(6, 1, 6, 1);
+        _statusPill.Padding = new Padding(S(6), S(1), S(6), S(1));
         _statusPill.Font = new Font("Segoe UI", 8f, FontStyle.Bold);
-        _statusPill.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        _statusPill.Margin = new Padding(0, S(4), 0, 0);
 
-        _header.Controls.Add(_titleLabel);
-        _header.Controls.Add(_subtitleLabel);
-        _header.Controls.Add(_statusPill);
-        _header.Controls.Add(_refreshButton);
-        _header.Layout += (_, _) =>
+        var rightFlow = new FlowLayoutPanel
         {
-            _refreshButton.Location = new Point(_header.ClientSize.Width - _refreshButton.Width - 8, 6);
-            _statusPill.Location = new Point(_refreshButton.Left - _statusPill.Width - 6, 9);
+            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false,
+            FlowDirection = FlowDirection.LeftToRight, Margin = new Padding(0), Anchor = AnchorStyles.Right
         };
+        rightFlow.Controls.Add(_statusPill);
+        rightFlow.Controls.Add(_refreshButton);
+
+        _header.Controls.Add(_titleLabel, 0, 0);
+        _header.Controls.Add(rightFlow, 1, 0);
+        _header.Controls.Add(_subtitleLabel, 0, 1);
+        _header.SetColumnSpan(_subtitleLabel, 2);
 
         // Add order for docking: Fill first, then Top/Bottom in reverse visual order.
         Controls.Add(_feed);
@@ -563,7 +612,7 @@ public class CommentsTaskPaneControl : UserControl, ICommentsTaskPaneControl
             CommentScopes.Sheet => $"📄 {root.SheetName}",
             _ => "💬 " + T("comments.general", "General")
         };
-        var link = new LinkLabel { Text = anchorText, AutoSize = true, MaximumSize = new Size(Math.Max(60, inner - 80), 0), Margin = new Padding(0, 0, 6, 0), Enabled = root.ScopeType != CommentScopes.Manager };
+        var link = new LinkLabel { Text = anchorText, AutoSize = true, MaximumSize = new Size(Math.Max(S(60), inner - S(80)), 0), Margin = new Padding(0, 0, 6, 0), Enabled = root.ScopeType != CommentScopes.Manager };
         link.LinkClicked += (_, _) => NavigateRequested?.Invoke(root);
         top.Controls.Add(link);
         top.Controls.Add(StatusBadge(root.Status));
@@ -779,9 +828,8 @@ public class CommentsTaskPaneControl : UserControl, ICommentsTaskPaneControl
     {
         bool has = !string.IsNullOrWhiteSpace(message);
         _errorLabel.Text = message ?? string.Empty;
-        _errorLabel.Height = has ? 32 : 0;
         _errorLabel.Visible = has;
-        _composer.Height = 8 + 26 + 28 + 64 + 8 + 4 + _errorLabel.Height;
+        _composer.PerformLayout();
     }
 
     private void PostFromComposer()

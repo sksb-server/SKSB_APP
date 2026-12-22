@@ -483,6 +483,11 @@ public abstract class ManagerRibbonBase : ExcelRibbon
                 () => ExcelAsyncUtil.QueueAsMacro(() => OnToggleTotalRowClicked(ctl, !GetTotalRowPressed(ctl)))));
         }
 
+        specs.Add(new AiCommandSpec(
+            "current.open_onedrive", () => "Open in OneDrive", current, AiCommandTier.Safe,
+            () => "Open a source file or folder in OneDrive. args: path=<optional relative path>", ManagerAccessLevel.ReadOnly,
+            args => AiManagerDisplayDispatcher.OpenOneDrivePath(args), RequireOnline: true));
+
         AiCommandRegistry.RegisterRange(specs);
         RegisterCustomAiCommands();
     }
@@ -812,6 +817,14 @@ public abstract class ManagerRibbonBase : ExcelRibbon
     }
 
     /// <summary>Navigates the active manager to <paramref name="entityId"/> (no-op when blank or no active ribbon).</summary>
+    protected virtual bool OnAiNavigateToDate(DateOnly targetDate) => false;
+
+    public static bool NavigateToDate(DateOnly targetDate)
+    {
+        try { return _activeRibbon?.OnAiNavigateToDate(targetDate) ?? false; }
+        catch (Exception ex) { AppLogger.Warn($"[ManagerRibbon] NavigateToDate failed: {ex.Message}"); return false; }
+    }
+
     public static void NavigateToEntity(string entityId)
     {
         if (string.IsNullOrWhiteSpace(entityId)) return;

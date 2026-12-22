@@ -44,6 +44,12 @@ public static class AppLogger
                 sb.AppendLine($" Started : {DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}");
                 sb.AppendLine($" Log Path: {LogFilePath}");
                 sb.AppendLine("================================================================================");
+                try
+                {
+                    if (File.Exists(LogFilePath))
+                        File.Copy(LogFilePath, Path.Combine(Path.GetDirectoryName(LogFilePath) ?? string.Empty, "SKSB_Runtime_Trace.prev.log"), true);
+                }
+                catch { }
                 File.WriteAllText(LogFilePath, sb.ToString(), Encoding.UTF8);
             }
             catch { }
@@ -85,8 +91,10 @@ public static class AppLogger
             _inAiErrorCapture = true;
             try
             {
-                SKSB_App.Core.Integration.Ai.AiErrorContextBuffer.Record("AppLogger", "Runtime Error",
-                    ex != null ? $"{message} ({ex.GetType().Name}: {ex.Message})" : message);
+                string details = ex != null ? $"{message} ({ex.GetType().Name}: {ex.Message})" : message;
+                string frames = ex != null ? TopAppFrames(ex.StackTrace, 3) : string.Empty;
+                if (frames.Length > 0) details += "\nAt: " + frames;
+                SKSB_App.Core.Integration.Ai.AiErrorContextBuffer.Record("AppLogger", "Runtime Error", details);
             }
             catch { }
             finally { _inAiErrorCapture = false; }
@@ -104,7 +112,59 @@ public static class AppLogger
         return new LogScope(scopeName, member, file, line);
     }
 
+    /// <summary>Compact "Type.Method <- Type.Method" list of the top SKSB_App stack frames. Never throws.</summary>
+    private static string TopAppFrames(string? stack, int max)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(stack)) return string.Empty;
+            var frames = new List<string>();
+            foreach (string raw in stack.Split('\n'))
+            {
+                string l = raw.Trim();
+                if (!l.StartsWith("at ", StringComparison.Ordinal) || !l.Contains("SKSB_App", StringComparison.Ordinal)) continue;
+                l = l[3..];
+                int paren = l.IndexOf('(');
+                if (paren > 0) l = l[..paren];
+                int ns = l.LastIndexOf("SKSB_App.", StringComparison.Ordinal);
+                if (ns >= 0) l = l[(ns + 9)..];
+                frames.Add(l);
+                if (frames.Count >= max) break;
+            }
+            return string.Join(" <- ", frames);
+        }
+        catch { return string.Empty; }
+    }
+
+    private static void ForwardToAiActivity(string level, string message, string member, string file)
+    {
+        if (_inAiErrorCapture) return;
+        _inAiErrorCapture = true;
+        try
+        {
+            string lvl = level.Trim();
+            if (lvl != "WARN" && lvl != "ERROR" && lvl != "START" && lvl != "END") return;
+            string msg = message ?? string.Empty;
+            int nl = msg.IndexOf('\n');
+            string first = (nl >= 0 ? msg[..nl] : msg).Trim();
+            if (lvl == "ERROR" && nl >= 0)
+            {
+                string frames = TopAppFrames(msg[nl..], 3);
+                if (frames.Length > 0) first += " | At: " + frames;
+            }
+            SKSB_App.Core.Integration.Ai.AiErrorContextBuffer.RecordActivity(lvl, Path.GetFileName(file), member, first);
+        }
+        catch { }
+        finally { _inAiErrorCapture = false; }
+    }
+
     private static void WriteEntry(string level, string message, string member, string file, int line)
+    {
+        WriteEntryCore(level, message, member, file, line);
+        ForwardToAiActivity(level, message, member, file);
+    }
+
+    private static void WriteEntryCore(string level, string message, string member, string file, int line)
     {
         lock (_lock)
         {

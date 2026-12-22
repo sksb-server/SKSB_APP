@@ -185,6 +185,148 @@ public static class AiErrorContextBuffer
     }
 
     // =========================================================================
+    // 2b. ACTIVITY RING BUFFER (START/END/WARN/ERROR trace, scrubbed)
+    // =========================================================================
+    private const int MaxActivityEntries = 20;
+    private const int MaxActivityChars = 280;
+    private static readonly TimeSpan ActivityDedupe = TimeSpan.FromSeconds(3);
+    private const string ActivityFileName = "ai_recent_activity.json";
+    private const string ActivityMutexName = "Local\\SKSB_App_AiRecentActivity";
+    private static readonly object _actLock = new();
+    private static List<ActivityEntry> _actMemory = new();
+
+    private static readonly System.Text.RegularExpressions.Regex _secretRx = new(
+        @"(?i)((?:password|passwd|pwd|token|api[_-]?key|x-api-key|secret|access[_-]?key|client[_-]?secret)\s*[=:]\s*)(""[^""]*""|'[^']*'|[^;\s,&""']+)|(bearer\s+)[A-Za-z0-9\-._~+/=]+",
+        System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    private sealed class ActivityEntry
+    {
+        [JsonPropertyName("utc")] public DateTime Utc { get; set; }
+        [JsonPropertyName("level")] public string Level { get; set; } = string.Empty;
+        [JsonPropertyName("source")] public string Source { get; set; } = string.Empty;
+        [JsonPropertyName("message")] public string Message { get; set; } = string.Empty;
+        [JsonPropertyName("module")] public string? Module { get; set; }
+    }
+
+    private static string Scrub(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return string.Empty;
+        string s = _secretRx.Replace(text, m => m.Groups[3].Success ? m.Groups[3].Value + "[redacted]" : m.Groups[1].Value + "[redacted]");
+        return s;
+    }
+
+    public static void RecordActivity(string level, string source, string member, string message, string? moduleName = null)
+    {
+        try
+        {
+            string lvl = (level ?? string.Empty).Trim().ToUpperInvariant();
+            if (lvl != "START" && lvl != "END" && lvl != "WARN" && lvl != "ERROR") return;
+            string src = string.IsNullOrWhiteSpace(member) ? source : $"{source}:{member}";
+            src = Sanitize(Scrub(src), 80);
+            string msg = Sanitize(Scrub(message), MaxActivityChars).Replace('\n', ' ');
+            string? mod = string.IsNullOrWhiteSpace(moduleName) ? null : Sanitize(moduleName, 60);
+            var entry = new ActivityEntry { Utc = DateTime.UtcNow, Level = lvl, Source = src, Message = msg, Module = mod };
+
+            lock (_actLock)
+            {
+                WithFileLock(ActivityMutexName, () =>
+                {
+                    var list = LoadActivityUnsafe();
+                    PruneActivity(list, entry.Utc);
+                    var last = list.Count > 0 ? list[^1] : null;
+                    if (last != null && last.Level == entry.Level && last.Source == entry.Source && last.Message == entry.Message
+                        && (entry.Utc - last.Utc).Duration() < ActivityDedupe)
+                    { _actMemory = list; return; }
+                    list.Add(entry);
+                    list.Sort((a, b) => a.Utc.CompareTo(b.Utc));
+                    if (list.Count > MaxActivityEntries) list.RemoveRange(0, list.Count - MaxActivityEntries);
+                    _actMemory = list;
+                    SaveActivityUnsafe(list);
+                });
+            }
+        }
+        catch { }
+    }
+
+    public static string? BuildActivityPromptContext(int maxChars = 2500)
+    {
+        try
+        {
+            List<ActivityEntry> list = new();
+            lock (_actLock)
+            {
+                WithFileLock(ActivityMutexName, () =>
+                {
+                    list = LoadActivityUnsafe();
+                    PruneActivity(list, DateTime.UtcNow);
+                    _actMemory = list;
+                });
+            }
+            if (list.Count == 0) return null;
+
+            var lines = new List<string>();
+            foreach (var e in list.OrderBy(e => e.Utc))
+            {
+                string status = e.Level switch { "END" => "[OK]", "WARN" => "[WARN]", "ERROR" => "[FAILED]", _ => "[STARTED]" };
+                string mod = string.IsNullOrWhiteSpace(e.Module) ? string.Empty : $" [{e.Module}]";
+                lines.Add($"[{e.Utc.ToLocalTime():HH:mm:ss}] {status}{mod} {e.Source}: {e.Message}".TrimEnd());
+            }
+            // Keep newest lines that fit, emit chronologically.
+            var kept = new List<string>();
+            int total = 0;
+            for (int i = lines.Count - 1; i >= 0; i--)
+            {
+                string l = lines[i];
+                if (total + l.Length + 1 > maxChars) break;
+                kept.Add(l);
+                total += l.Length + 1;
+            }
+            kept.Reverse();
+            string result = string.Join("\n", kept).Trim();
+            return result.Length == 0 ? null : result;
+        }
+        catch { return null; }
+    }
+
+    private static void PruneActivity(List<ActivityEntry> list, DateTime nowUtc)
+    {
+        list.RemoveAll(e => e == null || nowUtc - e.Utc > Ttl || e.Utc - nowUtc > TimeSpan.FromMinutes(5));
+        if (list.Count > MaxActivityEntries)
+        {
+            list.Sort((a, b) => a.Utc.CompareTo(b.Utc));
+            list.RemoveRange(0, list.Count - MaxActivityEntries);
+        }
+    }
+
+    private static List<ActivityEntry> LoadActivityUnsafe()
+    {
+        try
+        {
+            string path = Path.Combine(FolderRegistry.Data.EnsureExists(), ActivityFileName);
+            if (!File.Exists(path)) return new List<ActivityEntry>(_actMemory);
+            string json = File.ReadAllText(path, Encoding.UTF8);
+            if (string.IsNullOrWhiteSpace(json)) return new List<ActivityEntry>();
+            return JsonSerializer.Deserialize<List<ActivityEntry>>(json, _json)?.Where(e => e != null).ToList() ?? new List<ActivityEntry>();
+        }
+        catch { return new List<ActivityEntry>(_actMemory); }
+    }
+
+    private static void SaveActivityUnsafe(List<ActivityEntry> list)
+    {
+        string? tmp = null;
+        try
+        {
+            string path = Path.Combine(FolderRegistry.Data.EnsureExists(), ActivityFileName);
+            tmp = path + "." + System.Environment.ProcessId + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(list, _json), new UTF8Encoding(false));
+            File.Move(tmp, path, overwrite: true);
+            tmp = null;
+        }
+        catch { }
+        finally { if (tmp != null) { try { File.Delete(tmp); } catch { } } }
+    }
+
+    // =========================================================================
     // 3. FORMATTING HELPERS
     // =========================================================================
     private static string DescribeSample(ImportSkippedRecord r)
@@ -246,7 +388,9 @@ public static class AiErrorContextBuffer
     }
 
     /// <summary>Runs <paramref name="action"/> under a short cross-process named mutex; runs it anyway if the mutex is unavailable.</summary>
-    private static void WithFileLock(Action action)
+    private static void WithFileLock(Action action) => WithFileLock(MutexName, action);
+
+    private static void WithFileLock(string mutexName, Action action)
     {
         Mutex? mutex = null;
         bool owned = false;
@@ -254,7 +398,7 @@ public static class AiErrorContextBuffer
         {
             try
             {
-                mutex = new Mutex(false, MutexName);
+                mutex = new Mutex(false, mutexName);
                 try { owned = mutex.WaitOne(250); }
                 catch (AbandonedMutexException) { owned = true; }
             }

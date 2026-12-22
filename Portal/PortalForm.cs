@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Text.Json;
 using SKSB_App.Core.Bootstrap.Storage;
 using SKSB_App.Core.Integration.Ai;
+using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Integration.Notifications;
@@ -280,6 +281,7 @@ public class PortalForm : Form
         _openManagersTimer.Tick += (_, _) =>
         {
             if (!IsDisposed && Visible && WindowState != FormWindowState.Minimized) RefreshOpenManagers();
+            if (!IsDisposed) CheckPendingAiLaunchRequest();
         };
         _openManagersTimer.Start();
         CollectiveDictionaryRepository.SyncFromServerInBackground();
@@ -339,6 +341,9 @@ public class PortalForm : Form
                     if (!AppLanguageInfo.All.Any(l => AppLanguageInfo.ToCode(l) == normalized)) return;
                     RunOnUi(() => { Loc.SetLanguage(AppLanguageInfo.FromCode(normalized)); ApplyLanguage(); });
                 }),
+            new AiCommandSpec("portal.open_onedrive", () => "Open in OneDrive", "portal", AiCommandTier.Safe,
+                () => "Open a source file or folder in OneDrive. args: path=<optional relative path>", ManagerAccessLevel.None,
+                args => AiManagerDisplayDispatcher.OpenOneDrivePath(args), RequireOnline: true),
             Cmd("portal.upload_file", () => Loc.T("aiSearch.uploadToManager"), AiCommandTier.Confirm, "Pick a file to upload to a Manager.", () => _searchBar.ShowFilePicker(), requireOnline: true),
             Cmd("portal.edit_template", () => Loc.T("portal.editTemplate"), AiCommandTier.Confirm, "Toggle Edit Template mode on the Portal.", () => { _editTemplateMode = !_editTemplateMode; UpdateEditTemplateVisuals(); }),
         };
@@ -2545,6 +2550,15 @@ public class PortalForm : Form
     // =========================================================================
     // AI SEARCH (read-only): Tier 1 deterministic hits + Tier 2 AI answer + "Open in Manager" handoff
     // =========================================================================
+    private void CheckPendingAiLaunchRequest()
+    {
+        if (AiManagerDisplayDispatcher.TryConsumePendingLaunchRequest(out var key) && !string.IsNullOrWhiteSpace(key))
+        {
+            try { TryLaunchManagerByKey(key); }
+            catch (Exception ex) { AppLogger.Warn($"[Portal] AI launch request for '{key}' failed: {ex.Message}"); }
+        }
+    }
+
     private bool TryLaunchManagerByKey(string? managerKey)
     {
         (TemplateAddInPair Pair, string Key)? target = (managerKey ?? string.Empty).Trim().ToLowerInvariant() switch

@@ -64,6 +64,7 @@ public static class FileTreeClient
         ServerEnvironment.GuardConnection();
         using var req = NewRequest(HttpMethod.Post, $"{BaseUrl}/restore-duplicate");
         req.Content = JsonBody(new { manager, dupId, requestedBy = Environment.UserName });
+        await AttachUserSignatureAsync(req, ct).ConfigureAwait(false);
         using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
         return await ReadAsync<RestoreDuplicateResponse>(resp, "restore-duplicate").ConfigureAwait(false);
     }
@@ -328,6 +329,7 @@ public static class FileTreeClient
         };
         using var req = NewRequest(HttpMethod.Post, $"{BaseUrl}/assign");
         req.Content = JsonBody(body);
+        await AttachUserSignatureAsync(req, ct).ConfigureAwait(false);
         using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
         return await ReadAsync<FileTreeAssignResponse>(resp, "assign").ConfigureAwait(false);
     }

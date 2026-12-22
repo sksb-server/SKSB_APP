@@ -127,6 +127,12 @@ public class RibbonController : ManagerRibbonBase
 
     protected override void OnFileTreeNavigateToEntity(string entityId) => SheetMapper.SelectFromFileTree(entityId);
 
+    protected override bool OnAiNavigateToDate(DateOnly targetDate)
+    {
+        SheetMapper.GoToDate(targetDate);
+        return true;
+    }
+
     public void OnCheckInSitesClicked(IRibbonControl control) => QueueGuarded("Check-in sites", CheckInSitesDialog.ShowInteractive);
 
     private static void QueueGuarded(string name, Action action) =>

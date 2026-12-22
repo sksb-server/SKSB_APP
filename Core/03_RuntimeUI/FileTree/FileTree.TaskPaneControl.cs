@@ -1236,6 +1236,13 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
             "Duplicate" => ("  [Duplicate]", Color.FromArgb(180, 100, 0)),
             _ => (string.Empty, TextPrimary)
         };
+        if (dto.TrackingState == "PreExisting"
+            && !string.IsNullOrWhiteSpace(dto.EvalNote)
+            && dto.EvalNote.StartsWith("Partial parse", StringComparison.OrdinalIgnoreCase))
+        {
+            suffix = "  [Partial]";
+            color = WarnFore;
+        }
 
         string icon = "📁 ";
         if (yearGroup)

@@ -1,5 +1,6 @@
 namespace SKSB_App.Core.Integration.Ai;
 
+using System.Globalization;
 using System.Text.Json;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
@@ -24,6 +25,8 @@ public static class AiManagerDisplayDispatcher
         public Dictionary<string, string>? CommandArgs { get; set; }
         public PendingChatHandoff? ChatHandoff { get; set; }
         public List<string>? HiddenColumns { get; set; }
+        public string? TargetSheet { get; set; }
+        public string? TargetTable { get; set; }
     }
 
     private sealed class PendingChatTurn
@@ -55,6 +58,57 @@ public static class AiManagerDisplayDispatcher
     private static string IntentPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SKSB_App", "Data", "ai_display_intent.json");
 
+    private sealed class PendingLaunchRequest
+    {
+        public string ManagerKey { get; set; } = "";
+        public DateTime ExpiresUtc { get; set; }
+    }
+
+    private static string LaunchRequestPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SKSB_App", "Data", "ai_launch_request.json");
+
+    public static void WritePendingLaunchRequest(string managerKey)
+    {
+        if (string.IsNullOrWhiteSpace(managerKey)) return;
+        try
+        {
+            string path = LaunchRequestPath;
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var req = new PendingLaunchRequest { ManagerKey = managerKey, ExpiresUtc = DateTime.UtcNow.AddSeconds(60) };
+            File.WriteAllText(path, JsonSerializer.Serialize(req));
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[AiDisplay] WritePendingLaunchRequest failed ({ex.GetType().Name}: {ex.Message})");
+        }
+    }
+
+    public static bool TryConsumePendingLaunchRequest(out string? managerKey)
+    {
+        managerKey = null;
+        try
+        {
+            string path = LaunchRequestPath;
+            if (!File.Exists(path)) return false;
+            var req = JsonSerializer.Deserialize<PendingLaunchRequest>(File.ReadAllText(path));
+            TryDelete(path);
+            if (req == null || req.ExpiresUtc < DateTime.UtcNow || string.IsNullOrWhiteSpace(req.ManagerKey)) return false;
+            managerKey = req.ManagerKey;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[AiDisplay] TryConsumePendingLaunchRequest failed ({ex.GetType().Name}: {ex.Message})");
+            return false;
+        }
+    }
+
+    public static void RequestOpenManager(AiDisplayAction action)
+    {
+        WritePendingIntent(action);
+        WritePendingLaunchRequest(action.ManagerKey);
+    }
+
     // =========================================================================
     // 1. PORTAL -> MANAGER HAND-OFF
     // =========================================================================
@@ -71,6 +125,8 @@ public static class AiManagerDisplayDispatcher
                 TargetDate = action.TargetDate,
                 SearchTerm = action.SearchTerm,
                 HiddenColumns = action.HiddenColumns,
+                TargetSheet = action.TargetSheet,
+                TargetTable = action.TargetTable,
                 ExpiresUtc = DateTime.UtcNow.AddSeconds(60),
                 Sort = action.Sort == null ? null : new PendingSort
                 {
@@ -129,7 +185,7 @@ public static class AiManagerDisplayDispatcher
                 var turns = pt.Where(t => !string.IsNullOrWhiteSpace(t.Text)).Select(t => new AiChatTurn(t.Role, t.Text)).ToList();
                 if (turns.Count > 0) chat = new AiChatHandoff(ph.SessionId, ph.TurnIndex, turns);
             }
-            return new AiDisplayAction(intent.ManagerKey, intent.ProjectIds ?? new(), intent.TargetDate, intent.SearchTerm, sort, cmd, chat, intent.HiddenColumns);
+            return new AiDisplayAction(intent.ManagerKey, intent.ProjectIds ?? new(), intent.TargetDate, intent.SearchTerm, sort, cmd, chat, intent.HiddenColumns, intent.TargetSheet, intent.TargetTable);
         }
         catch (Exception ex)
         {
@@ -179,19 +235,13 @@ public static class AiManagerDisplayDispatcher
             {
                 try
                 {
-                    if (string.Equals(action.ManagerKey, "project", StringComparison.OrdinalIgnoreCase))
+                    bool dateHandled = false;
+                    if (DateOnly.TryParse(action.TargetDate, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
+                        dateHandled = ManagerRibbonBase.NavigateToDate(parsedDate);
+
+                    if (!TryApplyAutoFilter(action, dateHandled))
                     {
-                        if (action.ProjectIds != null && action.ProjectIds.Count > 0)
-                            ApplyProjectFilter(action);
-                        else if (!string.IsNullOrWhiteSpace(action.SearchTerm))
-                            ManagerRibbonBase.NavigateToEntity(action.SearchTerm);
-                    }
-                    else if (string.Equals(action.ManagerKey, "claim", StringComparison.OrdinalIgnoreCase)
-                          || string.Equals(action.ManagerKey, "vehicle", StringComparison.OrdinalIgnoreCase)
-                          || string.Equals(action.ManagerKey, "staff", StringComparison.OrdinalIgnoreCase)
-                          || string.Equals(action.ManagerKey, "schedule", StringComparison.OrdinalIgnoreCase))
-                    {
-                        string? target = action.ProjectIds?.FirstOrDefault() ?? action.SearchTerm ?? action.TargetDate;
+                        string? target = action.ProjectIds?.FirstOrDefault() ?? action.SearchTerm ?? (dateHandled ? null : action.TargetDate);
                         if (!string.IsNullOrWhiteSpace(target))
                             ManagerRibbonBase.NavigateToEntity(target);
                     }
@@ -236,49 +286,227 @@ public static class AiManagerDisplayDispatcher
         });
     }
 
-    private static void ApplyProjectFilter(AiDisplayAction action)
+    // =========================================================================
+    // 3. GENERALIZED AUTO-FILTER (all managers)
+    // =========================================================================
+    private static readonly string[] DateColumns = { "Date", "Claim Date", "Invoice Date", "Log Date", "Work Date" };
+
+    private static string[] TablePriority(string manager) => manager switch
     {
-        if (action.ProjectIds == null || action.ProjectIds.Count == 0) return;
+        "project" => new[] { "AllProjectsTable", "GeneralProjectsTable" },
+        "claim" => new[] { "ClaimsInTable", "ClaimsOutTable" },
+        "vehicle" => new[] { "VehiclesTable", "VehicleLogTable" },
+        "staff" => new[] { "StaffTable", "WorkPermitsTable", "StaffSalariesTable" },
+        _ => Array.Empty<string>()
+    };
 
-        dynamic app = ExcelDnaUtil.Application;
-        dynamic wb = app.ActiveWorkbook;
-        if (wb == null) return;
+    private static string[] IdColumns(string manager) => manager switch
+    {
+        "project" => new[] { "Project ID", "Project Code", "Project Name" },
+        "claim" => new[] { "Project Code", "Project ID", "Claim ID", "Vendor", "Description" },
+        "vehicle" => new[] { "Plate", "Plate No", "Vehicle No", "Registration", "Project Code", "Project ID", "Source File" },
+        "staff" => new[] { "Staff ID", "Employee ID", "Emp ID", "Name", "Staff Name", "Full Name", "IC", "IC No" },
+        "schedule" => new[] { "Project Code", "Project ID", "Project Name", "Worker", "Staff Name" },
+        _ => new[] { "Project ID", "Project Code", "Claim ID", "Plate", "Plate No", "Staff ID", "Employee ID", "Name" }
+    };
 
-        foreach (dynamic ws in wb.Worksheets)
+    private static bool TryApplyAutoFilter(AiDisplayAction action, bool dateHandledByRibbon)
+    {
+        try
         {
-            foreach (dynamic lo in ws.ListObjects)
+            dynamic app = ExcelDnaUtil.Application;
+            dynamic wb = app.ActiveWorkbook;
+            if (wb == null) return false;
+
+            string manager = (action.ManagerKey ?? string.Empty).Trim().ToLowerInvariant();
+            var ids = (action.ProjectIds ?? new List<string>()).Where(x => !string.IsNullOrWhiteSpace(x)).Select(x => x.Trim()).ToArray();
+            string? term = string.IsNullOrWhiteSpace(action.SearchTerm) ? null : action.SearchTerm.Trim();
+            bool hasDate = DateOnly.TryParse(action.TargetDate, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate);
+
+            var all = new List<(object Ws, object Lo, string Name)>();
+            foreach (dynamic ws in wb.Worksheets)
+                foreach (dynamic lo in ws.ListObjects)
+                    all.Add((ws, lo, (string)lo.Name));
+
+            var tables = all.Where(t => !IsSummaryOrTypes(t.Name)).ToList();
+            if (tables.Count == 0) tables = all;
+            string? targetSheet = (string.IsNullOrWhiteSpace(action.TargetSheet) ? action.Sort?.SheetName : action.TargetSheet)?.Trim();
+            if (string.IsNullOrEmpty(targetSheet)) targetSheet = null;
+            string? targetTable = (string.IsNullOrWhiteSpace(action.TargetTable) ? action.Sort?.TableName : action.TargetTable)?.Trim();
+            if (string.IsNullOrEmpty(targetTable)) targetTable = null;
+            bool hasExplicitTarget = targetSheet != null || targetTable != null;
+
+            if (hasExplicitTarget)
             {
-                string name = lo.Name;
-                if (!string.Equals(name, "AllProjectsTable", StringComparison.OrdinalIgnoreCase)
-                    && !string.Equals(name, "GeneralProjectsTable", StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                int colIdx = 0, i = 0;
-                foreach (dynamic c in lo.HeaderRowRange.Cells)
+                // Explicit targets may name summary tables, so rank across all tables.
+                tables = all;
+                tables = tables
+                    .Where(t => (targetTable != null && t.Name.Equals(targetTable, StringComparison.OrdinalIgnoreCase)) || SheetMatches(t.Ws, targetSheet))
+                    .OrderBy(t => targetTable != null && t.Name.Equals(targetTable, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                    .ToList();
+            }
+            else
+            {
+                var prio = TablePriority(manager);
+                tables = tables.OrderBy(t =>
                 {
-                    i++;
-                    string h = Convert.ToString(c.Value2) ?? string.Empty;
-                    h = h.Trim();
-                    if (h.Equals("Project ID", StringComparison.OrdinalIgnoreCase) || h.Equals("Project Code", StringComparison.OrdinalIgnoreCase))
-                    {
-                        colIdx = i;
-                        break;
-                    }
-                }
-                if (colIdx == 0) continue;
+                    int i = Array.FindIndex(prio, p => p.Equals(t.Name, StringComparison.OrdinalIgnoreCase));
+                    return i < 0 ? int.MaxValue : i;
+                }).ToList();
+            }
 
-                string[] ids = action.ProjectIds.ToArray();
+            string[] idCols = IdColumns(manager);
+            string[] termCols = idCols.Concat(new[] { "Vendor", "Description", "Project Name", "Name", "Source File" }).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+
+            bool applied = false;
+            if (ids.Length > 0)
+                applied = TryFilterFirstMatch(tables, idCols, vals => vals.Any(v => ids.Contains(v, StringComparer.OrdinalIgnoreCase)), ids, useWildcard: false);
+            if (!applied && term != null)
+                applied = TryFilterFirstMatch(tables, termCols,
+                    vals => vals.Any(v => v.Contains(term, StringComparison.OrdinalIgnoreCase)), new[] { $"*{term}*" }, useWildcard: true);
+            if (!applied && hasDate && (!dateHandledByRibbon || hasExplicitTarget))
+                applied = TryFilterFirstMatch(tables, DateColumns, vals => vals.Any(v => IsSameDate(v, parsedDate)),
+                    Array.Empty<string>(), useWildcard: false, dateFilter: parsedDate);
+
+            if (!applied && hasExplicitTarget && tables.Count > 0)
+            {
+                // Land on the requested tab even when no row filter applies.
+                dynamic ws = tables[0].Ws;
+                dynamic lo = tables[0].Lo;
                 ws.Activate();
-                lo.Range.AutoFilter(Field: colIdx, Criteria1: ids, Operator: 7 /* xlFilterValues */);
+                try { lo.HeaderRowRange.Cells[1, 1].Select(); } catch { }
+                return true;
+            }
 
-                try
+            return applied;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[AiDisplay] TryApplyAutoFilter failed ({ex.GetType().Name}: {ex.Message})");
+            return false;
+        }
+    }
+
+    private static string NormSheet(string s) => s.Replace('_', ' ').Trim();
+
+    private static bool SheetMatches(object wsObj, string? sheet)
+    {
+        if (sheet == null) return false;
+        try { return NormSheet((string)((dynamic)wsObj).Name).Equals(NormSheet(sheet), StringComparison.OrdinalIgnoreCase); }
+        catch { return false; }
+    }
+
+    private static bool IsSummaryOrTypes(string name) =>
+        name.Contains("Summary", StringComparison.OrdinalIgnoreCase) || name.Contains("Types", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsSameDate(string v, DateOnly d)
+    {
+        if (double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out double oa))
+        {
+            try { return DateOnly.FromDateTime(DateTime.FromOADate(oa)) == d; } catch { return false; }
+        }
+        return DateOnly.TryParse(v, CultureInfo.InvariantCulture, DateTimeStyles.None, out var p) && p == d;
+    }
+
+    private static bool TryFilterFirstMatch(List<(object Ws, object Lo, string Name)> tables, string[] candidateCols,
+        Func<List<string>, bool> hasMatch, string[] criteria, bool useWildcard, DateOnly? dateFilter = null)
+    {
+        foreach (var (wsObj, loObj, _) in tables)
+        {
+            try
+            {
+                dynamic ws = wsObj;
+                dynamic lo = loObj;
+                if (lo.HeaderRowRange == null || lo.DataBodyRange == null) continue;
+
+                var headers = new List<string>();
+                foreach (dynamic c in lo.HeaderRowRange.Cells)
+                    headers.Add((Convert.ToString(c.Value2) ?? string.Empty).Trim());
+
+                foreach (string cand in candidateCols)
                 {
-                    dynamic visible = lo.DataBodyRange.SpecialCells(12 /* xlCellTypeVisible */);
-                    visible.Cells[1, 1].Select();
+                    int colIdx = headers.FindIndex(h => h.Equals(cand, StringComparison.OrdinalIgnoreCase)) + 1;
+                    if (colIdx <= 0) continue;
+
+                    var vals = ReadColumnValues(lo.DataBodyRange.Columns[colIdx].Value2);
+                    if (!hasMatch(vals)) continue;
+
+                    ws.Activate();
+                    try { if (lo.AutoFilter != null) lo.AutoFilter.ShowAllData(); } catch { }
+                    if (dateFilter.HasValue)
+                    {
+                        // Locale-independent: filter on the Excel serial range [d, d+1).
+                        double serial = Math.Floor(dateFilter.Value.ToDateTime(TimeOnly.MinValue).ToOADate());
+                        lo.Range.AutoFilter(Field: colIdx,
+                            Criteria1: ">=" + serial.ToString(CultureInfo.InvariantCulture),
+                            Operator: 1 /* xlAnd */,
+                            Criteria2: "<" + (serial + 1).ToString(CultureInfo.InvariantCulture));
+                    }
+                    else if (useWildcard)
+                        lo.Range.AutoFilter(Field: colIdx, Criteria1: criteria[0]);
+                    else
+                        lo.Range.AutoFilter(Field: colIdx, Criteria1: criteria, Operator: 7 /* xlFilterValues */);
+
+                    try
+                    {
+                        dynamic visible = lo.DataBodyRange.SpecialCells(12 /* xlCellTypeVisible */);
+                        visible.Cells[1, 1].Select();
+                    }
+                    catch { /* no visible rows */ }
+                    return true;
                 }
-                catch { /* no visible rows */ }
-                return;
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn($"[AiDisplay] Auto-filter skipped a table ({ex.GetType().Name}: {ex.Message})");
             }
         }
+        return false;
+    }
+
+    private static List<string> ReadColumnValues(object? raw)
+    {
+        var list = new List<string>();
+        if (raw is object[,] arr)
+        {
+            foreach (var o in arr)
+                if (o != null) list.Add(Convert.ToString(o, CultureInfo.InvariantCulture)?.Trim() ?? string.Empty);
+        }
+        else if (raw != null)
+            list.Add(Convert.ToString(raw, CultureInfo.InvariantCulture)?.Trim() ?? string.Empty);
+        return list;
+    }
+
+    // =========================================================================
+    // 4. ONEDRIVE
+    // =========================================================================
+    public static void OpenOneDrivePath(IReadOnlyDictionary<string, string>? args)
+    {
+        string relPath = "";
+        if (args != null && args.TryGetValue("path", out string? p) && !string.IsNullOrWhiteSpace(p))
+            relPath = p.Trim().Replace('\\', '/').TrimStart('/');
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var link = await SKSB_App.Core.Integration.Files.FileTreeClient.GetOneDriveLinkAsync(relPath);
+                if (!string.IsNullOrWhiteSpace(link?.OneDriveUrl))
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(link.OneDriveUrl) { UseShellExecute = true });
+                }
+                else
+                {
+                    AppLogger.Warn($"[AiDisplay] OneDrive link unavailable for '{relPath}'.");
+                    System.Windows.Forms.MessageBox.Show(
+                        "This item is not available in OneDrive yet (offline or waiting for the next sync).",
+                        "SKSB Assistant", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Information);
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn($"[AiDisplay] OpenOneDrivePath failed ({ex.GetType().Name}: {ex.Message})");
+            }
+        });
     }
 }

@@ -780,7 +780,9 @@ public class AiSearchTaskPaneControl : UserControl, IAiSearchTaskPaneControl
             BackColor = Color.White,
             UseMnemonic = false
         };
-        var txt = NewSelectableText(text);
+        var shownText = Norm(text);
+        var txt = AiMarkdownText.Create(shownText, _fBody, Ink, Color.White);
+        txt.MouseWheel += (s, e) => ScrollThread(e.Delta);
         root.Controls.Add(hdr);
         root.Controls.Add(txt);
 
@@ -790,14 +792,26 @@ public class AiSearchTaskPaneControl : UserControl, IAiSearchTaskPaneControl
             bool accented = ManagerAccent.TryGetValue(action.ManagerKey, out var accent);
             Color fill = accented ? accent : IndigoSoft;
             btnAction = MakeButton(fill, Ink, accented ? Color.Empty : IndigoBorder, ControlPaint.Light(fill, 0.25f), bold: true);
-            btnAction.Text = Loc.T("aiSearch.showInManager");
+            bool differentManager = IsDifferentManager(action.ManagerKey);
+            btnAction.Text = differentManager ? $"Open {ManagerDisplay(action.ManagerKey)}" : Loc.T("aiSearch.showInManager");
             btnAction.Size = new Size(Math.Max(S(120), TextRenderer.MeasureText(btnAction.Text, _fMetaBold).Width + S(24)), S(26));
             var captured = action;
-            btnAction.Click += (s, e) =>
+            if (differentManager)
             {
-                try { AiManagerDisplayDispatcher.ApplyDisplayActionInExcel(captured); }
-                catch (Exception ex) { AppLogger.Warn($"[AiSearchPane] Show in Manager failed: {ex.Message}"); }
-            };
+                btnAction.Click += (s, e) =>
+                {
+                    try { AiManagerDisplayDispatcher.RequestOpenManager(AttachChatHandoff(captured)); }
+                    catch (Exception ex) { AppLogger.Warn($"[AiSearchPane] Open manager failed: {ex.Message}"); }
+                };
+            }
+            else
+            {
+                btnAction.Click += (s, e) =>
+                {
+                    try { AiManagerDisplayDispatcher.ApplyDisplayActionInExcel(captured); }
+                    catch (Exception ex) { AppLogger.Warn($"[AiSearchPane] Show in Manager failed: {ex.Message}"); }
+                };
+            }
             root.Controls.Add(btnAction);
         }
 
@@ -829,6 +843,109 @@ public class AiSearchTaskPaneControl : UserControl, IAiSearchTaskPaneControl
                     if (IsDisposed) return;
                     lp.Text = ok ? "✓ Posted — " + msg : msg;
                     if (ok) bc.Text = "✓ Posted";
+                    else bc.Enabled = bx.Enabled = true;
+                }
+                catch (Exception ex) { if (!IsDisposed) { lp.Text = ex.Message; bc.Enabled = bx.Enabled = true; } }
+            };
+            bx.Click += (s, e) => { bc.Enabled = bx.Enabled = false; lp.Text = "Cancelled"; };
+            root.Controls.Add(lblPending);
+            root.Controls.Add(btnConfirm);
+            root.Controls.Add(btnCancel);
+        }
+        else if (pendingAction != null && string.Equals(pendingAction.ActionType, "reevaluate_files", StringComparison.OrdinalIgnoreCase))
+        {
+            var captured = pendingAction;
+            string label = !string.IsNullOrWhiteSpace(captured.Body)
+                ? captured.Body
+                : $"Re-evaluate unmatched files in {captured.ManagerKey}"
+                  + (captured.FileIds is { Count: > 0 } ? $" ({captured.FileIds.Count} file(s))" : string.Empty);
+            lblPending = new Label
+            {
+                Text = label,
+                AutoSize = false, Font = _fBody, ForeColor = Ink, BackColor = Color.White, UseMnemonic = false
+            };
+            var green = Color.FromArgb(22, 163, 74);
+            btnConfirm = MakeButton(green, Color.White, Color.Empty, Color.FromArgb(21, 128, 61), bold: true);
+            btnConfirm.Text = "Confirm & Re-evaluate";
+            btnCancel = MakeButton(Color.White, Ink, BorderGray, IndigoSoft);
+            btnCancel.Text = "Cancel";
+            var bc = btnConfirm; var bx = btnCancel; var lp = lblPending;
+            bc.Click += async (s, e) =>
+            {
+                bc.Enabled = bx.Enabled = false;
+                lp.Text = "Queuing re-evaluation…";
+                try
+                {
+                    var (ok, msg) = await AiServiceClient.ReevaluateFilesAsync(CurrentUserId(), captured);
+                    if (IsDisposed) return;
+                    lp.Text = ok ? "✓ " + msg : msg;
+                    if (ok) bc.Text = "✓ Queued";
+                    else bc.Enabled = bx.Enabled = true;
+                }
+                catch (Exception ex) { if (!IsDisposed) { lp.Text = ex.Message; bc.Enabled = bx.Enabled = true; } }
+            };
+            bx.Click += (s, e) => { bc.Enabled = bx.Enabled = false; lp.Text = "Cancelled"; };
+            root.Controls.Add(lblPending);
+            root.Controls.Add(btnConfirm);
+            root.Controls.Add(btnCancel);
+        }
+        else if (pendingAction != null && string.Equals(pendingAction.ActionType, "create_watch", StringComparison.OrdinalIgnoreCase))
+        {
+            var captured = pendingAction;
+            lblPending = new Label
+            {
+                Text = $"Alert: {captured.WatchLabel} · {captured.WatchChannel} · every {captured.WatchIntervalMinutes}m · {captured.WatchMode} · expires {captured.WatchExpiresDays}d",
+                AutoSize = false, Font = _fBody, ForeColor = Ink, BackColor = Color.White, UseMnemonic = false
+            };
+            var green = Color.FromArgb(22, 163, 74);
+            btnConfirm = MakeButton(green, Color.White, Color.Empty, Color.FromArgb(21, 128, 61), bold: true);
+            btnConfirm.Text = "Confirm & Enable Alert";
+            btnCancel = MakeButton(Color.White, Ink, BorderGray, IndigoSoft);
+            btnCancel.Text = "Cancel";
+            var bc = btnConfirm; var bx = btnCancel; var lp = lblPending;
+            bc.Click += async (s, e) =>
+            {
+                bc.Enabled = bx.Enabled = false;
+                lp.Text = "Enabling alert…";
+                try
+                {
+                    var (ok, msg) = await AiServiceClient.CreateWatchAsync(CurrentUserId(), captured);
+                    if (IsDisposed) return;
+                    lp.Text = ok ? "✓ " + msg : msg;
+                    if (ok) bc.Text = "✓ Enabled";
+                    else bc.Enabled = bx.Enabled = true;
+                }
+                catch (Exception ex) { if (!IsDisposed) { lp.Text = ex.Message; bc.Enabled = bx.Enabled = true; } }
+            };
+            bx.Click += (s, e) => { bc.Enabled = bx.Enabled = false; lp.Text = "Cancelled"; };
+            root.Controls.Add(lblPending);
+            root.Controls.Add(btnConfirm);
+            root.Controls.Add(btnCancel);
+        }
+        else if (pendingAction != null && string.Equals(pendingAction.ActionType, "cancel_watch", StringComparison.OrdinalIgnoreCase))
+        {
+            var captured = pendingAction;
+            lblPending = new Label
+            {
+                Text = $"Stop alert #{captured.WatchId}" + (string.IsNullOrWhiteSpace(captured.WatchLabel) ? string.Empty : " — " + captured.WatchLabel),
+                AutoSize = false, Font = _fBody, ForeColor = Ink, BackColor = Color.White, UseMnemonic = false
+            };
+            var green = Color.FromArgb(22, 163, 74);
+            btnConfirm = MakeButton(green, Color.White, Color.Empty, Color.FromArgb(21, 128, 61), bold: true);
+            btnConfirm.Text = "Confirm & Stop Alert";
+            btnCancel = MakeButton(Color.White, Ink, BorderGray, IndigoSoft);
+            btnCancel.Text = "Cancel";
+            var bc = btnConfirm; var bx = btnCancel; var lp = lblPending;
+            bc.Click += async (s, e) =>
+            {
+                bc.Enabled = bx.Enabled = false;
+                lp.Text = "Stopping alert…";
+                try
+                {
+                    var (ok, msg) = await AiServiceClient.CancelWatchAsync(CurrentUserId(), captured);
+                    if (IsDisposed) return;
+                    lp.Text = ok ? "✓ " + msg : msg;
+                    if (ok) bc.Text = "✓ Stopped";
                     else bc.Enabled = bx.Enabled = true;
                 }
                 catch (Exception ex) { if (!IsDisposed) { lp.Text = ex.Message; bc.Enabled = bx.Enabled = true; } }
@@ -917,7 +1034,7 @@ public class AiSearchTaskPaneControl : UserControl, IAiSearchTaskPaneControl
             y += hs.Height + S(4);
 
             txt.Location = new Point(x0, y);
-            txt.Size = new Size(w, MeasureH(txt.Text, _fBody, w - S(8)) + S(6));
+            txt.Size = new Size(w, MeasureH(AiMarkdownText.StripForMeasure(shownText), _fBody, w - S(8)) + S(6));
             y += txt.Height + S(6);
 
             if (btnAction != null)
@@ -930,7 +1047,7 @@ public class AiSearchTaskPaneControl : UserControl, IAiSearchTaskPaneControl
                 lblPending.Location = new Point(x0, y);
                 lblPending.Size = new Size(w, MeasureH(lblPending.Text, _fBody, w - S(8)) + S(4));
                 y += lblPending.Height + S(4);
-                btnConfirm.Size = new Size(TextRenderer.MeasureText("Confirm & Post Comment", _fMetaBold).Width + S(24), S(26));
+                btnConfirm.Size = new Size(TextRenderer.MeasureText(btnConfirm.Text, _fMetaBold).Width + S(24), S(26));
                 btnCancel.Size = new Size(S(72), S(26));
                 btnConfirm.Location = new Point(x0, y);
                 btnCancel.Location = new Point(x0 + btnConfirm.Width + S(8), y);
@@ -1154,7 +1271,7 @@ public class AiSearchTaskPaneControl : UserControl, IAiSearchTaskPaneControl
             }
             _turnIndex++;
 
-            if (result.DisplayAction != null && _chkAutoDisplay.Checked)
+            if (result.DisplayAction != null && _chkAutoDisplay.Checked && !IsDifferentManager(result.DisplayAction.ManagerKey))
             {
                 try { AiManagerDisplayDispatcher.ApplyDisplayActionInExcel(result.DisplayAction); }
                 catch (Exception ex) { AppLogger.Warn($"[AiSearchPane] Auto-display failed: {ex.Message}"); }
@@ -1196,6 +1313,19 @@ public class AiSearchTaskPaneControl : UserControl, IAiSearchTaskPaneControl
         path.AddArc(ox + 9.5f * u, oy + 3.5f * u, 4f * u, 7f * u, 180, 180);
         path.AddLine(P(13.5f, 7f), P(13.5f, 15.5f));
         g.DrawPath(pen, path);
+    }
+
+    private static bool IsDifferentManager(string? actionManagerKey)
+    {
+        string a = (actionManagerKey ?? string.Empty).Trim();
+        string active = ActiveManagerKey();
+        return a.Length > 0 && active.Length > 0 && !string.Equals(a, active, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private AiDisplayAction AttachChatHandoff(AiDisplayAction action)
+    {
+        if (_history.Count == 0) return action;
+        return action with { ChatHandoff = new AiChatHandoff(_sessionId, _turnIndex, _history.ToList()) };
     }
 
     private static string ActiveManagerKey()

@@ -330,7 +330,14 @@ public static class GeminiClient
 
             string? json = TryReadCandidateText(res.Text);
             if (string.IsNullOrWhiteSpace(json))
+            {
+                if (hasNext)
+                {
+                    AppLogger.Warn($"[GeminiClient] Model {currentModel} returned an empty response; trying fallback {modelsToTry[i + 1]}.");
+                    continue;
+                }
                 throw new InvalidOperationException("The AI service returned an empty response.");
+            }
 
             return StripCodeFences(json);
         }

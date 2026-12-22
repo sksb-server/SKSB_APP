@@ -120,6 +120,43 @@ public static class TableSortEngine
             }
             catch { }
 
+            try
+            {
+                string key = !string.IsNullOrWhiteSpace(AuthContext.ActiveModuleKey) ? AuthContext.ActiveModuleKey : moduleName ?? string.Empty;
+                string access = string.IsNullOrEmpty(key) ? "n/a"
+                    : AuthContext.CanApprove(key) ? "Approve" : AuthContext.CanEdit(key) ? "Edit" : "ReadOnly";
+                bool offline = SKSB_App.Core.Integration.Database.ServerEnvironment.SimulateOffline
+                    || SKSB_App.Core.Integration.Database.ServerEnvironment.IsOffline;
+                sb.Append("Location: manager=").Append(key).Append(" | access=").Append(access)
+                  .Append(" | mode=").Append(offline ? "Offline" : "Online").Append('\n');
+
+                dynamic app2 = ExcelDnaUtil.Application;
+                dynamic? cell = app2.ActiveCell;
+                if (cell is not null)
+                {
+                    string tName = string.Empty, colName = string.Empty;
+                    try
+                    {
+                        dynamic? lo = cell.ListObject;
+                        if (lo is not null)
+                        {
+                            tName = Convert.ToString(lo.Name) ?? string.Empty;
+                            int rel = (int)cell.Column - (int)lo.Range.Column + 1;
+                            if (rel >= 1 && rel <= (int)lo.ListColumns.Count)
+                            {
+                                string h = Convert.ToString(lo.ListColumns[rel].Name) ?? string.Empty;
+                                if (!TableColumnPolicy.IsColumnRestricted(tName, h)) colName = h;
+                            }
+                        }
+                    }
+                    catch { }
+                    if (sheet.Length > 0 || tName.Length > 0)
+                        sb.Append("Cursor: sheet=").Append(sheet).Append(" | table=").Append(tName)
+                          .Append(" | column=").Append(colName).Append('\n');
+                }
+            }
+            catch { }
+
             sb.Append("Manager: ").Append(moduleName ?? string.Empty)
               .Append(" | Active Sheet: ").Append(sheet)
               .Append(" | Active Table: ").Append(table).Append('\n');
