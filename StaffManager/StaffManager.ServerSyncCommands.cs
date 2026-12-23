@@ -45,7 +45,10 @@ public static class ServerSyncCommands
     private static readonly TableBaseline<long> StaffSalaryBaseline = new();
     private static readonly TableBaseline<long> StaffLeaveBaseline = new();
 
-    private static string StaffFingerprint(StaffRecord s)
+    // Delta (save) fingerprints = data-only fingerprint + review columns, so Review Status / Reason-only edits persist.
+    private static string StaffFingerprint(StaffRecord s) => RowDelta.JoinFields(StaffDataFingerprint(s), s.ReviewStatus.ToString(), RowDelta.Norm(s.ReviewReason));
+
+    private static string StaffDataFingerprint(StaffRecord s)
     {
         var d = s.StaffDetails ?? new StaffDetails();
         return RowDelta.JoinFields(
@@ -74,7 +77,9 @@ public static class ServerSyncCommands
             RowDelta.Norm(d.MedicalLeaveEntitlement));
     }
 
-    private static string WorkPermitFingerprint(WorkPermit p) => RowDelta.JoinFields(
+    private static string WorkPermitFingerprint(WorkPermit p) => RowDelta.JoinFields(WorkPermitDataFingerprint(p), p.ReviewStatus.ToString(), RowDelta.Norm(p.ReviewReason));
+
+    private static string WorkPermitDataFingerprint(WorkPermit p) => RowDelta.JoinFields(
         RowDelta.Norm(p.PermitID),
         RowDelta.Norm(p.StaffID),
         RowDelta.Norm(p.PermitNumber),
@@ -84,7 +89,9 @@ public static class ServerSyncCommands
         RowDelta.Norm(p.Cost),
         RowDelta.Norm(p.Remarks));
 
-    private static string VehicleLicenseFingerprint(VehicleLicense l) => RowDelta.JoinFields(
+    private static string VehicleLicenseFingerprint(VehicleLicense l) => RowDelta.JoinFields(VehicleLicenseDataFingerprint(l), l.ReviewStatus.ToString(), RowDelta.Norm(l.ReviewReason));
+
+    private static string VehicleLicenseDataFingerprint(VehicleLicense l) => RowDelta.JoinFields(
         RowDelta.Norm(l.VehicleLicenseID),
         RowDelta.Norm(l.StaffID),
         l.VehicleLicenseClass.ToString(),
@@ -93,7 +100,9 @@ public static class ServerSyncCommands
         l.VehicleLicenseStatus.ToString(),
         RowDelta.Norm(l.Cost));
 
-    private static string SkillLicenseFingerprint(SkillLicense l) => RowDelta.JoinFields(
+    private static string SkillLicenseFingerprint(SkillLicense l) => RowDelta.JoinFields(SkillLicenseDataFingerprint(l), l.ReviewStatus.ToString(), RowDelta.Norm(l.ReviewReason));
+
+    private static string SkillLicenseDataFingerprint(SkillLicense l) => RowDelta.JoinFields(
         RowDelta.Norm(l.SkillLicenseID),
         RowDelta.Norm(l.StaffID),
         RowDelta.Norm(l.SkillLicenseType),
@@ -103,10 +112,13 @@ public static class ServerSyncCommands
         RowDelta.Norm(l.Cost));
 
     private static string StaffSalaryFingerprint(StaffSalary s) => RowDelta.JoinFields(
+        StaffSalaryDataFingerprint(s), RowDelta.Norm(s.SalaryBefore), s.ReviewStatus.ToString(), RowDelta.Norm(s.ReviewReason));
+
+    /// <summary>Approval-neutral salary data; excludes computed SalaryBefore so auto-chain shifts never reset approvals.</summary>
+    private static string StaffSalaryDataFingerprint(StaffSalary s) => RowDelta.JoinFields(
         RowDelta.Norm(s.SalaryID),
         RowDelta.Norm(s.StaffID),
         RowDelta.Norm(s.EffectiveDate),
-        RowDelta.Norm(s.SalaryBefore),
         s.SalaryBasis.ToString(),
         RowDelta.Norm(s.SalaryRate),
         RowDelta.Norm(s.Remarks));
@@ -120,15 +132,17 @@ public static class ServerSyncCommands
         RowDelta.Norm(l.Description),
         l.Status.ToString(),
         RowDelta.Norm(l.ApprovedBy),
-        RowDelta.Norm(l.ApprovedDate));
+        RowDelta.Norm(l.ApprovedDate),
+        l.ReviewStatus.ToString(),
+        RowDelta.Norm(l.ReviewReason));
 
     // -------------------------------------------------------------------------
     // Core fingerprints (Source File policy): Remarks / Description-only edits never require proof, and computed
     // SalaryBefore is excluded so auto-chain shifts never flag untouched legacy salary rows as user-edited.
     // -------------------------------------------------------------------------
-    private static string VehicleLicenseCoreFingerprint(VehicleLicense l) => VehicleLicenseFingerprint(l);
+    private static string VehicleLicenseCoreFingerprint(VehicleLicense l) => VehicleLicenseDataFingerprint(l);
 
-    private static string SkillLicenseCoreFingerprint(SkillLicense l) => SkillLicenseFingerprint(l);
+    private static string SkillLicenseCoreFingerprint(SkillLicense l) => SkillLicenseDataFingerprint(l);
 
     private static string WorkPermitCoreFingerprint(WorkPermit p) => RowDelta.JoinFields(
         RowDelta.Norm(p.PermitID),
@@ -175,13 +189,12 @@ public static class ServerSyncCommands
 
     private static void CaptureApprovalBaselines(List<StaffRecord> serverList)
     {
-        static RowApproval Pending<T>(T _) => RowApproval.Pending;
         var staff = serverList.Where(s => s != null).ToList();
-        StaffApprovalBaseline.Capture(staff, s => s.StaffID, Pending, StaffFingerprint, s => s.StaffID > 0);
-        VehicleLicenseApprovalBaseline.Capture(staff.SelectMany(s => s.VehicleLicenses ?? new()), l => l.VehicleLicenseID, Pending, VehicleLicenseFingerprint, l => l.VehicleLicenseID > 0);
-        SkillLicenseApprovalBaseline.Capture(staff.SelectMany(s => s.SkillLicenses ?? new()), l => l.SkillLicenseID, Pending, SkillLicenseFingerprint, l => l.SkillLicenseID > 0);
-        WorkPermitApprovalBaseline.Capture(staff.SelectMany(s => s.WorkPermits ?? new()), p => p.PermitID, Pending, WorkPermitFingerprint, p => p.PermitID > 0);
-        SalaryApprovalBaseline.Capture(staff.SelectMany(s => s.Salaries ?? new()), w => w.SalaryID, Pending, StaffSalaryFingerprint, w => w.SalaryID > 0);
+        StaffApprovalBaseline.Capture(staff, s => s.StaffID, ApprovalGuard.ReviewState, StaffDataFingerprint, s => s.StaffID > 0);
+        VehicleLicenseApprovalBaseline.Capture(staff.SelectMany(s => s.VehicleLicenses ?? new()), l => l.VehicleLicenseID, ApprovalGuard.ReviewState, VehicleLicenseDataFingerprint, l => l.VehicleLicenseID > 0);
+        SkillLicenseApprovalBaseline.Capture(staff.SelectMany(s => s.SkillLicenses ?? new()), l => l.SkillLicenseID, ApprovalGuard.ReviewState, SkillLicenseDataFingerprint, l => l.SkillLicenseID > 0);
+        WorkPermitApprovalBaseline.Capture(staff.SelectMany(s => s.WorkPermits ?? new()), p => p.PermitID, ApprovalGuard.ReviewState, WorkPermitDataFingerprint, p => p.PermitID > 0);
+        SalaryApprovalBaseline.Capture(staff.SelectMany(s => s.Salaries ?? new()), w => w.SalaryID, ApprovalGuard.ReviewState, StaffSalaryDataFingerprint, w => w.SalaryID > 0);
         LeaveApprovalBaseline.Capture(staff.SelectMany(s => s.Leaves ?? new()), l => l.LeaveID, LeaveApprovalState, LeaveDataFingerprint, l => l.LeaveID > 0);
     }
 
@@ -193,31 +206,44 @@ public static class ServerSyncCommands
     internal static void EnforceApprovalPermission(IReadOnlyList<StaffRecord> staff, Action<string, string> addIssue)
     {
         var mode = ApprovalGuard.GetMode(ManagerKeys.Staff);
-        if (mode == ApprovalMode.Full) return;
         var all = staff.Where(s => s != null).ToList();
 
-        ApprovalGuard.Enforce(mode, "Staff Manager", all.SelectMany(s => s.Leaves ?? new()).Where(l => l != null).ToList(), LeaveApprovalBaseline,
-            l => l.LeaveID, l => l.LeaveID <= 0, LeaveApprovalState, LeaveDataFingerprint,
-            l =>
-            {
-                l.Status = StaffLeaveStatus.Unapproved;
-                l.ReviewStatus = ReviewStatus.Pending_Review;
-                l.ApprovedBy = string.Empty; l.ApprovedDate = null;
-                l.ReviewedBy = string.Empty; l.ReviewedAt = null;
-            },
-            l => l.LeaveID > 0 ? $"Staff Leaves: Leave #{l.LeaveID}" : $"Staff Leaves: new leave (Staff #{l.StaffID})",
-            msg => addIssue("StaffLeavesTable", msg), id => $"Staff Leaves: Leave #{id}");
+        // Option B (strict re-review, all modes incl. Admin): an Approved saved row whose data changed while its Review Status stayed
+        // Approved returns to Pending_Review with a cleared reviewer trail.
+        void Table<T>(string label, IEnumerable<T> src, ApprovalBaseline<long> bl, Func<T, long> id, Func<T, string> fp) where T : class, IReviewableRow
+        {
+            var rows = src.Where(r => r != null).ToList();
+            if (mode != ApprovalMode.Full)
+                ApprovalGuard.Enforce(mode, "Staff Manager", rows, bl, id, r => id(r) <= 0, ApprovalGuard.ReviewState, fp,
+                    ApprovalGuard.ResetReview, r => $"{label}: {(id(r) > 0 ? "#" + id(r) : "new row")}", msg => addIssue(label, msg), k => $"{label}: #{k}");
+            foreach (var r in rows)
+                if (id(r) > 0 && bl.TryGet(id(r), out var b) && b.State == RowApproval.Approved
+                    && ApprovalGuard.ReviewState(r) == RowApproval.Approved && !string.Equals(b.DataFp, fp(r), StringComparison.Ordinal))
+                    ApprovalGuard.ResetReview(r);
+        }
+        Table("Staff Details", all, StaffApprovalBaseline, s => s.StaffID, StaffDataFingerprint);
+        Table("Vehicle Licenses", all.SelectMany(s => s.VehicleLicenses ?? new()), VehicleLicenseApprovalBaseline, l => l.VehicleLicenseID, VehicleLicenseDataFingerprint);
+        Table("Skill Licenses", all.SelectMany(s => s.SkillLicenses ?? new()), SkillLicenseApprovalBaseline, l => l.SkillLicenseID, SkillLicenseDataFingerprint);
+        Table("Work Permits", all.SelectMany(s => s.WorkPermits ?? new()), WorkPermitApprovalBaseline, p => p.PermitID, WorkPermitDataFingerprint);
+        Table("Staff Salaries", all.SelectMany(s => s.Salaries ?? new()), SalaryApprovalBaseline, w => w.SalaryID, StaffSalaryDataFingerprint);
 
-        if (mode != ApprovalMode.ApproveOnly) return;
-        static RowApproval Pending<T>(T _) => RowApproval.Pending;
-        void Locked<T>(string label, IEnumerable<T> rows, ApprovalBaseline<long> bl, Func<T, long> id, Func<T, string> fp) =>
-            ApprovalGuard.Enforce(mode, "Staff Manager", rows.Where(r => r != null).ToList(), bl, id, r => id(r) <= 0, Pending, fp,
-                _ => { }, r => $"{label}: {(id(r) > 0 ? "#" + id(r) : "new row")}", msg => addIssue(label, msg), k => $"{label}: #{k}");
-        Locked("Staff Details", all, StaffApprovalBaseline, s => s.StaffID, StaffFingerprint);
-        Locked("Vehicle Licenses", all.SelectMany(s => s.VehicleLicenses ?? new()), VehicleLicenseApprovalBaseline, l => l.VehicleLicenseID, VehicleLicenseFingerprint);
-        Locked("Skill Licenses", all.SelectMany(s => s.SkillLicenses ?? new()), SkillLicenseApprovalBaseline, l => l.SkillLicenseID, SkillLicenseFingerprint);
-        Locked("Work Permits", all.SelectMany(s => s.WorkPermits ?? new()), WorkPermitApprovalBaseline, p => p.PermitID, WorkPermitFingerprint);
-        Locked("Staff Salaries", all.SelectMany(s => s.Salaries ?? new()), SalaryApprovalBaseline, w => w.SalaryID, StaffSalaryFingerprint);
+        var leaves = all.SelectMany(s => s.Leaves ?? new()).Where(l => l != null).ToList();
+        void ResetLeave(StaffLeave l)
+        {
+            l.Status = StaffLeaveStatus.Unapproved;
+            l.ReviewStatus = ReviewStatus.Pending_Review;
+            l.ApprovedBy = string.Empty; l.ApprovedDate = null;
+            l.ReviewedBy = string.Empty; l.ReviewedAt = null;
+        }
+        if (mode != ApprovalMode.Full)
+            ApprovalGuard.Enforce(mode, "Staff Manager", leaves, LeaveApprovalBaseline,
+                l => l.LeaveID, l => l.LeaveID <= 0, LeaveApprovalState, LeaveDataFingerprint, ResetLeave,
+                l => l.LeaveID > 0 ? $"Staff Leaves: Leave #{l.LeaveID}" : $"Staff Leaves: new leave (Staff #{l.StaffID})",
+                msg => addIssue("StaffLeavesTable", msg), id => $"Staff Leaves: Leave #{id}");
+        foreach (var l in leaves)
+            if (l.LeaveID > 0 && LeaveApprovalBaseline.TryGet(l.LeaveID, out var lb) && lb.State == RowApproval.Approved
+                && LeaveApprovalState(l) == RowApproval.Approved && !string.Equals(lb.DataFp, LeaveDataFingerprint(l), StringComparison.Ordinal))
+                ResetLeave(l);
     }
 
     private static void CaptureBaselines(List<StaffRecord> serverList)

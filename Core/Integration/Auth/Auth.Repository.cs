@@ -1420,6 +1420,43 @@ public static class AuthRepository
         };
     }
 
+    /// <summary>Re-resolves permissions/delegation/focus from the DB for an active non-soft session. Null = not refreshable.</summary>
+    public static AuthSessionSnapshot? RefreshSessionAccess(AuthSessionSnapshot current)
+    {
+        if (current == null || current.IsSoftLogin || current.UserId <= 0) return null;
+        var user = GetUserById(current.UserId);
+        if (user == null || !user.IsActive) return null;
+        var refreshed = BuildSession(user, current.IsSwitchedUser, current.DefaultUsername);
+        refreshed.IssuedAtUtc = current.IssuedAtUtc; // never defeat the daily midnight logout
+        refreshed.IsOfflineSession = false;
+        return refreshed;
+    }
+
+    public static bool HasSessionAccessChanged(AuthSessionSnapshot a, AuthSessionSnapshot b)
+    {
+        if (a.IsAdmin != b.IsAdmin) return true;
+        if (!DictEquals(a.Permissions, b.Permissions)) return true;
+        if (!DictEquals(a.ApprovePermissions, b.ApprovePermissions)) return true;
+        if (!DictEquals(a.CoverageGrants, b.CoverageGrants)) return true;
+        if (!DictEquals(a.AccessSignatures, b.AccessSignatures)) return true;
+        return System.Text.Json.JsonSerializer.Serialize(a.EffectiveProjectFocus)
+            != System.Text.Json.JsonSerializer.Serialize(b.EffectiveProjectFocus);
+
+        static bool DictEquals<TV>(Dictionary<string, TV>? x, Dictionary<string, TV>? y)
+        {
+            x ??= new(StringComparer.OrdinalIgnoreCase);
+            y ??= new(StringComparer.OrdinalIgnoreCase);
+            if (x.Count != y.Count) return false;
+            var cmp = EqualityComparer<TV>.Default;
+            foreach (var kv in x)
+            {
+                var found = y.Keys.FirstOrDefault(k => string.Equals(k, kv.Key, StringComparison.OrdinalIgnoreCase));
+                if (found == null || !cmp.Equals(kv.Value, y[found])) return false;
+            }
+            return true;
+        }
+    }
+
     // =========================================================================
     // 7. AUTHENTICATION
     // =========================================================================

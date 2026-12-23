@@ -435,6 +435,23 @@ public abstract class ManagerEventsBase<T> : IExcelAddIn
         void ResolveSession()
         {
             AuthContext.ActiveModuleKey = managerKey;
+            if (AuthContext.CurrentSession is { IsSoftLogin: false, IsOfflineSession: false } existing)
+            {
+                try
+                {
+                    var refreshed = AuthRepository.RefreshSessionAccess(existing);
+                    if (refreshed != null && AuthRepository.HasSessionAccessChanged(existing, refreshed))
+                    {
+                        AuthContext.SetCurrentSession(refreshed, persistToDisk: true);
+                        if (!refreshed.IsAdmin && !refreshed.IsSwitchedUser)
+                        {
+                            try { AuthSessionStore.SaveOfflineCache(refreshed); } catch { }
+                        }
+                    }
+                }
+                catch (Exception ex) { AppLogger.Warn($"[{contract.ModuleName}] Session access refresh failed: {ex.Message}"); }
+                return;
+            }
             if (AuthContext.CurrentSession is { IsSoftLogin: false }) return;
             AuthSessionSnapshot? resolved = null;
             try { resolved = AuthRepository.TryAutoLoginForCurrentMachine(); }

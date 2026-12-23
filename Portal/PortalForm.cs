@@ -1683,6 +1683,7 @@ public class PortalForm : Form
         _ = Task.Run(() =>
         {
             NotificationSnapshot snap;
+            AuthSessionSnapshot? refreshedSession = null;
             List<UserNotification> pushable = new();
 #if DEBUG
             int? openBugCount = null;
@@ -1725,6 +1726,16 @@ public class PortalForm : Form
                 if (online && uid <= 0) snap = new NotificationSnapshot();
                 else if (online)
                 {
+                    if (session is { IsSoftLogin: false, IsOfflineSession: false })
+                    {
+                        try
+                        {
+                            var refreshed = AuthRepository.RefreshSessionAccess(session);
+                            if (refreshed != null && AuthRepository.HasSessionAccessChanged(session, refreshed))
+                                refreshedSession = refreshed;
+                        }
+                        catch { }
+                    }
                     string? latestVer = null;
 #if DEBUG
                     if (fetchLatestVersion)
@@ -1790,6 +1801,15 @@ public class PortalForm : Form
                             UpdateBugInboxText();
                         }
 #endif
+                        if (!IsDisposed && refreshedSession != null && AuthContext.CurrentSession?.UserId == uid)
+                        {
+                            AuthContext.SetCurrentSession(refreshedSession, persistToDisk: true);
+                            if (!refreshedSession.IsAdmin && !refreshedSession.IsSwitchedUser)
+                            {
+                                try { AuthSessionStore.SaveOfflineCache(refreshedSession); } catch { }
+                            }
+                            RefreshAuthUi(fit: false);
+                        }
                         ApplyNotificationSnapshot(uid, snap, pushable);
                     }));
                 else Interlocked.Exchange(ref _notificationRefreshBusy, 0);
@@ -2573,10 +2593,40 @@ public class PortalForm : Form
             avatarChanged = dlg.AvatarChanged;
             savedLang = dlg.SavedLanguageCode;
         }
-        if (result != DialogResult.OK && !avatarChanged) return;
+        bool accessChanged = false;
+        AuthSessionSnapshot? refreshedAccess = null;
+        try
+        {
+            refreshedAccess = AuthRepository.RefreshSessionAccess(cur);
+            if (refreshedAccess != null && AuthRepository.HasSessionAccessChanged(cur, refreshedAccess))
+            {
+                accessChanged = true;
+                if (result != DialogResult.OK)
+                {
+                    AuthContext.SetCurrentSession(refreshedAccess, persistToDisk: true);
+                    if (!refreshedAccess.IsAdmin && !refreshedAccess.IsSwitchedUser)
+                    {
+                        try { AuthSessionStore.SaveOfflineCache(refreshedAccess); } catch { }
+                    }
+                    cur = refreshedAccess;
+                }
+            }
+        }
+        catch (Exception ex) when (ServerEnvironment.IsConnectionException(ex)) { }
+        if (result != DialogResult.OK && !avatarChanged && !accessChanged) return;
 
         if (result == DialogResult.OK)
         {
+            if (refreshedAccess != null)
+            {
+                AuthContext.SetCurrentSession(refreshedAccess, persistToDisk: true);
+                if (!refreshedAccess.IsAdmin && !refreshedAccess.IsSwitchedUser)
+                {
+                    try { AuthSessionStore.SaveOfflineCache(refreshedAccess); } catch { }
+                }
+                cur = refreshedAccess;
+            }
+            else
             try
             {
                 var u = AuthRepository.GetUserById(cur.UserId);

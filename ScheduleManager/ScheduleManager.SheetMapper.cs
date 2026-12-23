@@ -273,14 +273,38 @@ internal static partial class SheetMapper
 
             try
             {
-                // Show the selected date AND blank rows (new entries) — Criteria1 "=" selects blanks,
-                // Criteria2 {2 /* day level */, "M/d/yyyy"} selects the date group.
-                table.Range.AutoFilter(dateColIndex, new object[] { "=" }, 7 /* xlFilterValues */,
-                    new object[] { 2, date.ToString("M/d/yyyy", CultureInfo.InvariantCulture) });
+                // Show the selected date AND blank rows (new entries) with a plain-string xlOr filter
+                // (round-trips cleanly through TableRowManager.WithUnfilteredTable).
+                long targetOa = (long)date.ToDateTime(TimeOnly.MinValue).ToOADate();
+                object? raw = table.ListColumns[dateColIndex].DataBodyRange?.Value2;
+                int firstMatchRow = -1;
+                if (raw is object[,] arr)
+                {
+                    int lo = arr.GetLowerBound(0), hi = arr.GetUpperBound(0);
+                    for (int r = lo; r <= hi && firstMatchRow < 0; r++)
+                        if (IsTargetDate(arr[r, arr.GetLowerBound(1)], targetOa, date)) firstMatchRow = r - lo + 1;
+                }
+                else if (raw != null && IsTargetDate(raw, targetOa, date)) firstMatchRow = 1;
+
+                string displayText = string.Empty;
+                if (firstMatchRow > 0)
+                    displayText = Convert.ToString(table.ListColumns[dateColIndex].DataBodyRange.Cells[firstMatchRow, 1].Text)?.Trim() ?? string.Empty;
+
+                if (!string.IsNullOrEmpty(displayText))
+                    table.Range.AutoFilter(dateColIndex, displayText, 2 /* xlOr */, "=");
+                else
+                    table.Range.AutoFilter(dateColIndex, "=");
+
+                static bool IsTargetDate(object? v, long oa, DateOnly d) => v switch
+                {
+                    double dv => Math.Floor(dv) == oa,
+                    string s => DateOnly.TryParse(s, out var p) ? p == d : DateTime.TryParse(s, out var dt) && DateOnly.FromDateTime(dt) == d,
+                    _ => false
+                };
             }
             catch (Exception exValues)
             {
-                AppLogger.Warn($"[ScheduleManager] Value filter with blanks failed on {tableName}, using range filter: {exValues.Message}");
+                AppLogger.Warn($"[ScheduleManager] Or-filter with blanks failed on {tableName}, using range filter: {exValues.Message}");
                 string oa = ((long)date.ToDateTime(TimeOnly.MinValue).ToOADate()).ToString(CultureInfo.InvariantCulture);
                 table.Range.AutoFilter(dateColIndex, $">={oa}", 1 /* xlAnd */, $"<={oa}");
             }

@@ -1,6 +1,18 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.6.9",
+        "date":  "2026-12-23",
+        "notes":  [
+                      "Access and permission changes now refresh automatically in Portal and managers.",
+                      "Staff Manager now resets approved rows to Pending Review whenever their data is edited.",
+                      "Staff Manager preserves review status on sheets without a Review Status column.",
+                      "Project Manager warns when Schedule Mode will reset to Off and keeps filtered rows styled.",
+                      "Schedule Manager dropdowns show newest projects first and keep blank rows in date filters.",
+                      "Fixed Update Available dialog layout, button alignment, and text spacing."
+                  ]
+    },
+    {
         "version":  "1.6.8",
         "date":  "2026-12-23",
         "notes":  [

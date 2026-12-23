@@ -9,7 +9,7 @@ using System.Windows.Forms;
 /// <summary>Compact "Update Available" prompt with on-demand (lazy) remote release notes.</summary>
 internal sealed class UpdateAvailableDialog : Form
 {
-    private const int CompactHeight = 200;
+    private const int CompactHeight = 204;
     private const int NotesExtra = 190;
     private const int AnimStep = 28;
 
@@ -29,8 +29,7 @@ internal sealed class UpdateAvailableDialog : Form
         _installedVersion = installedVersion;
         _latestVersion = latestVersion;
 
-        AutoScaleDimensions = new SizeF(96F, 96F);
-        AutoScaleMode = AutoScaleMode.Dpi;
+        SuspendLayout();
         Font = new Font("Segoe UI", 9.5f);
         BackColor = Color.White;
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -41,15 +40,14 @@ internal sealed class UpdateAvailableDialog : Form
         StartPosition = ownerVisible ? FormStartPosition.CenterParent : FormStartPosition.CenterScreen;
         Text = Loc.T(isRequired ? "portal.update.dlgTitleRequired" : "portal.update.dlgTitle");
         ClientSize = new Size(430, CompactHeight);
-        _targetHeight = CompactHeight;
 
         var heading = new Label
         {
             Text = Loc.T(isRequired ? "portal.update.requiredHeading" : "portal.update.heading", latestVersion),
             Font = new Font("Segoe UI Semibold", 12.5f),
             ForeColor = Color.FromArgb(30, 41, 59),
-            Location = new Point(20, 16),
-            Size = new Size(390, 28),
+            Location = new Point(20, 14),
+            Size = new Size(390, 30),
             AutoEllipsis = true
         };
         var body = new Label
@@ -57,15 +55,16 @@ internal sealed class UpdateAvailableDialog : Form
             Text = Loc.T(isRequired ? "portal.update.requiredBody" : "portal.update.body", installedVersion, latestVersion),
             Font = new Font("Segoe UI", 9f),
             ForeColor = Color.FromArgb(71, 85, 105),
-            Location = new Point(20, 46),
-            Size = new Size(390, 66)
+            Location = new Point(20, 48),
+            Size = new Size(390, 60)
         };
 
         _toggle = new LinkLabel
         {
             Text = Loc.T("portal.update.whatsNewShow"),
-            Location = new Point(20, 114),
-            Size = new Size(200, 22),
+            Location = new Point(20, 112),
+            AutoSize = true,
+            MinimumSize = new Size(0, 24),
             LinkColor = Color.FromArgb(37, 99, 235),
             ActiveLinkColor = Color.FromArgb(29, 78, 216),
             LinkBehavior = LinkBehavior.HoverUnderline
@@ -90,10 +89,15 @@ internal sealed class UpdateAvailableDialog : Form
         {
             Text = Loc.T("portal.update.updateNow"),
             DialogResult = DialogResult.OK,
-            Size = new Size(120, 34),
+            Size = new Size(120, 36),
             FlatStyle = FlatStyle.Flat,
             BackColor = Color.FromArgb(37, 99, 235),
             ForeColor = Color.White,
+            UseVisualStyleBackColor = false,
+            UseCompatibleTextRendering = false,
+            TextAlign = ContentAlignment.MiddleCenter,
+            Padding = new Padding(10, 0, 10, 0),
+            AutoSize = false,
             Anchor = AnchorStyles.Bottom | AnchorStyles.Right
         };
         btnUpdate.FlatAppearance.BorderSize = 0;
@@ -101,21 +105,33 @@ internal sealed class UpdateAvailableDialog : Form
         {
             Text = Loc.T("portal.update.later"),
             DialogResult = DialogResult.Cancel,
-            Size = new Size(100, 34),
+            Size = new Size(100, 36),
             FlatStyle = FlatStyle.Flat,
             BackColor = Color.FromArgb(241, 245, 249),
             ForeColor = Color.FromArgb(51, 65, 85),
+            UseVisualStyleBackColor = false,
+            UseCompatibleTextRendering = false,
+            TextAlign = ContentAlignment.MiddleCenter,
+            Padding = new Padding(10, 0, 10, 0),
+            AutoSize = false,
             Anchor = AnchorStyles.Bottom | AnchorStyles.Right
         };
+        btnLater.FlatAppearance.BorderSize = 1;
         btnLater.FlatAppearance.BorderColor = Color.FromArgb(203, 213, 225);
 
-        int y = CompactHeight - 34 - 14;
+        int y = CompactHeight - 36 - 14;
         btnUpdate.Location = new Point(430 - 20 - btnUpdate.Width, y);
         btnLater.Location = new Point(btnUpdate.Left - 10 - btnLater.Width, y);
 
         Controls.AddRange(new Control[] { heading, body, _toggle, _notesBox, btnUpdate, btnLater });
         AcceptButton = btnUpdate;
         CancelButton = btnLater;
+
+        AutoScaleDimensions = new SizeF(96F, 96F);
+        AutoScaleMode = AutoScaleMode.Dpi;
+        ResumeLayout(false);
+        PerformLayout();
+        _targetHeight = ClientSize.Height;
 
         _anim = new System.Windows.Forms.Timer { Interval = 15 };
         _anim.Tick += (_, _) => AnimateHeight();

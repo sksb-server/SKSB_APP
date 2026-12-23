@@ -103,6 +103,11 @@ internal static partial class SheetMapper
             try { EnforceDraftUntilFile(data!, warnings); }
             catch (Exception ex) { AppLogger.Warn($"[ProjectManager] Draft-until-file check skipped: {ex.Message}"); }
         }
+        if (data != null)
+        {
+            try { WarnResetScheduleMode(data, warnings); }
+            catch (Exception ex) { AppLogger.Warn($"[ProjectManager] Schedule Mode check skipped: {ex.Message}"); }
+        }
         return result;
     }
 
@@ -144,6 +149,27 @@ internal static partial class SheetMapper
 
             warnings.Add(new ValidationIssue(ValidationSeverity.Warning, sheetName, sheet.TableName, row, col, "Status",
                 $"Project '{p.ProjectCode}' has no uploaded file — Status was set to Draft and it will be saved locally on this PC as a personal Draft until a file is attached (or delete the row with Ctrl+Shift+D)."));
+        }
+    }
+
+    private static void WarnResetScheduleMode(List<ProjectRecord> data, List<ValidationIssue> warnings)
+    {
+        dynamic xlApp = ExcelDnaUtil.Application;
+        object? wb = xlApp.ActiveWorkbook;
+        foreach (var p in data)
+        {
+            if (string.IsNullOrWhiteSpace(p.ProjectCode)) continue;
+            if (p.ProjectDetails.ScheduleMode == ProjectScheduleMode.Off) continue;
+            if (!ProjectStatusRules.ShouldResetScheduleMode(p.ProjectDetails.Status)) continue;
+
+            var sheet = p.Category == ProjectCategory.Internal ? InternalSheet : GeneralSheet;
+            int row = 0, col = 0;
+            string sheetName = sheet.DefaultSheetName;
+            if (wb != null && FindProjectCell(wb, sheet, p.ProjectCode, "Schedule Mode", out string foundSheet, out row, out col))
+                sheetName = foundSheet;
+
+            warnings.Add(new ValidationIssue(ValidationSeverity.Warning, sheetName, sheet.TableName, row, col, "Schedule Mode",
+                $"Project '{p.ProjectCode}' has Status '{p.ProjectDetails.Status.ToString().Replace('_', ' ')}' — Schedule Mode '{p.ProjectDetails.ScheduleMode}' will be reset to Off on save. Change Status first (e.g. Active or Pending Schedule) if it needs scheduling."));
         }
     }
 
@@ -372,8 +398,24 @@ internal static partial class SheetMapper
                 // Actual Project Cost / Profit / Margin are written from the C# calculation above.
                 ProjectFilesCoordinator.ApplyFileLabels(forSheet);
                 TableMapper.PopulateTableSafe<ProjectRecord>((object)ws, sheet.TableName, forSheet);
-                ProjectFilesCoordinator.StyleProjectFileColumns(ws, sheet.TableName);
-                ApplyReferenceNoNotes(ws, sheet.TableName);
+                // Filtered tables expose only visible cells; temporarily show all so cell-wide steps find their targets.
+                dynamic table = ws.ListObjects[sheet.TableName];
+                bool unfiltered = false;
+                try
+                {
+                    if (TableSortEngine.IsTableFiltered(table))
+                    {
+                        try { table.AutoFilter.ShowAllData(); unfiltered = true; } catch { }
+                    }
+                    using (AppLogger.Scope($"StyleProjectFileColumns({sheet.TableName})"))
+                        ProjectFilesCoordinator.StyleProjectFileColumns(ws, sheet.TableName);
+                    using (AppLogger.Scope($"ApplyReferenceNoNotes({sheet.TableName})"))
+                        ApplyReferenceNoNotes(ws, sheet.TableName);
+                }
+                finally
+                {
+                    if (unfiltered) TableSortEngine.ReapplySavedSort(table, skipIfMatching: false);
+                }
                 if (sheet.IsInternal) MarkAutoDefaultedVehiclePic(ws, sheet.TableName);
                 // Sort + filter (saved view or Project Focus default) are reapplied by PopulateTableSafe via TableSortEngine.
 
@@ -814,6 +856,7 @@ internal static partial class SheetMapper
 
     private static void ApplyReferenceNoNotes(dynamic ws, string tableName)
     {
+        using var _freeze = SheetOperations.Freeze();
         try
         {
             dynamic table = ws.ListObjects[tableName];

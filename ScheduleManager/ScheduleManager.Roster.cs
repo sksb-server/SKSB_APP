@@ -347,36 +347,46 @@ internal static class Roster
             .ThenBy(p => p.Id, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-    /// <summary>Tier-1 non-Internal projects with Schedule Mode Daily or Ready; Daily first, then category, then ID.</summary>
+    /// <summary>True when a project may appear in the board's manual project dropdown (hides iJobs unless explicitly marked Ready/Daily or Scheduled).</summary>
+    private static bool IsDropdownEligible(ProjectInfo p) =>
+        p.Category != ProjectCategory.iJob
+        || p.ScheduleMode is ProjectScheduleMode.Daily or ProjectScheduleMode.Ready
+        || p.Status == ProjectStatus.Scheduled;
+
+    /// <summary>Tier-1 non-Internal projects with Schedule Mode Daily or Ready; Daily first, then most recent StartDate, category, ID.</summary>
     public static IReadOnlyList<ProjectInfo> SchedulableReadyProjectsOn(DateOnly date) =>
         Projects
             .Where(p => IsTier1General(p, date) && p.ScheduleMode is ProjectScheduleMode.Daily or ProjectScheduleMode.Ready)
             .OrderBy(p => p.ScheduleMode == ProjectScheduleMode.Daily ? 0 : 1)
+            .ThenByDescending(p => p.StartDate)
             .ThenBy(p => CategoryOrder(p.Category))
-            .ThenBy(p => p.Id, StringComparer.OrdinalIgnoreCase)
+            .ThenByDescending(p => p.Id, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-    /// <summary>Tier-1 non-Internal projects with Schedule Mode = Off (pickable manually, shown greyed out).</summary>
+    /// <summary>Tier-1 non-Internal projects with Schedule Mode = Off (pickable manually, shown greyed out; excludes unmarked iJobs).</summary>
     public static IReadOnlyList<ProjectInfo> SchedulableOffProjectsOn(DateOnly date) =>
         Projects
-            .Where(p => IsTier1General(p, date) && p.ScheduleMode == ProjectScheduleMode.Off)
-            .OrderBy(p => CategoryOrder(p.Category))
-            .ThenBy(p => p.Id, StringComparer.OrdinalIgnoreCase)
+            .Where(p => IsTier1General(p, date) && p.ScheduleMode == ProjectScheduleMode.Off && IsDropdownEligible(p))
+            .OrderByDescending(p => p.StartDate)
+            .ThenBy(p => CategoryOrder(p.Category))
+            .ThenByDescending(p => p.Id, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-    /// <summary>Active Internal projects started on <paramref name="date"/>; only ever placed by hand, ordered by project ID.</summary>
+    /// <summary>Active Internal projects started on <paramref name="date"/>; only ever placed by hand, most recent first.</summary>
     public static IReadOnlyList<ProjectInfo> ActiveManualProjectsOn(DateOnly date) =>
         Projects
             .Where(p => IsActiveInternal(p, date))
-            .OrderBy(p => p.Id, StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(p => p.StartDate)
+            .ThenByDescending(p => p.Id, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-    /// <summary>Non-blocked projects that are neither Tier-1 General nor active Internal (Draft, Pending, On_Hold, Work_Done, future Planned...).</summary>
+    /// <summary>Non-blocked projects that are neither Tier-1 General nor active Internal (Draft, Pending, On_Hold, Work_Done, future Planned...; excludes unmarked iJobs).</summary>
     public static IReadOnlyList<ProjectInfo> ExceptionProjectsOn(DateOnly date) =>
         Projects
-            .Where(p => !ProjectStatusRules.IsScheduleBlocked(p.Status) && !IsTier1General(p, date) && !IsActiveInternal(p, date))
-            .OrderBy(p => CategoryOrder(p.Category))
-            .ThenBy(p => p.Id, StringComparer.OrdinalIgnoreCase)
+            .Where(p => !ProjectStatusRules.IsScheduleBlocked(p.Status) && !IsTier1General(p, date) && !IsActiveInternal(p, date) && IsDropdownEligible(p))
+            .OrderByDescending(p => p.StartDate)
+            .ThenBy(p => CategoryOrder(p.Category))
+            .ThenByDescending(p => p.Id, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
     public static void Invalidate() => _loadedAt = DateTime.MinValue;

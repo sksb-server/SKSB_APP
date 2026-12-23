@@ -195,11 +195,17 @@ public static partial class SheetMapper
         bool hasLeaveStatusColumn = TableHasHeader(StaffLeavesTableName, StaffLeaveAliases, "Status");
         // Legacy .xltx workbooks only have 'Status' (+ the retired 'Is Approved' tick, no longer mapped): 'Status' drives them.
         bool hasIsApprovedColumn = TableHasHeader(StaffLeavesTableName, StaffLeaveAliases, "Review Status");
+        var reviewTables = new HashSet<string>();
+        if (TableHasHeader(MasterTableName, MasterSheetAliases, "Review Status")) reviewTables.Add("staff");
+        if (TableHasHeader("VehicleLicensesTable", VehicleLicenseAliases, "Review Status")) reviewTables.Add("vehicle");
+        if (TableHasHeader("SkillLicensesTable", SkillLicenseAliases, "Review Status")) reviewTables.Add("skill");
+        if (TableHasHeader(WorkPermitsTableName, WorkPermitAliases, "Review Status")) reviewTables.Add("permit");
+        if (TableHasHeader(StaffSalaryTableName, StaffSalaryAliases, "Review Status")) reviewTables.Add("salary");
         foreach (var s in result.Data)
         {
             if (s == null) continue;
             BackfillChildren(s);
-            StampReviewChanges(s);
+            StampReviewChanges(s, reviewTables);
             foreach (var l in s.Leaves ?? new List<StaffLeave>()) NormalizeLeaveApproval(l, hasLeaveStatusColumn, hasIsApprovedColumn);
             s.RecomputeSalaryChain();
         }
@@ -340,14 +346,20 @@ public static partial class SheetMapper
     }
 
     /// <summary>Stamps ReviewedBy / ReviewedAt on child rows whose ReviewStatus differs from the saved baseline (or new rows entered non-Approved).</summary>
-    private static void StampReviewChanges(StaffRecord s)
+    private static void StampReviewChanges(StaffRecord s, ISet<string> tablesWithReviewColumn)
     {
+        // Stamps only on a real Review Status change vs. baseline. Tables lacking the column keep the baseline status
+        // (the property default 'Approved' is not a user edit). Strict re-review / EditNoApprove resets run afterwards and clear the trail.
         void Stamp(string table, long id, IReviewableRow r)
         {
             if (r == null) return;
-            bool changed = ServerSyncCommands.TryGetBaselineReview(table, id, out var baseline)
-                ? baseline != r.ReviewStatus
-                : id <= 0 && r.ReviewStatus != ReviewStatus.Approved;
+            bool hasBaseline = ServerSyncCommands.TryGetBaselineReview(table, id, out var baseline);
+            if (!tablesWithReviewColumn.Contains(table))
+            {
+                if (hasBaseline) r.ReviewStatus = baseline;
+                return;
+            }
+            bool changed = hasBaseline ? baseline != r.ReviewStatus : id <= 0 && r.ReviewStatus != ReviewStatus.Approved;
             if (!changed) return;
             r.ReviewedBy = SKSB_App.Core.Integration.Auth.AuthContext.ResolvedUsername;
             r.ReviewedAt = DateTime.UtcNow;
