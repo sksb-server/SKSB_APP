@@ -1,6 +1,16 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.6.8",
+        "date":  "2026-12-23",
+        "notes":  [
+                      "Fixed missing Push Selected Changes button in Thumbprint Sync window",
+                      "Added Notification Settings with Desktop, Telegram Defaults, and Custom Rules tabs",
+                      "Added My Duty \u0026 Access summary in My Profile and upcoming leave coverage nudge in Portal",
+                      "Switched Claim Manager approval tracking to unified Review Status workflow"
+                  ]
+    },
+    {
         "version":  "1.6.7",
         "date":  "2026-12-22",
         "notes":  [

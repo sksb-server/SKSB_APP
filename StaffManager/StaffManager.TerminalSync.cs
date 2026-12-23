@@ -505,17 +505,28 @@ internal static class TerminalSync
         var btnNone = new Button { Text = "Uncheck All", AutoSize = true };
         var lblCount = new Label { AutoSize = true, Margin = new Padding(12, 8, 3, 3) };
         var lblStatus = new Label { AutoSize = true, ForeColor = Color.Firebrick, Dock = DockStyle.Bottom };
-        var btnCancel = new Button { Text = Loc.T("common.cancel"), DialogResult = DialogResult.Cancel, AutoSize = true, Padding = new Padding(10, 4, 10, 4) };
-        var btnPush = new Button { Text = Loc.T("staff.pushTerminal.btnPush"), AutoSize = true, Padding = new Padding(10, 4, 10, 4) };
+        var btnCancel = new Button { Text = Loc.T("common.cancel"), DialogResult = DialogResult.Cancel, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(80, 30), Padding = new Padding(10, 4, 10, 4), Margin = new Padding(6, 0, 0, 0) };
+        var btnPush = new Button { Text = Loc.T("staff.pushTerminal.btnPush"), AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(150, 30), Padding = new Padding(12, 4, 12, 4), Margin = new Padding(0), Font = boldFont };
 
-        var left = new FlowLayoutPanel { Dock = DockStyle.Left, AutoSize = true, FlowDirection = FlowDirection.LeftToRight, WrapContents = false };
+        var left = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, FlowDirection = FlowDirection.LeftToRight, WrapContents = false, Margin = new Padding(0) };
         left.Controls.AddRange(new Control[] { btnHigh, btnNone, chkShowSynced, lblCount });
-        var right = new FlowLayoutPanel { Dock = DockStyle.Right, AutoSize = true, FlowDirection = FlowDirection.RightToLeft };
+        var right = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Margin = new Padding(8, 0, 0, 0) };
         right.Controls.Add(btnCancel);
         right.Controls.Add(btnPush);
-        var footer = new Panel { Dock = DockStyle.Bottom, Height = 40, Padding = new Padding(0, 8, 0, 0) };
-        footer.Controls.Add(right);
-        footer.Controls.Add(left);
+        var footer = new TableLayoutPanel
+        {
+            Dock = DockStyle.Bottom,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            ColumnCount = 2,
+            RowCount = 1,
+            Padding = new Padding(0, 8, 0, 0),
+            Margin = new Padding(0)
+        };
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        footer.Controls.Add(left, 0, 0);
+        footer.Controls.Add(right, 1, 0);
 
         form.CancelButton = btnCancel;
         form.Controls.Add(grid);

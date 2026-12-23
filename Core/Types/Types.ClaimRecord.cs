@@ -191,7 +191,7 @@ public record VehicleGlAccountRecord
 [TablePolicy(IsAdditive = true, PrimaryKeyHeader = "Claim ID", CanonicalTableKey = "ClaimsTable", RequiredFileHeader = "Claim Files", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.WorkflowStatus)]
 [ExcelTable("ClaimsOutTable")]
 [ExcelTable("ClaimsInTable")]
-public record ClaimRecord
+public record ClaimRecord : IReviewableRow
 {
     [ExcelColumn("Claim ID")]
     [ColumnDefault(DefaultKind.AutoIncrement)]
@@ -306,15 +306,52 @@ public record ClaimRecord
     public string Remarks { get; set; } = string.Empty;
 
     // ---- Approval tracking ----
-    /// <summary>Dedicated approval tick-box (decoupled from <see cref="Status"/>). Required before a PV can be synced to SQL Accounting.</summary>
-    [ExcelColumn("Approved")]
-    public bool IsApproved { get; set; }
+    private ReviewStatus _reviewStatus = ReviewStatus.Pending_Review;
 
-    [ExcelColumn("Approved By")]
-    public string ApprovedBy { get; set; } = string.Empty;
+    /// <summary>Unified review state (decoupled from <see cref="Status"/>). SQL Accounting rows are auto-approved unless explicitly Rejected.</summary>
+    [ExcelColumn("Review Status")]
+    [ColumnRule("ReviewStatusList", IsRequired = false)]
+    [ColumnDefault(DefaultKind.Literal, literalValue: "Pending_Review")]
+    public ReviewStatus ReviewStatus
+    {
+        get => ReviewPolicy.IsAutoApprovedClaimSource(SubmittedVia) && _reviewStatus != ReviewStatus.Rejected
+            ? ReviewStatus.Approved
+            : _reviewStatus;
+        set => _reviewStatus = ReviewPolicy.Normalize(value, ReviewMode.WorkflowStatus, false);
+    }
 
-    [ExcelColumn("Approved Date")]
-    public DateOnly? ApprovedDate { get; set; }
+    [ExcelColumn("Review Reason")]
+    public string ReviewReason { get; set; } = string.Empty;
+
+    [ExcelColumn("Reviewed By")]
+    public string ReviewedBy { get; set; } = string.Empty;
+
+    [ExcelColumn("Reviewed At")]
+    public DateTime? ReviewedAt { get; set; } = null;
+
+    /// <summary>Legacy compat (DMZ_Bots <c>is_approved</c>): true only when <see cref="ReviewStatus"/> is Approved.</summary>
+    [JsonIgnore]
+    public bool IsApproved
+    {
+        get => ReviewStatus == ReviewStatus.Approved;
+        set => ReviewStatus = value ? ReviewStatus.Approved : (ReviewStatus == ReviewStatus.Rejected ? ReviewStatus.Rejected : ReviewStatus.Pending_Review);
+    }
+
+    /// <summary>Legacy compat alias of <see cref="ReviewedBy"/>.</summary>
+    [JsonIgnore]
+    public string ApprovedBy
+    {
+        get => ReviewedBy;
+        set => ReviewedBy = value ?? string.Empty;
+    }
+
+    /// <summary>Legacy compat date view of <see cref="ReviewedAt"/>.</summary>
+    [JsonIgnore]
+    public DateOnly? ApprovedDate
+    {
+        get => ReviewedAt.HasValue ? DateOnly.FromDateTime(ReviewedAt.Value) : null;
+        set => ReviewedAt = value.HasValue ? value.Value.ToDateTime(TimeOnly.MinValue) : null;
+    }
 
     /// <summary>Submission channel: "SKSB App", "Telegram" or "SQL Accounting".</summary>
     [ExcelColumn("Source")]

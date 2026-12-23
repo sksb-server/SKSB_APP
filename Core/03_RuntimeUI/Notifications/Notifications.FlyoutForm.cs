@@ -27,6 +27,11 @@ public sealed class NotificationFlyoutForm : Form
     private readonly Action<UserNotification> _onDismiss;
     private readonly Action _onClearAll;
     private readonly Action<bool>? _onDebugTest;
+    private readonly Action? _onOpenSettings;
+    private readonly Func<bool>? _isSoundMutedOverride;
+    private readonly Action<bool>? _onToggleMute;
+    private readonly Button _btnSettings;
+    private readonly Panel _header;
     private readonly ToolTip _toolTip = new();
     private readonly Label _lblTitle;
     private readonly Button _btnAll;
@@ -42,8 +47,12 @@ public sealed class NotificationFlyoutForm : Form
     private bool _loaded;
 
     public NotificationFlyoutForm(NotificationSnapshot snapshot, Action<UserNotification> onActivate,
-        Action<UserNotification> onDismiss, Action onClearAll, Action<bool>? onDebugTest = null)
+        Action<UserNotification> onDismiss, Action onClearAll, Action<bool>? onDebugTest = null,
+        Action? onOpenSettings = null, Func<bool>? isSoundMutedOverride = null, Action<bool>? onToggleMute = null)
     {
+        _onOpenSettings = onOpenSettings;
+        _isSoundMutedOverride = isSoundMutedOverride;
+        _onToggleMute = onToggleMute;
         _snapshot = snapshot;
         _onActivate = onActivate;
         _onDismiss = onDismiss;
@@ -83,7 +92,9 @@ public sealed class NotificationFlyoutForm : Form
         Controls.Add(footer);
 #endif
 
-        var header = new Panel { Dock = DockStyle.Top, Height = HeaderHeight, BackColor = Color.White };
+        _header = new Panel { Dock = DockStyle.Top, Height = HeaderHeight, Width = BaseWidth, BackColor = Color.White };
+        var header = _header;
+        header.Resize += (_, _) => LayoutHeaderButtons();
         _lblTitle = new Label
         {
             AutoSize = true,
@@ -92,11 +103,16 @@ public sealed class NotificationFlyoutForm : Form
             ForeColor = Color.FromArgb(0x0F, 0x17, 0x2A)
         };
         _btnClear = MakeButton("", BaseWidth - 16 - 80, 10, 80, 26);
-        _btnMute = MakeButton("", BaseWidth - 16 - 80 - 6 - 74, 10, 74, 26);
+        _btnSettings = MakeButton("⚙", BaseWidth - 16 - 80 - 4 - 30, 10, 30, 26);
+        _toolTip.SetToolTip(_btnSettings, Loc.T("notifications.settings.tooltip"));
+        _btnSettings.Click += (_, _) =>
+        {
+            Close();
+            _onOpenSettings?.Invoke();
+        };
+        _btnMute = MakeButton("", BaseWidth - 16 - 80 - 4 - 30 - 4 - 74, 10, 74, 26);
         _btnAll = MakeButton("", 16, 44, 60, 24);
         _btnUrgent = MakeButton("", 82, 44, 76, 24);
-        _btnClear.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-        _btnMute.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         _btnClear.Click += (_, _) =>
         {
             Close();
@@ -108,7 +124,9 @@ public sealed class NotificationFlyoutForm : Form
         };
         _btnMute.Click += (_, _) =>
         {
-            NotificationAudio.SetMuted(!NotificationAudio.IsMuted);
+            bool newMuted = !IsSoundMuted();
+            if (_onToggleMute != null) _onToggleMute(newMuted);
+            else NotificationAudio.SetMuted(newMuted);
             ApplyHeaderText();
         };
         _btnExpiries = MakeButton("", 164, 44, 80, 24);
@@ -116,7 +134,7 @@ public sealed class NotificationFlyoutForm : Form
         _btnUrgent.Click += (_, _) => SetFilter(FilterMode.Urgent);
         _btnExpiries.Click += (_, _) => SetFilter(FilterMode.Expiries);
         var divider = new Panel { Dock = DockStyle.Bottom, Height = 1, BackColor = Color.FromArgb(0xE2, 0xE8, 0xF0) };
-        header.Controls.AddRange(new Control[] { _lblTitle, _btnClear, _btnMute, _btnAll, _btnUrgent, _btnExpiries, divider });
+        header.Controls.AddRange(new Control[] { _lblTitle, _btnClear, _btnSettings, _btnMute, _btnAll, _btnUrgent, _btnExpiries, divider });
         Controls.Add(header);
 
         ApplyHeaderText();
@@ -186,13 +204,15 @@ public sealed class NotificationFlyoutForm : Form
         return b;
     }
 
+    private bool IsSoundMuted() => _isSoundMutedOverride?.Invoke() ?? NotificationAudio.IsMuted;
+
     private void ApplyHeaderText()
     {
         _lblTitle.Text = Loc.T("notifications.title");
         _btnAll.Text = Loc.T("notifications.filter.all");
         _btnUrgent.Text = Loc.T("notifications.filter.urgent");
         _btnClear.Text = Loc.T("notifications.clearAll");
-        _btnMute.Text = NotificationAudio.IsMuted ? Loc.T("notifications.unmute") : Loc.T("notifications.mute");
+        _btnMute.Text = IsSoundMuted() ? Loc.T("notifications.unmute") : Loc.T("notifications.mute");
         _btnExpiries.Text = Loc.T("notifications.filter.expiries");
         StylePill(_btnAll, _filter == FilterMode.All);
         StylePill(_btnUrgent, _filter == FilterMode.Urgent);
@@ -206,6 +226,23 @@ public sealed class NotificationFlyoutForm : Form
             b.SetBounds(x, S(44), w, S(24));
             x += w + gap;
         }
+        LayoutHeaderButtons();
+    }
+
+    /// <summary>Right-aligns Clear / Settings / Mute using measured widths against the header's real client width.</summary>
+    private void LayoutHeaderButtons()
+    {
+        if (_header == null || _btnClear == null) return;
+        int right = _header.ClientSize.Width - S(16);
+        int gap = S(4), y = S(10), h = S(26);
+        int wClear = TextRenderer.MeasureText(_btnClear.Text, _btnClear.Font).Width + S(20);
+        int wMute = TextRenderer.MeasureText(_btnMute.Text, _btnMute.Font).Width + S(20);
+        int wSet = S(30);
+        _btnClear.SetBounds(right - wClear, y, wClear, h);
+        right -= wClear + gap;
+        _btnSettings.SetBounds(right - wSet, y, wSet, h);
+        right -= wSet + gap;
+        _btnMute.SetBounds(right - wMute, y, wMute, h);
     }
 
     private static void StylePill(Button b, bool active)

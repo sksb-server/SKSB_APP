@@ -27,7 +27,9 @@ public sealed class SelfDelegationDialog : Form
     private readonly DataGridView _grid = new();
     private Dictionary<int, UserAccount> _users = new();
 
-    public SelfDelegationDialog(AuthSessionSnapshot session)
+    private static DateTime Clamp(DateTime v, DateTime min, DateTime max) => v < min ? min : v > max ? max : v;
+
+    public SelfDelegationDialog(AuthSessionSnapshot session, DateOnly? prefillStart = null, DateOnly? prefillEnd = null, string? prefillReason = null)
     {
         _session = session;
         SuspendLayout();
@@ -73,8 +75,18 @@ public sealed class SelfDelegationDialog : Form
         _dtpEnd.Value = DateTime.Today.AddDays(1);
         _dtpStart.ValueChanged += (_, _) => { if (_dtpEnd.Value.Date < _dtpStart.Value.Date) _dtpEnd.Value = _dtpStart.Value.Date; };
 
+        if (prefillStart.HasValue)
+        {
+            var s = Clamp(prefillStart.Value.ToDateTime(TimeOnly.MinValue), _dtpStart.MinDate, _dtpStart.MaxDate);
+            _dtpStart.Value = s;
+            var e = prefillEnd.HasValue ? prefillEnd.Value.ToDateTime(TimeOnly.MinValue) : s;
+            if (e < s) e = s;
+            _dtpEnd.Value = Clamp(e, _dtpEnd.MinDate, _dtpEnd.MaxDate);
+        }
+
         _txtReason.Multiline = true;
         _txtReason.Height = 50;
+        if (!string.IsNullOrWhiteSpace(prefillReason)) _txtReason.Text = prefillReason.Trim();
 
         _btnDelegate.Text = "Delegate Access";
         _btnDelegate.AutoSize = true;

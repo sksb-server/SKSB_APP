@@ -775,3 +775,15 @@ AS $$
         last_pushed_date = (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Singapore')::date
     WHERE user_id = p_user_id AND notification_id = ANY(p_ids);
 $$;
+
+-- Per-user notification delivery preferences (toast / sound / quiet hours / muted categories)
+CREATE TABLE IF NOT EXISTS app.user_notification_preferences (
+    user_id             INT PRIMARY KEY,
+    toast_enabled       BOOLEAN NOT NULL DEFAULT TRUE,
+    sound_enabled       BOOLEAN NOT NULL DEFAULT TRUE,
+    quiet_hours_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    quiet_start         TIME NOT NULL DEFAULT '22:00',
+    quiet_end           TIME NOT NULL DEFAULT '07:00',
+    muted_categories    TEXT[] NOT NULL DEFAULT '{}',
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);

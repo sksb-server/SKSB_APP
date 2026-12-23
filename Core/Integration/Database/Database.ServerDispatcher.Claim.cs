@@ -104,6 +104,17 @@ ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS is_approved BOOLEAN NOT NULL 
 UPDATE claims_master SET is_approved = TRUE WHERE is_approved = FALSE AND (status = 'Approved' OR COALESCE(TRIM(approved_by), '') <> '');
 UPDATE claims_master SET is_approved = TRUE WHERE is_approved = FALSE AND submitted_via = 'SQL Accounting' AND status <> 'Rejected';
 UPDATE claims_master SET status = CASE WHEN erp_source_table = 'AP_PI' THEN 'Unpaid' ELSE 'Pending_Approval' END WHERE status = 'Approved';
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS review_status VARCHAR(24) NOT NULL DEFAULT 'Pending_Review';
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS review_reason TEXT         NOT NULL DEFAULT '';
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS reviewed_by   VARCHAR(120) NOT NULL DEFAULT '';
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS reviewed_at   TIMESTAMP    NULL;
+UPDATE claims_master SET review_status = 'Rejected', is_approved = FALSE
+ WHERE review_status = 'Pending_Review' AND COALESCE(TRIM(reviewed_by), '') = '' AND reviewed_at IS NULL AND status = 'Rejected';
+UPDATE claims_master SET review_status = 'Approved'
+ WHERE review_status = 'Pending_Review' AND COALESCE(TRIM(reviewed_by), '') = '' AND reviewed_at IS NULL
+   AND status <> 'Rejected' AND (is_approved = TRUE OR submitted_via = 'SQL Accounting');
+UPDATE claims_master SET reviewed_by = approved_by WHERE reviewed_by = '' AND COALESCE(TRIM(approved_by), '') <> '';
+UPDATE claims_master SET reviewed_at = approved_date::timestamp WHERE reviewed_at IS NULL AND approved_date IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ix_claims_master_direction_flow ON claims_master (direction, flow_type);
 CREATE INDEX IF NOT EXISTS ix_claims_master_project_id   ON claims_master (project_id);
 CREATE INDEX IF NOT EXISTS ix_claims_master_staff_id     ON claims_master (staff_id);
@@ -572,9 +583,6 @@ ORDER BY c.receipt_date DESC, c.claim_id DESC;", transaction: trans)
             PvNo = ServerSyncHelper.ColumnText(row, "pv_no"),
             PayoutDate = ServerSyncHelper.ValidDate(ServerSyncHelper.Col(row, "payout_date")),
             Remarks = ServerSyncHelper.ColumnText(row, "remarks"),
-            IsApproved = ReadBool(ServerSyncHelper.Col(row, "is_approved")),
-            ApprovedBy = ServerSyncHelper.ColumnText(row, "approved_by"),
-            ApprovedDate = ServerSyncHelper.ValidDate(ServerSyncHelper.Col(row, "approved_date")),
             SubmittedVia = NormalizeClaimSource(ServerSyncHelper.ColumnText(row, "submitted_via")),
             ReceiptFileId = ReadReceiptFileId(ServerSyncHelper.Col(row, "receipt_file_id")),
             ReceiptFileName = ServerSyncHelper.ColumnText(row, "receipt_file_name"),
@@ -589,6 +597,17 @@ ORDER BY c.receipt_date DESC, c.claim_id DESC;", transaction: trans)
             CompanyCode = ServerSyncHelper.ColumnText(row, "company_code").Trim(),
             PaymentMethodGl = ServerSyncHelper.ColumnText(row, "payment_method_gl").Trim()
         };
+        string reviewText = ServerSyncHelper.ColumnText(row, "review_status").Trim();
+        if (reviewText.Length > 0 && Enum.TryParse<ReviewStatus>(reviewText, ignoreCase: true, out var rs))
+            claim.ReviewStatus = rs;
+        else
+            claim.IsApproved = ReadBool(ServerSyncHelper.Col(row, "is_approved"));
+        claim.ReviewReason = ServerSyncHelper.ColumnText(row, "review_reason");
+        string reviewedBy = ServerSyncHelper.ColumnText(row, "reviewed_by");
+        claim.ReviewedBy = reviewedBy.Length > 0 ? reviewedBy : ServerSyncHelper.ColumnText(row, "approved_by");
+        var reviewedAtRaw = ServerSyncHelper.Col(row, "reviewed_at");
+        if (reviewedAtRaw is DateTime rdt) claim.ReviewedAt = rdt;
+        else claim.ApprovedDate = ServerSyncHelper.ValidDate(ServerSyncHelper.Col(row, "approved_date"));
         claim.ReceiptFileDisplay = claim.ReceiptFileId is > 0 ? claim.ReceiptFileName : string.Empty;
         claim.TotalAmount = claim.Amount + claim.TaxAmount;
         claim.ResolvedGlCode = ResolveVehicleGlCode(code, plate, vehicleGl).ResolvedCode;
@@ -602,11 +621,11 @@ ORDER BY c.receipt_date DESC, c.claim_id DESC;", transaction: trans)
     private const string SqlClaimInsertColumns = @"
 INSERT INTO claims_master (claim_id, receipt_date, project_id, sql_account_project_code, staff_id, other_staffs, claim_type_code, vehicle_plate,
     resolved_gl_code, description, vendor_name, receipt_no, amount, tax_code, tax_amount, status, pv_no, payout_date,
-    remarks, receipt_file_id, receipt_file_name, is_approved, approved_by, approved_date, submitted_via,
+    remarks, receipt_file_id, receipt_file_name, is_approved, approved_by, approved_date, review_status, review_reason, reviewed_by, reviewed_at, submitted_via,
     direction, flow_type, due_date, erp_source_table, company_code, payment_method_gl, created_at, updated_at)
 VALUES (@ClaimId, @ReceiptDate, @ProjectId, @SqlAccountProjectCode, @StaffId, @OtherStaffs, @ClaimTypeCode, @VehiclePlate,
     @ResolvedGlCode, @Description, @VendorName, @ReceiptNo, @Amount, @TaxCode, @TaxAmount, @Status, @PvNo, @PayoutDate,
-    @Remarks, @ReceiptFileId, @ReceiptFileName, @IsApproved, @ApprovedBy, @ApprovedDate, @SubmittedVia,
+    @Remarks, @ReceiptFileId, @ReceiptFileName, @IsApproved, @ApprovedBy, @ApprovedDate, @ReviewStatus, @ReviewReason, @ReviewedBy, @ReviewedAt, @SubmittedVia,
     @Direction, @FlowType, @DueDate, @ErpSourceTable, @CompanyCode, @PaymentMethodGl, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)";
 
     private const string SqlClaimSetColumns = @"
@@ -632,6 +651,10 @@ VALUES (@ClaimId, @ReceiptDate, @ProjectId, @SqlAccountProjectCode, @StaffId, @O
     is_approved      = @IsApproved,
     approved_by      = @ApprovedBy,
     approved_date    = @ApprovedDate,
+    review_status    = @ReviewStatus,
+    review_reason    = @ReviewReason,
+    reviewed_by      = @ReviewedBy,
+    reviewed_at      = @ReviewedAt,
     direction        = @Direction,
     flow_type        = @FlowType,
     due_date         = @DueDate,
@@ -689,6 +712,10 @@ WHERE claim_id = @ClaimId
             c.IsApproved,
             ApprovedBy = Truncate(RowDelta.Norm(c.ApprovedBy), 120),
             ApprovedDate = ToDbDateN(ValidExpiry(c.ApprovedDate)),
+            ReviewStatus = c.ReviewStatus.ToString(),
+            ReviewReason = RowDelta.Norm(c.ReviewReason),
+            ReviewedBy = Truncate(RowDelta.Norm(c.ReviewedBy), 120),
+            ReviewedAt = c.ReviewedAt,
             SubmittedVia = NormalizeClaimSource(c.SubmittedVia),
             Direction = NormalizeClaimDirection(c.Direction),
             FlowType = NormalizeClaimFlowType(c.FlowType),
@@ -765,6 +792,9 @@ WHERE claim_id = @ClaimId
         c.IsApproved ? "1" : "0",
         RowDelta.Norm(c.ApprovedBy),
         RowDelta.Norm(c.ApprovedDate),
+        c.ReviewStatus.ToString(),
+        RowDelta.Norm(c.ReviewReason),
+        c.ReviewedAt?.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture) ?? string.Empty,
         NormalizeClaimSource(c.SubmittedVia),
         c.ReceiptFileId is > 0 ? RowDelta.Norm(c.ReceiptFileId) : string.Empty,
         c.ReceiptFileId is > 0 ? RowDelta.Norm(c.ReceiptFileName) : string.Empty,
@@ -988,9 +1018,10 @@ WHERE claim_id = @ClaimId
         Add("PV No", RowDelta.Norm(server.PvNo), RowDelta.Norm(local.PvNo), Text(RowDelta.Norm(server.PvNo)));
         Add("Payout Date", RowDelta.Norm(server.PayoutDate), RowDelta.Norm(local.PayoutDate), Date(server.PayoutDate));
         Add("Remarks", RowDelta.Norm(server.Remarks), RowDelta.Norm(local.Remarks), Text(RowDelta.Norm(server.Remarks)));
-        Add("Approved", server.IsApproved ? "TRUE" : "FALSE", local.IsApproved ? "TRUE" : "FALSE", server.IsApproved);
-        Add("Approved By", RowDelta.Norm(server.ApprovedBy), RowDelta.Norm(local.ApprovedBy), Text(RowDelta.Norm(server.ApprovedBy)));
-        Add("Approved Date", RowDelta.Norm(server.ApprovedDate), RowDelta.Norm(local.ApprovedDate), Date(server.ApprovedDate));
+        Add("Review Status", server.ReviewStatus.ToString(), local.ReviewStatus.ToString(), server.ReviewStatus.ToString());
+        Add("Review Reason", RowDelta.Norm(server.ReviewReason), RowDelta.Norm(local.ReviewReason), Text(RowDelta.Norm(server.ReviewReason)));
+        Add("Reviewed By", RowDelta.Norm(server.ReviewedBy), RowDelta.Norm(local.ReviewedBy), Text(RowDelta.Norm(server.ReviewedBy)));
+        Add("Reviewed At", RowDelta.Norm(server.ApprovedDate), RowDelta.Norm(local.ApprovedDate), Date(server.ApprovedDate));
         Add("Source", NormalizeClaimSource(server.SubmittedVia), NormalizeClaimSource(local.SubmittedVia), server.SubmittedVia);
         // Only compared when the local row carries a file: a sheet row without one never clears the server's.
         if (local.ReceiptFileId is > 0)
@@ -1229,12 +1260,12 @@ ON CONFLICT (claim_id, file_id) DO NOTHING;", transaction: trans);
 INSERT INTO claims_master (
     receipt_date, project_id, staff_id, other_staffs, claim_type_code, vehicle_plate,
     resolved_gl_code, description, vendor_name, receipt_no, amount, tax_code, tax_amount,
-    status, pv_no, payout_date, remarks, is_approved, approved_by, approved_date, submitted_via,
+    status, pv_no, payout_date, remarks, is_approved, approved_by, approved_date, review_status, submitted_via,
     erp_dockey, erp_dtlkey, erp_project_code, created_at, updated_at)
 SELECT
     u.receipt_date, u.project_id, u.staff_id, '', u.claim_type_code, u.vehicle_plate,
     u.resolved_gl_code, u.description, u.vendor_name, u.receipt_no, u.amount, u.tax_code, u.tax_amount,
-    'Paid', u.pv_no, u.payout_date, '', TRUE, '', NULL, @ErpSource,
+    'Paid', u.pv_no, u.payout_date, '', TRUE, '', NULL, 'Approved', @ErpSource,
     u.erp_dockey, u.erp_dtlkey, u.erp_project_code, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
 FROM UNNEST(
     @ReceiptDates::date[], @ProjectIds::text[], @StaffIds::bigint[], @ClaimTypeCodes::text[],
@@ -1261,6 +1292,7 @@ ON CONFLICT (erp_dtlkey) WHERE erp_dtlkey IS NOT NULL DO UPDATE SET
     tax_amount       = EXCLUDED.tax_amount,
     status           = 'Paid',
     is_approved      = TRUE,
+    review_status    = 'Approved',
     pv_no            = EXCLUDED.pv_no,
     payout_date      = EXCLUDED.payout_date,
     erp_dockey       = EXCLUDED.erp_dockey,
@@ -1278,7 +1310,8 @@ WHERE claims_master.receipt_date     IS DISTINCT FROM EXCLUDED.receipt_date
    OR claims_master.tax_amount       IS DISTINCT FROM EXCLUDED.tax_amount
    OR claims_master.status           IS DISTINCT FROM 'Paid'
    OR claims_master.is_approved      IS DISTINCT FROM TRUE
-   OR claims_master.pv_no            IS DISTINCT FROM EXCLUDED.pv_no
+   OR claims_master.review_status    IS DISTINCT FROM 'Approved'
+   OR claims_master.pv_no           IS DISTINCT FROM EXCLUDED.pv_no
    OR claims_master.payout_date      IS DISTINCT FROM EXCLUDED.payout_date
    OR claims_master.erp_project_code IS DISTINCT FROM EXCLUDED.erp_project_code
    OR (COALESCE(TRIM(claims_master.project_id), '') = '' AND EXCLUDED.project_id <> '')
@@ -1813,13 +1846,13 @@ WHERE submitted_via = @ErpSource
 INSERT INTO claims_master (
     receipt_date, project_id, staff_id, other_staffs, claim_type_code, vehicle_plate,
     resolved_gl_code, description, vendor_name, receipt_no, amount, tax_code, tax_amount,
-    status, pv_no, payout_date, remarks, is_approved, approved_by, approved_date, submitted_via,
+    status, pv_no, payout_date, remarks, is_approved, approved_by, approved_date, review_status, submitted_via,
     erp_dockey, erp_dtlkey, erp_project_code, direction, flow_type, erp_source_table, company_code, payment_method_gl,
     created_at, updated_at)
 SELECT
     u.receipt_date, u.project_id, u.staff_id, '', u.claim_type_code, u.vehicle_plate,
     u.resolved_gl_code, u.description, u.vendor_name, u.receipt_no, u.amount, u.tax_code, u.tax_amount,
-    'Paid', u.pv_no, u.payout_date, '', TRUE, '', NULL, @ErpSource,
+    'Paid', u.pv_no, u.payout_date, '', TRUE, '', NULL, 'Approved', @ErpSource,
     u.erp_dockey, u.erp_dtlkey, u.erp_project_code, u.direction, u.flow_type, 'GL_CBDTL', '', u.payment_method_gl,
     CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
 FROM UNNEST(
@@ -1847,6 +1880,7 @@ ON CONFLICT (erp_dtlkey) WHERE erp_dtlkey IS NOT NULL DO UPDATE SET
     tax_amount       = EXCLUDED.tax_amount,
     status           = 'Paid',
     is_approved      = TRUE,
+    review_status    = 'Approved',
     pv_no            = EXCLUDED.pv_no,
     payout_date      = EXCLUDED.payout_date,
     erp_dockey       = EXCLUDED.erp_dockey,
@@ -1868,7 +1902,8 @@ WHERE claims_master.receipt_date     IS DISTINCT FROM EXCLUDED.receipt_date
    OR claims_master.tax_amount       IS DISTINCT FROM EXCLUDED.tax_amount
    OR claims_master.status           IS DISTINCT FROM 'Paid'
    OR claims_master.is_approved      IS DISTINCT FROM TRUE
-   OR claims_master.pv_no            IS DISTINCT FROM EXCLUDED.pv_no
+   OR claims_master.review_status    IS DISTINCT FROM 'Approved'
+   OR claims_master.pv_no           IS DISTINCT FROM EXCLUDED.pv_no
    OR claims_master.payout_date      IS DISTINCT FROM EXCLUDED.payout_date
    OR claims_master.erp_project_code IS DISTINCT FROM EXCLUDED.erp_project_code
    OR claims_master.direction        IS DISTINCT FROM EXCLUDED.direction
@@ -1886,13 +1921,13 @@ WHERE claims_master.receipt_date     IS DISTINCT FROM EXCLUDED.receipt_date
 INSERT INTO claims_master (
     receipt_date, due_date, project_id, staff_id, other_staffs, claim_type_code, vehicle_plate,
     resolved_gl_code, description, vendor_name, receipt_no, amount, tax_code, tax_amount,
-    status, pv_no, payout_date, remarks, is_approved, approved_by, approved_date, submitted_via,
+    status, pv_no, payout_date, remarks, is_approved, approved_by, approved_date, review_status, submitted_via,
     erp_dockey, erp_dtlkey, erp_project_code, direction, flow_type, erp_source_table, company_code,
     created_at, updated_at)
 SELECT
     u.receipt_date, u.due_date, u.project_id, 0, '', u.claim_type_code, u.vehicle_plate,
     u.resolved_gl_code, u.description, u.vendor_name, u.receipt_no, u.amount, '', 0,
-    @InsertStatus, '', NULL, '', TRUE, '', NULL, @ErpSource,
+    @InsertStatus, '', NULL, '', TRUE, '', NULL, 'Approved', @ErpSource,
     u.erp_dockey, NULL, u.erp_project_code, @Direction, @FlowType, @SourceTable, u.company_code,
     CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
 FROM UNNEST(
@@ -1917,7 +1952,8 @@ ON CONFLICT (erp_source_table, erp_dockey) WHERE erp_source_table IN ('AP_PI', '
     erp_project_code = EXCLUDED.erp_project_code,
     project_id       = CASE WHEN COALESCE(TRIM(claims_master.project_id), '') = '' THEN EXCLUDED.project_id ELSE claims_master.project_id END,
     status           = CASE WHEN claims_master.status = 'Settled' THEN EXCLUDED.status ELSE claims_master.status END,
-    is_approved      = CASE WHEN claims_master.status = 'Rejected' THEN claims_master.is_approved ELSE TRUE END,
+    is_approved      = CASE WHEN claims_master.status = 'Rejected' OR claims_master.review_status = 'Rejected' THEN claims_master.is_approved ELSE TRUE END,
+    review_status    = CASE WHEN claims_master.status = 'Rejected' OR claims_master.review_status = 'Rejected' THEN claims_master.review_status ELSE 'Approved' END,
     updated_at       = CURRENT_TIMESTAMP
 WHERE claims_master.receipt_date     IS DISTINCT FROM EXCLUDED.receipt_date
    OR (COALESCE(TRIM(claims_master.project_id), '') = '' AND EXCLUDED.project_id <> '')
@@ -1931,7 +1967,8 @@ WHERE claims_master.receipt_date     IS DISTINCT FROM EXCLUDED.receipt_date
    OR claims_master.claim_type_code  IS DISTINCT FROM EXCLUDED.claim_type_code
    OR claims_master.vehicle_plate    IS DISTINCT FROM EXCLUDED.vehicle_plate
    OR claims_master.resolved_gl_code IS DISTINCT FROM EXCLUDED.resolved_gl_code
-   OR (claims_master.status <> 'Rejected' AND claims_master.is_approved IS DISTINCT FROM TRUE)
+   OR (claims_master.status <> 'Rejected' AND claims_master.review_status <> 'Rejected'
+       AND (claims_master.is_approved IS DISTINCT FROM TRUE OR claims_master.review_status IS DISTINCT FROM 'Approved'))
    OR claims_master.status           = 'Settled';";
 
     /// <summary>direction / flow_type of a settled cash book line from its document types and header description.</summary>
@@ -2222,7 +2259,10 @@ UPDATE claims_master t SET
     is_approved       = (t.is_approved OR s.is_approved),
     approved_by       = CASE WHEN COALESCE(TRIM(t.approved_by), '') = '' THEN s.approved_by ELSE t.approved_by END,
     approved_date     = COALESCE(t.approved_date, s.approved_date),
-    updated_at        = GREATEST(CURRENT_TIMESTAMP, t.updated_at + INTERVAL '1 millisecond')
+    review_status     = CASE WHEN t.review_status = 'Approved' OR s.review_status = 'Approved' THEN 'Approved' ELSE t.review_status END,
+    reviewed_by       = CASE WHEN COALESCE(TRIM(t.reviewed_by), '') = '' THEN s.reviewed_by ELSE t.reviewed_by END,
+    reviewed_at       = COALESCE(t.reviewed_at, s.reviewed_at),
+    updated_at       = GREATEST(CURRENT_TIMESTAMP, t.updated_at + INTERVAL '1 millisecond')
 FROM claims_master s
 LEFT JOIN LATERAL (SELECT file_id, file_name FROM claim_files WHERE claim_id = @Target ORDER BY sort_order, linked_at LIMIT 1) f ON TRUE
 WHERE t.claim_id = @Target AND s.claim_id = @Source;",

@@ -80,6 +80,55 @@ public sealed class UserNotification
     public bool IsLocalVirtual { get; set; }
 }
 
+/// <summary>UX-level groupings of notification categories used by the notification settings dialog.</summary>
+public static class NotificationCategoryGroups
+{
+    public static readonly string[] Comments =
+    {
+        NotificationCategories.CommentNew, NotificationCategories.CommentReply,
+        NotificationCategories.CommentMention, NotificationCategories.CommentResolved
+    };
+    public static readonly string[] ManagerEdits = { NotificationCategories.ManagerEdited };
+    public static readonly string[] Expiries = { NotificationCategories.ExpirySummary };
+    public static readonly string[] FileErrors = { NotificationCategories.FileEvalError };
+    public static readonly string[] UpdatesGeneral = { NotificationCategories.AppUpdate, NotificationCategories.General };
+}
+
+/// <summary>Per-user delivery preferences. Bell/flyout contents are never filtered; only sound/toast pushes are.</summary>
+public sealed class UserNotificationPreferences
+{
+    public int UserId { get; set; }
+    public bool ToastEnabled { get; set; } = true;
+    public bool SoundEnabled { get; set; } = true;
+    public bool QuietHoursEnabled { get; set; } = false;
+    public TimeSpan QuietStart { get; set; } = new(22, 0, 0);
+    public TimeSpan QuietEnd { get; set; } = new(7, 0, 0);
+    public List<string> MutedCategories { get; set; } = new();
+
+    public bool IsCategoryMuted(string? category)
+        => !string.IsNullOrWhiteSpace(category)
+           && MutedCategories.Any(c => string.Equals(c, category, StringComparison.OrdinalIgnoreCase));
+
+    public bool IsInQuietHours(TimeSpan localTimeOfDay)
+    {
+        if (QuietStart == QuietEnd) return false;
+        return QuietStart < QuietEnd
+            ? localTimeOfDay >= QuietStart && localTimeOfDay < QuietEnd
+            : localTimeOfDay >= QuietStart || localTimeOfDay < QuietEnd;
+    }
+
+    public UserNotificationPreferences Clone() => new()
+    {
+        UserId = UserId,
+        ToastEnabled = ToastEnabled,
+        SoundEnabled = SoundEnabled,
+        QuietHoursEnabled = QuietHoursEnabled,
+        QuietStart = QuietStart,
+        QuietEnd = QuietEnd,
+        MutedCategories = new List<string>(MutedCategories)
+    };
+}
+
 public sealed class NotificationSnapshot
 {
     public List<UserNotification> Items { get; set; } = new();

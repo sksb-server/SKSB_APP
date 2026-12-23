@@ -71,6 +71,12 @@ public class PortalForm : Form
     private System.Windows.Forms.Timer? _notificationPollTimer;
     private NotifyIcon? _trayNotifyIcon;
     private int _notificationUserId;
+    private UserNotificationPreferences _notificationPrefs = new();
+    private Panel _pnlLeaveNudge = null!;
+    private Label _lblLeaveNudge = null!;
+    private Button _btnDelegateDuty = null!;
+    private UncoveredLeaveSummary? _uncoveredLeave;
+    private int _leaveNudgeVersion;
     private int _notificationPollTick;
     private int _notificationRefreshBusy;
     private DateTime _lastNotificationRefreshUtc = DateTime.MinValue;
@@ -888,6 +894,7 @@ public class PortalForm : Form
             UseVisualStyleBackColor = false
         };
         _btnProfileAvatar.FlatAppearance.BorderSize = 0;
+        _btnProfileAvatar.FlatAppearance.BorderColor = BackColor;
         _btnProfileAvatar.FlatAppearance.MouseOverBackColor = BackColor;
         _btnProfileAvatar.FlatAppearance.MouseDownBackColor = BackColor;
         _btnProfileAvatar.Paint += OnProfileAvatarPaint;
@@ -907,6 +914,7 @@ public class PortalForm : Form
             UseVisualStyleBackColor = false
         };
         _btnNotifications.FlatAppearance.BorderSize = 0;
+        _btnNotifications.FlatAppearance.BorderColor = BackColor;
         _btnNotifications.FlatAppearance.MouseOverBackColor = BackColor;
         _btnNotifications.FlatAppearance.MouseDownBackColor = BackColor;
         _btnNotifications.Paint += OnBellPaint;
@@ -946,6 +954,43 @@ public class PortalForm : Form
             TextAlign = ContentAlignment.MiddleLeft
         };
         _pnlNoAccess.Controls.Add(_lblNoAccess);
+
+        _pnlLeaveNudge = new Panel
+        {
+            Height = 64,
+            Dock = DockStyle.Top,
+            BackColor = Color.FromArgb(255, 251, 235),
+            Margin = new Padding(0, 0, 0, 10),
+            Visible = false
+        };
+        _pnlLeaveNudge.Paint += (s, e) =>
+        {
+            using var pen = new Pen(Color.FromArgb(253, 230, 138));
+            e.Graphics.DrawRectangle(pen, 0, 0, _pnlLeaveNudge.Width - 1, _pnlLeaveNudge.Height - 1);
+        };
+        _btnDelegateDuty = new Button
+        {
+            Dock = DockStyle.Right,
+            Width = 140,
+            FlatStyle = FlatStyle.Flat,
+            BackColor = Color.FromArgb(217, 119, 6),
+            ForeColor = Color.White,
+            Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+            Cursor = Cursors.Hand,
+            UseVisualStyleBackColor = false,
+            Text = Loc.T("portal.leaveNudge.action")
+        };
+        _btnDelegateDuty.FlatAppearance.BorderSize = 0;
+        _btnDelegateDuty.Click += (s, e) => OnDelegateDutyClicked();
+        _lblLeaveNudge = new Label
+        {
+            Dock = DockStyle.Fill,
+            Padding = new Padding(12, 6, 8, 6),
+            ForeColor = Color.FromArgb(146, 64, 14),
+            TextAlign = ContentAlignment.MiddleLeft
+        };
+        _pnlLeaveNudge.Controls.Add(_lblLeaveNudge);
+        _pnlLeaveNudge.Controls.Add(_btnDelegateDuty);
 
         _lblSubheader = new Label
         {
@@ -1061,6 +1106,7 @@ public class PortalForm : Form
         WireSearchBar();
         layout.Controls.Add(_searchBar);
         layout.Controls.Add(_pnlNoAccess);
+        layout.Controls.Add(_pnlLeaveNudge);
         layout.Controls.Add(btnScheduler);
         layout.Controls.Add(btnProject);
         layout.Controls.Add(btnStaff);
@@ -1162,6 +1208,7 @@ public class PortalForm : Form
             _lblLanguage.Text = Loc.T("language.label");
             _lblLanguage.Tag = "ui::language.label";
             SyncLanguageComboSelection();
+            ApplyLeaveNudgeText();
 
             _btnReportBug.Text = Loc.T("portal.reportBug");
             _btnReportBug.Tag = "ui::portal.reportBug";
@@ -1411,8 +1458,145 @@ public class PortalForm : Form
 #endif
         SwitchNotificationUser(session, isOnline);
         RefreshAuthUi();
+        RefreshLeaveNudgeAsync();
         UpdateTrayVisuals();
         RebuildTrayMenu();
+    }
+
+    // =========================================================================
+    // LEAVE DELEGATION NUDGE
+    // =========================================================================
+    private void ApplyLeaveNudgeText()
+    {
+        if (_pnlLeaveNudge == null) return;
+        _btnDelegateDuty.Text = Loc.T("portal.leaveNudge.action");
+        var leave = _uncoveredLeave;
+        if (leave == null) return;
+        string Fmt(DateOnly d) => d.ToDateTime(TimeOnly.MinValue).ToString("ddd d MMM", System.Globalization.CultureInfo.CurrentCulture);
+        string range = leave.StartDate == leave.EndDate ? Fmt(leave.StartDate) : $"{Fmt(leave.StartDate)} – {Fmt(leave.EndDate)}";
+        _lblLeaveNudge.Text = Loc.T("portal.leaveNudge.banner", range);
+    }
+
+    private void SetLeaveNudge(UncoveredLeaveSummary? leave)
+    {
+        _uncoveredLeave = leave;
+        bool show = leave != null;
+        bool changed = _pnlLeaveNudge.Visible != show;
+        if (show) ApplyLeaveNudgeText();
+        _pnlLeaveNudge.Visible = show;
+        if (changed && IsHandleCreated) FitClientSizeToLayout();
+    }
+
+    private void RefreshLeaveNudgeAsync()
+    {
+        var session = AuthContext.CurrentSession;
+        if (IsDisposed || _pnlLeaveNudge == null) return;
+        int version = Interlocked.Increment(ref _leaveNudgeVersion);
+        if (!_isOnlineSession || session == null || session.IsOfflineSession || session.IsSoftLogin || session.StaffId == null)
+        {
+            SetLeaveNudge(null);
+            return;
+        }
+        int uid = session.UserId;
+        long staffId = session.StaffId.Value;
+        _ = Task.Run(() =>
+        {
+            UncoveredLeaveSummary? result = null;
+            try { result = AuthRepository.GetUncoveredLeaveSummary(uid, staffId); } catch { }
+            try
+            {
+                if (!IsDisposed && IsHandleCreated)
+                    BeginInvoke(new Action(() =>
+                    {
+                        if (IsDisposed || version != _leaveNudgeVersion || AuthContext.CurrentSession?.UserId != uid) return;
+                        SetLeaveNudge(result);
+                    }));
+            }
+            catch { }
+        });
+    }
+
+    private void OnDelegateDutyClicked()
+    {
+        var cur = AuthContext.CurrentSession;
+        var leave = _uncoveredLeave;
+        if (cur == null || leave == null || !_isOnlineSession || cur.IsOfflineSession) return;
+        string reason = string.IsNullOrWhiteSpace(leave.PrimaryLeaveType) ? "Leave coverage" : $"{leave.PrimaryLeaveType} coverage";
+        using (var dlg = new SelfDelegationDialog(cur, leave.StartDate, leave.EndDate, reason))
+            dlg.ShowDialog(this);
+        RefreshLeaveNudgeAsync();
+    }
+
+    // =========================================================================
+    // NOTIFICATION PREFERENCES
+    // =========================================================================
+    private void LoadNotificationPrefsAsync(int uid)
+    {
+        _ = Task.Run(() =>
+        {
+            UserNotificationPreferences prefs;
+            try { prefs = NotificationsRepository.GetPreferences(uid); }
+            catch { return; }
+            try
+            {
+                if (!IsDisposed && IsHandleCreated)
+                    BeginInvoke(new Action(() =>
+                    {
+                        if (IsDisposed || _notificationUserId != uid) return;
+                        _notificationPrefs = prefs;
+                        NotificationAudio.SetMuted(!prefs.SoundEnabled);
+                    }));
+            }
+            catch { }
+        });
+    }
+
+    private void SaveNotificationPrefsAsync(UserNotificationPreferences prefs, bool showError)
+    {
+        _ = Task.Run(() =>
+        {
+            try { NotificationsRepository.SavePreferences(prefs); }
+            catch
+            {
+                if (!showError) return;
+                try
+                {
+                    if (!IsDisposed && IsHandleCreated)
+                        BeginInvoke(new Action(() =>
+                        {
+                            if (IsDisposed) return;
+                            MessageBox.Show(this, Loc.T("notifications.settings.saveFailed"), Loc.T("notifications.settings.title"),
+                                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        }));
+                }
+                catch { }
+            }
+        });
+    }
+
+    private void OpenNotificationSettings()
+    {
+        var cur = AuthContext.CurrentSession;
+        if (cur == null || !_isOnlineSession || cur.IsOfflineSession) return;
+        var current = _notificationPrefs.Clone();
+        current.UserId = cur.UserId;
+        using var dlg = new NotificationSettingsDialog(current);
+        if (dlg.ShowDialog(this) != DialogResult.OK) return;
+        var result = dlg.Result;
+        result.UserId = cur.UserId;
+        _notificationPrefs = result;
+        NotificationAudio.SetMuted(!result.SoundEnabled);
+        SaveNotificationPrefsAsync(result, showError: true);
+    }
+
+    private void ToggleNotificationSound(bool muted)
+    {
+        NotificationAudio.SetMuted(muted);
+        var cur = AuthContext.CurrentSession;
+        if (cur == null || !_isOnlineSession || cur.IsOfflineSession) return;
+        _notificationPrefs.UserId = cur.UserId;
+        _notificationPrefs.SoundEnabled = !muted;
+        SaveNotificationPrefsAsync(_notificationPrefs.Clone(), showError: false);
     }
 
     // =========================================================================
@@ -1426,9 +1610,12 @@ public class PortalForm : Form
             DisposeNotificationListener();
             _notificationUserId = uid;
             _notificationSnapshot = new NotificationSnapshot();
+            _notificationPrefs = new UserNotificationPreferences(); // UserId stays 0 until loaded from the server
             try { _notificationFlyout?.Close(); } catch { }
             UpdateBellVisuals();
+            if (uid > 0 && isOnline) LoadNotificationPrefsAsync(uid);
         }
+        else if (uid > 0 && isOnline && _notificationPrefs.UserId != uid) LoadNotificationPrefsAsync(uid);
         if (uid > 0 && isOnline && _notificationListener == null)
         {
             var listener = new NotificationListener(uid);
@@ -1624,16 +1811,20 @@ public class PortalForm : Form
                 if (!db.Any(d => d.NotificationId == prev.NotificationId))
                     WindowsToastService.RemoveNotification(prev.NotificationId);
             }
-            if (pushable.Count > 0)
+            // Bell count / flyout items are never filtered; only sound + toast respect preferences.
+            var eligible = pushable.Where(i => !_notificationPrefs.IsCategoryMuted(i.Category)).ToList();
+            bool inQuiet = _notificationPrefs.QuietHoursEnabled && _notificationPrefs.IsInQuietHours(DateTime.Now.TimeOfDay);
+            if (eligible.Count > 0 && !inQuiet)
             {
-                NotificationAudio.Play(pushable.Any(i => i.IsUrgent));
-                if (!IsPortalFocused())
+                if (_notificationPrefs.SoundEnabled)
+                    NotificationAudio.Play(eligible.Any(i => i.IsUrgent));
+                if (_notificationPrefs.ToastEnabled && !IsPortalFocused())
                 {
-                    var newest = pushable
+                    var newest = eligible
                         .OrderBy(i => i.IsUrgent ? 0 : 1)
                         .ThenByDescending(i => i.UpdatedAt)
                         .First();
-                    WindowsToastService.ShowNotification(newest, extraCount: pushable.Count - 1, _trayNotifyIcon);
+                    WindowsToastService.ShowNotification(newest, extraCount: eligible.Count - 1, _trayNotifyIcon);
                 }
             }
         }
@@ -1771,7 +1962,10 @@ public class PortalForm : Form
         };
 #endif
         var flyout = new NotificationFlyoutForm(_notificationSnapshot, HandleNotificationActivate,
-            DismissNotification, ClearAllNotifications, debugTest);
+            DismissNotification, ClearAllNotifications, debugTest,
+            onOpenSettings: OpenNotificationSettings,
+            isSoundMutedOverride: () => !_notificationPrefs.SoundEnabled || NotificationAudio.IsMuted,
+            onToggleMute: ToggleNotificationSound);
         flyout.FormClosed += (s, e) =>
         {
             _flyoutClosedUtc = DateTime.UtcNow;
@@ -2187,7 +2381,7 @@ public class PortalForm : Form
         {
             g.ResetTransform();
             string text = count > 99 ? "99+" : count.ToString();
-            using var font = new Font("Segoe UI", 7f * s, FontStyle.Bold, GraphicsUnit.Point);
+            using var font = new Font("Segoe UI", 7f, FontStyle.Bold, GraphicsUnit.Point);
             var size = TextRenderer.MeasureText(g, text, font, Size.Empty, TextFormatFlags.NoPadding);
             int h = (int)Math.Round(16 * s);
             int w = Math.Max(h, size.Width + (int)Math.Round(8 * s));
@@ -2462,8 +2656,9 @@ public class PortalForm : Form
         {
             var cur = AuthContext.CurrentSession;
             if (cur == null || !_isOnlineSession || cur.IsOfflineSession) return;
-            using var dlg = new SelfDelegationDialog(cur);
-            dlg.ShowDialog(this);
+            using (var dlg = new SelfDelegationDialog(cur))
+                dlg.ShowDialog(this);
+            RefreshLeaveNudgeAsync();
         });
         miDelegateAccess.Enabled = session != null && _isOnlineSession && !session.IsOfflineSession;
 #if DEBUG

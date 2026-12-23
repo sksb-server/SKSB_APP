@@ -692,8 +692,8 @@ internal static partial class SheetMapper
         decimal Sum(IEnumerable<ClaimRecord> list) => list.Sum(c => c.Amount + c.TaxAmount);
         try { ws.Range[KpiTotalCountCell].Value2 = (double)filtered.Count; } catch { }
         try { ws.Range[KpiTotalClaimedCell].Value2 = (double)Sum(filtered); } catch { }
-        try { ws.Range[KpiDraftTotalCell].Value2 = (double)Sum(scoped.Where(c => c.Status == ClaimStatus.Pending_Approval && !c.IsApproved)); } catch { }
-        try { ws.Range[KpiApprovedTotalCell].Value2 = (double)Sum(scoped.Where(c => c.IsApproved && c.Status != ClaimStatus.Paid && c.Status != ClaimStatus.Rejected)); } catch { }
+        try { ws.Range[KpiDraftTotalCell].Value2 = (double)Sum(scoped.Where(c => c.Status == ClaimStatus.Pending_Approval && c.ReviewStatus == ReviewStatus.Pending_Review)); } catch { }
+        try { ws.Range[KpiApprovedTotalCell].Value2 = (double)Sum(scoped.Where(c => c.ReviewStatus == ReviewStatus.Approved && c.Status != ClaimStatus.Paid && c.Status != ClaimStatus.Rejected)); } catch { }
         try { ws.Range[KpiPaidTotalCell].Value2 = (double)Sum(scoped.Where(c => c.Status == ClaimStatus.Paid)); } catch { }
 
         var rows = BuildSummaryRows(filtered);
@@ -708,7 +708,7 @@ internal static partial class SheetMapper
         if (string.Equals(statusFilter, StatusUnpaid, StringComparison.OrdinalIgnoreCase))
             return c.Status is ClaimStatus.Draft or ClaimStatus.Pending_Approval or ClaimStatus.Unpaid or ClaimStatus.Approved;
         if (string.Equals(statusFilter, nameof(ClaimStatus.Approved), StringComparison.OrdinalIgnoreCase))
-            return (c.IsApproved || c.Status == ClaimStatus.Approved) && c.Status is not (ClaimStatus.Paid or ClaimStatus.Rejected);
+            return (c.ReviewStatus == ReviewStatus.Approved || c.Status == ClaimStatus.Approved) && c.ReviewStatus != ReviewStatus.Rejected && c.Status is not (ClaimStatus.Paid or ClaimStatus.Rejected);
         return Enum.TryParse<ClaimStatus>(statusFilter, ignoreCase: true, out var s) ? c.Status == s : c.Status != ClaimStatus.Rejected;
     }
 

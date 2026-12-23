@@ -67,6 +67,11 @@ internal static partial class SheetMapper
     private const string HdrTaxCode = "Tax Code";
     private const string HdrTaxAmount = "Tax Amount";
     private const string HdrStatus = "Status";
+    private const string HdrReviewStatus = "Review Status";
+    private const string HdrReviewReason = "Review Reason";
+    private const string HdrReviewedBy = "Reviewed By";
+    private const string HdrReviewedAt = "Reviewed At";
+    // Legacy fallback headers for workbooks whose .xltx has not been updated yet.
     private const string HdrApproved = "Approved";
     private const string HdrApprovedBy = "Approved By";
     private const string HdrApprovedDate = "Approved Date";
@@ -178,7 +183,7 @@ internal static partial class SheetMapper
             }
             // can_approve rules (EditNoApprove / ApproveOnly); may reset edited Approved rows to Pending before validation.
             ServerSyncCommands.EnforceApprovalPermission(data, msg =>
-                errors.Add(new ValidationIssue(ValidationSeverity.Error, OutSheetName, OutTableName, 0, 0, HdrApproved, msg)));
+                errors.Add(new ValidationIssue(ValidationSeverity.Error, OutSheetName, OutTableName, 0, 0, HdrReviewStatus, msg)));
             ValidateClaims(data, grids, errors, warnings);
         }
         return (data, errors, warnings);
@@ -460,24 +465,29 @@ internal static partial class SheetMapper
         c.ResolvedGlCode = ServerDispatcher.ResolveVehicleGlCode(parentCode, c.VehiclePlate, ServerSyncCommands.CurrentVehicleGlAccounts).ResolvedCode;
         if (string.IsNullOrWhiteSpace(c.StaffName)) c.StaffName = ServerSyncCommands.StaffNameOf(c.StaffId);
 
-        // ---- Approval tick-box (decoupled from Status). Legacy 'Approved' status folds into the tick-box.
+        // ---- Review workflow (decoupled from Status). Legacy 'Approved' / 'Rejected' statuses fold into ReviewStatus.
         if (c.Status == ClaimStatus.Approved)
         {
-            c.IsApproved = true;
+            c.ReviewStatus = ReviewStatus.Approved;
             c.Status = ServerSyncCommands.IsOpenApInvoice(c) ? ClaimStatus.Unpaid : ClaimStatus.Pending_Approval;
         }
-        c.ApprovedBy = (c.ApprovedBy ?? string.Empty).Trim();
+        else if (c.Status == ClaimStatus.Rejected)
+        {
+            c.ReviewStatus = ReviewStatus.Rejected;
+        }
+        c.ReviewedBy = (c.ReviewedBy ?? string.Empty).Trim();
+        c.ReviewReason = (c.ReviewReason ?? string.Empty).Trim();
         var syncedBl = c.ClaimId > 0 ? ServerSyncCommands.TryGetBaselineClaim(c.ClaimId) : null;
         if (syncedBl != null && (ServerSyncCommands.IsClaimSyncedToErp(syncedBl) || syncedBl.IsFromSqlAccounting))
         {
-            // Synced rows are read-only: the approval trail is whatever the server holds.
-            c.IsApproved = syncedBl.IsApproved;
-            c.ApprovedBy = syncedBl.ApprovedBy;
-            c.ApprovedDate = syncedBl.ApprovedDate;
+            // Synced rows are read-only: the review trail is whatever the server holds.
+            c.ReviewStatus = syncedBl.ReviewStatus;
+            c.ReviewReason = syncedBl.ReviewReason;
+            c.ReviewedBy = syncedBl.ReviewedBy;
+            c.ReviewedAt = syncedBl.ReviewedAt;
         }
         else
         {
-            if (c.Status == ClaimStatus.Rejected) c.IsApproved = false;
             NormalizeApprovalTrail(c);
         }
         // Receipt link ([JsonIgnore], not a sheet value) and creation-only Source come from the server cache.
@@ -485,17 +495,26 @@ internal static partial class SheetMapper
         c.ReceiptFileDisplay = (c.ReceiptFileDisplay ?? string.Empty).Trim();
     }
 
+    private static string NormalizeReviewText(string? s) =>
+        (s ?? string.Empty).Trim().Replace(' ', '_');
+
+    private static bool IsApprovedReviewText(string? s) =>
+        string.Equals(NormalizeReviewText(s), nameof(ReviewStatus.Approved), StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsRejectedReviewText(string? s) =>
+        string.Equals(NormalizeReviewText(s), nameof(ReviewStatus.Rejected), StringComparison.OrdinalIgnoreCase);
+
     private static void NormalizeApprovalTrail(ClaimRecord c)
     {
-        if (c.IsApproved)
+        if (c.ReviewStatus is ReviewStatus.Approved or ReviewStatus.Rejected)
         {
-            if (string.IsNullOrWhiteSpace(c.ApprovedBy)) c.ApprovedBy = AuthContext.ResolvedUsername;
-            c.ApprovedDate ??= DateOnly.FromDateTime(DateTime.Today);
+            if (string.IsNullOrWhiteSpace(c.ReviewedBy)) c.ReviewedBy = AuthContext.ResolvedUsername;
+            c.ReviewedAt ??= DateTime.Now;
         }
         else
         {
-            c.ApprovedBy = string.Empty;
-            c.ApprovedDate = null;
+            c.ReviewedBy = string.Empty;
+            c.ReviewedAt = null;
         }
     }
 
@@ -666,7 +685,7 @@ internal static partial class SheetMapper
 
             if ((!c.ReceiptDate.HasValue || c.ReceiptDate.Value.Year <= 1900) && !Flagged(HdrReceiptDate))
             {
-                if (c.Status is ClaimStatus.Draft or ClaimStatus.Pending_Approval && !c.IsApproved)
+                if (c.Status is ClaimStatus.Draft or ClaimStatus.Pending_Approval && c.ReviewStatus != ReviewStatus.Approved)
                     AddIssue(ValidationSeverity.Warning, HdrReceiptDate, "'Receipt Date' is missing — fill it in before approving or posting to SQL Accounting.");
                 else
                     AddIssue(ValidationSeverity.Error, HdrReceiptDate, "'Receipt Date' is required.");
@@ -693,9 +712,9 @@ internal static partial class SheetMapper
                 && string.Equals((pvBl.PvNo ?? string.Empty).Trim(), (c.PvNo ?? string.Empty).Trim(), StringComparison.OrdinalIgnoreCase);
 
             // Approval gate: a PV can only be synced to SQL Accounting for approved claims.
-            if (!c.IsFromSqlAccounting && !syncedRow && c.IsPettyCash && !string.IsNullOrWhiteSpace(c.PvNo) && !c.IsApproved && !Flagged(HdrApproved))
-                AddIssue(ValidationSeverity.Error, HdrApproved,
-                    "Claim must be Approved before it can be synced to SQL Accounting (tick 'Approved' first).");
+            if (!c.IsFromSqlAccounting && !syncedRow && c.IsPettyCash && !string.IsNullOrWhiteSpace(c.PvNo) && c.ReviewStatus != ReviewStatus.Approved && !Flagged(HdrReviewStatus))
+                AddIssue(ValidationSeverity.Error, HdrReviewStatus,
+                    "Claim must be Approved before it can be synced to SQL Accounting (set 'Review Status' to 'Approved' first).");
 
             // A PV No that already exists in SQL Accounting cannot be reused for a new / unsynced claim.
             if (!c.IsFromSqlAccounting && !string.IsNullOrWhiteSpace(c.PvNo) && ServerSyncCommands.IsPvSyncedInErp(c.PvNo)
@@ -712,11 +731,11 @@ internal static partial class SheetMapper
                     || ClaimFilesCoordinator.GetPendingFor(c.ClaimId, c.ClaimId <= 0 ? ClaimFilesCoordinator.SignatureOf(c) : null).Count > 0;
                 if (!hasFile && (c.ClaimId <= 0 || ServerSyncCommands.IsClaimNewOrModified(c)))
                 {
-                    c.IsApproved = false;
-                    c.ApprovedBy = string.Empty;
-                    c.ApprovedDate = null;
-                    AddIssue(ValidationSeverity.Warning, HdrApproved,
-                        $"Claim {(c.ClaimId > 0 ? $"#{c.ClaimId}" : "(new)")} has no uploaded file — Approved was unchecked until a file is attached.");
+                    c.ReviewStatus = ReviewStatus.Pending_Review;
+                    c.ReviewedBy = string.Empty;
+                    c.ReviewedAt = null;
+                    AddIssue(ValidationSeverity.Warning, HdrReviewStatus,
+                        $"Claim {(c.ClaimId > 0 ? $"#{c.ClaimId}" : "(new)")} has no uploaded file — Review Status was reset to Pending Review until a file is attached.");
                 }
             }
 
@@ -908,12 +927,15 @@ internal static partial class SheetMapper
 
             int typeCol = grid.Col(HdrClaimType), projectCol = grid.Col(HdrProjectId), glCol = grid.Col(HdrGlCode);
             int amtCol = grid.Col(HdrAmount), taxCodeCol = grid.Col(HdrTaxCode), taxAmtCol = grid.Col(HdrTaxAmount);
-            int statusCol = grid.Col(HdrStatus), apprByCol = grid.Col(HdrApprovedBy), apprDateCol = grid.Col(HdrApprovedDate);
-            int apprCol = grid.Col(HdrApproved);
+            int statusCol = grid.Col(HdrStatus);
+            int revCol = grid.Col(HdrReviewStatus);
+            int apprCol = grid.Col(HdrApproved);                       // legacy tick-box fallback
+            int apprByCol = grid.Col(HdrReviewedBy) > 0 ? grid.Col(HdrReviewedBy) : grid.Col(HdrApprovedBy);
+            int apprDateCol = grid.Col(HdrReviewedAt) > 0 ? grid.Col(HdrReviewedAt) : grid.Col(HdrApprovedDate);
             int srcCol = grid.Col(HdrSource);
 
             bool statusChanged = changedHeaders.Contains(HdrStatus);
-            bool approvedChanged = changedHeaders.Contains(HdrApproved);
+            bool approvedChanged = changedHeaders.Contains(HdrReviewStatus) || changedHeaders.Contains(HdrApproved);
             int flowCol = grid.Col(HdrFlowType);
             int pmCol = grid.Col(HdrPaymentAccount);
             bool pmChanged = changedHeaders.Contains(HdrPaymentAccount);
@@ -998,6 +1020,10 @@ internal static partial class SheetMapper
                     if (!openAp) Put(HdrStatus, baseline.Status.ToString());
                     Put(HdrPvNo, TextVal(baseline.PvNo));
                     Put("Payout Date", DateVal(baseline.PayoutDate));
+                    Put(HdrReviewStatus, baseline.ReviewStatus.ToString());
+                    Put(HdrReviewReason, TextVal(baseline.ReviewReason));
+                    Put(HdrReviewedBy, TextVal(baseline.ReviewedBy));
+                    Put(HdrReviewedAt, baseline.ReviewedAt.HasValue ? baseline.ReviewedAt.Value.ToOADate() : null);
                     Put(HdrApproved, baseline.IsApproved);
                     Put(HdrApprovedBy, TextVal(baseline.ApprovedBy));
                     Put(HdrApprovedDate, DateVal(baseline.ApprovedDate));
@@ -1140,16 +1166,26 @@ internal static partial class SheetMapper
 
                 // Approval stamp (tick-box): ticked fills empty Approved By / Date; unticked clears them.
                 bool fromSqlAcc = srcCol > 0 && string.Equals(grid.Text(r, srcCol), ClaimSources.SqlAccounting, StringComparison.OrdinalIgnoreCase);
-                if (approvedChanged && apprCol > 0 && !fromSqlAcc)
+                if (approvedChanged && (revCol > 0 || apprCol > 0) && !fromSqlAcc)
                 {
-                    bool ticked = TableMapper.ConvertValue(grid.Raw(r, apprCol), typeof(bool)) is true;
-                    if (ticked)
+                    bool ticked = revCol > 0
+                        ? IsApprovedReviewText(grid.Text(r, revCol))
+                        : TableMapper.ConvertValue(grid.Raw(r, apprCol), typeof(bool)) is true;
+                    bool rejectedByReview = revCol > 0 && IsRejectedReviewText(grid.Text(r, revCol));
+                    if (rejectedByReview)
+                    {
+                        if (apprByCol > 0 && grid.Text(r, apprByCol).Length == 0) grid.Set(r, apprByCol, AuthContext.ResolvedUsername);
+                        if (apprDateCol > 0 && grid.Text(r, apprDateCol).Length == 0)
+                            grid.Set(r, apprDateCol, revCol > 0 && grid.Col(HdrReviewedAt) > 0 ? DateTime.Now.ToOADate() : DateTime.Today.ToOADate());
+                    }
+                    else if (ticked)
                     {
                         string flowText = flowCol > 0 ? grid.Text(r, flowCol).Trim() : string.Empty;
                         if (string.Equals(flowText, ClaimFlowTypes.SupplierPayment, StringComparison.OrdinalIgnoreCase)) approvedSupplier = true;
                         else if (flowText.Length == 0 || string.Equals(flowText, ClaimFlowTypes.PettyCash, StringComparison.OrdinalIgnoreCase)) approvedPetty = true;
                         if (apprByCol > 0 && grid.Text(r, apprByCol).Length == 0) grid.Set(r, apprByCol, AuthContext.ResolvedUsername);
-                        if (apprDateCol > 0 && grid.Text(r, apprDateCol).Length == 0) grid.Set(r, apprDateCol, DateTime.Today.ToOADate());
+                        if (apprDateCol > 0 && grid.Text(r, apprDateCol).Length == 0)
+                            grid.Set(r, apprDateCol, revCol > 0 && grid.Col(HdrReviewedAt) > 0 ? DateTime.Now.ToOADate() : DateTime.Today.ToOADate());
                     }
                     else
                     {
@@ -1158,13 +1194,14 @@ internal static partial class SheetMapper
                     }
                 }
 
-                // Rejected always clears the approval.
+                // Legacy Status 'Rejected' folds into Review Status 'Rejected'.
                 if (!fromSqlAcc && statusChanged && statusCol > 0 && Enum.TryParse<ClaimStatus>(grid.Text(r, statusCol), ignoreCase: true, out var status)
                     && status == ClaimStatus.Rejected)
                 {
-                    if (apprCol > 0) grid.Set(r, apprCol, false);
-                    if (apprByCol > 0) grid.Set(r, apprByCol, null);
-                    if (apprDateCol > 0) grid.Set(r, apprDateCol, null);
+                    if (revCol > 0) grid.Set(r, revCol, nameof(ReviewStatus.Rejected));
+                    else if (apprCol > 0) grid.Set(r, apprCol, false);
+                    if (apprByCol > 0 && grid.Text(r, apprByCol).Length == 0) grid.Set(r, apprByCol, revCol > 0 ? AuthContext.ResolvedUsername : null);
+                    if (revCol <= 0 && apprDateCol > 0) grid.Set(r, apprDateCol, null);
                 }
             }
 
@@ -1494,6 +1531,7 @@ internal static partial class SheetMapper
             if (idCol <= 0) return false;
             int glCol = grid.Col(HdrGlCode), apprByCol = grid.Col(HdrApprovedBy), apprDateCol = grid.Col(HdrApprovedDate);
             int srcCol = grid.Col(HdrSource);
+            int revCol = grid.Col(HdrReviewStatus), revReasonCol = grid.Col(HdrReviewReason), revByCol = grid.Col(HdrReviewedBy), revAtCol = grid.Col(HdrReviewedAt);
             int apprCol = grid.Col(HdrApproved), statusCol = grid.Col(HdrStatus), pvCol = grid.Col(HdrPvNo), payoutCol = grid.Col(HdrPayoutDate);
             int fileCol = grid.Col(ClaimFilesCoordinator.ReceiptHeader);
             if (fileCol <= 0) fileCol = grid.Col(ClaimFilesCoordinator.LegacyReceiptHeader);
@@ -1579,12 +1617,16 @@ internal static partial class SheetMapper
                     grid.Set(r, projCol, claim.ProjectId);
                 if (projNameCol > 0) grid.Set(r, projNameCol, TextVal(ServerSyncCommands.ProjectNameOf(claim.ProjectId)));
                 if (typeCol > 0) grid.Set(r, typeCol, TextVal(claim.ClaimType));
-                if (apprCol > 0) grid.Set(r, apprCol, claim.IsApproved);
+                if (revCol > 0) grid.Set(r, revCol, claim.ReviewStatus.ToString());
+                else if (apprCol > 0) grid.Set(r, apprCol, claim.IsApproved);
+                if (revReasonCol > 0) grid.Set(r, revReasonCol, TextVal(claim.ReviewReason));
+                if (revByCol > 0) grid.Set(r, revByCol, TextVal(claim.ReviewedBy));
+                if (revAtCol > 0) grid.Set(r, revAtCol, claim.ReviewedAt.HasValue ? claim.ReviewedAt.Value.ToOADate() : null);
                 if (statusCol > 0) grid.Set(r, statusCol, claim.Status.ToString());
                 if (pvCol > 0) grid.Set(r, pvCol, TextVal(claim.PvNo));
                 if (payoutCol > 0) grid.Set(r, payoutCol, DateVal(claim.PayoutDate));
-                if (apprByCol > 0) grid.Set(r, apprByCol, TextVal(claim.ApprovedBy));
-                if (apprDateCol > 0) grid.Set(r, apprDateCol, DateVal(claim.ApprovedDate));
+                if (revByCol <= 0 && apprByCol > 0) grid.Set(r, apprByCol, TextVal(claim.ApprovedBy));
+                if (revAtCol <= 0 && apprDateCol > 0) grid.Set(r, apprDateCol, DateVal(claim.ApprovedDate));
                 if (srcCol > 0) grid.Set(r, srcCol, TextVal(claim.SubmittedVia));
                 if (fileCol > 0)
                 {

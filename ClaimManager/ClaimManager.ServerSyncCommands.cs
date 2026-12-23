@@ -116,9 +116,13 @@ internal static class ServerSyncCommands
         RowDelta.Norm(c.PvNo),
         RowDelta.Norm(c.PayoutDate),
         ServerDispatcher.NormalizeClaimSource(c.SubmittedVia),
-        c.IsApproved ? "1" : "0",
-        RowDelta.Norm(c.ApprovedBy),
-        RowDelta.Norm(c.ApprovedDate));
+        c.ReviewStatus.ToString(),
+        RowDelta.Norm(c.ReviewReason),
+        RowDelta.Norm(c.ReviewedBy),
+        FormatReviewedAt(c.ReviewedAt));
+
+    private static string FormatReviewedAt(DateTime? at) =>
+        at?.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture) ?? string.Empty;
 
     /// <summary>Shows (once) the warning left by the last post-save SQL Accounting auto-sync, if any.</summary>
     internal static void ShowPendingErpSyncWarningIfAny()
@@ -170,7 +174,8 @@ internal static class ServerSyncCommands
     private static bool IsApprovalExempt(ClaimRecord c) => c.IsFromSqlAccounting || IsClaimSyncedToErp(c);
 
     private static RowApproval ClaimApprovalState(ClaimRecord c) =>
-        c.Status == ClaimStatus.Rejected ? RowApproval.Rejected : c.IsApproved ? RowApproval.Approved : RowApproval.Pending;
+        c.ReviewStatus == ReviewStatus.Rejected || c.Status == ClaimStatus.Rejected ? RowApproval.Rejected
+            : c.ReviewStatus == ReviewStatus.Approved ? RowApproval.Approved : RowApproval.Pending;
 
     /// <summary>Fingerprint of every non-approval field (Approved / By / Date and the Rejected status are ignored; Remarks included).</summary>
     private static string ClaimDataFingerprint(ClaimRecord c) => RowDelta.JoinFields(
@@ -193,7 +198,7 @@ internal static class ServerSyncCommands
         var rows = claims.Where(c => !IsApprovalExempt(c) && !(c.ClaimId <= 0 && c.Status == ClaimStatus.Draft)).ToList();
         ApprovalGuard.Enforce(mode, "Claim Manager", rows, ClaimApprovalBaseline, c => c.ClaimId, c => c.ClaimId <= 0,
             ClaimApprovalState, ClaimDataFingerprint,
-            c => { c.IsApproved = false; c.ApprovedBy = string.Empty; c.ApprovedDate = null; },
+            c => { c.ReviewStatus = ReviewStatus.Pending_Review; c.ReviewedBy = string.Empty; c.ReviewedAt = null; },
             c => c.ClaimId > 0 ? $"Claim {c.ClaimId.ToString(CultureInfo.InvariantCulture)}" : "New claim",
             addIssue, id => $"Claim {id.ToString(CultureInfo.InvariantCulture)}");
     }
@@ -248,9 +253,10 @@ internal static class ServerSyncCommands
         c.Status.ToString(),
         RowDelta.Norm(c.PvNo),
         RowDelta.Norm(c.PayoutDate),
-        c.IsApproved ? "1" : "0",
-        RowDelta.Norm(c.ApprovedBy),
-        RowDelta.Norm(c.ApprovedDate),
+        c.ReviewStatus.ToString(),
+        RowDelta.Norm(c.ReviewReason),
+        RowDelta.Norm(c.ReviewedBy),
+        FormatReviewedAt(c.ReviewedAt),
         ServerDispatcher.NormalizeClaimSource(c.SubmittedVia),
         ServerDispatcher.NormalizeClaimDirection(c.Direction),
         ServerDispatcher.NormalizeClaimFlowType(c.FlowType),
@@ -260,6 +266,14 @@ internal static class ServerSyncCommands
     {
         if (!string.Equals(server, sheet, StringComparison.Ordinal))
             diffs.Add(new BlockedSyncedFieldDiff(header, server, sheet));
+    }
+
+    private static void AddReviewDiffs(List<BlockedSyncedFieldDiff> d, ClaimRecord o, ClaimRecord c)
+    {
+        AddDiff(d, "Review Status", o.ReviewStatus.ToString(), c.ReviewStatus.ToString());
+        AddDiff(d, "Review Reason", RowDelta.Norm(o.ReviewReason), RowDelta.Norm(c.ReviewReason));
+        AddDiff(d, "Reviewed By", RowDelta.Norm(o.ReviewedBy), RowDelta.Norm(c.ReviewedBy));
+        AddDiff(d, "Reviewed At", FormatReviewedAt(o.ReviewedAt), FormatReviewedAt(c.ReviewedAt));
     }
 
     /// <summary>Per-field diff mirroring <see cref="NonRemarksFingerprint"/>.</summary>
@@ -283,9 +297,7 @@ internal static class ServerSyncCommands
         AddDiff(d, "Status", o.Status.ToString(), c.Status.ToString());
         AddDiff(d, "PV No", RowDelta.Norm(o.PvNo), RowDelta.Norm(c.PvNo));
         AddDiff(d, "Payout Date", RowDelta.Norm(o.PayoutDate), RowDelta.Norm(c.PayoutDate));
-        AddDiff(d, "Approved", o.IsApproved ? "TRUE" : "FALSE", c.IsApproved ? "TRUE" : "FALSE");
-        AddDiff(d, "Approved By", RowDelta.Norm(o.ApprovedBy), RowDelta.Norm(c.ApprovedBy));
-        AddDiff(d, "Approved Date", RowDelta.Norm(o.ApprovedDate), RowDelta.Norm(c.ApprovedDate));
+        AddReviewDiffs(d, o, c);
         AddDiff(d, "Source", ServerDispatcher.NormalizeClaimSource(o.SubmittedVia), ServerDispatcher.NormalizeClaimSource(c.SubmittedVia));
         AddDiff(d, "Direction", ServerDispatcher.NormalizeClaimDirection(o.Direction), ServerDispatcher.NormalizeClaimDirection(c.Direction));
         AddDiff(d, "Flow Type", ServerDispatcher.NormalizeClaimFlowType(o.FlowType), ServerDispatcher.NormalizeClaimFlowType(c.FlowType));
@@ -309,9 +321,7 @@ internal static class ServerSyncCommands
         AddDiff(d, "PV No", RowDelta.Norm(o.PvNo), RowDelta.Norm(c.PvNo));
         AddDiff(d, "Payout Date", RowDelta.Norm(o.PayoutDate), RowDelta.Norm(c.PayoutDate));
         AddDiff(d, "Source", ServerDispatcher.NormalizeClaimSource(o.SubmittedVia), ServerDispatcher.NormalizeClaimSource(c.SubmittedVia));
-        AddDiff(d, "Approved", o.IsApproved ? "TRUE" : "FALSE", c.IsApproved ? "TRUE" : "FALSE");
-        AddDiff(d, "Approved By", RowDelta.Norm(o.ApprovedBy), RowDelta.Norm(c.ApprovedBy));
-        AddDiff(d, "Approved Date", RowDelta.Norm(o.ApprovedDate), RowDelta.Norm(c.ApprovedDate));
+        AddReviewDiffs(d, o, c);
         if (badStatus) d.Add(new BlockedSyncedFieldDiff("Status", o.Status.ToString(), c.Status.ToString()));
         return d;
     }
@@ -697,7 +707,7 @@ _lastSaveOutcome = new SaveOutcome(null, touched, false);
     {
         List<ClaimRecord> all;
         lock (_cacheSync) all = _baselineRecords.Values.ToList();
-        return all.Where(c => c.ClaimId > 0 && c.IsPettyCash && c.IsApproved && !IsClaimSyncedToErp(c)
+        return all.Where(c => c.ClaimId > 0 && c.IsPettyCash && c.ReviewStatus == ReviewStatus.Approved && !IsClaimSyncedToErp(c)
                               && c.Status != ClaimStatus.Rejected && c.Status != ClaimStatus.Paid).ToList();
     }
 
@@ -840,7 +850,7 @@ _lastSaveOutcome = new SaveOutcome(null, touched, false);
         string sqlProj = ServerSyncHelper.ColumnText(row, "sql_account_project_code").Trim();
         if (sqlProj.Length == 0) sqlProj = ServerSyncHelper.ColumnText(row, "erp_project_code").Trim();
         string paymentGl = ServerSyncHelper.ColumnText(row, "payment_method_gl").Trim();
-        return new ClaimRecord
+        var mapped = new ClaimRecord
         {
             ClaimId = Convert.ToInt64(ServerSyncHelper.Col(row, "claim_id") ?? 0L, CultureInfo.InvariantCulture),
             ReceiptDate = ServerSyncHelper.ValidDate(ServerSyncHelper.Col(row, "receipt_date")),
@@ -863,9 +873,6 @@ _lastSaveOutcome = new SaveOutcome(null, touched, false);
             PvNo = ServerSyncHelper.ColumnText(row, "pv_no"),
             PayoutDate = ServerSyncHelper.ValidDate(ServerSyncHelper.Col(row, "payout_date")),
             Remarks = ServerSyncHelper.ColumnText(row, "remarks"),
-            IsApproved = ServerSyncHelper.Col(row, "is_approved") is bool approved && approved,
-            ApprovedBy = ServerSyncHelper.ColumnText(row, "approved_by"),
-            ApprovedDate = ServerSyncHelper.ValidDate(ServerSyncHelper.Col(row, "approved_date")),
             SubmittedVia = ServerDispatcher.NormalizeClaimSource(ServerSyncHelper.ColumnText(row, "submitted_via")),
             Direction = ServerDispatcher.NormalizeClaimDirection(ServerSyncHelper.ColumnText(row, "direction")),
             FlowType = ServerDispatcher.NormalizeClaimFlowType(ServerSyncHelper.ColumnText(row, "flow_type")),
@@ -876,6 +883,17 @@ _lastSaveOutcome = new SaveOutcome(null, touched, false);
             ReceiptFileName = ServerSyncHelper.ColumnText(row, "receipt_file_name"),
             ServerUpdatedAt = RowDelta.ReadUpdatedAt(row)
         };
+        string reviewText = ServerSyncHelper.ColumnText(row, "review_status").Trim();
+        if (reviewText.Length > 0 && Enum.TryParse<ReviewStatus>(reviewText, ignoreCase: true, out var rs))
+            mapped.ReviewStatus = rs;
+        else
+            mapped.IsApproved = ServerSyncHelper.Col(row, "is_approved") is bool approved && approved;
+        mapped.ReviewReason = ServerSyncHelper.ColumnText(row, "review_reason");
+        string reviewedBy = ServerSyncHelper.ColumnText(row, "reviewed_by");
+        mapped.ReviewedBy = reviewedBy.Length > 0 ? reviewedBy : ServerSyncHelper.ColumnText(row, "approved_by");
+        if (ServerSyncHelper.Col(row, "reviewed_at") is DateTime reviewedAt) mapped.ReviewedAt = reviewedAt;
+        else mapped.ApprovedDate = ServerSyncHelper.ValidDate(ServerSyncHelper.Col(row, "approved_date"));
+        return mapped;
     }
 
     private static string ResolvedGlFromRow(object row)

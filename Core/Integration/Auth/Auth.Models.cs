@@ -360,6 +360,20 @@ public sealed class MyProfileSnapshot
     public bool LanguageLocked { get; set; }
     public string? ActiveLinkCode { get; set; }
     public DateTime? LinkCodeExpiresAt { get; set; }
+
+    // Duty & access (read-only)
+    public string RoleDescription { get; set; } = string.Empty;
+    public List<UserPermissionRow> AssignedPermissions { get; set; } = new();
+}
+
+/// <summary>Upcoming approved leave whose primary Edit managers are not yet covered by a delegation.</summary>
+public sealed class UncoveredLeaveSummary
+{
+    public DateOnly StartDate { get; set; }
+    public DateOnly EndDate { get; set; }
+    public int DayCount { get; set; }
+    public string PrimaryLeaveType { get; set; } = string.Empty;
+    public List<string> UncoveredManagerKeys { get; set; } = new();
 }
 
 public sealed class MyProfileUpdateRequest

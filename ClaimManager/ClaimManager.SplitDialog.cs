@@ -263,9 +263,10 @@ internal sealed class ClaimSplitDialog : Form
                 {
                     ClaimId = 0,
                     Status = ClaimStatus.Pending_Approval,
-                    IsApproved = false,
-                    ApprovedBy = string.Empty,
-                    ApprovedDate = null,
+                    ReviewStatus = ReviewStatus.Pending_Review,
+                    ReviewReason = string.Empty,
+                    ReviewedBy = string.Empty,
+                    ReviewedAt = null,
                     PvNo = string.Empty,
                     Direction = _orig.Direction,
                     FlowType = _orig.FlowType,

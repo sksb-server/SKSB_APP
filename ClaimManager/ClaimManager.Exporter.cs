@@ -51,10 +51,10 @@ internal static class ClaimExporter
             foreach (var c in ServerSyncCommands.GetUnsyncedPettyCashClaims())
             {
                 string key = PvKeyOf(c);
-                if (key.Length == 0 || c.IsApproved) continue;
+                if (key.Length == 0 || c.ReviewStatus == ReviewStatus.Approved) continue;
                 if (!approved.Any(a => PvKeyOf(a) == key)) continue;
                 if (blockedPvKeys.Add(key))
-                    warnings.Add($"PV '{key}' cannot be synced because Claim #{c.ClaimId.ToString(CultureInfo.InvariantCulture)} is not approved yet. Tick Approved first.");
+                    warnings.Add($"PV '{key}' cannot be synced because Claim #{c.ClaimId.ToString(CultureInfo.InvariantCulture)} is not approved yet. Set Review Status to 'Approved' first.");
             }
 
             // ---- Build lines (SQL Account Project + GL code required).

@@ -351,6 +351,92 @@ public static class AuthRepository
         }
     }
 
+    private sealed class UpcomingLeaveRow
+    {
+        public DateTime LeaveDate { get; set; }
+        public string LeaveType { get; set; } = string.Empty;
+    }
+
+    private sealed class DelegationWindowRow
+    {
+        public DateTime StartsOn { get; set; }
+        public DateTime EndsOn { get; set; }
+        public string? ManagerKey { get; set; }
+    }
+
+    /// <summary>
+    /// Earliest contiguous run of upcoming approved leave days for which at least one of the user's primary Edit
+    /// managers has no covering delegation. Returns <c>null</c> when nothing needs covering.
+    /// </summary>
+    public static UncoveredLeaveSummary? GetUncoveredLeaveSummary(int userId, long staffId, int lookaheadDays = 14)
+    {
+        try
+        {
+            using var conn = OpenEnsured();
+            var managers = conn.Query<string>(@"
+                SELECT DISTINCT LOWER(manager_key) FROM app.user_permissions
+                WHERE user_id = @userId AND access_level IN ('edit', 'edit_full')", new { userId })
+                .Where(m => !string.IsNullOrWhiteSpace(m)).ToList();
+            if (managers.Count == 0) return null;
+
+            const string selectPart = "SELECT leave_date AS LeaveDate, COALESCE(leave_type, '') AS LeaveType FROM staff_leaves " +
+                "WHERE staff_id = @staffId AND leave_date >= CURRENT_DATE AND leave_date <= CURRENT_DATE + @lookaheadDays " +
+                "AND leave_day > 0 ";
+            List<UpcomingLeaveRow> leaves;
+            try
+            {
+                leaves = conn.Query<UpcomingLeaveRow>(selectPart + "AND COALESCE(status, 'Approved') = 'Approved' ORDER BY leave_date ASC",
+                    new { staffId, lookaheadDays }).ToList();
+            }
+            catch (PostgresException ex) when (ex.SqlState == "42703")
+            {
+                leaves = conn.Query<UpcomingLeaveRow>(selectPart + "ORDER BY leave_date ASC", new { staffId, lookaheadDays }).ToList();
+            }
+            if (leaves.Count == 0) return null;
+
+            var delegations = conn.Query<DelegationWindowRow>(@"
+                SELECT starts_on AS StartsOn, ends_on AS EndsOn, manager_key AS ManagerKey
+                FROM app.access_delegations
+                WHERE from_user_id = @userId AND revoked_at IS NULL AND ends_on >= CURRENT_DATE", new { userId }).ToList();
+
+            DateOnly? runStart = null, runEnd = null;
+            string runType = string.Empty;
+            int runDays = 0;
+            var uncovered = new List<string>();
+            foreach (var group in leaves.GroupBy(l => DateOnly.FromDateTime(l.LeaveDate)).OrderBy(g => g.Key))
+            {
+                DateOnly day = group.Key;
+                var missing = managers.Where(mk => !delegations.Any(d =>
+                    DateOnly.FromDateTime(d.StartsOn) <= day && DateOnly.FromDateTime(d.EndsOn) >= day &&
+                    (string.IsNullOrEmpty(d.ManagerKey) || string.Equals(d.ManagerKey, mk, StringComparison.OrdinalIgnoreCase)))).ToList();
+                if (missing.Count == 0)
+                {
+                    if (runStart != null) break; // earliest run ended
+                    continue;
+                }
+                if (runStart != null && runEnd!.Value.AddDays(1) != day) break;
+                runStart ??= day;
+                runEnd = day;
+                runDays++;
+                if (runType.Length == 0) runType = group.First().LeaveType.Trim();
+                foreach (string mk in missing) if (!uncovered.Contains(mk)) uncovered.Add(mk);
+            }
+            if (runStart == null) return null;
+            return new UncoveredLeaveSummary
+            {
+                StartDate = runStart.Value,
+                EndDate = runEnd!.Value,
+                DayCount = runDays,
+                PrimaryLeaveType = runType,
+                UncoveredManagerKeys = uncovered
+            };
+        }
+        catch (PostgresException ex) when (ex.SqlState == "42P01")
+        {
+            return null;
+        }
+    }
+
     public sealed record AutoFallbackGrant(string ManagerKey, string FallbackUsername, string DisplayName, int PrimaryHoldersOnLeaveCount);
 
     /// <summary>Auto-fallback grants active today (every primary Edit holder of a manager is on leave).</summary>
@@ -603,6 +689,25 @@ public static class AuthRepository
             Email = u.Email,
             PreferredLanguage = string.IsNullOrWhiteSpace(u.PreferredLanguage) ? null : u.PreferredLanguage.Trim()
         };
+        // Duty & access (read-only; available to non-staff accounts too).
+        try
+        {
+            snap.RoleDescription = (conn.QueryFirstOrDefault<string>(@"
+                SELECT fact_value FROM app.ai_learned_facts
+                WHERE fact_key = @k AND category = 'user_role' AND is_active = TRUE",
+                new { k = "role." + snap.Username.Trim() }) ?? string.Empty).Trim();
+        }
+        catch (PostgresException) { }
+        try
+        {
+            snap.AssignedPermissions = conn.Query<UserPermissionRow>(@"
+                SELECT user_id, manager_key, access_level, can_approve, updated_by, updated_at
+                FROM app.user_permissions
+                WHERE user_id = @userId AND LOWER(access_level) <> 'none'
+                ORDER BY manager_key", new { userId }).ToList();
+        }
+        catch (PostgresException) { }
+
         long? resolvedSid = ResolveAndBackfillStaffId(conn, u.UserId, u.StaffId);
         snap.StaffId = resolvedSid;
         if (resolvedSid is not long sid || sid <= 0) return snap;

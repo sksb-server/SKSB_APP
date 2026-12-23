@@ -19,6 +19,7 @@ public static partial class NotificationsRepository
     public const string NotifyChannel = "sksb_notify_app";
 #endif
     private const string Table = $"{Schema}.user_notifications";
+    private const string PrefsTable = $"{Schema}.user_notification_preferences";
     private static readonly object _schemaLock = new();
     private static bool _schemaEnsured;
 
@@ -68,6 +69,7 @@ public static partial class NotificationsRepository
     private static readonly string[] DebugRewrittenObjects =
     {
         "user_notifications",
+        "user_notification_preferences",
         "notification_eval_state",
         "compare_semver",
         "apply_condition_notification",
@@ -424,6 +426,68 @@ FROM {Table} WHERE user_id = @userId AND NOT is_resolved", new { userId });
             snap.ErrorMessage = ex.Message;
         }
         return snap;
+    }
+
+    // =========================================================================
+    // 5. PREFERENCES
+    // =========================================================================
+    private sealed class PrefsRow
+    {
+        public bool ToastEnabled { get; set; } = true;
+        public bool SoundEnabled { get; set; } = true;
+        public bool QuietHoursEnabled { get; set; }
+        public string QuietStart { get; set; } = "22:00";
+        public string QuietEnd { get; set; } = "07:00";
+        public string[]? MutedCategories { get; set; }
+    }
+
+    public static UserNotificationPreferences GetPreferences(int userId)
+    {
+        var prefs = new UserNotificationPreferences { UserId = userId };
+        if (userId <= 0) return prefs;
+        EnsureSchema();
+        using var conn = OpenConnection();
+        var row = conn.QueryFirstOrDefault<PrefsRow>($@"
+SELECT toast_enabled, sound_enabled, quiet_hours_enabled,
+       quiet_start::text AS quiet_start, quiet_end::text AS quiet_end, muted_categories
+FROM {PrefsTable} WHERE user_id = @userId", new { userId });
+        if (row == null) return prefs;
+        prefs.ToastEnabled = row.ToastEnabled;
+        prefs.SoundEnabled = row.SoundEnabled;
+        prefs.QuietHoursEnabled = row.QuietHoursEnabled;
+        if (TimeSpan.TryParse(row.QuietStart, out var qs)) prefs.QuietStart = qs;
+        if (TimeSpan.TryParse(row.QuietEnd, out var qe)) prefs.QuietEnd = qe;
+        prefs.MutedCategories = (row.MutedCategories ?? Array.Empty<string>()).ToList();
+        return prefs;
+    }
+
+    public static void SavePreferences(UserNotificationPreferences prefs)
+    {
+        if (prefs == null || prefs.UserId <= 0) return;
+        EnsureSchema();
+        using var conn = OpenConnection();
+        conn.Execute($@"
+INSERT INTO {PrefsTable}
+    (user_id, toast_enabled, sound_enabled, quiet_hours_enabled, quiet_start, quiet_end, muted_categories, updated_at)
+VALUES (@UserId, @ToastEnabled, @SoundEnabled, @QuietHoursEnabled, @qs::time, @qe::time, @muted, CURRENT_TIMESTAMP)
+ON CONFLICT (user_id) DO UPDATE SET
+    toast_enabled = EXCLUDED.toast_enabled,
+    sound_enabled = EXCLUDED.sound_enabled,
+    quiet_hours_enabled = EXCLUDED.quiet_hours_enabled,
+    quiet_start = EXCLUDED.quiet_start,
+    quiet_end = EXCLUDED.quiet_end,
+    muted_categories = EXCLUDED.muted_categories,
+    updated_at = CURRENT_TIMESTAMP",
+            new
+            {
+                prefs.UserId,
+                prefs.ToastEnabled,
+                prefs.SoundEnabled,
+                prefs.QuietHoursEnabled,
+                qs = prefs.QuietStart.ToString(@"hh\:mm"),
+                qe = prefs.QuietEnd.ToString(@"hh\:mm"),
+                muted = prefs.MutedCategories.ToArray()
+            });
     }
 
     /// <summary>Records that the given rows were pushed (sound/toast) so restarts never re-push them today.</summary>

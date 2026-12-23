@@ -70,6 +70,9 @@ public sealed class MyProfileDialog : Form
 
     // Read-only
     private readonly Panel _cardEmployment;
+    private readonly Panel _cardDuty;
+    private readonly Label _lblDutySummary = new();
+    private readonly FlowLayoutPanel _flpAssignedManagers = new();
     private readonly TableLayoutPanel _gridInfo = new();
     private readonly ListView _lvCompliance = new();
     private readonly Label _lblJdEmpty = new();
@@ -107,6 +110,9 @@ public sealed class MyProfileDialog : Form
         // Added in reverse order (Dock.Top stacks last-added on top).
         _cardEmployment = BuildEmploymentCard();
         scroll.Controls.Add(_cardEmployment);
+        scroll.Controls.Add(Spacer());
+        _cardDuty = BuildDutyCard();
+        scroll.Controls.Add(_cardDuty);
         scroll.Controls.Add(Spacer());
         scroll.Controls.Add(BuildDetailsCard());
         scroll.Controls.Add(Spacer());
@@ -277,6 +283,101 @@ public sealed class MyProfileDialog : Form
         body.Controls.Add(_lblLangLocked, 1, r);
         AddField(body, r, 2, FieldLabel(Loc.T("profile.field.restDay")), _cmbRestDay);
         return card;
+    }
+
+    private Panel BuildDutyCard()
+    {
+        var card = Card(Loc.T("portal.profile.dutyTitle"), out var body);
+        body.ColumnCount = 1;
+        body.Controls.Add(new Label
+        {
+            Text = Loc.T("portal.profile.roleSummary"),
+            AutoSize = true,
+            Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+            ForeColor = SlateText,
+            Margin = new Padding(0, 0, 0, 4)
+        }, 0, 0);
+        _lblDutySummary.AutoSize = true;
+        _lblDutySummary.MaximumSize = new Size((int)Math.Round(600 * DeviceDpi / 96.0), 0);
+        _lblDutySummary.ForeColor = SlateText;
+        _lblDutySummary.Margin = new Padding(0, 0, 0, 10);
+        body.Controls.Add(_lblDutySummary, 0, 1);
+        body.Controls.Add(new Label
+        {
+            Text = Loc.T("portal.profile.assignedManagers"),
+            AutoSize = true,
+            Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+            ForeColor = SlateText,
+            Margin = new Padding(0, 0, 0, 4)
+        }, 0, 2);
+        _flpAssignedManagers.AutoSize = true;
+        _flpAssignedManagers.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        _flpAssignedManagers.WrapContents = true;
+        _flpAssignedManagers.FlowDirection = FlowDirection.LeftToRight;
+        _flpAssignedManagers.MaximumSize = new Size((int)Math.Round(600 * DeviceDpi / 96.0), 0);
+        _flpAssignedManagers.Margin = new Padding(0);
+        body.Controls.Add(_flpAssignedManagers, 0, 3);
+        return card;
+    }
+
+    private static string DutyAccessText(string level) => level.Trim().ToLowerInvariant() switch
+    {
+        "edit_full" => "Edit (Full)",
+        "edit" => "Edit",
+        "read_full" => "Read-Only (Full)",
+        "read_only" => "Read-Only",
+        _ => level
+    };
+
+    private static Label DutyChip(string text, Color back, Color border, Color fore)
+    {
+        var chip = new Label
+        {
+            Text = text,
+            AutoSize = true,
+            BackColor = back,
+            ForeColor = fore,
+            Padding = new Padding(8, 3, 8, 3),
+            Margin = new Padding(0, 0, 6, 6)
+        };
+        chip.Paint += (_, e) =>
+        {
+            using var pen = new Pen(border);
+            e.Graphics.DrawRectangle(pen, 0, 0, chip.Width - 1, chip.Height - 1);
+        };
+        return chip;
+    }
+
+    private void PopulateDuty(MyProfileSnapshot s)
+    {
+        bool hasRole = !string.IsNullOrWhiteSpace(s.RoleDescription);
+        _lblDutySummary.Text = hasRole ? s.RoleDescription : Loc.T("portal.profile.dutyEmpty");
+        _lblDutySummary.Font = new Font("Segoe UI", 9f, hasRole ? FontStyle.Regular : FontStyle.Italic);
+        _lblDutySummary.ForeColor = hasRole ? SlateText : SlateMuted;
+
+        _flpAssignedManagers.SuspendLayout();
+        _flpAssignedManagers.Controls.Clear();
+        if (s.AssignedPermissions.Count == 0)
+        {
+            _flpAssignedManagers.Controls.Add(new Label
+            {
+                Text = Loc.T("portal.profile.noManagers"),
+                AutoSize = true,
+                ForeColor = SlateMuted,
+                Font = new Font("Segoe UI", 9f, FontStyle.Italic)
+            });
+        }
+        foreach (var p in s.AssignedPermissions)
+        {
+            string key = (p.ManagerKey ?? string.Empty).Trim();
+            if (key.Length == 0) continue;
+            string name = char.ToUpperInvariant(key[0]) + key[1..] + " Manager";
+            string text = $"{name} · {DutyAccessText(p.AccessLevel)}" + (p.CanApprove ? " · Approver" : string.Empty);
+            _flpAssignedManagers.Controls.Add(p.CanApprove
+                ? DutyChip(text, Color.FromArgb(255, 251, 235), Color.FromArgb(253, 230, 138), Color.FromArgb(146, 64, 14))
+                : DutyChip(text, Color.FromArgb(238, 242, 255), Color.FromArgb(199, 210, 254), Color.FromArgb(55, 48, 163)));
+        }
+        _flpAssignedManagers.ResumeLayout(true);
     }
 
     private Panel BuildEmploymentCard()
@@ -513,6 +614,7 @@ public sealed class MyProfileDialog : Form
 
     private void PopulateReadOnly(MyProfileSnapshot s)
     {
+        PopulateDuty(s);
         _cardEmployment.Visible = s.StaffId.HasValue;
         if (!s.StaffId.HasValue) return;
         _gridInfo.SuspendLayout();
