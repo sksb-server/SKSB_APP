@@ -160,6 +160,11 @@ internal static partial class SheetMapper
         {
             if (string.IsNullOrWhiteSpace(p.ProjectCode)) continue;
             if (p.ProjectDetails.ScheduleMode == ProjectScheduleMode.Off) continue;
+            if (ProjectStatusRules.CanReopenFromScheduleMode(p.ProjectDetails.Status))
+            {
+                p.ProjectDetails.Status = ProjectStatus.Active;
+                continue;
+            }
             if (!ProjectStatusRules.ShouldResetScheduleMode(p.ProjectDetails.Status)) continue;
 
             var sheet = p.Category == ProjectCategory.Internal ? InternalSheet : GeneralSheet;

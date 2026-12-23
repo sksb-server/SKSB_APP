@@ -3905,8 +3905,16 @@ ALTER TABLE project_master ADD COLUMN IF NOT EXISTS approved_at TIMESTAMPTZ;
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS schedule_mode      VARCHAR(16)    NOT NULL DEFAULT 'Off';
 CREATE OR REPLACE FUNCTION reset_project_schedule_mode_on_post_work() RETURNS trigger AS $fn$
 BEGIN
-    IF NEW.status IN ('Work_Done', 'Pending_Claim', 'Claimed', 'Completed', 'Cancelled') THEN
+    IF NEW.status IN ('Claimed', 'Completed', 'Cancelled') THEN
         NEW.schedule_mode = 'Off';
+    ELSIF NEW.status IN ('Work_Done', 'Pending_Claim') THEN
+        IF TG_OP = 'UPDATE' AND OLD.schedule_mode = 'Off' AND NEW.schedule_mode <> 'Off' THEN
+            NEW.status = 'Active';
+            NEW.status_reason = 'Reopened for scheduling.';
+            NEW.status_updated_at = clock_timestamp();
+        ELSIF NEW.schedule_mode <> 'Off' THEN
+            NEW.schedule_mode = 'Off';
+        END IF;
     END IF;
     RETURN NEW;
 END;

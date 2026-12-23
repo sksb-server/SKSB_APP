@@ -161,10 +161,13 @@ public static class ProjectStatusRules
         _ => false
     };
 
-    /// <summary>True when Schedule Mode must auto-reset to Off.</summary>
+    /// <summary>True when Schedule Mode is locked and must auto-reset to Off.</summary>
     public static bool ShouldResetScheduleMode(ProjectStatus s) =>
-        s is ProjectStatus.Work_Done or ProjectStatus.Pending_Claim or ProjectStatus.Claimed
-            or ProjectStatus.Completed or ProjectStatus.Cancelled;
+        s is ProjectStatus.Claimed or ProjectStatus.Completed or ProjectStatus.Cancelled;
+
+    /// <summary>True when turning Schedule Mode away from Off should auto-reopen Status to Active.</summary>
+    public static bool CanReopenFromScheduleMode(ProjectStatus s) =>
+        s is ProjectStatus.Work_Done or ProjectStatus.Pending_Claim;
 
     /// <summary>True when the project must not appear in ScheduleManager at all.</summary>
     public static bool IsScheduleBlocked(ProjectStatus s) =>

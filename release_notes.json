@@ -1,6 +1,15 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.6.10",
+        "date":  "2026-12-23",
+        "notes":  [
+                      "Turning Schedule Mode on for Work Done or Pending Claim projects now reopens Status to Active.",
+                      "Attendance Check-In now always keeps the worker\u0027s own punch time instead of clamping to project Start.",
+                      "Admin/Full edits to approved Staff records now stay Approved, matching other managers."
+                  ]
+    },
+    {
         "version":  "1.6.9",
         "date":  "2026-12-23",
         "notes":  [

@@ -516,9 +516,9 @@ internal static class AttendanceRollupService
     }
 
     /// <summary>
-    /// Clamps one worker span to its project window: a late worker keeps their own check-in, otherwise the project
-    /// Start wins; a worker leaving early keeps their own exit, otherwise the project End caps it; a worker with no
-    /// CheckOut punch falls back to the project End.
+    /// Resolves one worker span against its project window: Check-In always keeps the worker's own punch
+    /// (never clamped to manual or auto-fallback project Start). Check-Out keeps the worker's punch if it is
+    /// before project End, otherwise defaults back to project End; a missing Check-Out falls back to project End.
     /// </summary>
     internal static ResolvedWorkerSpan ResolveWorkerSpan(WorkerProjectSpan span, ProjectWindow window, string projectId)
     {
@@ -526,43 +526,12 @@ internal static class AttendanceRollupService
         string inIcon = SourceIcon(span.InSource);
         string inLabel = SourceLabel(span.InSource);
 
-        // ---- Effective In ----
-        TimeOnly effIn;
-        TimeSpan inOffset;
-        bool inFallback;
-        string inFormat, inNote;
-        if (window.Start.HasValue && window.StartOffset.HasValue)
-        {
-            if (span.InOffset > window.StartOffset.Value)
-            {
-                effIn = span.In;
-                inOffset = span.InOffset;
-                inFallback = false;
-                inFormat = BuildTimeFormat(inIcon, "late");
-                inNote = $"{inLabel} In: {Hm(span.In)} (late — after {projectId} Start {Hm(window.Start.Value)})"
-                       + $"\nFormula: max({inLabel} {Hm(span.In)}, {projectId} Start {Hm(window.Start.Value)})";
-            }
-            else
-            {
-                effIn = window.Start.Value;
-                inOffset = window.StartOffset.Value;
-                inFallback = window.StartIsFallback;
-                inFormat = BuildTimeFormat(window.StartIsFallback ? FallbackIcon : ProjectIcon);
-                inNote = window.StartIsFallback
-                    ? $"{FallbackIcon} Auto-Fallback In: {Hm(window.Start.Value)} (blue — follows auto-fallback {projectId} Start)"
-                      + $"\nFormula: max({inLabel} {Hm(span.In)}, {FallbackIcon} Auto-Fallback {projectId} Start {Hm(window.Start.Value)})"
-                    : $"{ProjectIcon} Manual Project Time In: {Hm(window.Start.Value)} (clamped to manual {projectId} Start)"
-                      + $"\nFormula: max({inLabel} {Hm(span.In)}, {ProjectIcon} {projectId} Start {Hm(window.Start.Value)})";
-            }
-        }
-        else
-        {
-            effIn = span.In;
-            inOffset = span.InOffset;
-            inFallback = false;
-            inFormat = BuildTimeFormat(inIcon);
-            inNote = $"{inLabel} In: {Hm(span.In)} (no manual or fallback {projectId} Start)";
-        }
+        // ---- Effective In (always worker's own check-in; never clamped to project Start) ----
+        TimeOnly effIn = span.In;
+        TimeSpan inOffset = span.InOffset;
+        bool inFallback = false;
+        string inFormat = BuildTimeFormat(inIcon);
+        string inNote = $"{inLabel} In: {Hm(span.In)}";
 
         // ---- Effective Out ----
         TimeOnly? effOut;

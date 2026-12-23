@@ -206,20 +206,16 @@ public static class ServerSyncCommands
     internal static void EnforceApprovalPermission(IReadOnlyList<StaffRecord> staff, Action<string, string> addIssue)
     {
         var mode = ApprovalGuard.GetMode(ManagerKeys.Staff);
+        if (mode == ApprovalMode.Full) return;
         var all = staff.Where(s => s != null).ToList();
 
-        // Option B (strict re-review, all modes incl. Admin): an Approved saved row whose data changed while its Review Status stayed
-        // Approved returns to Pending_Review with a cleared reviewer trail.
+        // Only EditNoApprove resets an edited Approved row to Pending_Review (matches ProjectManager/ClaimManager/ScheduleManager);
+        // Full/Admin edits stay Approved.
         void Table<T>(string label, IEnumerable<T> src, ApprovalBaseline<long> bl, Func<T, long> id, Func<T, string> fp) where T : class, IReviewableRow
         {
             var rows = src.Where(r => r != null).ToList();
-            if (mode != ApprovalMode.Full)
-                ApprovalGuard.Enforce(mode, "Staff Manager", rows, bl, id, r => id(r) <= 0, ApprovalGuard.ReviewState, fp,
-                    ApprovalGuard.ResetReview, r => $"{label}: {(id(r) > 0 ? "#" + id(r) : "new row")}", msg => addIssue(label, msg), k => $"{label}: #{k}");
-            foreach (var r in rows)
-                if (id(r) > 0 && bl.TryGet(id(r), out var b) && b.State == RowApproval.Approved
-                    && ApprovalGuard.ReviewState(r) == RowApproval.Approved && !string.Equals(b.DataFp, fp(r), StringComparison.Ordinal))
-                    ApprovalGuard.ResetReview(r);
+            ApprovalGuard.Enforce(mode, "Staff Manager", rows, bl, id, r => id(r) <= 0, ApprovalGuard.ReviewState, fp,
+                ApprovalGuard.ResetReview, r => $"{label}: {(id(r) > 0 ? "#" + id(r) : "new row")}", msg => addIssue(label, msg), k => $"{label}: #{k}");
         }
         Table("Staff Details", all, StaffApprovalBaseline, s => s.StaffID, StaffDataFingerprint);
         Table("Vehicle Licenses", all.SelectMany(s => s.VehicleLicenses ?? new()), VehicleLicenseApprovalBaseline, l => l.VehicleLicenseID, VehicleLicenseDataFingerprint);
@@ -235,15 +231,10 @@ public static class ServerSyncCommands
             l.ApprovedBy = string.Empty; l.ApprovedDate = null;
             l.ReviewedBy = string.Empty; l.ReviewedAt = null;
         }
-        if (mode != ApprovalMode.Full)
-            ApprovalGuard.Enforce(mode, "Staff Manager", leaves, LeaveApprovalBaseline,
-                l => l.LeaveID, l => l.LeaveID <= 0, LeaveApprovalState, LeaveDataFingerprint, ResetLeave,
-                l => l.LeaveID > 0 ? $"Staff Leaves: Leave #{l.LeaveID}" : $"Staff Leaves: new leave (Staff #{l.StaffID})",
-                msg => addIssue("StaffLeavesTable", msg), id => $"Staff Leaves: Leave #{id}");
-        foreach (var l in leaves)
-            if (l.LeaveID > 0 && LeaveApprovalBaseline.TryGet(l.LeaveID, out var lb) && lb.State == RowApproval.Approved
-                && LeaveApprovalState(l) == RowApproval.Approved && !string.Equals(lb.DataFp, LeaveDataFingerprint(l), StringComparison.Ordinal))
-                ResetLeave(l);
+        ApprovalGuard.Enforce(mode, "Staff Manager", leaves, LeaveApprovalBaseline,
+            l => l.LeaveID, l => l.LeaveID <= 0, LeaveApprovalState, LeaveDataFingerprint, ResetLeave,
+            l => l.LeaveID > 0 ? $"Staff Leaves: Leave #{l.LeaveID}" : $"Staff Leaves: new leave (Staff #{l.StaffID})",
+            msg => addIssue("StaffLeavesTable", msg), id => $"Staff Leaves: Leave #{id}");
     }
 
     private static void CaptureBaselines(List<StaffRecord> serverList)
