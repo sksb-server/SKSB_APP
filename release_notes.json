@@ -1,6 +1,17 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.6.11",
+        "date":  "2026-12-24",
+        "notes":  [
+                      "Added the new Company Manager module for customers, suppliers, group companies, and workshops",
+                      "Added Company Manager entry to Portal with 5-language labels and search support",
+                      "Improved Portal window sizing and multi-monitor DPI scaling behavior",
+                      "Synced Project Manager and Vehicle Manager with the centralized Company Manager records",
+                      "Added SQL Accounting import support for company records and bank accounts"
+                  ]
+    },
+    {
         "version":  "1.6.10",
         "date":  "2026-12-23",
         "notes":  [

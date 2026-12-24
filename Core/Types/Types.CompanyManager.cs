@@ -1,0 +1,82 @@
+namespace SKSB_App.Core.Types;
+
+using System.Text.Json.Serialization;
+using SKSB_App.Core.Types.Attributes;
+
+// =========================================================================
+// COMPANY MANAGER: bank accounts (ERP-owned, read-only) + summary view
+// =========================================================================
+
+/// <summary>One bank account of an AR customer / AP supplier mirrored from SQL Accounting (<c>company_bank_accounts</c>).</summary>
+[ColumnOrigin(DataOriginKind.Derived, Detail = "SQL Accounting AR/AP bank accounts", AllowManualOverride = false)]
+[TablePolicy(PrimaryKeyHeader = "Account No")]
+[ExcelTable("CompanyBankAccountsTable")]
+public record CompanyBankAccountRecord
+{
+    [ExcelColumn("Company ID", isRequired: true)]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public long CompanyID { get; set; }
+
+    [ExcelColumn("Source")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string SourceRole { get; set; } = string.Empty;   // "AR" | "AP"
+
+    [ExcelColumn("ERP Code")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string ErpCode { get; set; } = string.Empty;
+
+    [ExcelColumn("Bank")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string BankName { get; set; } = string.Empty;
+
+    [ExcelColumn("Account No", isRequired: true)]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string AccountNo { get; set; } = string.Empty;
+
+    [ExcelColumn("Account Name")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string AccountName { get; set; } = string.Empty;
+
+    [ExcelColumn("Active")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public bool IsActive { get; set; } = true;
+}
+
+/// <summary>Derived per-company rollup shown on the Company Manager summary sheet; never persisted.</summary>
+[ColumnOrigin(DataOriginKind.Derived, Detail = "CompanyManager summary mapper", AllowManualOverride = false)]
+[TablePolicy(IsPersisted = false)]
+[ExcelTable("CompanySummaryTable")]
+public record CompanySummaryRow
+{
+    [ExcelColumn("Company ID")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public long CompanyID { get; set; }
+
+    [ExcelColumn("Company")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string CompanyName { get; set; } = string.Empty;
+
+    [ExcelColumn("Roles")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string Roles { get; set; } = string.Empty;
+
+    [ExcelColumn("AR Outstanding")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public decimal ArOutstanding { get; set; }
+
+    [ExcelColumn("AP Outstanding")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public decimal ApOutstanding { get; set; }
+
+    [ExcelColumn("Bank Accounts")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public int BankAccountCount { get; set; }
+
+    [ExcelColumn("Last Transaction")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public DateOnly? LastTxnDate { get; set; }
+
+    /// <summary>Server <c>updated_at</c> of the bank account row; unused by the summary but keeps parity with persisted records.</summary>
+    [JsonIgnore]
+    public DateTime? ServerUpdatedAt { get; set; }
+}

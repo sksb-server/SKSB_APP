@@ -401,6 +401,7 @@ public static class PortalRouter
         (ManagerKeys.Staff, "Staff Manager", StripTemplateSuffix(Path.GetFileNameWithoutExtension(ModuleRegistry.StaffManager.Template()))),
         (ManagerKeys.Vehicle, "Vehicle Manager", StripTemplateSuffix(Path.GetFileNameWithoutExtension(ModuleRegistry.VehicleManager.Template()))),
         (ManagerKeys.Claim, "Claim Manager", StripTemplateSuffix(Path.GetFileNameWithoutExtension(ModuleRegistry.ClaimManager.Template()))),
+        (ManagerKeys.Company, "Company Manager", StripTemplateSuffix(Path.GetFileNameWithoutExtension(ModuleRegistry.CompanyManager.Template()))),
     ];
 
     private static string StripTemplateSuffix(string name) =>

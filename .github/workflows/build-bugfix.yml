@@ -1,0 +1,29 @@
+name: Build Bug Fix Branch
+
+on:
+  push:
+    branches:
+      - 'fix/bug-*'
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+
+      - name: Restore dependencies
+        run: dotnet restore SKSB_App.slnx
+
+      - name: Build Debug
+        run: dotnet build SKSB_App.slnx -c Debug --no-restore

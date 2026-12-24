@@ -1471,7 +1471,22 @@ internal static partial class SheetMapper
             try
             {
                 dynamic? ws = SheetMapperHelper.ResolveSheetSafely(wbObj, CompaniesAliases, "Companies");
-                if (ws == null) return lookup;
+                if (ws == null)
+                {
+                    // Companies sheet retired: fall back to company_master (internal, active) via FetchCompanies().
+                    foreach (var c in ServerSyncCommands.FetchCompanies().Where(c => c.CompanyID > 0))
+                    {
+                        string id = c.CompanyID.ToString(CultureInfo.InvariantCulture);
+                        string name = c.ShortCompanyName?.Trim() ?? string.Empty;
+                        lookup._byId.TryAdd(id, c.DefaultSqlAccountProject ?? string.Empty);
+                        if (name.Length > 0)
+                        {
+                            lookup._shortNameById.TryAdd(id, name);
+                            lookup._byName.TryAdd(name, c.DefaultSqlAccountProject ?? string.Empty);
+                        }
+                    }
+                    return lookup;
+                }
 
                 dynamic table = ws.ListObjects["CompaniesTable"];
                 dynamic? body = table.DataBodyRange;

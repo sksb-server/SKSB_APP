@@ -108,6 +108,40 @@ public sealed record AccountingMoneyFlowSyncSnapshot(
     string SuggestedNextPvNo,
     DateOnly NonPettyStartDate);
 
+/// <summary>One SQL Accounting customer (<c>AR_CUSTOMER</c>, Role "AR") or supplier (<c>AP_SUPPLIER</c>, Role "AP") with its primary branch.</summary>
+public sealed record AccountingCompanyRow(
+    string Role,
+    string Code,
+    string CompanyName,
+    string Status,
+    string Brn,
+    string Brn2,
+    string Tin,
+    string CreditTerm,
+    decimal CreditLimit,
+    decimal Outstanding,
+    string Address,
+    string Postcode,
+    string City,
+    string State,
+    string Attention,
+    string Phone1,
+    string Phone2,
+    string Mobile,
+    string Email,
+    DateTime? LastModified,
+    DateOnly? LastTxnDate);
+
+/// <summary>One <c>AR_CUSTOMERBANKACC</c> / <c>AP_SUPPLIERBANKACC</c> row.</summary>
+public sealed record AccountingCompanyBankAccountRow(string Role, string Code, string Bank, string AccNo, string AccName, bool IsActive);
+
+/// <summary>Read-only AR/AP company + bank account snapshot for Company Manager.</summary>
+public sealed record AccountingCompanySyncSnapshot(
+    List<AccountingCompanyRow> Customers,
+    List<AccountingCompanyRow> Suppliers,
+    List<AccountingCompanyBankAccountRow> BankAccounts,
+    DateTime FetchedAtUtc);
+
 /// <summary>
 /// Read-only access to the SKSB SQL Accounting Firebird database (<c>ACC-0007.FDB</c>). Every query runs inside a
 /// read-only, read-committed transaction; this service never writes to SQL Accounting.
@@ -503,6 +537,107 @@ WHERE k.FROMDOCTYPE = 'SP'
             return new AccountingMoneyFlowSyncSnapshot(cashLines, supplierInvoices, customerInvoices, knockoffs,
                 activePvNos, suggested, start);
         });
+    }
+
+    // =========================================================================
+    // 6c. COMPANY SYNC SNAPSHOT (AR_CUSTOMER / AP_SUPPLIER + primary branch + bank accounts)
+    // =========================================================================
+    private const string SqlCustomers = "SELECT CODE, COMPANYNAME, STATUS, BRN, BRN2, TIN, CREDITTERM, CREDITLIMIT, OUTSTANDING, LASTMODIFIED FROM AR_CUSTOMER ORDER BY CODE";
+    private const string SqlSuppliers = "SELECT CODE, COMPANYNAME, STATUS, BRN, BRN2, TIN, CREDITTERM, CREDITLIMIT, OUTSTANDING, LASTMODIFIED FROM AP_SUPPLIER ORDER BY CODE";
+    private const string SqlCustomerBranches =
+        "SELECT CODE, ADDRESS1, ADDRESS2, ADDRESS3, ADDRESS4, ATTENTION, PHONE1, PHONE2, MOBILE, EMAIL, POSTCODE, CITY, STATE FROM AR_CUSTOMERBRANCH ORDER BY CODE, DTLKEY";
+    private const string SqlSupplierBranches =
+        "SELECT CODE, ADDRESS1, ADDRESS2, ADDRESS3, ADDRESS4, ATTENTION, PHONE1, PHONE2, MOBILE, EMAIL, POSTCODE, CITY, STATE FROM AP_SUPPLIERBRANCH ORDER BY CODE, DTLKEY";
+    private const string SqlCustomerBankAccounts = "SELECT CODE, BANK, ACCNO, ACCNAME, ISACTIVE FROM AR_CUSTOMERBANKACC ORDER BY CODE, ACCNO";
+    private const string SqlSupplierBankAccounts = "SELECT CODE, BANK, ACCNO, ACCNAME, ISACTIVE FROM AP_SUPPLIERBANKACC ORDER BY CODE, ACCNO";
+    private const string SqlCustomerLastTxn = "SELECT CODE, MAX(DOCDATE) FROM AR_IV WHERE COALESCE(CANCELLED, FALSE) = FALSE GROUP BY CODE";
+    private const string SqlSupplierLastTxn = "SELECT CODE, MAX(DOCDATE) FROM AP_PI WHERE COALESCE(CANCELLED, FALSE) = FALSE GROUP BY CODE";
+
+    /// <summary>
+    /// Every customer and supplier with exactly one (first, by DTLKEY) branch each, all bank accounts, and a best-effort
+    /// last transaction date. Strictly read-only. Throws <see cref="InvalidOperationException"/> when the host fails.
+    /// </summary>
+    public AccountingCompanySyncSnapshot FetchCompanySyncSnapshot()
+    {
+        return RunReadOnly("company sync", (conn, trans) =>
+        {
+            var customers = ReadCompanies(conn, trans, "AR", SqlCustomers, SqlCustomerBranches, SqlCustomerLastTxn);
+            var suppliers = ReadCompanies(conn, trans, "AP", SqlSuppliers, SqlSupplierBranches, SqlSupplierLastTxn);
+
+            var banks = new List<AccountingCompanyBankAccountRow>();
+            foreach (var (role, sql) in new[] { ("AR", SqlCustomerBankAccounts), ("AP", SqlSupplierBankAccounts) })
+            {
+                using var cmd = new FbCommand(sql, conn, trans) { CommandTimeout = 30 };
+                using var reader = cmd.ExecuteReader();
+                while (reader.Read())
+                {
+                    string code = Str(reader, 0).Trim(), accNo = Str(reader, 2).Trim();
+                    if (code.Length == 0 || accNo.Length == 0) continue;
+                    banks.Add(new AccountingCompanyBankAccountRow(role, code, NormalizeDescription(Str(reader, 1)), accNo,
+                        NormalizeDescription(Str(reader, 3)), Bool(reader, 4)));
+                }
+            }
+
+            return new AccountingCompanySyncSnapshot(customers, suppliers, banks, DateTime.UtcNow);
+        });
+    }
+
+    private static List<AccountingCompanyRow> ReadCompanies(FbConnection conn, FbTransaction trans, string role,
+        string sqlCompanies, string sqlBranches, string sqlLastTxn)
+    {
+        // First branch per CODE (ordered by DTLKEY) so multi-branch companies never multiply rows.
+        var branches = new Dictionary<string, (string Address, string Postcode, string City, string State, string Attention, string P1, string P2, string Mobile, string Email)>(StringComparer.OrdinalIgnoreCase);
+        using (var cmd = new FbCommand(sqlBranches, conn, trans) { CommandTimeout = 30 })
+        using (var reader = cmd.ExecuteReader())
+        {
+            while (reader.Read())
+            {
+                string code = Str(reader, 0).Trim();
+                if (code.Length == 0 || branches.ContainsKey(code)) continue;
+                string address = NormalizeDescription(string.Join(" ", new[] { Str(reader, 1), Str(reader, 2), Str(reader, 3), Str(reader, 4) }
+                    .Select(s => s.Trim()).Where(s => s.Length > 0)));
+                branches[code] = (address, Str(reader, 10).Trim(), Str(reader, 11).Trim(), Str(reader, 12).Trim(),
+                    Str(reader, 5).Trim(), Str(reader, 6).Trim(), Str(reader, 7).Trim(), Str(reader, 8).Trim(), Str(reader, 9).Trim());
+            }
+        }
+
+        // Best-effort: a failure here must not lose the company list.
+        var lastTxn = new Dictionary<string, DateOnly>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            using var cmd = new FbCommand(sqlLastTxn, conn, trans) { CommandTimeout = 30 };
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                string code = Str(reader, 0).Trim();
+                var d = Date(reader, 1);
+                if (code.Length > 0 && d.HasValue) lastTxn[code] = d.Value;
+            }
+        }
+        catch (Exception ex)
+        {
+            SKSB_App.Core.Diagnostics.AppLogger.Warn($"[{ServiceTag}] {role} last transaction date lookup skipped: {ex.Message}");
+        }
+
+        var rows = new List<AccountingCompanyRow>();
+        using (var cmd = new FbCommand(sqlCompanies, conn, trans) { CommandTimeout = 30 })
+        using (var reader = cmd.ExecuteReader())
+        {
+            while (reader.Read())
+            {
+                string code = Str(reader, 0).Trim();
+                if (code.Length == 0) continue;
+                branches.TryGetValue(code, out var b);
+                DateTime? modified = reader.IsDBNull(9) ? null : Convert.ToDateTime(reader.GetValue(9), System.Globalization.CultureInfo.InvariantCulture);
+                rows.Add(new AccountingCompanyRow(role, code, NormalizeDescription(Str(reader, 1)), Str(reader, 2).Trim(),
+                    Str(reader, 3).Trim(), Str(reader, 4).Trim(), Str(reader, 5).Trim(), Str(reader, 6).Trim(),
+                    Dec(reader, 7), Dec(reader, 8),
+                    b.Address ?? string.Empty, b.Postcode ?? string.Empty, b.City ?? string.Empty, b.State ?? string.Empty,
+                    b.Attention ?? string.Empty, b.P1 ?? string.Empty, b.P2 ?? string.Empty, b.Mobile ?? string.Empty, b.Email ?? string.Empty,
+                    modified, lastTxn.TryGetValue(code, out var ltd) ? ltd : null));
+            }
+        }
+        return rows;
     }
 
     /// <summary>CR/LF -> space, runs of spaces collapsed, trimmed.</summary>

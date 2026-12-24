@@ -38,7 +38,7 @@ public static partial class TableRowManager
         {
             "AllStaffsTable",
             "GeneralProjectsTable", "InternalProjectsTable", "AllProjectsTable",
-            "CompaniesTable", "AllCompaniesTable",
+            "CompaniesTable", "AllCompaniesTable", "InternalCompaniesTable", "CompanyBankAccountsTable",
             "AllVehiclesTable",
             "WorkshopsTable", "InsuranceCompaniesTable", "FuelCardsTable", "FuelCompanyNamesTable",
             "WorkerPreferencesTable", "TeamTable", "SkillsTable", "ProjectRequirementsTable",
@@ -105,6 +105,8 @@ public static partial class TableRowManager
         TableNatures["AllProjectsTable"] = TableNature.Absolute;
         TableNatures["CompaniesTable"] = TableNature.Absolute;
         TableNatures["AllCompaniesTable"] = TableNature.Absolute;
+        TableNatures["InternalCompaniesTable"] = TableNature.Absolute;
+        TableNatures["CompanyBankAccountsTable"] = TableNature.Absolute;
         TableNatures["WorkerPreferencesTable"] = TableNature.Absolute;
         TableNatures["TeamTable"] = TableNature.Absolute;
         TableNatures["SkillsTable"] = TableNature.Absolute;

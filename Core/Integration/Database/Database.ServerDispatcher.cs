@@ -2582,6 +2582,21 @@ WHERE {idCol} = @Id;", new { FileId = fileId, Id = rowId }, trans);
             AddText(diffs, "Legal Company Name", Text(row, "legal_company_name"), local.LegalCompanyName);
             AddText(diffs, "Short Company Name", Text(row, "short_company_name"), local.ShortCompanyName);
             AddText(diffs, "iJob SQL Account Project", Text(row, "default_sql_account_project"), local.DefaultSqlAccountProject);
+            AddText(diffs, "AR Code", Text(row, "ar_code"), local.ArCode);
+            AddText(diffs, "AP Code", Text(row, "ap_code"), local.ApCode);
+            AddText(diffs, "Category", Text(row, "category"), local.Category);
+            AddText(diffs, "BRN", Text(row, "brn"), local.Brn);
+            AddText(diffs, "TIN", Text(row, "tin"), local.Tin);
+            AddText(diffs, "Contact Person", Text(row, "contact_person"), local.ContactPerson);
+            AddText(diffs, "Phone", Text(row, "phone_primary"), local.PhonePrimary);
+            AddText(diffs, "Phone 2", Text(row, "phone_secondary"), local.PhoneSecondary);
+            AddText(diffs, "Email", Text(row, "email"), local.Email);
+            AddText(diffs, "Address", Text(row, "address"), local.Address);
+            AddText(diffs, "Postcode", Text(row, "postcode"), local.Postcode);
+            AddText(diffs, "City", Text(row, "city"), local.City);
+            AddText(diffs, "State", Text(row, "state"), local.State);
+            AddText(diffs, "Credit Term", Text(row, "credit_term"), local.CreditTerm);
+            AddText(diffs, "Notes", Text(row, "notes"), local.Notes);
             return diffs;
         }
 
@@ -3096,6 +3111,31 @@ WHERE {idCol} = @Id;", new { FileId = fileId, Id = rowId }, trans);
         public string LegalCompanyName { get; init; } = string.Empty;
         public string ShortCompanyName { get; init; } = string.Empty;
         public string DefaultSqlAccountProject { get; init; } = string.Empty;
+        public string? ArCode { get; init; }
+        public string? ApCode { get; init; }
+        public bool IsInternal { get; init; }
+        public bool IsCustomer { get; init; }
+        public bool IsSupplier { get; init; }
+        public bool IsWorkshop { get; init; }
+        public bool IsActive { get; init; } = true;
+        public string Category { get; init; } = string.Empty;
+        public string Brn { get; init; } = string.Empty;
+        public string Tin { get; init; } = string.Empty;
+        public string ContactPerson { get; init; } = string.Empty;
+        public string PhonePrimary { get; init; } = string.Empty;
+        public string PhoneSecondary { get; init; } = string.Empty;
+        public string Email { get; init; } = string.Empty;
+        public string Address { get; init; } = string.Empty;
+        public string Postcode { get; init; } = string.Empty;
+        public string City { get; init; } = string.Empty;
+        public string State { get; init; } = string.Empty;
+        public string CreditTerm { get; init; } = string.Empty;
+        public decimal CreditLimit { get; init; }
+        public decimal ArOutstanding { get; init; }
+        public decimal ApOutstanding { get; init; }
+        public DateTime? LastTxnDate { get; init; }
+        public DateTime? ErpSyncedAt { get; init; }
+        public string Notes { get; init; } = string.Empty;
         public DateTime? ExpectedUpdatedAt { get; init; }
     }
 
@@ -3167,8 +3207,35 @@ WHERE {idCol} = @Id;", new { FileId = fileId, Id = rowId }, trans);
         LegalCompanyName = c.LegalCompanyName ?? string.Empty,
         ShortCompanyName = c.ShortCompanyName ?? string.Empty,
         DefaultSqlAccountProject = c.DefaultSqlAccountProject?.Trim() ?? string.Empty,
+        ArCode = NullIfBlank(c.ArCode),
+        ApCode = NullIfBlank(c.ApCode),
+        IsInternal = c.IsInternal,
+        IsCustomer = c.IsCustomer,
+        IsSupplier = c.IsSupplier,
+        IsWorkshop = c.IsWorkshop,
+        IsActive = c.IsActive,
+        Category = (c.Category ?? string.Empty).Trim(),
+        Brn = (c.Brn ?? string.Empty).Trim(),
+        Tin = (c.Tin ?? string.Empty).Trim(),
+        ContactPerson = (c.ContactPerson ?? string.Empty).Trim(),
+        PhonePrimary = (c.PhonePrimary ?? string.Empty).Trim(),
+        PhoneSecondary = (c.PhoneSecondary ?? string.Empty).Trim(),
+        Email = (c.Email ?? string.Empty).Trim(),
+        Address = (c.Address ?? string.Empty).Trim(),
+        Postcode = (c.Postcode ?? string.Empty).Trim(),
+        City = (c.City ?? string.Empty).Trim(),
+        State = (c.State ?? string.Empty).Trim(),
+        CreditTerm = (c.CreditTerm ?? string.Empty).Trim(),
+        CreditLimit = c.CreditLimit,
+        ArOutstanding = c.ArOutstanding,
+        ApOutstanding = c.ApOutstanding,
+        LastTxnDate = c.LastTxnDate?.ToDateTime(TimeOnly.MinValue),
+        ErpSyncedAt = c.ErpSyncedAt,
+        Notes = (c.Notes ?? string.Empty).Trim(),
         ExpectedUpdatedAt = ToConcurrencyToken(expectedUpdatedAt)
     };
+
+    private static string? NullIfBlank(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
 
     private static bool IsValidProject(ProjectRecord p) => !string.IsNullOrWhiteSpace(p.ProjectCode);
     private static bool IsValidCompany(CompanyRecord c) => c.CompanyID > 0;
@@ -3385,16 +3452,53 @@ WHERE EXISTS (SELECT 1 FROM unnest(dismissed_projects) AS x WHERE UPPER(TRIM(x))
         return prm;
     }
 
-    private const string SqlCompanyInsert = @"
-        INSERT INTO company_master (company_id, legal_company_name, short_company_name, default_sql_account_project, updated_at)
-        VALUES (@CompanyId, @LegalCompanyName, @ShortCompanyName, @DefaultSqlAccountProject, clock_timestamp())";
+    private const string CompanyColumns =
+        "company_id, legal_company_name, short_company_name, default_sql_account_project, ar_code, ap_code, is_internal, is_customer, is_supplier, is_workshop, is_active, " +
+        "category, brn, tin, contact_person, phone_primary, phone_secondary, email, address, postcode, city, state, credit_term, credit_limit, " +
+        "ar_outstanding, ap_outstanding, last_txn_date, erp_synced_at, notes, updated_at";
 
+    private const string CompanyValues =
+        "@CompanyId, @LegalCompanyName, @ShortCompanyName, @DefaultSqlAccountProject, @ArCode, @ApCode, @IsInternal, @IsCustomer, @IsSupplier, @IsWorkshop, @IsActive, " +
+        "@Category, @Brn, @Tin, @ContactPerson, @PhonePrimary, @PhoneSecondary, @Email, @Address, @Postcode, @City, @State, @CreditTerm, @CreditLimit, " +
+        "@ArOutstanding, @ApOutstanding, @LastTxnDate, @ErpSyncedAt, @Notes, clock_timestamp()";
+
+    private const string SqlCompanyInsert = "INSERT INTO company_master (" + CompanyColumns + ") VALUES (" + CompanyValues + ")";
+
+    // Legacy (ProjectManager) path: only the four columns its CompaniesTable owns are updated, so Company Manager data is never clobbered.
     private const string SqlCompanyUpsert = SqlCompanyInsert + @"
         ON CONFLICT (company_id) DO UPDATE SET
             legal_company_name = EXCLUDED.legal_company_name,
             short_company_name = EXCLUDED.short_company_name,
             default_sql_account_project = EXCLUDED.default_sql_account_project,
             updated_at         = GREATEST(clock_timestamp(), company_master.updated_at + INTERVAL '1 millisecond');";
+
+    // Company Manager path: every column is written (updated_at bumped).
+    private const string SqlCompanyFullSetClause = @"
+            legal_company_name = EXCLUDED.legal_company_name, short_company_name = EXCLUDED.short_company_name,
+            default_sql_account_project = EXCLUDED.default_sql_account_project, ar_code = EXCLUDED.ar_code, ap_code = EXCLUDED.ap_code,
+            is_internal = EXCLUDED.is_internal, is_customer = EXCLUDED.is_customer, is_supplier = EXCLUDED.is_supplier,
+            is_workshop = EXCLUDED.is_workshop, is_active = EXCLUDED.is_active, category = EXCLUDED.category, brn = EXCLUDED.brn,
+            tin = EXCLUDED.tin, contact_person = EXCLUDED.contact_person, phone_primary = EXCLUDED.phone_primary,
+            phone_secondary = EXCLUDED.phone_secondary, email = EXCLUDED.email, address = EXCLUDED.address, postcode = EXCLUDED.postcode,
+            city = EXCLUDED.city, state = EXCLUDED.state, credit_term = EXCLUDED.credit_term, credit_limit = EXCLUDED.credit_limit,
+            ar_outstanding = EXCLUDED.ar_outstanding, ap_outstanding = EXCLUDED.ap_outstanding, last_txn_date = EXCLUDED.last_txn_date,
+            erp_synced_at = EXCLUDED.erp_synced_at, notes = EXCLUDED.notes,
+            updated_at = GREATEST(clock_timestamp(), company_master.updated_at + INTERVAL '1 millisecond')";
+
+    private const string SqlCompanyFullUpsert = SqlCompanyInsert + " ON CONFLICT (company_id) DO UPDATE SET" + SqlCompanyFullSetClause + ";";
+
+    private const string SqlCompanyFullConditionalUpdate = @"
+        UPDATE company_master SET
+            legal_company_name = @LegalCompanyName, short_company_name = @ShortCompanyName,
+            default_sql_account_project = @DefaultSqlAccountProject, ar_code = @ArCode, ap_code = @ApCode,
+            is_internal = @IsInternal, is_customer = @IsCustomer, is_supplier = @IsSupplier, is_workshop = @IsWorkshop, is_active = @IsActive,
+            category = @Category, brn = @Brn, tin = @Tin, contact_person = @ContactPerson, phone_primary = @PhonePrimary,
+            phone_secondary = @PhoneSecondary, email = @Email, address = @Address, postcode = @Postcode, city = @City, state = @State,
+            credit_term = @CreditTerm, credit_limit = @CreditLimit, ar_outstanding = @ArOutstanding, ap_outstanding = @ApOutstanding,
+            last_txn_date = @LastTxnDate, erp_synced_at = @ErpSyncedAt, notes = @Notes,
+            updated_at = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond')
+        WHERE company_id = @CompanyId
+          AND ABS(EXTRACT(EPOCH FROM (updated_at - @ExpectedUpdatedAt))) < 0.001;";
 
     private const string SqlCompanyInsertIfAbsent = SqlCompanyInsert + @"
         ON CONFLICT (company_id) DO NOTHING;";
@@ -3937,7 +4041,50 @@ CREATE TABLE IF NOT EXISTS company_master (
     updated_at         TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
 ALTER TABLE company_master ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP;
-ALTER TABLE company_master ADD COLUMN IF NOT EXISTS default_sql_account_project VARCHAR(80);", transaction: trans);
+ALTER TABLE company_master ADD COLUMN IF NOT EXISTS default_sql_account_project VARCHAR(80);
+ALTER TABLE company_master ADD COLUMN IF NOT EXISTS ar_code         VARCHAR(40);
+ALTER TABLE company_master ADD COLUMN IF NOT EXISTS ap_code         VARCHAR(40);
+ALTER TABLE company_master ADD COLUMN IF NOT EXISTS is_internal     BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE company_master ADD COLUMN IF NOT EXISTS is_customer     BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE company_master ADD COLUMN IF NOT EXISTS is_supplier     BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE company_master ADD COLUMN IF NOT EXISTS is_workshop     BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE company_master ADD COLUMN IF NOT EXISTS is_active       BOOLEAN NOT NULL DEFAULT TRUE;
+ALTER TABLE company_master ADD COLUMN IF NOT EXISTS category        VARCHAR(120)  NOT NULL DEFAULT '';
+ALTER TABLE company_master ADD COLUMN IF NOT EXISTS brn             VARCHAR(60)   NOT NULL DEFAULT '';
+ALTER TABLE company_master ADD COLUMN IF NOT EXISTS tin             VARCHAR(60)   NOT NULL DEFAULT '';
+ALTER TABLE company_master ADD COLUMN IF NOT EXISTS contact_person  VARCHAR(160)  NOT NULL DEFAULT '';
+ALTER TABLE company_master ADD COLUMN IF NOT EXISTS phone_primary   VARCHAR(80)   NOT NULL DEFAULT '';
+ALTER TABLE company_master ADD COLUMN IF NOT EXISTS phone_secondary VARCHAR(80)   NOT NULL DEFAULT '';
+ALTER TABLE company_master ADD COLUMN IF NOT EXISTS email           VARCHAR(160)  NOT NULL DEFAULT '';
+ALTER TABLE company_master ADD COLUMN IF NOT EXISTS address         TEXT          NOT NULL DEFAULT '';
+ALTER TABLE company_master ADD COLUMN IF NOT EXISTS postcode        VARCHAR(20)   NOT NULL DEFAULT '';
+ALTER TABLE company_master ADD COLUMN IF NOT EXISTS city            VARCHAR(80)   NOT NULL DEFAULT '';
+ALTER TABLE company_master ADD COLUMN IF NOT EXISTS state           VARCHAR(80)   NOT NULL DEFAULT '';
+ALTER TABLE company_master ADD COLUMN IF NOT EXISTS credit_term     VARCHAR(40)   NOT NULL DEFAULT '';
+ALTER TABLE company_master ADD COLUMN IF NOT EXISTS credit_limit    NUMERIC(15,2) NOT NULL DEFAULT 0;
+ALTER TABLE company_master ADD COLUMN IF NOT EXISTS ar_outstanding  NUMERIC(15,2) NOT NULL DEFAULT 0;
+ALTER TABLE company_master ADD COLUMN IF NOT EXISTS ap_outstanding  NUMERIC(15,2) NOT NULL DEFAULT 0;
+ALTER TABLE company_master ADD COLUMN IF NOT EXISTS last_txn_date   DATE;
+ALTER TABLE company_master ADD COLUMN IF NOT EXISTS erp_synced_at   TIMESTAMPTZ;
+ALTER TABLE company_master ADD COLUMN IF NOT EXISTS notes           TEXT          NOT NULL DEFAULT '';
+UPDATE company_master SET is_internal = TRUE, is_active = TRUE
+ WHERE company_id BETWEEN 1 AND 14 AND (is_internal IS DISTINCT FROM TRUE OR is_active IS DISTINCT FROM TRUE);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_company_master_ar_code ON company_master (ar_code) WHERE COALESCE(ar_code, '') <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS ux_company_master_ap_code ON company_master (ap_code) WHERE COALESCE(ap_code, '') <> '';
+CREATE INDEX IF NOT EXISTS ix_company_master_internal_active ON company_master (is_internal, is_active);
+CREATE INDEX IF NOT EXISTS ix_company_master_workshop_active ON company_master (is_workshop, is_active);
+CREATE TABLE IF NOT EXISTS company_bank_accounts (
+    id           BIGSERIAL PRIMARY KEY,
+    company_id   BIGINT       NOT NULL REFERENCES company_master(company_id) ON DELETE CASCADE,
+    source_role  VARCHAR(16)  NOT NULL,
+    erp_code     VARCHAR(40)  NOT NULL,
+    bank_name    VARCHAR(120) NOT NULL DEFAULT '',
+    account_no   VARCHAR(80)  NOT NULL,
+    account_name VARCHAR(160) NOT NULL DEFAULT '',
+    is_active    BOOLEAN      NOT NULL DEFAULT TRUE,
+    updated_at   TIMESTAMPTZ  NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_company_bank_accounts_key ON company_bank_accounts (company_id, source_role, account_no);", transaction: trans);
     }
 
     // =========================================================================

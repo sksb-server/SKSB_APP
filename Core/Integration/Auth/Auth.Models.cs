@@ -17,7 +17,9 @@ public static class ManagerKeys
     public const string Vehicle = "vehicle";
     public const string Claim = "claim";
 
-    public static readonly string[] All = [Schedule, Project, Staff, Vehicle, Claim];
+    public const string Company = "company";
+
+    public static readonly string[] All = [Schedule, Project, Staff, Vehicle, Claim, Company];
 
     public static string DisplayName(string key) => (key ?? string.Empty).Trim().ToLowerInvariant() switch
     {
@@ -26,6 +28,7 @@ public static class ManagerKeys
         Staff => "Staff Manager",
         Vehicle => "Vehicle Manager",
         Claim => "Claim Manager",
+        Company => "Company Manager",
         _ => key ?? string.Empty
     };
 

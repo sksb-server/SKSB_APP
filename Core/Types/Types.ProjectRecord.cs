@@ -468,6 +468,46 @@ public record CompanyRecord
     [ColumnRule("SqlAccountProjectList", IsRequired = false)]
     public string DefaultSqlAccountProject { get; set; } = string.Empty;
 
+    // ---- Company Manager columns (AllCompaniesTable; optional on ProjectManager's CompaniesTable) ----
+    [ExcelColumn("AR Code")] public string ArCode { get; set; } = string.Empty;
+    [ExcelColumn("AP Code")] public string ApCode { get; set; } = string.Empty;
+    [ExcelColumn("Internal")] public bool IsInternal { get; set; }
+    [ExcelColumn("Customer")] public bool IsCustomer { get; set; }
+    [ExcelColumn("Supplier")] public bool IsSupplier { get; set; }
+    [ExcelColumn("Workshop")] public bool IsWorkshop { get; set; }
+    [ExcelColumn("Active")] public bool IsActive { get; set; } = true;
+    [ExcelColumn("Category")] public string Category { get; set; } = string.Empty;
+    [ExcelColumn("BRN")] public string Brn { get; set; } = string.Empty;
+    [ExcelColumn("TIN")] public string Tin { get; set; } = string.Empty;
+    [ExcelColumn("Contact Person")] public string ContactPerson { get; set; } = string.Empty;
+    [ExcelColumn("Phone")] public string PhonePrimary { get; set; } = string.Empty;
+    [ExcelColumn("Phone 2")] public string PhoneSecondary { get; set; } = string.Empty;
+    [ExcelColumn("Email")] public string Email { get; set; } = string.Empty;
+    [ExcelColumn("Address")] public string Address { get; set; } = string.Empty;
+    [ExcelColumn("Postcode")] public string Postcode { get; set; } = string.Empty;
+    [ExcelColumn("City")] public string City { get; set; } = string.Empty;
+    [ExcelColumn("State")] public string State { get; set; } = string.Empty;
+    [ExcelColumn("Credit Term")] public string CreditTerm { get; set; } = string.Empty;
+    [ExcelColumn("Credit Limit")] public decimal CreditLimit { get; set; }
+
+    [ExcelColumn("AR Outstanding")]
+    [ColumnRule(TableName = "AllCompaniesTable", IsRequired = false, IsReadOnly = true)]
+    public decimal ArOutstanding { get; set; }
+
+    [ExcelColumn("AP Outstanding")]
+    [ColumnRule(TableName = "AllCompaniesTable", IsRequired = false, IsReadOnly = true)]
+    public decimal ApOutstanding { get; set; }
+
+    [ExcelColumn("Last Transaction")]
+    [ColumnRule(TableName = "AllCompaniesTable", IsRequired = false, IsReadOnly = true)]
+    public DateOnly? LastTxnDate { get; set; }
+
+    [ExcelColumn("ERP Synced At")]
+    [ColumnRule(TableName = "AllCompaniesTable", IsRequired = false, IsReadOnly = true)]
+    public DateTime? ErpSyncedAt { get; set; }
+
+    [ExcelColumn("Notes")] public string Notes { get; set; } = string.Empty;
+
     /// <summary>Server <c>updated_at</c> as last loaded (optimistic-concurrency token); never serialized or shown.</summary>
     [JsonIgnore]
     public DateTime? ServerUpdatedAt { get; set; }

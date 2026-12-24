@@ -428,7 +428,8 @@ internal static class ServerSyncCommands
                 Insurances = InsuranceBaseline.Diff(Children(v => v.Insurances), i => i.InsuranceID, InsuranceFingerprint),
                 InsuranceClaims = InsuranceClaimBaseline.Diff(Children(v => v.InsuranceClaims), c => c.ClaimID, InsuranceClaimFingerprint),
                 OdometerLogs = OdometerBaseline.Diff(Children(v => v.OdometerLogs), o => o.OdometerID, OdometerFingerprint),
-                Workshops = WorkshopBaseline.Diff(workshops.Where(w => !string.IsNullOrWhiteSpace(w.WorkshopName)), w => w.WorkshopID, WorkshopFingerprint),
+                // Workshops are owned by CompanyManager (company_master.is_workshop): read-only here.
+                Workshops = new TableDelta<Workshop>(),
                 InsuranceCompanies = InsuranceCompanyBaseline.Diff(
                     insuranceCompanies.Where(c => !string.IsNullOrWhiteSpace(c.InsuranceCompany)), c => RowDelta.Norm(c.InsuranceCompany), InsuranceCompanyFingerprint),
                 FuelCards = FuelCardBaseline.Diff(
@@ -482,16 +483,6 @@ internal static class ServerSyncCommands
             RefreshChild("vehicle_insurances", "insurance_id", InsuranceBaseline, MapInsuranceRow, i => i.InsuranceID, InsuranceFingerprint, InsuranceCoreFingerprint);
             RefreshChild("vehicle_insurance_claims", "claim_id", InsuranceClaimBaseline, MapInsuranceClaimRow, c => c.ClaimID, InsuranceClaimFingerprint);
             RefreshChild("vehicle_odometers", "odometer_id", OdometerBaseline, MapOdometerRow, o => o.OdometerID, OdometerFingerprint, OdometerCoreFingerprint);
-
-            long[] workshopIds = RowDelta.ConflictIdsFor(conflicts, "vehicle_workshops");
-            if (workshopIds.Length > 0)
-            {
-                foreach (var w in db.Query<Workshop>(SqlSelectWorkshops + " WHERE workshop_id = ANY(@Ids);", new { Ids = workshopIds }))
-                {
-                    WorkshopBaseline.UpsertEntry(w.WorkshopID, WorkshopFingerprint(w), w.ServerUpdatedAt);
-                    refreshed++;
-                }
-            }
 
             string[] insurers = RowDelta.ConflictKeysFor(conflicts, "vehicle_insurance_companies");
             if (insurers.Length > 0)
@@ -1166,14 +1157,15 @@ internal static class ServerSyncCommands
     // (never from the offline cache that FetchAuthoritativeList falls back to).
     private const string SqlSelectWorkshops = @"
         SELECT
-            workshop_id AS WorkshopID,
-            workshop_name AS WorkshopName,
-            workshop_address AS WorkshopAddress,
-            workshop_owner AS WorkshopOwner,
-            primary_contact AS PrimaryContact,
-            secondary_contact AS SecondaryContact,
+            company_id AS WorkshopID,
+            legal_company_name AS WorkshopName,
+            address AS WorkshopAddress,
+            contact_person AS WorkshopOwner,
+            phone_primary AS PrimaryContact,
+            phone_secondary AS SecondaryContact,
             updated_at AS ServerUpdatedAt
-        FROM vehicle_workshops";
+        FROM company_master
+        WHERE is_workshop = TRUE AND is_active = TRUE";
 
     private const string SqlSelectInsuranceCompanies = @"
         SELECT
@@ -1199,7 +1191,7 @@ internal static class ServerSyncCommands
     internal static List<Workshop> FetchWorkshops() =>
         ServerSyncHelper.FetchAuthoritativeList(Module, "WorkshopsTable", db =>
         {
-            var list = db.Query<Workshop>(SqlSelectWorkshops + " ORDER BY workshop_id;").ToList();
+            var list = db.Query<Workshop>(SqlSelectWorkshops + " ORDER BY company_id;").ToList();
             WorkshopBaseline.Capture(list, w => w.WorkshopID, WorkshopFingerprint, w => w.ServerUpdatedAt);
             return list;
         });

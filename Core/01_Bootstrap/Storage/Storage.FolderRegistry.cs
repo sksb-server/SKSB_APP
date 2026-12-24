@@ -117,6 +117,7 @@ public static class ModuleRegistry
     public static TemplateAddInPair ProjectManager { get; } = CreateDefault("ProjectManager");
     public static TemplateAddInPair VehicleManager { get; } = CreateDefault("VehicleManager");
     public static TemplateAddInPair ClaimManager { get; } = CreateDefault("ClaimManager");
+    public static TemplateAddInPair CompanyManager { get; } = CreateDefault("CompanyManager");
     public static TemplateAddInPair ReportGenerator { get; } = new("iJob_Report_Template.xltx", "ReportGenerator-AddIn");
 
     public static TemplateAddInPair CreateDefault(string moduleName)

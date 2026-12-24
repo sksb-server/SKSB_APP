@@ -144,7 +144,7 @@ if (Test-Path $LocalizationSource) {
 }
 
 # 6. Collect AddIns strictly from each project's Release output (never Debug/obj)
-$RequiredAddInProjects = @("Core", "StaffManager", "VehicleManager", "ReportGenerator")
+$RequiredAddInProjects = @("Core", "StaffManager", "VehicleManager", "CompanyManager", "ReportGenerator")
 $OptionalAddInProjects = @("ProjectManager", "ScheduleManager", "ClaimManager")
 foreach ($proj in ($RequiredAddInProjects + $OptionalAddInProjects)) {
     if ($SkippedModules -contains $proj) { continue }

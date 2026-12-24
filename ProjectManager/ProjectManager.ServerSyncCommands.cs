@@ -25,30 +25,15 @@ internal static class ServerSyncCommands
     // =========================================================================
     // 1. SAVE
     // =========================================================================
-    private static List<CompanyRecord> ExtractCompaniesFromWorkbook()
-    {
-        var companies = new List<CompanyRecord>();
-        try
-        {
-            dynamic xlApp = ExcelDnaUtil.Application;
-            dynamic? wb = xlApp.ActiveWorkbook;
-            if (wb != null) companies = SheetMapper.ExtractCompanies((object)wb);
-        }
-        catch (Exception exCompanies)
-        {
-            AppLogger.Warn($"[{Module}] Could not read CompaniesTable: {exCompanies.Message}");
-        }
-        return companies;
-    }
+    // company_master is owned by CompanyManager: ProjectManager only reads it (never writes company deltas).
 
-    /// <summary>Offline save: snapshots the projects AND the companies table, and queues the pending upload.</summary>
+    /// <summary>Offline save: snapshots the projects and queues the pending upload.</summary>
     internal static void SaveProjectsOffline(List<ProjectRecord> projects)
     {
         projects ??= new List<ProjectRecord>();
         foreach (var p in projects) p.ProjectCode = RowDelta.NormUpperKey(p.ProjectCode);
         var (localDrafts, serverProjects) = PartitionPersonalDrafts(projects, null);
         PersonalDraftStore.Save(localDrafts);
-        OfflineSnapshot.Save(ExtractCompaniesFromWorkbook(), writeToDatabase: false);
         OfflineSnapshot.SaveOfflineSnapshot(serverProjects);
     }
 
@@ -95,14 +80,7 @@ internal static class ServerSyncCommands
         {
             projects ??= new List<ProjectRecord>();
 
-            // 1. Companies live on their own sheet; persist them with the projects.
-            var companies = ExtractCompaniesFromWorkbook();
-
-            // Startup pending-upload commit runs before PopulateWorksheet: an unpopulated CompaniesTable must not
-            // drop the companies saved offline.
-            if (companies.Count == 0 && OfflineSnapshot.HasPendingSnapshot<List<ProjectRecord>>())
-                companies = OfflineSnapshot.Load<List<CompanyRecord>>() ?? companies;
-
+            // 1. Companies are read-only here (owned by CompanyManager): an empty delta is persisted.
             foreach (var p in projects)
             {
                 p.ProjectCode = RowDelta.NormUpperKey(p.ProjectCode);
@@ -123,13 +101,13 @@ internal static class ServerSyncCommands
 
             var payload = new ProjectDeltaPayload
             {
-                Companies = CompanyBaseline.Diff(companies.Where(c => c.CompanyID > 0), c => c.CompanyID, CompanyFingerprint),
+                Companies = new TableDelta<CompanyRecord>(),
                 Projects = ProjectBaseline.Diff(projectsForDiff, p => p.ProjectCode, ProjectFingerprint),
                 ProjectCodeRenames = codeRenames
             };
 
             AppLogger.Info(
-                $"[ProjectManager.SaveProjectsWithDelta] force={forceOverwrite}, Projects={projects.Count}, Companies={companies.Count}, Renames={codeRenames.Count}");
+                $"[ProjectManager.SaveProjectsWithDelta] force={forceOverwrite}, Projects={projects.Count}, Renames={codeRenames.Count}");
             LogProjectDeltaFieldDiffs(payload.Projects.Modified);
 
             // 1b. Folder-path changes (rename / category / start date / project name) relocate stored files after commit.
@@ -261,7 +239,6 @@ internal static class ServerSyncCommands
 
             // 3. Local offline snapshots (only after the server commit succeeded)
             OfflineSnapshot.Save(projects, writeToDatabase: false);
-            OfflineSnapshot.Save(companies, writeToDatabase: false);
             return true;
         });
     }
@@ -1580,6 +1557,9 @@ internal static class ServerSyncCommands
         DataList.SyncValues("CompanyNameList", companies
             .Select(c => !string.IsNullOrWhiteSpace(c.ShortCompanyName) ? c.ShortCompanyName : c.LegalCompanyName)
             .ToList());
+        DataList.SyncValues("LegalCompanyNameList", companies
+            .Select(c => !string.IsNullOrWhiteSpace(c.LegalCompanyName) ? c.LegalCompanyName : c.ShortCompanyName)
+            .ToList());
     }
 
     private static void SyncProjectList()
@@ -1688,7 +1668,7 @@ internal static class ServerSyncCommands
         ServerSyncHelper.FetchAuthoritativeList(Module, "CompaniesTable", db =>
         {
             var companies = new List<CompanyRecord>();
-            foreach (var r in db.Query<dynamic>("SELECT * FROM company_master ORDER BY company_id;"))
+            foreach (var r in db.Query<dynamic>("SELECT * FROM company_master WHERE is_internal = TRUE AND is_active = TRUE ORDER BY company_id;"))
                 companies.Add(MapCompanyRow((object)r));
 
             // Only reached when the server answered (offline-cache rows must never become a baseline).

@@ -40,6 +40,7 @@ public sealed class PortalSearchBar : UserControl
 
     public PortalSearchBar()
     {
+        AutoScaleDimensions = new SizeF(96f, 96f);
         AutoScaleMode = AutoScaleMode.Dpi;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.UserPaint, true);
         BackColor = Color.White;
@@ -267,7 +268,10 @@ public sealed class PortalSearchBar : UserControl
     protected override void OnDpiChangedAfterParent(EventArgs e)
     {
         base.OnDpiChangedAfterParent(e);
+        int h = S(36);
+        if (Height != h) Height = h;
         LayoutChildren();
+        Invalidate();
     }
 
     private void LayoutChildren()
@@ -385,6 +389,7 @@ public sealed class PortalSearchDropdown : Form
 
     public PortalSearchDropdown()
     {
+        AutoScaleDimensions = new SizeF(96f, 96f);
         AutoScaleMode = AutoScaleMode.Dpi;
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
@@ -424,6 +429,15 @@ public sealed class PortalSearchDropdown : Form
     }
 
     private int S(int v) => (int)Math.Round(v * DeviceDpi / 96f);
+
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        _lblStatus.Height = S(22);
+        _lblStatus.Padding = new Padding(S(10), 0, 0, 0);
+        _list.ItemHeight = S(46);
+        _list.Invalidate();
+    }
 
     protected override bool ShowWithoutActivation => true;
 

@@ -22,6 +22,10 @@ using SKSB_App.Core.RuntimeUI.Progress;
 public class PortalForm : Form
 {
     private const int ModuleButtonBaseWidth = 360;
+    private const int ModuleButtonBaseHeight = 64;
+    private const int SearchBarBaseHeight = 36;
+    private bool _dpiRefitPending;
+    private bool _isFittingLayout;
 
     private readonly string _currentVersion;
 #if !DEBUG
@@ -733,17 +737,51 @@ public class PortalForm : Form
     protected override void OnDpiChanged(DpiChangedEventArgs e)
     {
         base.OnDpiChanged(e);
-        EnsureModuleButtonWidths();
-        FitClientSizeToLayout();
+        foreach (var card in _moduleCards) card.Button.Invalidate();
+
+        if (!IsHandleCreated || IsDisposed || _dpiRefitPending) return;
+        _dpiRefitPending = true;
+        BeginInvoke(() =>
+        {
+            _dpiRefitPending = false;
+            if (IsDisposed || !IsHandleCreated) return;
+            EnsureModuleButtonWidths();
+            FitClientSizeToLayout();
+        });
     }
 
     private void FitClientSizeToLayout()
     {
-        MinimumSize = Size.Empty;
-        _layout.PerformLayout();
-        Size pref = _layout.GetPreferredSize(Size.Empty);
-        ClientSize = new Size(pref.Width + Padding.Horizontal, pref.Height + Padding.Vertical);
-        MinimumSize = Size;
+        if (_layout == null || !IsHandleCreated || WindowState == FormWindowState.Minimized || _isFittingLayout) return;
+        _isFittingLayout = true;
+        try
+        {
+            MinimumSize = Size.Empty;
+            _layout.PerformLayout();
+            Size pref = _layout.GetPreferredSize(Size.Empty);
+            var desiredClient = new Size(pref.Width + Padding.Horizontal, pref.Height + Padding.Vertical);
+
+            Rectangle workArea = Screen.FromControl(this).WorkingArea;
+            if (workArea.Width > 0 && workArea.Height > 0)
+            {
+                int maxClientW = Math.Max(200, workArea.Width - (Width - ClientSize.Width));
+                int maxClientH = Math.Max(200, workArea.Height - (Height - ClientSize.Height));
+                desiredClient.Width = Math.Min(desiredClient.Width, maxClientW);
+                desiredClient.Height = Math.Min(desiredClient.Height, maxClientH);
+            }
+
+            if (ClientSize != desiredClient) ClientSize = desiredClient;
+            MinimumSize = Size;
+
+            if (Visible && WindowState == FormWindowState.Normal && workArea.Width > 0 && workArea.Height > 0
+                && !workArea.Contains(Bounds))
+            {
+                int x = Math.Max(workArea.Left, Math.Min(Left, workArea.Right - Width));
+                int y = Math.Max(workArea.Top, Math.Min(Top, workArea.Bottom - Height));
+                if (x != Left || y != Top) Location = new Point(x, y);
+            }
+        }
+        finally { _isFittingLayout = false; }
     }
 
     private void InitializeLayout()
@@ -1025,6 +1063,12 @@ public class PortalForm : Form
             Color.FromArgb(0xE7, 0xBC, 0x29), // Paper Accent 3 - Mustard Gold
             () => LaunchModule(ModuleRegistry.VehicleManager, ManagerKeys.Vehicle), ManagerKeys.Vehicle);
 
+        var btnCompany = CreateModuleButton(
+            () => Loc.T("module.company.name"),
+            () => Loc.T("module.company.desc"),
+            Color.FromArgb(0x6F, 0xB3, 0xA8), // Teal accent
+            () => LaunchModule(ModuleRegistry.CompanyManager, ManagerKeys.Company), ManagerKeys.Company);
+
         var btnClaim = CreateModuleButton(
             () => Loc.T("module.claim.name"),
             () => Loc.T("module.claim.desc"),
@@ -1112,6 +1156,7 @@ public class PortalForm : Form
         layout.Controls.Add(btnStaff);
         layout.Controls.Add(btnVehicle);
         layout.Controls.Add(btnClaim);
+        layout.Controls.Add(btnCompany);
         layout.Controls.Add(actionRow);
 
         // Footer row: [runtime status] ............ [Language: ComboBox]
@@ -1245,10 +1290,11 @@ public class PortalForm : Form
     /// <summary>Widens the painted module cards so longer translated titles / subtitles never clip.</summary>
     private void EnsureModuleButtonWidths()
     {
-        if (_moduleCards.Count == 0) return;
+        if (_moduleCards.Count == 0 || !IsHandleCreated) return;
         try
         {
             float scale = DeviceDpi / 96f;
+            int baseHeight = (int)Math.Round(ModuleButtonBaseHeight * scale);
             int required = (int)Math.Round(ModuleButtonBaseWidth * scale);
 
             using var g = _moduleCards[0].Button.CreateGraphics();
@@ -1274,8 +1320,14 @@ public class PortalForm : Form
             foreach (var card in _moduleCards)
             {
                 if (card.Button.Width != required) card.Button.Width = required;
+                if (card.Button.Height != baseHeight) card.Button.Height = baseHeight;
             }
-            if (_searchBar != null && _searchBar.Width != required) _searchBar.Width = required;
+            if (_searchBar != null)
+            {
+                if (_searchBar.Width != required) _searchBar.Width = required;
+                int searchH = (int)Math.Round(SearchBarBaseHeight * scale);
+                if (_searchBar.Height != searchH) _searchBar.Height = searchH;
+            }
         }
         catch { }
     }
@@ -2067,6 +2119,7 @@ public class PortalForm : Form
                 "staff" => (ModuleRegistry.StaffManager, ManagerKeys.Staff),
                 "vehicle" => (ModuleRegistry.VehicleManager, ManagerKeys.Vehicle),
                 "claim" => (ModuleRegistry.ClaimManager, ManagerKeys.Claim),
+                "company" => (ModuleRegistry.CompanyManager, ManagerKeys.Company),
                 _ => null
             };
             if (target != null) LaunchModule(target.Value.Pair, target.Value.Key);
@@ -2218,7 +2271,8 @@ public class PortalForm : Form
                 (ManagerKeys.Project, ModuleRegistry.ProjectManager),
                 (ManagerKeys.Staff, ModuleRegistry.StaffManager),
                 (ManagerKeys.Vehicle, ModuleRegistry.VehicleManager),
-                (ManagerKeys.Claim, ModuleRegistry.ClaimManager)
+                (ManagerKeys.Claim, ModuleRegistry.ClaimManager),
+                (ManagerKeys.Company, ModuleRegistry.CompanyManager)
             };
             var quick = new ToolStripMenuItem(Loc.T("portal.tray.quickLaunch"));
             foreach (var (key, pair) in managers)
@@ -2808,6 +2862,7 @@ public class PortalForm : Form
     {
         (TemplateAddInPair Pair, string Key)? target = (managerKey ?? string.Empty).Trim().ToLowerInvariant() switch
         {
+            "company" => (ModuleRegistry.CompanyManager, ManagerKeys.Company),
             "schedule" => (ModuleRegistry.ScheduleManager, ManagerKeys.Schedule),
             "project" => (ModuleRegistry.ProjectManager, ManagerKeys.Project),
             "staff" => (ModuleRegistry.StaffManager, ManagerKeys.Staff),
@@ -3084,6 +3139,7 @@ public class PortalForm : Form
         if (string.Equals(managerKey, ManagerKeys.Project, StringComparison.OrdinalIgnoreCase)) return "project";
         if (string.Equals(managerKey, ManagerKeys.Staff, StringComparison.OrdinalIgnoreCase)) return "staff";
         if (string.Equals(managerKey, ManagerKeys.Vehicle, StringComparison.OrdinalIgnoreCase)) return "vehicle";
+        if (string.Equals(managerKey, ManagerKeys.Company, StringComparison.OrdinalIgnoreCase)) return "company";
         return "claim";
     }
 
@@ -3242,7 +3298,7 @@ public class PortalForm : Form
         var btn = new Button
         {
             Width = ModuleButtonBaseWidth,
-            Height = 64,
+            Height = ModuleButtonBaseHeight,
             Anchor = AnchorStyles.Left | AnchorStyles.Right,
             BackColor = Color.White,
             FlatStyle = FlatStyle.Flat,

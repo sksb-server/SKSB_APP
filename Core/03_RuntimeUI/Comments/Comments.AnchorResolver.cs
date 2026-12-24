@@ -59,6 +59,8 @@ public static class CommentAnchorResolver
         ["AllProjectsTable"] = P(new[] { "Project Code" }, new[] { "Project Code", "Project Name" }),
         ["CompaniesTable"] = P(new[] { "Company ID" }, new[] { "Company ID", "Company Name" }, "Company #"),
         ["AllCompaniesTable"] = P(new[] { "Company ID" }, new[] { "Company ID", "Company Name" }, "Company #"),
+        ["InternalCompaniesTable"] = P(new[] { "Company ID" }, new[] { "Company ID", "Legal Company Name" }, "Company #"),
+        ["CompanyBankAccountsTable"] = P(new[] { "Account No" }, new[] { "Company ID", "Account No" }),
         // Claim
         ["ClaimsOutTable"] = P(new[] { "Claim ID" }, new[] { "Claim ID", "Project ID", "Amount (Ex-Tax)" }, "Claim #"),
         ["ClaimsInTable"] = P(new[] { "Claim ID" }, new[] { "Claim ID", "Vendor / Merchant", "Amount (Ex-Tax)" }, "Claim #"),
