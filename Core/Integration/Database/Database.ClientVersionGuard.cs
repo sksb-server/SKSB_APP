@@ -205,27 +205,81 @@ public static class ClientVersionGuard
         }
     }
 
-    public static bool ShowUpdateRequiredDialog(string title, string heading, string body, bool allowStayOffline = true)
+    private const string UpdatePromptMutexName = @"Local\SKSB_UpdatePromptOpen";
+
+    private static string LastPromptedUpdatePath() => Path.Combine(FolderRegistry.SKSB_App.GetPath(), "last_prompted_update.txt");
+
+    public static bool IsUpdateDismissedToday(string version)
     {
-        var launch = new TaskDialogButton(Loc.T("update.btn.launchUpdater"));
-        var secondary = new TaskDialogButton(allowStayOffline ? Loc.T("update.btn.stayOffline") : Loc.T("update.btn.close"));
-        var page = new TaskDialogPage
+        try
         {
-            Caption = title,
-            Heading = heading,
-            Text = body,
-            Icon = TaskDialogIcon.Information,
-            AllowCancel = true,
-            Buttons = { launch, secondary },
-            DefaultButton = launch
-        };
+            string v = (version ?? "").Trim().TrimStart('v', 'V');
+            string path = LastPromptedUpdatePath();
+            if (v.Length == 0 || !File.Exists(path)) return false;
+            string[] parts = File.ReadAllText(path).Trim().Split('|');
+            if (parts.Length != 2) return false;
+            return string.Equals(parts[0].Trim().TrimStart('v', 'V'), v, StringComparison.OrdinalIgnoreCase)
+                && parts[1].Trim() == DateTime.Today.ToString("yyyy-MM-dd");
+        }
+        catch { return false; }
+    }
 
-        var result = TaskDialog.ShowDialog(page);
-        if (result != launch) return false;
+    public static void MarkUpdateDismissedToday(string version)
+    {
+        try
+        {
+            string v = (version ?? "").Trim().TrimStart('v', 'V');
+            if (v.Length == 0) return;
+            string path = LastPromptedUpdatePath();
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, $"{v}|{DateTime.Today:yyyy-MM-dd}");
+        }
+        catch (Exception ex) { AppLogger.Warn($"[ClientVersionGuard] Could not persist update dismissal: {ex.Message}"); }
+    }
 
-        if (TryLaunchUpdater(out string? err)) return true;
-        MessageBox.Show(err ?? Loc.T("update.err.launcherNotFound"), title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        return false;
+    /// <summary>
+    /// Shows the unified update dialog. Returns true only when the updater was launched.
+    /// A cross-process mutex prevents Portal and Excel from showing two prompts at once.
+    /// </summary>
+    public static bool ShowUpdateDialog(string localVersion, string latestVersion, bool isRequired, bool fromManualCheck = false, IWin32Window? owner = null)
+    {
+        string latest = (latestVersion ?? "").Trim().TrimStart('v', 'V');
+        if (latest.Length == 0) return false;
+        if (!fromManualCheck && IsUpdateDismissedToday(latest)) return false;
+
+        using var mutex = new Mutex(false, UpdatePromptMutexName);
+        bool acquired;
+        try { acquired = mutex.WaitOne(0); }
+        catch (AbandonedMutexException) { acquired = true; }
+        if (!acquired) return false;
+
+        try
+        {
+            using var dlg = new UpdateAvailableDialog(localVersion, latest, isRequired, ownerVisible: owner != null);
+            DialogResult result;
+            if (owner == null)
+            {
+                dlg.StartPosition = FormStartPosition.CenterScreen;
+                dlg.ShowInTaskbar = true;
+                dlg.TopMost = false;
+                result = dlg.ShowDialog();
+            }
+            else result = dlg.ShowDialog(owner);
+
+            if (result == DialogResult.OK)
+            {
+                if (TryLaunchUpdater(out string? err)) return true;
+                MessageBox.Show(err ?? Loc.T("update.err.launcherNotFound"), dlg.Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+
+            if (!fromManualCheck) MarkUpdateDismissedToday(latest);
+            return false;
+        }
+        finally
+        {
+            try { mutex.ReleaseMutex(); } catch { }
+        }
     }
 
     public static bool ShowBreakingMidEditSaveDialog(string localVersion, string requiredVersion)

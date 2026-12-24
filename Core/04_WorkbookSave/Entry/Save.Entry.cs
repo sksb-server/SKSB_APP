@@ -1012,7 +1012,6 @@ public static class SaveEntry
                 try { xlApp.ScreenUpdating = false; } catch { }
                 try { xlApp.EnableEvents = false; } catch { }
 
-                string? routineUpdateVersion = null;
                 if (ServerEnvironment.IsOnline)
                 {
                     var midCheck = ClientVersionGuard.CheckBeforeMidEditCommit();
@@ -1044,7 +1043,6 @@ public static class SaveEntry
                         QuitExcelIfLastWorkbook();
                         return;
                     }
-                    if (midCheck.Status == VersionGateStatus.UpdateAvailable) routineUpdateVersion = midCheck.LatestVersion;
                 }
 
                 LoadingOverlay.Report(Loc.T("save.overlay.committing"), Loc.T("save.overlay.committingDetail"));
@@ -1095,19 +1093,6 @@ public static class SaveEntry
                     unEventHooks();
                     wb.Saved = true;
                     cancel = false;
-                    if (routineUpdateVersion != null)
-                    {
-                        try { xlApp.ScreenUpdating = true; } catch { }
-                        try { xlApp.EnableEvents = true; } catch { }
-                        using (LoadingOverlay.Suspend())
-                        {
-                            ClientVersionGuard.ShowUpdateRequiredDialog(
-                                Loc.T("portal.update.title"),
-                                Loc.T("portal.update.heading", routineUpdateVersion),
-                                Loc.T("save.update.routineNotice", routineUpdateVersion),
-                                allowStayOffline: false);
-                        }
-                    }
                     QuitExcelIfLastWorkbook();
                     return;
                 }

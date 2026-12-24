@@ -97,11 +97,7 @@ public static class OfflineSave
                     {
                         try
                         {
-                            ClientVersionGuard.ShowUpdateRequiredDialog(
-                                Loc.T("ribbon.ping.updateRequiredTitle"),
-                                Loc.T("ribbon.ping.updateRequiredHeading", ServerEnvironment.RequiredVersion),
-                                Loc.T("ribbon.ping.updateRequiredBody", ClientVersionGuard.GetLocalVersion(), ServerEnvironment.RequiredVersion),
-                                allowStayOffline: true);
+                            ClientVersionGuard.ShowUpdateDialog(ClientVersionGuard.GetLocalVersion(), ServerEnvironment.RequiredVersion, isRequired: true, fromManualCheck: false);
                         }
                         catch (Exception ex) { AppLogger.Warn($"Update-required dialog failed: {ex.Message}"); }
                     });

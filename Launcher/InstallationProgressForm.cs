@@ -1,6 +1,6 @@
 namespace SKSB_App.Launcher;
 
-public enum StartupPromptAction { Retry, ContinueOffline, Close }
+public enum StartupPromptAction { Retry, ContinueOffline, Close, KillExcel }
 
 public class InstallationProgressForm : Form
 {
@@ -24,6 +24,7 @@ public class InstallationProgressForm : Form
     private readonly FlowLayoutPanel _pnlActions;
     private readonly Button _btnPrimary;
     private readonly Button _btnSecondary;
+    private readonly Button _btnTertiary;
 
     private readonly List<Font> _fonts = new();
     private Icon? _windowIcon;
@@ -240,6 +241,9 @@ public class InstallationProgressForm : Form
         _btnSecondary = MakeButton(fSub, Color.FromArgb(241, 245, 249), Color.FromArgb(51, 65, 85), Color.FromArgb(203, 213, 225));
         _pnlActions.Controls.Add(_btnPrimary);   // rightmost
         _pnlActions.Controls.Add(_btnSecondary);
+        _btnTertiary = MakeButton(fSub, Color.FromArgb(254, 226, 226), Color.FromArgb(153, 27, 27), Color.FromArgb(220, 38, 38));
+        _btnTertiary.Visible = false;
+        _pnlActions.Controls.Add(_btnTertiary);
 
         _layout.Controls.Add(_header);
         _layout.Controls.Add(_lblStatus);
@@ -374,12 +378,13 @@ public class InstallationProgressForm : Form
     /// (or it marshals itself). Hides the notice/actions again unless the chosen action is Close.
     /// </summary>
     public Task<StartupPromptAction> ShowPromptAsync(string title, string body, bool isError, bool showRetry,
-        string secondaryText, StartupPromptAction secondaryAction)
+        string secondaryText, StartupPromptAction secondaryAction, string primaryText = "Retry Connection",
+        string? tertiaryText = null, StartupPromptAction tertiaryAction = StartupPromptAction.KillExcel)
     {
         if (IsDisposed) return Task.FromResult(StartupPromptAction.Close);
         if (InvokeRequired)
             return (Task<StartupPromptAction>)Invoke(new Func<Task<StartupPromptAction>>(
-                () => ShowPromptAsync(title, body, isError, showRetry, secondaryText, secondaryAction)));
+                () => ShowPromptAsync(title, body, isError, showRetry, secondaryText, secondaryAction, primaryText, tertiaryText, tertiaryAction)));
 
         _promptTcs?.TrySetResult(StartupPromptAction.Close);
         var tcs = new TaskCompletionSource<StartupPromptAction>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -397,15 +402,24 @@ public class InstallationProgressForm : Form
         _lblNoticeBody.Text = body;
 
         // Primary = Retry (rightmost), secondary = alternative choice.
-        _btnPrimary.Text = "Retry Connection";
+        _btnPrimary.Text = primaryText;
         _btnPrimary.Visible = showRetry;
         _btnSecondary.Text = secondaryText;
 
         _btnPrimary.Click -= OnPrimaryClick;
         _btnSecondary.Click -= OnSecondaryClick;
+        _btnTertiary.Click -= OnTertiaryClick;
         _secondaryAction = secondaryAction;
+        _tertiaryAction = tertiaryAction;
         _btnPrimary.Click += OnPrimaryClick;
         _btnSecondary.Click += OnSecondaryClick;
+        if (!string.IsNullOrEmpty(tertiaryText))
+        {
+            _btnTertiary.Text = tertiaryText;
+            _btnTertiary.Visible = true;
+            _btnTertiary.Click += OnTertiaryClick;
+        }
+        else _btnTertiary.Visible = false;
 
         _progressBar.MarqueeAnimationSpeed = 0;
         SetProgress(0);
@@ -422,12 +436,15 @@ public class InstallationProgressForm : Form
 
     private void OnPrimaryClick(object? s, EventArgs e) => _promptTcs?.TrySetResult(StartupPromptAction.Retry);
     private void OnSecondaryClick(object? s, EventArgs e) => _promptTcs?.TrySetResult(_secondaryAction);
+    private StartupPromptAction _tertiaryAction = StartupPromptAction.KillExcel;
+    private void OnTertiaryClick(object? s, EventArgs e) => _promptTcs?.TrySetResult(_tertiaryAction);
 
     private async Task<StartupPromptAction> AwaitPromptAsync(Task<StartupPromptAction> task)
     {
         var result = await task;
         _btnPrimary.Click -= OnPrimaryClick;
         _btnSecondary.Click -= OnSecondaryClick;
+        _btnTertiary.Click -= OnTertiaryClick;
         if (result != StartupPromptAction.Close && !IsDisposed)
         {
             _pnlNotice.Visible = false;

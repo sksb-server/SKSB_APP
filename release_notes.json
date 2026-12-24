@@ -1,6 +1,18 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.6.14",
+        "date":  "2026-12-24",
+        "notes":  [
+                      "Unified all update prompts onto the modern dialog with expandable What\u0027s New notes",
+                      "Prevented duplicate update windows from opening across Portal and Excel at the same time",
+                      "Dismissing an update prompt now keeps it hidden for the rest of the day",
+                      "Removed the routine update popup that blocked closing Excel workbooks",
+                      "Added a Kill Excel \u0026 Continue button to the updater when Excel is still open",
+                      "Schedule Manager: Show clearer error details if schedule PDF export fails"
+                  ]
+    },
+    {
         "version":  "1.6.13",
         "date":  "2026-12-24",
         "notes":  [

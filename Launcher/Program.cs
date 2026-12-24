@@ -278,10 +278,22 @@ static class Program
                 {
                     form.AppendLog("Excel is currently open — awaiting confirmation...");
                     var excelAction = await form.ShowPromptAsync("System Update - Excel Open",
-                        $"A new system update (v{remoteVersion.Version}) is ready.\n\nExcel is still open (you may have other spreadsheets open). Please save and close Excel so file locks can be released, then click Retry.",
-                        false, true, "Close", StartupPromptAction.Close);
+                        $"A new system update (v{remoteVersion.Version}) is ready.\n\nExcel is still open (you may have other spreadsheets open). Please save and close Excel and click Retry, or click \"Kill Excel & Continue\" to close Excel immediately (unsaved work will be lost).",
+                        false, true, "Close", StartupPromptAction.Close,
+                        primaryText: "Retry", tertiaryText: "Kill Excel & Continue", tertiaryAction: StartupPromptAction.KillExcel);
                     if (excelAction == StartupPromptAction.Retry)
                     {
+                        form.SetIndeterminate();
+                        continue;
+                    }
+                    if (excelAction == StartupPromptAction.KillExcel)
+                    {
+                        form.AppendLog("Closing remaining Excel process(es)...");
+                        foreach (var p in Process.GetProcessesByName("excel"))
+                        {
+                            try { p.Kill(); p.WaitForExit(2000); } catch { }
+                            finally { p.Dispose(); }
+                        }
                         form.SetIndeterminate();
                         continue;
                     }

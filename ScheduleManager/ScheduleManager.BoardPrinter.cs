@@ -43,8 +43,10 @@ internal static class BoardPrinter
             Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "SKSB_Print"));
             pdfPath = Path.Combine(Path.GetTempPath(), "SKSB_Print", $"Schedule_{date:yyyy-MM-dd}_{DateTime.Now:HHmmss}.pdf");
 
-            if (!TryExportCombinedSchedulePdf(wbObj, projectBoard, dutyBoard, pdfPath, includeEmptyPrimary: true))
-                throw new InvalidOperationException("The schedule PDF could not be generated.");
+            if (!TryExportCombinedSchedulePdf(wbObj, projectBoard, dutyBoard, pdfPath, true, out string? error))
+                throw new InvalidOperationException(string.IsNullOrWhiteSpace(error)
+                    ? "The schedule PDF could not be generated."
+                    : $"The schedule PDF could not be generated.\n{error}");
 
             Process.Start(new ProcessStartInfo(pdfPath) { UseShellExecute = true });
             try { ArchiveCurrentBoardsToServerFiles(date); }
@@ -121,7 +123,11 @@ internal static class BoardPrinter
     /// when nothing is printable (unless <paramref name="includeEmptyPrimary"/>) or the export fails.
     /// </summary>
     internal static bool TryExportCombinedSchedulePdf(object wbObj, object? projectBoardObj, object? dutyBoardObj, string outputPdfPath, bool includeEmptyPrimary = false)
+        => TryExportCombinedSchedulePdf(wbObj, projectBoardObj, dutyBoardObj, outputPdfPath, includeEmptyPrimary, out _);
+
+    internal static bool TryExportCombinedSchedulePdf(object wbObj, object? projectBoardObj, object? dutyBoardObj, string outputPdfPath, bool includeEmptyPrimary, out string? error)
     {
+        error = null;
         dynamic xlApp = ExcelDnaUtil.Application;
         dynamic wb = wbObj;
         object? originalActiveSheet = null;
@@ -157,7 +163,7 @@ internal static class BoardPrinter
             state.Freeze();
 
             tempWs = wb.Worksheets.Add(Type.Missing, wb.Worksheets[wb.Worksheets.Count]);
-            tempWs.Name = "__SKSB_Print_" + Guid.NewGuid().ToString("N")[..8];
+            try { tempWs.Name = "__SKSB_Print_" + Guid.NewGuid().ToString("N")[..8]; } catch { }
 
             int projSlotCount = projSlots.Count > 0 ? projSlots.Max(s => s.SlotIndex) + 1 : (includeProject ? 1 : 0);
             int dutySlotCount = dutySlots.Count > 0 ? dutySlots.Max(s => s.SlotIndex) + 1 : (includeDuty ? 1 : 0);
@@ -262,7 +268,8 @@ internal static class BoardPrinter
         }
         catch (Exception ex)
         {
-            AppLogger.Warn($"[BoardPrinter] Combined schedule PDF export failed: {ex.Message}");
+            error = ex.Message;
+            AppLogger.Warn($"[BoardPrinter] Combined schedule PDF export failed: {ex}");
         }
         finally
         {
@@ -281,9 +288,23 @@ internal static class BoardPrinter
         dynamic dest = destWs.Cells[destTopRow, 1];
         try
         {
-            src.Copy();
-            dest.PasteSpecial(-4122);
-            dest.PasteSpecial(-4163);
+            src.Copy(dest);
+            // Flatten formulas in the copied range without touching non-formula or merged cells.
+            try
+            {
+                dynamic formulaCells = src.SpecialCells(-4123); // xlCellTypeFormulas
+                foreach (dynamic cell in formulaCells)
+                {
+                    try
+                    {
+                        int r = (int)cell.Row - srcTopRow + destTopRow;
+                        int c = (int)cell.Column;
+                        destWs.Cells[r, c].Value2 = cell.Value2;
+                    }
+                    catch { }
+                }
+            }
+            catch { /* SpecialCells throws when there are no formula cells */ }
         }
         finally
         {

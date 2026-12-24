@@ -1377,11 +1377,7 @@ public class PortalForm : Form
         }
         if (!online && ServerEnvironment.IsUpdateRequired)
         {
-            bool launched = ClientVersionGuard.ShowUpdateRequiredDialog(
-                Loc.T("portal.update.title"),
-                Loc.T("portal.update.requiredHeading", ServerEnvironment.RequiredVersion),
-                Loc.T("portal.update.requiredBody",ClientVersionGuard.GetLocalVersion(), ServerEnvironment.RequiredVersion),
-                allowStayOffline: true);
+            bool launched = ClientVersionGuard.ShowUpdateDialog(ClientVersionGuard.GetLocalVersion(), ServerEnvironment.RequiredVersion, isRequired: true, fromManualCheck: false);
             if (launched) return null;
         }
         string machine = MachineIdentity.GetMachineGuid();
@@ -2318,10 +2314,6 @@ public class PortalForm : Form
     }
 
     private bool _updatePromptOpen;
-    private string? _requiredPromptDismissedFor;
-
-    private static string LastPromptedUpdatePath()
-        => Path.Combine(FolderRegistry.SKSB_App.GetPath(), "last_prompted_update.txt");
 
     private void ShowUpdateAvailablePrompt(VersionCheckResult res, bool fromManualCheck)
     {
@@ -2330,53 +2322,15 @@ public class PortalForm : Form
         if (latest.Length == 0) return;
         bool required = res.Status == VersionGateStatus.UpdateRequired;
 
-        if (!fromManualCheck)
-        {
 #if DEBUG
-            return;
-#else
-            if (required)
-            {
-                // Don't re-nag within the same session once dismissed.
-                if (string.Equals(_requiredPromptDismissedFor, latest, StringComparison.OrdinalIgnoreCase)) return;
-            }
-            else
-            {
-                try
-                {
-                    string path = LastPromptedUpdatePath();
-                    if (File.Exists(path) && string.Equals(File.ReadAllText(path).Trim(), latest, StringComparison.OrdinalIgnoreCase))
-                        return;
-                    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                    File.WriteAllText(path, latest);
-                }
-                catch { }
-            }
+        if (!fromManualCheck) return;
 #endif
-        }
-
         _updatePromptOpen = true;
         try
         {
-            using var dlg = new UpdateAvailableDialog(res.LocalVersion, latest, required, fromManualCheck || Visible);
-            DialogResult result;
             // No login required for updates: when hidden or not fully signed in, show standalone and keep Portal in the tray.
-            if (!Visible || !AuthContext.IsAuthenticated)
-            {
-                dlg.StartPosition = FormStartPosition.CenterScreen;
-                dlg.ShowInTaskbar = true;
-                dlg.TopMost = false;
-                result = dlg.ShowDialog();
-            }
-            else result = dlg.ShowDialog(this);
-
-            if (result == DialogResult.OK)
-            {
-                if (!ClientVersionGuard.TryLaunchUpdater(out string? err))
-                    MessageBox.Show(err ?? Loc.T("update.err.launcherNotFound"), Loc.T("portal.update.dlgTitle"),
-                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            }
-            else if (required) _requiredPromptDismissedFor = latest;
+            ClientVersionGuard.ShowUpdateDialog(res.LocalVersion, latest, required, fromManualCheck,
+                owner: (Visible && AuthContext.IsAuthenticated) ? this : null);
         }
         finally { _updatePromptOpen = false; }
     }

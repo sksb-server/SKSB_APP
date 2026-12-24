@@ -1,13 +1,12 @@
-namespace SKSB_App.Portal;
+namespace SKSB_App.Core.Integration.Database;
 
-using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Localization;
 using System.Drawing;
 using System.Text.Json;
 using System.Windows.Forms;
 
 /// <summary>Compact "Update Available" prompt with on-demand (lazy) remote release notes.</summary>
-internal sealed class UpdateAvailableDialog : Form
+public sealed class UpdateAvailableDialog : Form
 {
     private const int CompactHeight = 204;
     private const int NotesExtra = 190;
