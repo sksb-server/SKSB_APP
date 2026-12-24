@@ -21,6 +21,8 @@ public sealed class BugReportInboxDialog : Form
     private static readonly Color Slate50 = Color.FromArgb(248, 250, 252);
     private static readonly Color Indigo600 = Color.FromArgb(79, 70, 229);
 
+    private const string UnsortedLabel = "(Unsorted)";
+
     private static readonly string[] FilterOptions =
     {
         "Active (Open & In Progress)", "All",
@@ -34,6 +36,9 @@ public sealed class BugReportInboxDialog : Form
         public BugReportGroup(string key) => Key = key;
 
         public BugReportSummary Latest => Reports[0];
+        public BugReportSummary Primary => Reports.OrderBy(r => BugReportPriority.Rank(r.Priority)).First();
+        public string DisplayCategory => Primary.Category ?? string.Empty;
+        public string DisplayPriority => Primary.Priority ?? string.Empty;
         public int Count => Reports.Count;
         public int TotalAttachments => Reports.Sum(r => r.AttachmentCount);
 
@@ -97,6 +102,10 @@ public sealed class BugReportInboxDialog : Form
     private Font? _statusFont;
 
     private ComboBox _cmbFilter = null!;
+    private ComboBox _cmbCategoryFilter = null!;
+    private ComboBox _cmbPriorityFilter = null!;
+    private ComboBox _cmbCategory = null!;
+    private ComboBox _cmbPriority = null!;
     private Button _btnRefresh = null!;
     private Label _lblSummary = null!;
     private SplitContainer _split = null!;
@@ -162,10 +171,23 @@ public sealed class BugReportInboxDialog : Form
             Margin = new Padding(0, 0, 16, 0)
         };
         var lblFilter = new Label { Text = "Status:", AutoSize = true, ForeColor = Slate800, Margin = new Padding(0, 6, 4, 0) };
-        _cmbFilter = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 200, Margin = new Padding(0, 2, 8, 0) };
+        _cmbFilter = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 170, Margin = new Padding(0, 2, 8, 0) };
         _cmbFilter.Items.AddRange(FilterOptions);
         _cmbFilter.SelectedIndex = 0;
         _cmbFilter.SelectedIndexChanged += async (s, e) => await ReloadAsync(_current?.BugId);
+        var lblCatFilter = new Label { Text = "Category:", AutoSize = true, ForeColor = Slate800, Margin = new Padding(0, 6, 4, 0) };
+        _cmbCategoryFilter = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 110, Margin = new Padding(0, 2, 8, 0) };
+        _cmbCategoryFilter.Items.Add("All");
+        _cmbCategoryFilter.Items.Add(UnsortedLabel);
+        _cmbCategoryFilter.Items.AddRange(BugReportCategory.AllCategories.Where(c => c.Length > 0).Cast<object>().ToArray());
+        _cmbCategoryFilter.SelectedIndex = 0;
+        _cmbCategoryFilter.SelectedIndexChanged += async (s, e) => await ReloadAsync(_current?.BugId);
+        var lblPrioFilter = new Label { Text = "Priority:", AutoSize = true, ForeColor = Slate800, Margin = new Padding(0, 6, 4, 0) };
+        _cmbPriorityFilter = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 80, Margin = new Padding(0, 2, 8, 0) };
+        _cmbPriorityFilter.Items.Add("All");
+        _cmbPriorityFilter.Items.AddRange(BugReportPriority.AllPriorities);
+        _cmbPriorityFilter.SelectedIndex = 0;
+        _cmbPriorityFilter.SelectedIndexChanged += async (s, e) => await ReloadAsync(_current?.BugId);
         _chkGroupErrors = new CheckBox { Text = "Group same errors", Checked = true, AutoSize = true, ForeColor = Slate800, Margin = new Padding(4, 5, 10, 0) };
         _chkGroupErrors.CheckedChanged += (s, e) =>
         {
@@ -176,7 +198,7 @@ public sealed class BugReportInboxDialog : Form
         _btnRefresh.Margin = new Padding(0, 1, 12, 0);
         _btnRefresh.Click += async (s, e) => await ReloadAsync(_current?.BugId);
         _lblSummary = new Label { AutoSize = true, ForeColor = Slate500, Margin = new Padding(0, 6, 0, 0) };
-        topBar.Controls.AddRange(new Control[] { lblInbox, lblFilter, _cmbFilter, _chkGroupErrors, _btnRefresh, _lblSummary });
+        topBar.Controls.AddRange(new Control[] { lblInbox, lblFilter, _cmbFilter, lblCatFilter, _cmbCategoryFilter, lblPrioFilter, _cmbPriorityFilter, _chkGroupErrors, _btnRefresh, _lblSummary });
 
         // --- Split ---
         _split = new SplitContainer
@@ -241,6 +263,8 @@ public sealed class BugReportInboxDialog : Form
         grid.Columns.Add(Col("colId", "#", 10, DataGridViewAutoSizeColumnMode.AllCells));
         grid.Columns.Add(Col("colCount", "×", 6, DataGridViewAutoSizeColumnMode.AllCells));
         grid.Columns.Add(Col("colStatus", "Status", 18, DataGridViewAutoSizeColumnMode.AllCells));
+        grid.Columns.Add(Col("colCategory", "Category", 16, DataGridViewAutoSizeColumnMode.AllCells));
+        grid.Columns.Add(Col("colPriority", "Priority", 12, DataGridViewAutoSizeColumnMode.AllCells));
         grid.Columns.Add(Col("colTitle", "Title", 60));
         grid.Columns.Add(Col("colModule", "Module", 22));
         grid.Columns.Add(Col("colBy", "By", 18));
@@ -401,18 +425,27 @@ public sealed class BugReportInboxDialog : Form
         tabs.TabPages.Add(tabDetails);
         tabs.TabPages.Add(tabLog);
 
-        // --- Triage bar ---
-        var triage = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 7, RowCount = 1, Margin = new Padding(0) };
-        triage.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        triage.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        // --- Triage bar (row 0: Status / Category / Priority, row 1: notes + actions) ---
+        var triage = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 5, RowCount = 2, Margin = new Padding(0) };
         triage.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         triage.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         triage.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         triage.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         triage.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
-        _cmbStatus = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 120, Margin = new Padding(0, 3, 12, 0) };
+        var triageSel = new FlowLayoutPanel { AutoSize = true, WrapContents = false, FlowDirection = FlowDirection.LeftToRight, Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 4) };
+        _cmbStatus = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 110, Margin = new Padding(0, 0, 10, 0) };
         _cmbStatus.Items.AddRange(BugReportStatus.AllStatuses);
+        _cmbCategory = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 110, Margin = new Padding(0, 0, 10, 0) };
+        _cmbCategory.Items.Add(UnsortedLabel);
+        _cmbCategory.Items.AddRange(BugReportCategory.AllCategories.Where(c => c.Length > 0).Cast<object>().ToArray());
+        _cmbPriority = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 80, Margin = new Padding(0) };
+        _cmbPriority.Items.AddRange(BugReportPriority.AllPriorities);
+        Label SelLabel(string t) => new() { Text = t, AutoSize = true, ForeColor = Slate800, Margin = new Padding(0, 4, 4, 0) };
+        triageSel.Controls.AddRange(new Control[]
+        {
+            SelLabel("Status:"), _cmbStatus, SelLabel("Category:"), _cmbCategory, SelLabel("Priority:"), _cmbPriority
+        });
         _txtDevNotes = new TextBox { Dock = DockStyle.Fill, PlaceholderText = "Developer notes (root cause, fix commit, etc.)", Margin = new Padding(0, 3, 8, 0) };
         _btnSaveTriage = CreateButton("Save Triage", primary: true);
         _btnSaveTriage.Click += async (s, e) => await SaveTriageAsync();
@@ -424,13 +457,13 @@ public sealed class BugReportInboxDialog : Form
         _btnDelete.Margin = new Padding(6, 0, 0, 0);
         _btnDelete.Click += async (s, e) => await DeleteCurrentAsync();
 
-        triage.Controls.Add(new Label { Text = "Status:", AutoSize = true, ForeColor = Slate800, Margin = new Padding(0, 7, 4, 0) }, 0, 0);
-        triage.Controls.Add(_cmbStatus, 1, 0);
-        triage.Controls.Add(new Label { Text = "Dev Notes:", AutoSize = true, ForeColor = Slate800, Margin = new Padding(0, 7, 4, 0) }, 2, 0);
-        triage.Controls.Add(_txtDevNotes, 3, 0);
-        triage.Controls.Add(_btnSaveTriage, 4, 0);
-        triage.Controls.Add(_btnSaveGroup, 5, 0);
-        triage.Controls.Add(_btnDelete, 6, 0);
+        triage.Controls.Add(triageSel, 0, 0);
+        triage.SetColumnSpan(triageSel, 5);
+        triage.Controls.Add(new Label { Text = "Dev Notes:", AutoSize = true, ForeColor = Slate800, Margin = new Padding(0, 7, 4, 0) }, 0, 1);
+        triage.Controls.Add(_txtDevNotes, 1, 1);
+        triage.Controls.Add(_btnSaveTriage, 2, 1);
+        triage.Controls.Add(_btnSaveGroup, 3, 1);
+        triage.Controls.Add(_btnDelete, 4, 1);
 
         _detailRoot.Controls.Add(header, 0, 0);
         _detailRoot.Controls.Add(tabs, 0, 1);
@@ -490,10 +523,19 @@ public sealed class BugReportInboxDialog : Form
     {
         if (_busy) return;
         string filter = CurrentFilterKey();
+        int catIdx = _cmbCategoryFilter.SelectedIndex;
+        string? catFilter = catIdx <= 0 ? null : (catIdx == 1 ? string.Empty : _cmbCategoryFilter.SelectedItem?.ToString());
+        string? prioFilter = _cmbPriorityFilter.SelectedIndex <= 0 ? null : _cmbPriorityFilter.SelectedItem?.ToString();
         SetBusy(true, "Loading...");
         try
         {
-            _reports = await Task.Run(() => BugReportRepository.ListBugReports(filter));
+            var loaded = await Task.Run(() => BugReportRepository.ListBugReports(filter));
+            _reports = loaded
+                .Where(r => catFilter == null || string.Equals(r.Category ?? string.Empty, catFilter, StringComparison.OrdinalIgnoreCase))
+                .Where(r => prioFilter == null || string.Equals(r.Priority, prioFilter, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(r => BugReportPriority.Rank(r.Priority))
+                .ThenByDescending(r => r.BugId)
+                .ToList();
             _checkedBugIds.IntersectWith(_reports.Select(r => r.BugId));
             PopulateGrid(reselectBugId);
             UpdateBatchBar();
@@ -533,7 +575,11 @@ public sealed class BugReportInboxDialog : Form
             }
             g.Reports.Add(r);
         }
-        _groups = list;
+        _groups = list
+            .OrderBy(g => BugReportPriority.Rank(g.Primary.Priority))
+            .ThenByDescending(g => g.Count)
+            .ThenByDescending(g => g.Latest.BugId)
+            .ToList();
         _expandedGroupKeys.IntersectWith(map.Keys);
     }
 
@@ -550,6 +596,8 @@ public sealed class BugReportInboxDialog : Form
             idText,
             string.Empty,
             r.Status,
+            r.Category,
+            r.Priority,
             r.Title,
             r.SourceModule,
             r.ReportedBy,
@@ -597,6 +645,8 @@ public sealed class BugReportInboxDialog : Form
                         $"{(expanded ? "▾" : "▸")} #{latest.BugId}",
                         $"×{g.Count}",
                         g.DisplayStatus,
+                        g.DisplayCategory,
+                        g.DisplayPriority,
                         latest.Title,
                         latest.SourceModule,
                         g.ReporterSummary,
@@ -729,6 +779,19 @@ public sealed class BugReportInboxDialog : Form
             }
             return;
         }
+        if (colName == "colPriority")
+        {
+            Color pf = (e.Value?.ToString() ?? string.Empty) switch
+            {
+                BugReportPriority.Critical => Color.FromArgb(185, 28, 28),
+                BugReportPriority.High => Color.FromArgb(194, 100, 12),
+                BugReportPriority.Low => Slate400,
+                _ => Slate500
+            };
+            e.CellStyle.ForeColor = pf;
+            e.CellStyle.SelectionForeColor = pf;
+            return;
+        }
         if (colName != "colStatus") return;
         string status = e.Value?.ToString() ?? string.Empty;
         (Color back, Color fore) = status switch
@@ -802,6 +865,8 @@ public sealed class BugReportInboxDialog : Form
             _txtLog.Text = string.Empty;
             _txtDevNotes.Text = string.Empty;
             _cmbStatus.SelectedIndex = -1;
+            _cmbCategory.SelectedIndex = -1;
+            _cmbPriority.SelectedIndex = -1;
             ShowPreviewMessage("No attachment selected");
             return;
         }
@@ -817,6 +882,8 @@ public sealed class BugReportInboxDialog : Form
         meta.Add(r.BuildMode + (r.IsOffline ? " (Offline)" : string.Empty));
         meta.Add($"{r.ReportedBy}@{r.MachineName}");
         meta.Add(ToLocal(r.CreatedAt).ToString("yyyy-MM-dd HH:mm"));
+        if (r.DuplicateOf.HasValue) meta.Add($"Dup of #{r.DuplicateOf.Value}");
+        if (r.TriagedAt.HasValue) meta.Add($"Triaged: {ToLocal(r.TriagedAt.Value):yyyy-MM-dd HH:mm}");
         _lblBugMeta.Text = string.Join("  •  ", meta);
 
         _txtDescription.Text = string.IsNullOrWhiteSpace(r.Description) ? "(No description)" : NormalizeNewLines(r.Description);
@@ -824,7 +891,16 @@ public sealed class BugReportInboxDialog : Form
         _txtDevNotes.Text = r.DevNotes;
         int statusIdx = Array.IndexOf(BugReportStatus.AllStatuses, r.Status);
         _cmbStatus.SelectedIndex = statusIdx >= 0 ? statusIdx : 0;
+        int catIdx = string.IsNullOrEmpty(r.Category) ? 0 : _cmbCategory.Items.IndexOf(r.Category);
+        _cmbCategory.SelectedIndex = catIdx >= 0 ? catIdx : 0;
+        int prioIdx = Array.IndexOf(BugReportPriority.AllPriorities, r.Priority);
+        _cmbPriority.SelectedIndex = prioIdx >= 0 ? prioIdx : Array.IndexOf(BugReportPriority.AllPriorities, BugReportPriority.Normal);
     }
+
+    private string SelectedCategory() =>
+        _cmbCategory.SelectedIndex <= 0 ? BugReportCategory.Unsorted : _cmbCategory.SelectedItem?.ToString() ?? BugReportCategory.Unsorted;
+
+    private string SelectedPriority() => _cmbPriority.SelectedItem?.ToString() ?? BugReportPriority.Normal;
 
     private async Task UpdatePreviewAsync()
     {
@@ -968,11 +1044,13 @@ public sealed class BugReportInboxDialog : Form
         long bugId = _current.BugId;
         string status = _cmbStatus.SelectedItem?.ToString() ?? BugReportStatus.Open;
         string notes = _txtDevNotes.Text;
+        string category = SelectedCategory();
+        string priority = SelectedPriority();
 
         SetBusy(true, "Saving triage...");
         try
         {
-            await Task.Run(() => BugReportRepository.UpdateBugTriage(bugId, status, notes));
+            await Task.Run(() => BugReportRepository.UpdateBugTriage(bugId, status, notes, category, priority));
         }
         catch (Exception ex)
         {
@@ -992,11 +1070,13 @@ public sealed class BugReportInboxDialog : Form
         long latestBugId = _currentGroup.Latest.BugId;
         string status = _cmbStatus.SelectedItem?.ToString() ?? BugReportStatus.Open;
         string notes = _txtDevNotes.Text;
+        string category = SelectedCategory();
+        string priority = SelectedPriority();
 
         SetBusy(true, "Saving group triage...");
         try
         {
-            await Task.Run(() => BugReportRepository.BatchUpdateBugTriage(ids, status, notes));
+            await Task.Run(() => BugReportRepository.BatchUpdateBugTriage(ids, status, notes, category, priority));
         }
         catch (Exception ex)
         {
@@ -1067,6 +1147,8 @@ public sealed class BugReportInboxDialog : Form
         _busy = busy;
         UseWaitCursor = busy;
         _cmbFilter.Enabled = !busy;
+        _cmbCategoryFilter.Enabled = !busy;
+        _cmbPriorityFilter.Enabled = !busy;
         _btnRefresh.Enabled = !busy;
         _btnSaveTriage.Enabled = !busy;
         _btnDelete.Enabled = !busy;

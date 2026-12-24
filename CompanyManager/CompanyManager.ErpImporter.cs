@@ -98,11 +98,18 @@ internal static class ErpImporter
             if (!idByRoleCode.TryGetValue((role, (b.Code ?? string.Empty).Trim().ToUpperInvariant()), out long id)) continue;
             string accNo = (b.AccNo ?? string.Empty).Trim();
             if (accNo.Length == 0) continue;
+            bankByKey.TryGetValue((id, role, accNo), out var prev);
+            // ERP owns code/bank/name/active; primary flag, proof file and review state are user-managed and survive a sync.
             bankByKey[(id, role, accNo)] = new CompanyBankAccountRecord
             {
                 CompanyID = id, SourceRole = role, ErpCode = (b.Code ?? string.Empty).Trim(),
                 BankName = (b.Bank ?? string.Empty).Trim(), AccountNo = accNo,
-                AccountName = (b.AccName ?? string.Empty).Trim(), IsActive = b.IsActive
+                AccountName = (b.AccName ?? string.Empty).Trim(), IsActive = b.IsActive,
+                IsPrimary = (prev?.IsPrimary ?? false) && b.IsActive,
+                ProofFilePath = prev?.ProofFilePath ?? string.Empty,
+                ReviewStatus = prev?.ReviewStatus ?? "Pending_Review",
+                ReviewedBy = prev?.ReviewedBy ?? string.Empty,
+                ReviewedAt = prev?.ReviewedAt
             };
             bankSynced++;
         }
@@ -179,6 +186,11 @@ internal static class ErpImporter
             advisories.Add($"{label}: EMAIL is malformed ('{email}') - not imported; fix in SQL Accounting.");
         else
             t.Email = Keep(email, t.Email);
+
+        // Non-blocking completeness advisory (one line per company).
+        bool noBrn = string.IsNullOrWhiteSpace(t.Brn), noTin = string.IsNullOrWhiteSpace(t.Tin);
+        if (noBrn || noTin)
+            advisories.Add($"{label}: Missing {(noBrn && noTin ? "BRN/TIN" : noBrn ? "BRN" : "TIN")}.");
     }
 
     // =========================================================================

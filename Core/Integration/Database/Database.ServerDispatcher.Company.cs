@@ -65,15 +65,57 @@ public static partial class ServerDispatcher
             LastTxnDate = Dt(r, "last_txn_date") is { } ltd ? DateOnly.FromDateTime(ltd) : null,
             ErpSyncedAt = Dt(r, "erp_synced_at"),
             Notes = S(r, "notes"),
+            DocumentPath = S(r, "document_path"),
+            ReviewStatus = S(r, "review_status") is { Length: > 0 } rs ? rs : "Pending_Review",
+            ReviewedBy = S(r, "reviewed_by"),
+            ReviewedAt = Dt(r, "reviewed_at"),
             ServerUpdatedAt = Dt(r, "updated_at")
         };
+    }
+
+    public static List<CompanyFileRecord> LoadCompanyFiles()
+    {
+        EnsureCompanySchema();
+        var rows = Db.Query<dynamic>(@"
+            SELECT cf.file_id, cf.company_id, COALESCE(cm.legal_company_name, '') AS company_name,
+                   cf.category, cf.display_name, cf.source, cf.document_date, cf.expiry_date,
+                   cf.review_status, cf.file_size, cf.relative_path, cf.uploaded_by, cf.uploaded_at, cf.updated_at
+            FROM company_files cf
+            LEFT JOIN company_master cm ON cm.company_id = cf.company_id
+            WHERE NOT cf.is_deleted
+            ORDER BY cf.company_id NULLS LAST, cf.category, cf.display_name;");
+        return rows.Select(o =>
+        {
+            var r = (IDictionary<string, object>)o;
+            static object? Raw(IDictionary<string, object> row, string col) => row.TryGetValue(col, out var v) && v is not DBNull ? v : null;
+            static string S(IDictionary<string, object> row, string col) => (Convert.ToString(Raw(row, col), CultureInfo.InvariantCulture) ?? string.Empty).Trim();
+            static DateTime? Dt(IDictionary<string, object> row, string col) => Raw(row, col) is DateTime d ? d : null;
+            decimal sizeBytes = Raw(r, "file_size") is { } fs ? Convert.ToDecimal(fs, CultureInfo.InvariantCulture) : 0m;
+            return new CompanyFileRecord
+            {
+                FileID = Convert.ToInt64(Raw(r, "file_id") ?? 0L, CultureInfo.InvariantCulture),
+                CompanyID = Raw(r, "company_id") is { } cid ? Convert.ToInt64(cid, CultureInfo.InvariantCulture) : null,
+                CompanyName = S(r, "company_name"),
+                Category = S(r, "category"),
+                DisplayName = S(r, "display_name"),
+                Source = S(r, "source"),
+                DocumentDate = Dt(r, "document_date") is { } dd ? DateOnly.FromDateTime(dd) : null,
+                ExpiryDate = Dt(r, "expiry_date") is { } ed ? DateOnly.FromDateTime(ed) : null,
+                ReviewStatus = S(r, "review_status"),
+                FileSizeKB = Math.Round(sizeBytes / 1024m, 1),
+                RelativePath = S(r, "relative_path"),
+                UploadedBy = S(r, "uploaded_by"),
+                UploadedAt = Dt(r, "uploaded_at"),
+                ServerUpdatedAt = Dt(r, "updated_at")
+            };
+        }).ToList();
     }
 
     public static List<CompanyBankAccountRecord> LoadCompanyBankAccounts()
     {
         EnsureCompanySchema();
         var rows = Db.Query<dynamic>(
-            "SELECT company_id, source_role, erp_code, bank_name, account_no, account_name, is_active FROM company_bank_accounts ORDER BY company_id, source_role, account_no;");
+            "SELECT company_id, source_role, erp_code, bank_name, account_no, account_name, is_active, is_primary, proof_file_path, review_status, reviewed_by, reviewed_at FROM company_bank_accounts ORDER BY company_id, source_role, account_no;");
         return rows.Select(o =>
         {
             var r = (IDictionary<string, object>)o;
@@ -86,7 +128,12 @@ public static partial class ServerDispatcher
                 BankName = S("bank_name"),
                 AccountNo = S("account_no"),
                 AccountName = S("account_name"),
-                IsActive = r.TryGetValue("is_active", out var a) && a is bool b ? b : true
+                IsActive = r.TryGetValue("is_active", out var a) && a is bool b ? b : true,
+                IsPrimary = r.TryGetValue("is_primary", out var p) && p is bool pb && pb,
+                ProofFilePath = S("proof_file_path"),
+                ReviewStatus = S("review_status") is { Length: > 0 } rs ? rs : "Pending_Review",
+                ReviewedBy = S("reviewed_by"),
+                ReviewedAt = r.TryGetValue("reviewed_at", out var ra) && ra is DateTime rdt ? rdt : null
             };
         }).ToList();
     }
@@ -104,19 +151,38 @@ public static partial class ServerDispatcher
                 BankName = (a.BankName ?? string.Empty).Trim(),
                 AccountNo = a.AccountNo.Trim(),
                 AccountName = (a.AccountName ?? string.Empty).Trim(),
-                a.IsActive
+                a.IsActive,
+                IsPrimary = a.IsPrimary && a.IsActive,
+                ProofFilePath = (a.ProofFilePath ?? string.Empty).Trim(),
+                ReviewStatus = string.IsNullOrWhiteSpace(a.ReviewStatus) ? "Pending_Review" : a.ReviewStatus.Trim(),
+                ReviewedBy = (a.ReviewedBy ?? string.Empty).Trim(),
+                a.ReviewedAt
             }).ToList();
         if (list.Count == 0) return;
 
         Db.ExecuteInTransaction((conn, trans) =>
         {
             EnsureCompanySchema(conn, trans);
+
+            // At most one primary per company (partial unique index): demote existing primaries first, keep one new primary per company.
+            var primaries = list.Where(a => a.IsPrimary).GroupBy(a => a.CompanyID).Select(g => g.Last()).ToList();
+            foreach (var cid in primaries.Select(p => p.CompanyID))
+                conn.Execute("UPDATE company_bank_accounts SET is_primary = FALSE, updated_at = CURRENT_TIMESTAMP WHERE company_id = @CompanyID AND is_primary = TRUE;",
+                    new { CompanyID = cid }, trans);
+
+            var winners = new HashSet<(long, string, string)>(primaries.Select(p => (p.CompanyID, p.SourceRole, p.AccountNo)));
+            var ordered = list.Select(a => winners.Contains((a.CompanyID, a.SourceRole, a.AccountNo)) || !a.IsPrimary ? a : a with { IsPrimary = false })
+                .OrderBy(a => a.IsPrimary ? 1 : 0).ToList();
             conn.Execute(@"
-                INSERT INTO company_bank_accounts (company_id, source_role, erp_code, bank_name, account_no, account_name, is_active, updated_at)
-                VALUES (@CompanyID, @SourceRole, @ErpCode, @BankName, @AccountNo, @AccountName, @IsActive, CURRENT_TIMESTAMP)
+                INSERT INTO company_bank_accounts (company_id, source_role, erp_code, bank_name, account_no, account_name, is_active,
+                                                   is_primary, proof_file_path, review_status, reviewed_by, reviewed_at, updated_at)
+                VALUES (@CompanyID, @SourceRole, @ErpCode, @BankName, @AccountNo, @AccountName, @IsActive,
+                        @IsPrimary, @ProofFilePath, @ReviewStatus, @ReviewedBy, @ReviewedAt, CURRENT_TIMESTAMP)
                 ON CONFLICT (company_id, source_role, account_no) DO UPDATE SET
                     erp_code = EXCLUDED.erp_code, bank_name = EXCLUDED.bank_name, account_name = EXCLUDED.account_name,
-                    is_active = EXCLUDED.is_active, updated_at = CURRENT_TIMESTAMP;", list, trans);
+                    is_active = EXCLUDED.is_active, is_primary = EXCLUDED.is_primary, proof_file_path = EXCLUDED.proof_file_path,
+                    review_status = EXCLUDED.review_status, reviewed_by = EXCLUDED.reviewed_by, reviewed_at = EXCLUDED.reviewed_at,
+                    updated_at = CURRENT_TIMESTAMP;", ordered, trans);
         });
     }
 

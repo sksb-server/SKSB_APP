@@ -298,7 +298,7 @@ internal static class ServerSyncCommands
         AddDiff(d, "PV No", RowDelta.Norm(o.PvNo), RowDelta.Norm(c.PvNo));
         AddDiff(d, "Payout Date", RowDelta.Norm(o.PayoutDate), RowDelta.Norm(c.PayoutDate));
         AddReviewDiffs(d, o, c);
-        AddDiff(d, "Source", ServerDispatcher.NormalizeClaimSource(o.SubmittedVia), ServerDispatcher.NormalizeClaimSource(c.SubmittedVia));
+        AddDiff(d, "Submitted Via", ServerDispatcher.NormalizeClaimSource(o.SubmittedVia), ServerDispatcher.NormalizeClaimSource(c.SubmittedVia));
         AddDiff(d, "Direction", ServerDispatcher.NormalizeClaimDirection(o.Direction), ServerDispatcher.NormalizeClaimDirection(c.Direction));
         AddDiff(d, "Flow Type", ServerDispatcher.NormalizeClaimFlowType(o.FlowType), ServerDispatcher.NormalizeClaimFlowType(c.FlowType));
         AddDiff(d, "Due Date", RowDelta.Norm(o.DueDate), RowDelta.Norm(c.DueDate));
@@ -320,7 +320,7 @@ internal static class ServerSyncCommands
         AddDiff(d, "Flow Type", ServerDispatcher.NormalizeClaimFlowType(o.FlowType), ServerDispatcher.NormalizeClaimFlowType(c.FlowType));
         AddDiff(d, "PV No", RowDelta.Norm(o.PvNo), RowDelta.Norm(c.PvNo));
         AddDiff(d, "Payout Date", RowDelta.Norm(o.PayoutDate), RowDelta.Norm(c.PayoutDate));
-        AddDiff(d, "Source", ServerDispatcher.NormalizeClaimSource(o.SubmittedVia), ServerDispatcher.NormalizeClaimSource(c.SubmittedVia));
+        AddDiff(d, "Submitted Via", ServerDispatcher.NormalizeClaimSource(o.SubmittedVia), ServerDispatcher.NormalizeClaimSource(c.SubmittedVia));
         AddReviewDiffs(d, o, c);
         if (badStatus) d.Add(new BlockedSyncedFieldDiff("Status", o.Status.ToString(), c.Status.ToString()));
         return d;

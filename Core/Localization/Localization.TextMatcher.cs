@@ -930,11 +930,13 @@ public static class LocalizationTextMatcher
         if (string.Equals(s.ColumnHeader, "Actual Project Cost", StringComparison.OrdinalIgnoreCase)
             && (Is("GeneralProjectsTable") || Is("InternalProjectsTable")))
             return "guide.spotlight.ctx.dynamic_cost";
-        if ((Is("ClaimsOutTable") || Is("ClaimsInTable")) && (string.Equals(s.ColumnHeader, "Claim Files", StringComparison.OrdinalIgnoreCase)
+        if ((Is("ClaimsOutTable") || Is("ClaimsInTable")) && (string.Equals(s.ColumnHeader, "Source", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(s.ColumnHeader, "Claim Files", StringComparison.OrdinalIgnoreCase)
             || string.Equals(s.ColumnHeader, "Receipt File", StringComparison.OrdinalIgnoreCase)))
             return "guide.spotlight.ctx.receipt_file";
         if ((Is("GeneralProjectsTable") || Is("InternalProjectsTable"))
-            && string.Equals(s.ColumnHeader, "Files", StringComparison.OrdinalIgnoreCase))
+            && (string.Equals(s.ColumnHeader, "Source", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(s.ColumnHeader, "Files", StringComparison.OrdinalIgnoreCase)))
             return "guide.spotlight.ctx.project_file_vault";
         if (s.IsMultiSelect && !s.IsLocked) return "guide.spotlight.ctx.multiselect";
         if (s.SyncedFromSources.Count > 0) return "guide.spotlight.ctx.autosync";

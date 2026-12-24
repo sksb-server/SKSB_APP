@@ -1,6 +1,17 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.6.12",
+        "date":  "2026-12-24",
+        "notes":  [
+                      "Added Bank Accounts dialog and document upload drawer to Company Manager",
+                      "Added review status and primary bank account tracking for companies",
+                      "Added category, priority, and duplicate sorting in Bug Report Inbox",
+                      "Standardized file source column labels across Claim and Project managers",
+                      "Updated Company, Project, Claim, Staff, and Vehicle templates"
+                  ]
+    },
+    {
         "version":  "1.6.11",
         "date":  "2026-12-24",
         "notes":  [

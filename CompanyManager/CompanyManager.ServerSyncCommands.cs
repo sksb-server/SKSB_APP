@@ -31,7 +31,123 @@ internal static class ServerSyncCommands
         RowDelta.Norm(c.ContactPerson), RowDelta.Norm(c.PhonePrimary), RowDelta.Norm(c.PhoneSecondary), RowDelta.Norm(c.Email),
         RowDelta.Norm(c.Address), RowDelta.Norm(c.Postcode), RowDelta.Norm(c.City), RowDelta.Norm(c.State),
         RowDelta.Norm(c.CreditTerm), RowDelta.Norm(c.CreditLimit), RowDelta.Norm(c.ArOutstanding), RowDelta.Norm(c.ApOutstanding),
-        RowDelta.Norm(c.LastTxnDate), RowDelta.Norm(c.Notes));
+        RowDelta.Norm(c.LastTxnDate), RowDelta.Norm(c.Notes),
+        RowDelta.Norm(c.DocumentPath), RowDelta.Norm(c.ReviewStatus), RowDelta.Norm(c.ReviewedBy),
+        c.ReviewedAt?.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty);
+
+    /// <summary>True when <paramref name="c"/> differs from its loaded server copy in any field other than the review columns.</summary>
+    internal static bool HasNonReviewChanges(CompanyRecord c) =>
+        !TryGetBaselineCompany(c.CompanyID, out var b) || b == null
+        || CompanyFingerprint(c with { ReviewStatus = b.ReviewStatus, ReviewedBy = b.ReviewedBy, ReviewedAt = b.ReviewedAt }) != CompanyFingerprint(b);
+
+    // ---- Bank account baseline (for inline primary-bank edit detection and changed-row-only upserts) ----
+    private static List<CompanyBankAccountRecord> _baselineBanks = new();
+
+    internal static List<CompanyBankAccountRecord> GetBaselineBanks() => _baselineBanks.Select(b => b with { }).ToList();
+
+    private static string BankKey(CompanyBankAccountRecord b) => $"{b.CompanyID}|{(b.SourceRole ?? "").Trim().ToUpperInvariant()}|{(b.AccountNo ?? "").Trim()}";
+
+    private static string BankFingerprint(CompanyBankAccountRecord b) => RowDelta.JoinFields(
+        RowDelta.Norm(b.ErpCode), RowDelta.Norm(b.BankName), RowDelta.Norm(b.AccountName), RowDelta.Norm(b.IsActive), RowDelta.Norm(b.IsPrimary),
+        RowDelta.Norm(b.ProofFilePath), RowDelta.Norm(b.ReviewStatus), RowDelta.Norm(b.ReviewedBy),
+        b.ReviewedAt?.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty);
+
+    /// <summary>The account shown inline: the active primary, else the first active account (AP before AR, then account no).</summary>
+    internal static CompanyBankAccountRecord? EffectivePrimary(IEnumerable<CompanyBankAccountRecord> companyBanks)
+    {
+        var active = companyBanks.Where(b => b.IsActive).ToList();
+        return active.FirstOrDefault(b => b.IsPrimary)
+            ?? active.OrderByDescending(b => string.Equals(b.SourceRole, "AP", StringComparison.OrdinalIgnoreCase))
+                     .ThenBy(b => b.AccountNo, StringComparer.OrdinalIgnoreCase).FirstOrDefault();
+    }
+
+    /// <summary>Fills the non-persisted inline Bank / Account No / Account Name / Extra Banks columns from <paramref name="banks"/>.</summary>
+    internal static void ApplyInlineBanks(IEnumerable<CompanyRecord> companies, IEnumerable<CompanyBankAccountRecord> banks)
+    {
+        var byCompany = banks.GroupBy(b => b.CompanyID).ToDictionary(g => g.Key, g => g.ToList());
+        foreach (var c in companies)
+        {
+            byCompany.TryGetValue(c.CompanyID, out var list);
+            list ??= new List<CompanyBankAccountRecord>();
+            var p = EffectivePrimary(list);
+            c.PrimaryBank = p?.BankName ?? string.Empty;
+            c.PrimaryAccountNo = p?.AccountNo ?? string.Empty;
+            c.PrimaryAccountName = p?.AccountName ?? string.Empty;
+            int extra = Math.Max(0, list.Count(b => b.IsActive) - (p != null ? 1 : 0));
+            c.ExtraBanks = extra > 0 ? "+" + extra.ToString(System.Globalization.CultureInfo.InvariantCulture) : string.Empty;
+        }
+    }
+
+    /// <summary>
+    /// Applies inline primary-bank edits (sheet vs. loaded baseline) onto <paramref name="banks"/>. Existing primary rows are updated in place;
+    /// a changed Account No or a company with no bank yet creates a new primary row (SourceRole AP) and demotes the previous primary.
+    /// </summary>
+    internal static void MergeInlineBankEdits(IEnumerable<CompanyRecord> sheetCompanies, List<CompanyBankAccountRecord> banks)
+    {
+        foreach (var c in sheetCompanies.Where(c => c.CompanyID > 0))
+        {
+            var cb = banks.Where(b => b.CompanyID == c.CompanyID).ToList();
+            var cur = EffectivePrimary(cb);
+            string bank = (c.PrimaryBank ?? "").Trim(), no = (c.PrimaryAccountNo ?? "").Trim(), name = (c.PrimaryAccountName ?? "").Trim();
+            if (bank.Length == 0 && no.Length == 0 && name.Length == 0) continue; // clearing inline cells never deletes accounts
+            if (cur != null && string.Equals(cur.BankName, bank, StringComparison.Ordinal) && string.Equals(cur.AccountNo, no, StringComparison.Ordinal)
+                && string.Equals(cur.AccountName, name, StringComparison.Ordinal)) continue;
+            if (no.Length == 0) continue; // account number is the key; need it to persist
+
+            var existing = cb.FirstOrDefault(b => string.Equals(b.AccountNo, no, StringComparison.OrdinalIgnoreCase) && b.IsActive);
+            foreach (var other in cb.Where(b => b.IsPrimary && !ReferenceEquals(b, existing)).ToList())
+                banks[banks.IndexOf(other)] = other with { IsPrimary = false };
+            if (existing != null)
+            {
+                banks[banks.IndexOf(existing)] = existing with
+                {
+                    BankName = bank, AccountName = name, IsPrimary = true,
+                    ReviewStatus = NeedsReset() ? "Pending_Review" : existing.ReviewStatus,
+                    ReviewedBy = NeedsReset() ? "" : existing.ReviewedBy, ReviewedAt = NeedsReset() ? null : existing.ReviewedAt
+                };
+            }
+            else
+            {
+                banks.Add(new CompanyBankAccountRecord
+                {
+                    CompanyID = c.CompanyID, SourceRole = "AP", ErpCode = c.ApCode ?? string.Empty,
+                    BankName = bank, AccountNo = no, AccountName = name, IsActive = true, IsPrimary = true, ReviewStatus = "Pending_Review"
+                });
+            }
+        }
+
+        static bool NeedsReset() => !AuthContext.IsAdmin && !AuthContext.CanApprove(ManagerKeys.Company);
+    }
+
+    /// <summary>
+    /// Persists one company's bank accounts (from the Bank Accounts dialog): upserts changed rows (server, or offline snapshot when offline)
+    /// and re-baselines them. Returns false (with <paramref name="error"/>) on failure.
+    /// </summary>
+    internal static bool SaveBankAccounts(long companyId, List<CompanyBankAccountRecord> list, out string error)
+    {
+        error = string.Empty;
+        try
+        {
+            var fixedList = list.Select(b => b with { CompanyID = companyId }).ToList();
+            if (!ServerEnvironment.IsOnline)
+            {
+                var all = _baselineBanks.Where(b => b.CompanyID != companyId).Concat(fixedList).ToList();
+                OfflineSnapshot.Save(all, writeToDatabase: false);
+            }
+            else
+            {
+                ServerDispatcher.UpsertCompanyBankAccounts(fixedList);
+            }
+            _baselineBanks = _baselineBanks.Where(b => b.CompanyID != companyId).Concat(fixedList).ToList();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error($"[{Module}] SaveBankAccounts({companyId}) failed", ex);
+            error = ex.Message;
+            return false;
+        }
+    }
 
     /// <summary>Fingerprint of a loaded server row, or empty when the company is not in the baseline.</summary>
     internal static bool TryGetBaselineFingerprint(long companyId, out string fingerprint) =>
@@ -48,10 +164,15 @@ internal static class ServerSyncCommands
     }
 
     /// <summary>Copies the ERP/financial columns from the baseline so users without sensitive access never overwrite them.</summary>
-    internal static CompanyRecord PreserveSensitive(CompanyRecord c) =>
-        TryGetBaselineCompany(c.CompanyID, out var b) && b != null
-            ? c with { CreditLimit = b.CreditLimit, ArOutstanding = b.ArOutstanding, ApOutstanding = b.ApOutstanding }
-            : c;
+    internal static CompanyRecord PreserveSensitive(CompanyRecord c)
+    {
+        if (!TryGetBaselineCompany(c.CompanyID, out var b) || b == null)
+            return c with { PrimaryBank = string.Empty, PrimaryAccountNo = string.Empty, PrimaryAccountName = string.Empty, ExtraBanks = string.Empty };
+        var banks = _baselineBanks.Where(x => x.CompanyID == c.CompanyID).ToList();
+        var r = c with { CreditLimit = b.CreditLimit, ArOutstanding = b.ArOutstanding, ApOutstanding = b.ApOutstanding };
+        ApplyInlineBanks(new[] { r }, banks);
+        return r;
+    }
 
     // =========================================================================
     // 2. LOAD
@@ -68,6 +189,8 @@ internal static class ServerSyncCommands
         });
         var banks = ServerSyncHelper.FetchAuthoritativeList(Module, "CompanyBankAccountRecord (company_bank_accounts)",
             _ => ServerDispatcher.LoadCompanyBankAccounts());
+        _baselineBanks = banks.Select(b => b with { }).ToList();
+        ApplyInlineBanks(companies, banks);
         return new CompanyDataset { Companies = companies, BankAccounts = banks };
     }
 
@@ -102,7 +225,15 @@ internal static class ServerSyncCommands
                 $"Added={delta.Added.Count}, Modified={delta.Modified.Count}, Fallback={delta.FallbackUpsert.Count}, BankAccounts={banks.Count}");
 
             ServerDispatcher.SaveCompaniesDelta(delta, force);
-            if (canViewSensitive) ServerDispatcher.UpsertCompanyBankAccounts(banks);
+            if (canViewSensitive)
+            {
+                // Only new/changed accounts are written, so stale baseline rows never overwrite another user's dialog edits.
+                var baseFp = _baselineBanks.GroupBy(BankKey).ToDictionary(g => g.Key, g => BankFingerprint(g.First()));
+                var changedBanks = banks.Where(b => !baseFp.TryGetValue(BankKey(b), out var fp) || fp != BankFingerprint(b)).ToList();
+                // A changed primary flag must also reach the demoted siblings so the one-primary index stays consistent.
+                if (changedBanks.Count > 0) ServerDispatcher.UpsertCompanyBankAccounts(changedBanks);
+                _baselineBanks = banks.Select(b => b with { }).ToList();
+            }
 
             // Committed. RefreshAfterSave re-fetches and re-captures the baseline (fresh updated_at tokens) right after;
             // the local snapshot is only refreshed once the server commit succeeded.
@@ -159,6 +290,10 @@ internal static class ServerSyncCommands
             LastTxnDate = ServerSyncHelper.DateN(row, "last_txn_date"),
             ErpSyncedAt = ServerSyncHelper.Col(row, "erp_synced_at") is DateTime ts ? ts : null,
             Notes = S("notes"),
+            DocumentPath = S("document_path"),
+            ReviewStatus = S("review_status") is { Length: > 0 } rs ? rs : "Pending_Review",
+            ReviewedBy = S("reviewed_by"),
+            ReviewedAt = ServerSyncHelper.Col(row, "reviewed_at") is DateTime rat ? rat : null,
             ServerUpdatedAt = RowDelta.ReadUpdatedAt(row)
         };
     }

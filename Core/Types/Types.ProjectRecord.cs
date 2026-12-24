@@ -213,7 +213,7 @@ public enum GeneralProjectCategory
 // 2. PROJECT RECORD (GeneralProjectsTable / InternalProjectsTable)
 // =========================================================================
 
-[TablePolicy(PrimaryKeyHeader = "Project Code", CanonicalTableKey = "AllProjectsTable", RequiredFileHeader = "Files", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
+[TablePolicy(PrimaryKeyHeader = "Project Code", CanonicalTableKey = "AllProjectsTable", RequiredFileHeader = "Source", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
 [ExcelTable("GeneralProjectsTable")]
 [ExcelTable("InternalProjectsTable")]
 [ExcelTable("AllProjectsTable")]
@@ -252,7 +252,7 @@ public record ProjectDetails
     public string ProjectName { get; set; } = string.Empty;
 
     [ExcelColumn("Reference No")]
-    [ColumnFromFile("Files", FileExtractors.LetterIJob)]
+    [ColumnFromFile("Source", FileExtractors.LetterIJob)]
     public string ReferenceNo { get; set; } = string.Empty;
 
     /// <summary>Server-side provenance of <see cref="ReferenceNo"/> (project_master.reference_no_source).</summary>
@@ -437,7 +437,7 @@ public record ProjectDetails
 
     // ---- Project File Vault action column (opens Server Files pane; never persisted in project_master) ----
     [JsonIgnore]
-    [ExcelColumn("Files")]
+    [ExcelColumn("Source")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
     public string Files { get; set; } = string.Empty;
 }
@@ -446,7 +446,7 @@ public record ProjectDetails
 // 3. COMPANY RECORD ("CompaniesTable", "AllCompaniesTable")
 // =========================================================================
 
-[TablePolicy(PrimaryKeyHeader = "Company ID", CanonicalTableKey = "CompaniesTable")]
+[TablePolicy(PrimaryKeyHeader = "Company ID", CanonicalTableKey = "CompaniesTable", RequiredFileHeader = "Source", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
 [ExcelTable("CompaniesTable")]
 [ExcelTable("AllCompaniesTable")]
 public record CompanyRecord
@@ -507,6 +507,45 @@ public record CompanyRecord
     public DateTime? ErpSyncedAt { get; set; }
 
     [ExcelColumn("Notes")] public string Notes { get; set; } = string.Empty;
+
+    // ---- Inline primary bank (derived from company_bank_accounts; never stored on company_master) ----
+    [JsonIgnore]
+    [ExcelColumn("Bank")]
+    [ColumnRule(IsRequired = false)]
+    public string PrimaryBank { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    [ExcelColumn("Account No")]
+    [ColumnRule(IsRequired = false)]
+    public string PrimaryAccountNo { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    [ExcelColumn("Account Name")]
+    [ColumnRule(IsRequired = false)]
+    public string PrimaryAccountName { get; set; } = string.Empty;
+
+    /// <summary>"+N" when the company has N additional active bank accounts; otherwise empty.</summary>
+    [JsonIgnore]
+    [ExcelColumn("Extra Banks")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string ExtraBanks { get; set; } = string.Empty;
+
+    // ---- File-driven document + review workflow ----
+    [ExcelColumn("Source")]
+    [ColumnRule(IsRequired = false)]
+    public string DocumentPath { get; set; } = string.Empty;
+
+    [ExcelColumn("Review Status")]
+    [ColumnRule("ReviewStatusList", IsRequired = false)]
+    public string ReviewStatus { get; set; } = "Pending_Review";
+
+    [ExcelColumn("Reviewed By")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string ReviewedBy { get; set; } = string.Empty;
+
+    [ExcelColumn("Reviewed At")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public DateTime? ReviewedAt { get; set; }
 
     /// <summary>Server <c>updated_at</c> as last loaded (optimistic-concurrency token); never serialized or shown.</summary>
     [JsonIgnore]

@@ -628,7 +628,7 @@ WHERE k.FROMDOCTYPE = 'SP'
                 string code = Str(reader, 0).Trim();
                 if (code.Length == 0) continue;
                 branches.TryGetValue(code, out var b);
-                DateTime? modified = reader.IsDBNull(9) ? null : Convert.ToDateTime(reader.GetValue(9), System.Globalization.CultureInfo.InvariantCulture);
+                DateTime? modified = ParseLastModified(reader, 9);
                 rows.Add(new AccountingCompanyRow(role, code, NormalizeDescription(Str(reader, 1)), Str(reader, 2).Trim(),
                     Str(reader, 3).Trim(), Str(reader, 4).Trim(), Str(reader, 5).Trim(), Str(reader, 6).Trim(),
                     Dec(reader, 7), Dec(reader, 8),
@@ -638,6 +638,25 @@ WHERE k.FROMDOCTYPE = 'SP'
             }
         }
         return rows;
+    }
+
+    /// <summary>
+    /// SQL Accounting stores LASTMODIFIED as Int64 Unix epoch seconds (0 = unset).
+    /// Accepts DateTime or integer epoch; returns null for unset/invalid values.
+    /// </summary>
+    private static DateTime? ParseLastModified(FbDataReader reader, int ordinal)
+    {
+        if (reader.IsDBNull(ordinal)) return null;
+        object v = reader.GetValue(ordinal);
+        if (v is DateTime dt) return dt;
+        if (v is long or int or short)
+        {
+            long unix = Convert.ToInt64(v, System.Globalization.CultureInfo.InvariantCulture);
+            if (unix <= 0) return null;
+            try { return DateTimeOffset.FromUnixTimeSeconds(unix).UtcDateTime; }
+            catch (ArgumentOutOfRangeException) { return null; }
+        }
+        return null;
     }
 
     /// <summary>CR/LF -> space, runs of spaces collapsed, trimmed.</summary>

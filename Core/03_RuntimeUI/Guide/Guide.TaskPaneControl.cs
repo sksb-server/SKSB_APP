@@ -1747,7 +1747,8 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
                 }
                 else if ((string.Equals(_snapshot.TableName, "ClaimsOutTable", StringComparison.OrdinalIgnoreCase)
                         || string.Equals(_snapshot.TableName, "ClaimsInTable", StringComparison.OrdinalIgnoreCase))
-                    && (string.Equals(_snapshot.ColumnHeader, "Claim Files", StringComparison.OrdinalIgnoreCase)
+                    && (string.Equals(_snapshot.ColumnHeader, "Source", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(_snapshot.ColumnHeader, "Claim Files", StringComparison.OrdinalIgnoreCase)
                         || string.Equals(_snapshot.ColumnHeader, "Receipt File", StringComparison.OrdinalIgnoreCase)))
                 {
                     trigger = "receipt_file";
@@ -1755,7 +1756,8 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
                 }
                 else if ((string.Equals(_snapshot.TableName, "GeneralProjectsTable", StringComparison.OrdinalIgnoreCase)
                         || string.Equals(_snapshot.TableName, "InternalProjectsTable", StringComparison.OrdinalIgnoreCase))
-                    && string.Equals(_snapshot.ColumnHeader, "Files", StringComparison.OrdinalIgnoreCase))
+                    && (string.Equals(_snapshot.ColumnHeader, "Source", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(_snapshot.ColumnHeader, "Files", StringComparison.OrdinalIgnoreCase)))
                 {
                     trigger = "project_file_vault";
                     builtInKey = "guide.spotlight.ctx.project_file_vault";

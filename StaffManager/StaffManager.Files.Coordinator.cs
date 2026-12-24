@@ -19,7 +19,7 @@ internal sealed record StaffFileTableInfo(string ExcelTable, string DbTable, str
 /// </summary>
 internal static class StaffFilesCoordinator
 {
-    public const string SourceFileHeader = "Source File";
+    public const string SourceFileHeader = "Source";
     public const string PendingLabel = FileButtonCellStyler.PendingLabel;
     public const string AttachLabel = FileButtonCellStyler.AttachLabel;
     public const string SourceManual = "Manual";

@@ -119,6 +119,21 @@ public class Events : ManagerEventsBase<List<StaffRecord>>
         // Emoji palette behind SkillLicenseTypesTable[Display Icon]
         DataList.SyncValues("DisplayIconList", SkillCatalog.DisplayIcons);
 
+        // Internal companies owned by CompanyManager (company_master.is_internal). Offline/empty -> keep existing list.
+        try
+        {
+            var companies = ServerSyncHelper.FetchAuthoritativeList<string>("StaffManager", "InternalCompanyList", db =>
+                    db.Query<string>("SELECT legal_company_name FROM company_master WHERE is_internal = TRUE AND is_active = TRUE ORDER BY company_id;").ToList())
+                .Where(n => !string.IsNullOrWhiteSpace(n))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (companies.Count > 0) DataList.SyncValues("InternalCompanyList", companies);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[StaffManager] InternalCompanyList sync skipped: {ex.Message}");
+        }
+
         // SkillLicenseTypesTable & SkillLicenseTypeList
         SheetMapper.PopulateSkillLicenseTypesTable(showDialogIfFailed: isInteractive);
     }

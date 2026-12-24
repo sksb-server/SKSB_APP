@@ -11,6 +11,41 @@ public static class BugReportStatus
     public static readonly string[] AllStatuses = { Open, InProgress, Resolved, Closed };
 }
 
+/// <summary>Triage categories stored in <c>public.bug_reports.category</c> (empty = unsorted).</summary>
+public static class BugReportCategory
+{
+    public const string Unsorted = "";
+    public const string CodeBug = "Code Bug";
+    public const string ExcelCom = "Excel / COM";
+    public const string DbNetwork = "DB / Network";
+    public const string UiPopup = "UI / Popup";
+    public const string Duplicate = "Duplicate";
+    public const string TestJunk = "Test / Junk";
+
+    public static readonly string[] AllCategories = { Unsorted, CodeBug, ExcelCom, DbNetwork, UiPopup, Duplicate, TestJunk };
+}
+
+/// <summary>Triage priorities stored in <c>public.bug_reports.priority</c>.</summary>
+public static class BugReportPriority
+{
+    public const string Critical = "Critical";
+    public const string High = "High";
+    public const string Normal = "Normal";
+    public const string Low = "Low";
+
+    public static readonly string[] AllPriorities = { Critical, High, Normal, Low };
+
+    /// <summary>Sort rank: 0 Critical, 1 High, 2 Normal, 3 Low, 4 other.</summary>
+    public static int Rank(string? priority) => priority switch
+    {
+        Critical => 0,
+        High => 1,
+        Normal => 2,
+        Low => 3,
+        _ => 4
+    };
+}
+
 /// <summary>Environment captured at the moment the user opened the Report Bug dialog.</summary>
 public sealed class BugReportContext
 {
@@ -60,6 +95,10 @@ public sealed class BugReportSummary
     public string Status { get; set; } = BugReportStatus.Open;
     public string DevNotes { get; set; } = string.Empty;
     public string RuntimeLogTail { get; set; } = string.Empty;
+    public string Category { get; set; } = string.Empty;
+    public string Priority { get; set; } = BugReportPriority.Normal;
+    public long? DuplicateOf { get; set; }
+    public DateTime? TriagedAt { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
     public int AttachmentCount { get; set; }

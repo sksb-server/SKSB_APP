@@ -18,7 +18,7 @@ public class Events : ManagerEventsBase<CompanyDataset>
     {
         ModuleName = "Company Manager",
         ServerTableName = "company_master",
-        ProvenanceTableKeys = new[] { "AllCompaniesTable", "InternalCompaniesTable", "WorkshopsTable", "CompanyBankAccountsTable" },
+        ProvenanceTableKeys = new[] { "AllCompaniesTable", "InternalCompaniesTable", "ClientsTable", "VendorsTable" },
         WindowCaption = "Company_Manager",
         MasterSheetAliases = SheetMapper.AllCompaniesAliases,
         MasterTableName = SheetMapper.AllCompaniesTableName,
@@ -50,6 +50,16 @@ public class Events : ManagerEventsBase<CompanyDataset>
     // =========================================================================
     protected override void SyncCustomLookups(bool isInteractive)
     {
+        try
+        {
+            DataList.SyncValues("VendorCategoryList", SheetMapper.VendorCategories);
+            DataList.SyncValues("ReviewStatusList", new[] { "Pending_Review", "Approved", "Rejected" });
+        }
+        catch (Exception ex)
+        {
+            SKSB_App.Core.Diagnostics.AppLogger.Warn($"[Company Manager] Category/Review list sync failed: {ex.Message}");
+        }
+
         try
         {
             // Online: PostgreSQL cache of SQL Accounting projects; Offline: local snapshot written by Project Manager.

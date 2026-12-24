@@ -188,7 +188,7 @@ public record VehicleGlAccountRecord
 // 4. CLAIM RECORD ("ClaimsOutTable" on "Claims Out" / "ClaimsInTable" on "Claims In")
 // =========================================================================
 
-[TablePolicy(IsAdditive = true, PrimaryKeyHeader = "Claim ID", CanonicalTableKey = "ClaimsTable", RequiredFileHeader = "Claim Files", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.WorkflowStatus)]
+[TablePolicy(IsAdditive = true, PrimaryKeyHeader = "Claim ID", CanonicalTableKey = "ClaimsTable", RequiredFileHeader = "Source", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.WorkflowStatus)]
 [ExcelTable("ClaimsOutTable")]
 [ExcelTable("ClaimsInTable")]
 public record ClaimRecord : IReviewableRow
@@ -354,14 +354,14 @@ public record ClaimRecord : IReviewableRow
     }
 
     /// <summary>Submission channel: "SKSB App", "Telegram" or "SQL Accounting".</summary>
-    [ExcelColumn("Source")]
+    [ExcelColumn("Submitted Via")]
     [ColumnDefault(DefaultKind.Literal, literalValue: "SKSB App")]
     public string SubmittedVia { get; set; } = ClaimSources.SksbApp;
 
     // ---- Receipt file (File Vault, category Claim_Receipt) ----
     /// <summary>UI-only: the receipt file name, "Pending Upload" while queued, or "".</summary>
     [JsonIgnore]
-    [ExcelColumn("Claim Files")]
+    [ExcelColumn("Source")]
     public string ReceiptFileDisplay { get; set; } = string.Empty;
 
     /// <summary>All File Vault files linked to this claim (claim_files); ReceiptFileId/Name mirror the first one.</summary>

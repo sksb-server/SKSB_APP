@@ -422,7 +422,7 @@ public static class CellContextInspector
         }
     }
 
-    private static readonly string[] SourceFileHeaders = { "Claim Files", "Photo / Proof", "Files", "Source File", "Receipt", "Attachment" };
+    private static readonly string[] SourceFileHeaders = { "Source", "Claim Files", "Photo / Proof", "Files", "Source File", "Receipt", "Attachment" };
 
     /// <summary>Populates the Source tab (jump targets, linked/original file, approval state). Macro thread only.</summary>
     private static void ReadSourceTab(dynamic sheet, dynamic cell, dynamic table, string tableName, CellGuideSnapshot snap)

@@ -77,7 +77,7 @@ internal static partial class SheetMapper
     private const string HdrApprovedDate = "Approved Date";
     private const string HdrClaimId = "Claim ID";
     private const string HdrPvNo = "PV No";
-    private const string HdrSource = "Source";
+    private const string HdrSource = "Submitted Via";
     private const string HdrRemarks = "Remarks";
     private const string HdrReceiptDate = "Receipt Date";
     private const string HdrStaffId = "Staff ID";

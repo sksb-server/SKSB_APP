@@ -81,7 +81,7 @@ public enum InsuranceClaimStatus
 // 2. ROOT VEHICLE RECORD & MASTER TABLE ("AllVehiclesTable")
 // =========================================================================
 
-[TablePolicy(PrimaryKeyHeader = "Vehicle Plate", RequiredFileHeader = "Source File", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
+[TablePolicy(PrimaryKeyHeader = "Vehicle Plate", RequiredFileHeader = "Source", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
 [ExcelTable("AllVehiclesTable")]
 public record VehicleRecord : IReviewableRow
 {
@@ -278,7 +278,7 @@ public record VehicleDetail
     public decimal? TotalCost { get; set; }
 
     [JsonIgnore]
-    [ExcelColumn("Source File")]
+    [ExcelColumn("Source")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
     public string SourceFileDisplay { get; set; } = string.Empty;
 
@@ -344,7 +344,7 @@ public abstract record VehicleRenewalRecord : VehicleChildRecord
     public string Remarks { get; set; } = string.Empty;
 
     [JsonIgnore]
-    [ExcelColumn("Source File")]
+    [ExcelColumn("Source")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
     public string SourceFileDisplay { get; set; } = string.Empty;
 
@@ -583,7 +583,7 @@ public record Workshop
 // 5. VEHICLE INSURANCE & INSURANCE COMPANIES ("InsurancesTable", "InsuranceCompaniesTable")
 // =========================================================================
 
-[TablePolicy(IsAdditive = true, HistoryGuard = true, PrimaryKeyHeader = "Insurance Renewal ID", RequiredFileHeader = "Source File", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
+[TablePolicy(IsAdditive = true, HistoryGuard = true, PrimaryKeyHeader = "Insurance Renewal ID", RequiredFileHeader = "Source", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
 [ExcelTable("InsurancesTable")]
 public record VehicleInsurance : VehicleRenewalRecord, IReviewableRow
 {
@@ -746,7 +746,7 @@ public record InsuranceClaim : VehicleChildRecord
 // 6. PERMITS, ROAD TAXES, AND INSPECTIONS TABLES
 // =========================================================================
 
-[TablePolicy(IsAdditive = true, HistoryGuard = true, PrimaryKeyHeader = "Permit ID", RequiredFileHeader = "Source File", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
+[TablePolicy(IsAdditive = true, HistoryGuard = true, PrimaryKeyHeader = "Permit ID", RequiredFileHeader = "Source", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
 [ExcelTable("PermitsTable")]
 public record VehiclePermit : VehicleRenewalRecord, IReviewableRow
 {
@@ -775,7 +775,7 @@ public record VehiclePermit : VehicleRenewalRecord, IReviewableRow
     public VehiclePermitStatus Status { get; set; } = VehiclePermitStatus.Active;
 }
 
-[TablePolicy(IsAdditive = true, HistoryGuard = true, PrimaryKeyHeader = "Road Tax ID", RequiredFileHeader = "Source File", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
+[TablePolicy(IsAdditive = true, HistoryGuard = true, PrimaryKeyHeader = "Road Tax ID", RequiredFileHeader = "Source", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
 [ExcelTable("RoadTaxesTable")]
 public record RoadTax : VehicleRenewalRecord, IReviewableRow
 {
@@ -799,7 +799,7 @@ public record RoadTax : VehicleRenewalRecord, IReviewableRow
     public RoadTaxStatus Status { get; set; } = RoadTaxStatus.Active;
 }
 
-[TablePolicy(IsAdditive = true, HistoryGuard = true, PrimaryKeyHeader = "Inspection ID", RequiredFileHeader = "Source File", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
+[TablePolicy(IsAdditive = true, HistoryGuard = true, PrimaryKeyHeader = "Inspection ID", RequiredFileHeader = "Source", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
 [ExcelTable("InspectionsTable")]
 public record Inspection : VehicleChildRecord, IReviewableRow
 {
@@ -857,7 +857,7 @@ public record Inspection : VehicleChildRecord, IReviewableRow
     public string Remarks { get; set; } = string.Empty;
 
     [JsonIgnore]
-    [ExcelColumn("Source File")]
+    [ExcelColumn("Source")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
     public string SourceFileDisplay { get; set; } = string.Empty;
 
@@ -872,7 +872,7 @@ public record Inspection : VehicleChildRecord, IReviewableRow
 // 7. ODOMETER LOGS & FUEL CARDS ("OdometersTable", "FuelCardsTable")
 // =========================================================================
 
-[TablePolicy(IsAdditive = true, HistoryGuard = true, PrimaryKeyHeader = "Fuel Transaction ID", RequiredFileHeader = "Source File", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
+[TablePolicy(IsAdditive = true, HistoryGuard = true, PrimaryKeyHeader = "Fuel Transaction ID", RequiredFileHeader = "Source", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
 [ExcelTable("OdometersTable")]
 public record OdometerLog : VehicleChildRecord, IReviewableRow
 {
@@ -891,7 +891,7 @@ public record OdometerLog : VehicleChildRecord, IReviewableRow
 
     [ExcelColumn("Date", isRequired: true)]
     [ColumnDefault(DefaultKind.Today)]
-    [ColumnFromFile("Source File", FileExtractors.FuelStatementImport)]
+    [ColumnFromFile("Source", FileExtractors.FuelStatementImport)]
     public DateOnly Date { get; set; } = DateOnly.FromDateTime(DateTime.Today);
 
     // 1. Stored Primary Foreign Key
@@ -916,7 +916,7 @@ public record OdometerLog : VehicleChildRecord, IReviewableRow
     public decimal? OdometerBefore { get; set; }
 
     [ExcelColumn("Current Odometer", isRequired: true)]
-    [ColumnFromFile("Source File", FileExtractors.FuelStatementImport)]
+    [ColumnFromFile("Source", FileExtractors.FuelStatementImport)]
     public decimal CurrentOdometer { get; set; } = 0m;
 
     [JsonIgnore]
@@ -928,7 +928,7 @@ public record OdometerLog : VehicleChildRecord, IReviewableRow
     [ColumnRule("FuelCardsTable[Fuel Card Number]", IsRequired = false, IsWarningOnly = true)]
     [ColumnSync("Fuel Company", "FuelCardsTable[Fuel Card Number]", "FuelCardsTable[Fuel Company Names]")]
     [ColumnSync("Card Owner", "FuelCardsTable[Fuel Card Number]", "FuelCardsTable[Card Owner Name]")]
-    [ColumnFromFile("Source File", FileExtractors.FuelStatementImport)]
+    [ColumnFromFile("Source", FileExtractors.FuelStatementImport)]
     public string FuelCardNumber { get; set; } = string.Empty;
 
     [JsonIgnore]
@@ -941,40 +941,40 @@ public record OdometerLog : VehicleChildRecord, IReviewableRow
     public string FuelCompany { get; set; } = string.Empty;
 
     [ExcelColumn("Station Name")]
-    [ColumnFromFile("Source File", FileExtractors.FuelStatementImport)]
+    [ColumnFromFile("Source", FileExtractors.FuelStatementImport)]
     public string StationName { get; set; } = string.Empty;
 
     [ExcelColumn("Receipt Number")]
-    [ColumnFromFile("Source File", FileExtractors.FuelStatementImport)]
+    [ColumnFromFile("Source", FileExtractors.FuelStatementImport)]
     public string ReceiptNumber { get; set; } = string.Empty;
 
     [ExcelColumn("Fuel Type")]
-    [ColumnFromFile("Source File", FileExtractors.FuelStatementImport)]
+    [ColumnFromFile("Source", FileExtractors.FuelStatementImport)]
     public string FuelType { get; set; } = string.Empty;
 
     [ExcelColumn("Price at Fueling")]
     [ColumnFormat(ColumnFormatKind.PricePerLiter)]
-    [ColumnFromFile("Source File", FileExtractors.FuelStatementImport)]
+    [ColumnFromFile("Source", FileExtractors.FuelStatementImport)]
     public decimal PriceAtFueling { get; set; } = 0.00m;
 
     [ExcelColumn("Fuel Amount")]
     [ColumnFormat(ColumnFormatKind.Liters)]
-    [ColumnFromFile("Source File", FileExtractors.FuelStatementImport)]
+    [ColumnFromFile("Source", FileExtractors.FuelStatementImport)]
     public decimal FuelAmount { get; set; } = 0.00m;
 
     [ExcelColumn("Transaction Amount")]
-    [ColumnFromFile("Source File", FileExtractors.FuelStatementImport)]
+    [ColumnFromFile("Source", FileExtractors.FuelStatementImport)]
     public decimal Amount { get; set; } = 0.00m;
 
     [ExcelColumn("Time")]
-    [ColumnFromFile("Source File", FileExtractors.FuelStatementImport)]
+    [ColumnFromFile("Source", FileExtractors.FuelStatementImport)]
     public string Time { get; set; } = string.Empty;
 
     [ExcelColumn("Remarks")]
     public string Remarks { get; set; } = string.Empty;
 
     [JsonIgnore]
-    [ExcelColumn("Source File")]
+    [ExcelColumn("Source")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
     public string SourceFileDisplay { get; set; } = string.Empty;
 

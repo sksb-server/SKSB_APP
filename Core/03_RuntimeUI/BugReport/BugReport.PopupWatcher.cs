@@ -187,7 +187,7 @@ internal static class ExcelPopupWatcher
         "Open", "Save As", "Confirm Save As", "Print", "Page Setup", "Find and Replace", "Format Cells", "Go To",
         "Paste Special", "Insert", "Delete", "Sort", "Filter", "Create Table", "Name Manager", "Data Validation",
         "Protect Sheet", "Unprotect Sheet", "Excel Options", "Options", "Publish", "Export", "About Microsoft Excel",
-        "Font", "Color", "Browse", "Select", "Choose", "Report a Bug", "How to Use "
+        "Font", "Color", "Browse", "Select", "Choose", "Report a Bug", "How to Use ", "Invalid date"
     };
 
     private static readonly string[] IgnoredBodyPhrases =
@@ -200,7 +200,8 @@ internal static class ExcelPopupWatcher
         "saving is blocked until all errors are resolved", "critical validation errors were found",
         "concurrent edit conflict(s) were detected", "you have a local draft with unfixed errors",
         "row deletion is disabled for", "categorized as an additive / transaction log table",
-        "individual rows cannot be deleted", "preserves historical records"
+        "individual rows cannot be deleted", "preserves historical records",
+        "enter a valid date", "or pick one from the dropdown arrow"
     };
 
     private static readonly string[] IgnoredTitlePhrases =

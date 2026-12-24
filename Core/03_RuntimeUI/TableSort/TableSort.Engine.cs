@@ -1032,7 +1032,7 @@ public static class TableSortEngine
                 bool sameHidden = false;
                 if (skipIfMatching)
                 {
-                    var currentHidden = GetHiddenColumns(table);
+                    List<string> currentHidden = GetHiddenColumns(table);
                     sameHidden = currentHidden.Count == savedHidden.Count
                         && savedHidden.All(h => currentHidden.Contains(h, StringComparer.OrdinalIgnoreCase));
                 }

@@ -15,7 +15,7 @@ public class Events : ManagerEventsBase<List<ProjectRecord>>
     {
         ModuleName = "Project Manager",
         ServerTableName = "project_master",
-        ProvenanceTableKeys = new[] { "AllProjectsTable", "CompaniesTable" },
+        ProvenanceTableKeys = new[] { "AllProjectsTable" },
         WindowCaption = "Project_Manager",
         MasterSheetAliases = SheetMapper.MasterSheetAliases,
         MasterTableName = SheetMapper.MasterTableName,
@@ -32,7 +32,7 @@ public class Events : ManagerEventsBase<List<ProjectRecord>>
             typeof(Shifts)
         },
         ExtractAndValidate = () => SheetMapper.ExtractProjectRecordsWithDiagnostics(),
-        IsDatasetEmpty = list => (list == null || list.Count == 0) && !SheetMapper.HasExtractedCompanies,
+        IsDatasetEmpty = list => (list == null || list.Count == 0),
         // Companies and the summary selector must populate even before the first project exists.
         PopulateStartupWhenEmpty = true,
         SaveToServer = list => (ServerSyncCommands.SaveProjectsSilent(list, out string err), err),

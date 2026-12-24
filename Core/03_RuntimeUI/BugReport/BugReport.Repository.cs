@@ -217,6 +217,7 @@ VALUES (@BugId, @FileName, @ContentType, @FileSize, @FileData);";
         string sql = $@"
 SELECT b.bug_id, b.title, b.description, b.source_module, b.active_sheet, b.app_version, b.build_mode,
        b.is_offline, b.reported_by, b.machine_name, b.status, b.dev_notes, b.runtime_log_tail,
+       b.category, b.priority, b.duplicate_of, b.triaged_at,
        b.created_at, b.updated_at,
        (SELECT COUNT(*)::int FROM public.bug_report_attachments a WHERE a.bug_id = b.bug_id) AS attachment_count
 FROM public.bug_reports b
@@ -245,13 +246,30 @@ ORDER BY attachment_id;", new { BugId = bugId }).ToList();
             new { Id = attachmentId });
     }
 
-    public static void UpdateBugTriage(long bugId, string status, string devNotes)
+    /// <summary>Builds the SET clause; null category/priority leave existing values untouched.</summary>
+    private static string BuildTriageSet(string? category, string? priority)
+    {
+        var sb = new StringBuilder("status = @Status, dev_notes = @DevNotes, updated_at = CURRENT_TIMESTAMP");
+        if (category != null) sb.Append(", category = @Category");
+        if (priority != null) sb.Append(", priority = @Priority");
+        if (category != null || priority != null) sb.Append(", triaged_at = CURRENT_TIMESTAMP");
+        return sb.ToString();
+    }
+
+    public static void UpdateBugTriage(long bugId, string status, string devNotes, string? category = null, string? priority = null)
     {
         using var conn = OpenConnection();
-        conn.Execute(@"
+        conn.Execute($@"
 UPDATE public.bug_reports
-SET status = @Status, dev_notes = @DevNotes, updated_at = CURRENT_TIMESTAMP
-WHERE bug_id = @BugId;", new { BugId = bugId, Status = Truncate(status, 30), DevNotes = devNotes ?? string.Empty });
+SET {BuildTriageSet(category, priority)}
+WHERE bug_id = @BugId;", new
+        {
+            BugId = bugId,
+            Status = Truncate(status, 30),
+            DevNotes = devNotes ?? string.Empty,
+            Category = Truncate(category, 40),
+            Priority = Truncate(priority, 20)
+        });
     }
 
     public static int BatchUpdateBugStatus(IReadOnlyCollection<long> bugIds, string status)
@@ -264,14 +282,21 @@ SET status = @Status, updated_at = CURRENT_TIMESTAMP
 WHERE bug_id = ANY(@BugIds);", new { BugIds = bugIds.ToArray(), Status = Truncate(status, 30) });
     }
 
-    public static int BatchUpdateBugTriage(IReadOnlyCollection<long> bugIds, string status, string devNotes)
+    public static int BatchUpdateBugTriage(IReadOnlyCollection<long> bugIds, string status, string devNotes, string? category = null, string? priority = null)
     {
         if (bugIds == null || bugIds.Count == 0) return 0;
         using var conn = OpenConnection();
-        return conn.Execute(@"
+        return conn.Execute($@"
 UPDATE public.bug_reports
-SET status = @Status, dev_notes = @DevNotes, updated_at = CURRENT_TIMESTAMP
-WHERE bug_id = ANY(@BugIds);", new { BugIds = bugIds.ToArray(), Status = Truncate(status, 30), DevNotes = devNotes ?? string.Empty });
+SET {BuildTriageSet(category, priority)}
+WHERE bug_id = ANY(@BugIds);", new
+        {
+            BugIds = bugIds.ToArray(),
+            Status = Truncate(status, 30),
+            DevNotes = devNotes ?? string.Empty,
+            Category = Truncate(category, 40),
+            Priority = Truncate(priority, 20)
+        });
     }
 
     public static void DeleteBugReport(long bugId)

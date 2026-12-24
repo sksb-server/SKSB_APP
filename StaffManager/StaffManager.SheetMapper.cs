@@ -246,9 +246,9 @@ public static partial class SheetMapper
                     if (ServerSyncCommands.IsSavedLeave(l.LeaveID) && !ServerSyncCommands.IsLeaveCoreModified(l)) continue;
 
                     var (sheet, row, col) = locator.Locate(StaffLeavesTableName, StaffLeaveAliases, "Leave ID", l.LeaveID,
-                        hasIsApprovedColumn ? "Review Status" : hasLeaveStatusColumn ? "Status" : "Source File");
+                        hasIsApprovedColumn ? "Review Status" : hasLeaveStatusColumn ? "Status" : "Source");
                     result.Errors.Add(new ValidationIssue(ValidationSeverity.Error, sheet, StaffLeavesTableName, row, col,
-                        hasIsApprovedColumn ? "Review Status" : hasLeaveStatusColumn ? "Status" : "Source File",
+                        hasIsApprovedColumn ? "Review Status" : hasLeaveStatusColumn ? "Status" : "Source",
                         $"Leave #{l.LeaveID} ({l.LeaveType} on {l.LeaveDate:dd/MM/yyyy}) cannot be Approved without attaching a Leave / MC Source File."));
                 }
             }

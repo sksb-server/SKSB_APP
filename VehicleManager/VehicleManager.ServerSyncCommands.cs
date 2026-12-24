@@ -430,11 +430,11 @@ internal static class ServerSyncCommands
                 OdometerLogs = OdometerBaseline.Diff(Children(v => v.OdometerLogs), o => o.OdometerID, OdometerFingerprint),
                 // Workshops are owned by CompanyManager (company_master.is_workshop): read-only here.
                 Workshops = new TableDelta<Workshop>(),
-                InsuranceCompanies = InsuranceCompanyBaseline.Diff(
-                    insuranceCompanies.Where(c => !string.IsNullOrWhiteSpace(c.InsuranceCompany)), c => RowDelta.Norm(c.InsuranceCompany), InsuranceCompanyFingerprint),
+                // Insurance companies and fuel companies are owned by CompanyManager (company_master.category): read-only here.
+                InsuranceCompanies = new TableDelta<InsuranceCompanyRecord>(),
                 FuelCards = FuelCardBaseline.Diff(
                     fuelCards.Where(c => !string.IsNullOrWhiteSpace(c.FuelCardNumber)), c => RowDelta.Norm(c.FuelCardNumber), FuelCardFingerprint),
-                FuelCompanies = fuelCompanies
+                FuelCompanies = new List<string>()
             };
 
             AppLogger.Info(
@@ -487,7 +487,7 @@ internal static class ServerSyncCommands
             string[] insurers = RowDelta.ConflictKeysFor(conflicts, "vehicle_insurance_companies");
             if (insurers.Length > 0)
             {
-                foreach (var c in db.Query<InsuranceCompanyRecord>(SqlSelectInsuranceCompanies + " WHERE insurance_company = ANY(@Keys);", new { Keys = insurers }))
+                foreach (var c in db.Query<InsuranceCompanyRecord>(SqlSelectInsuranceCompanies + " AND legal_company_name = ANY(@Keys);", new { Keys = insurers }))
                 {
                     InsuranceCompanyBaseline.UpsertEntry(RowDelta.Norm(c.InsuranceCompany), InsuranceCompanyFingerprint(c), c.ServerUpdatedAt);
                     refreshed++;
@@ -1169,13 +1169,14 @@ internal static class ServerSyncCommands
 
     private const string SqlSelectInsuranceCompanies = @"
         SELECT
-            insurance_company AS InsuranceCompany,
-            company_contact_number AS CompanyContactNumber,
-            company_address AS CompanyAddress,
-            insurance_agent AS InsuranceAgent,
-            agent_contact_number AS AgentContactNumber,
+            legal_company_name AS InsuranceCompany,
+            phone_primary AS CompanyContactNumber,
+            address AS CompanyAddress,
+            contact_person AS InsuranceAgent,
+            phone_secondary AS AgentContactNumber,
             updated_at AS ServerUpdatedAt
-        FROM vehicle_insurance_companies";
+        FROM company_master
+        WHERE LOWER(category) = 'insurance' AND is_active = TRUE";
 
     private const string SqlSelectFuelCards = @"
         SELECT
@@ -1199,7 +1200,7 @@ internal static class ServerSyncCommands
     internal static List<InsuranceCompanyRecord> FetchInsuranceCompanies() =>
         ServerSyncHelper.FetchAuthoritativeList(Module, "InsuranceCompaniesTable", db =>
         {
-            var list = db.Query<InsuranceCompanyRecord>(SqlSelectInsuranceCompanies + " ORDER BY insurance_company;").ToList();
+            var list = db.Query<InsuranceCompanyRecord>(SqlSelectInsuranceCompanies + " ORDER BY legal_company_name;").ToList();
             InsuranceCompanyBaseline.Capture(list, c => RowDelta.Norm(c.InsuranceCompany), InsuranceCompanyFingerprint, c => c.ServerUpdatedAt);
             return list;
         });
@@ -1214,7 +1215,10 @@ internal static class ServerSyncCommands
 
     internal static List<string> FetchFuelCompanies() =>
         ServerSyncHelper.FetchAuthoritativeList<FuelCompanyNameRecord>(Module, "FuelCompanyNamesTable", db =>
-                db.Query<FuelCompanyNameRecord>("SELECT fuel_company_name AS FuelCompanyName FROM lookup_fuel_companies ORDER BY fuel_company_name;").ToList())
+                db.Query<FuelCompanyNameRecord>(@"SELECT COALESCE(NULLIF(TRIM(short_company_name), ''), legal_company_name) AS FuelCompanyName
+                  FROM company_master
+                  WHERE LOWER(category) = 'fuel' AND is_active = TRUE
+                  ORDER BY legal_company_name;").ToList())
             .Select(c => c.FuelCompanyName)
             .Where(n => !string.IsNullOrWhiteSpace(n))
             .Distinct()

@@ -43,7 +43,6 @@ internal static partial class SheetMapper
     internal static readonly ProjectSheet[] ProjectSheets = { GeneralSheet, InternalSheet };
 
     internal static readonly string[] MasterSheetAliases = GeneralSheet.Aliases;
-    internal static readonly string[] CompaniesAliases = { "Companies", "Company" };
 
     // =========================================================================
     // 2. DECLARATIVE WORKBOOK MAPPING (2 MASTER TABLES, NO CHILD TABLES)
@@ -63,9 +62,7 @@ internal static partial class SheetMapper
         CustomMasterExtractor = ExtractAllMasterTables,
         CustomMasterPopulator = PopulateAllMasterTables,
 
-        PreValidationHook = (wb, masters, errors, warnings) => ExtractCompaniesForValidation((object)wb, errors),
-
-        OnPopulateAuxiliaryTables = (wb, masters) => { PopulateCompanies((object)wb); InitializeProjectSummaryContext((object)wb, masters); },
+        OnPopulateAuxiliaryTables = (wb, masters) => { InitializeProjectSummaryContext((object)wb, masters); },
 
         RecalculateAfterPopulate = true,
 
@@ -73,7 +70,6 @@ internal static partial class SheetMapper
 
         HealTableOrder = new[]
         {
-            "CompaniesTable",
             GeneralTableName,
             InternalTableName
         },
@@ -82,7 +78,7 @@ internal static partial class SheetMapper
         MasterLabel = "Projects",
         InspectTables = new[]
         {
-            GeneralTableName, InternalTableName, "CompaniesTable"
+            GeneralTableName, InternalTableName
         }
     };
 
@@ -1470,49 +1466,21 @@ internal static partial class SheetMapper
             var lookup = new CompanySqlLookup();
             try
             {
-                dynamic? ws = SheetMapperHelper.ResolveSheetSafely(wbObj, CompaniesAliases, "Companies");
-                if (ws == null)
+                foreach (var c in ServerSyncCommands.FetchCompanies().Where(c => c.CompanyID > 0))
                 {
-                    // Companies sheet retired: fall back to company_master (internal, active) via FetchCompanies().
-                    foreach (var c in ServerSyncCommands.FetchCompanies().Where(c => c.CompanyID > 0))
+                    string id = c.CompanyID.ToString(CultureInfo.InvariantCulture);
+                    string name = c.ShortCompanyName?.Trim() ?? string.Empty;
+                    lookup._byId.TryAdd(id, c.DefaultSqlAccountProject ?? string.Empty);
+                    if (name.Length > 0)
                     {
-                        string id = c.CompanyID.ToString(CultureInfo.InvariantCulture);
-                        string name = c.ShortCompanyName?.Trim() ?? string.Empty;
-                        lookup._byId.TryAdd(id, c.DefaultSqlAccountProject ?? string.Empty);
-                        if (name.Length > 0)
-                        {
-                            lookup._shortNameById.TryAdd(id, name);
-                            lookup._byName.TryAdd(name, c.DefaultSqlAccountProject ?? string.Empty);
-                        }
+                        lookup._shortNameById.TryAdd(id, name);
+                        lookup._byName.TryAdd(name, c.DefaultSqlAccountProject ?? string.Empty);
                     }
-                    return lookup;
-                }
-
-                dynamic table = ws.ListObjects["CompaniesTable"];
-                dynamic? body = table.DataBodyRange;
-                if (body == null) return lookup;
-
-                var grid = TableGrid.Read(table, body);
-                if (grid == null) return lookup;
-
-                int idCol = grid.Col("Company ID");
-                int nameCol = grid.Col("Short Company Name");
-                int sqlCol = grid.Col("iJob SQL Account Project");
-                if (sqlCol < 1) return lookup;
-
-                for (int r = 1; r <= grid.RowCount; r++)
-                {
-                    string sql = grid.Text(r, sqlCol);
-                    string id = NormalizeId(grid.Text(r, idCol));
-                    string name = grid.Text(r, nameCol);
-                    if (id.Length > 0) lookup._byId.TryAdd(id, sql);
-                    if (id.Length > 0 && name.Length > 0) lookup._shortNameById.TryAdd(id, name.Trim());
-                    if (name.Length > 0) lookup._byName.TryAdd(name, sql);
                 }
             }
             catch (Exception ex)
             {
-                AppLogger.Warn($"[ProjectManager] Could not read CompaniesTable for SQL Account defaults: {ex.Message}");
+                AppLogger.Warn($"[ProjectManager] Could not load companies for SQL Account defaults: {ex.Message}");
             }
             return lookup;
         }

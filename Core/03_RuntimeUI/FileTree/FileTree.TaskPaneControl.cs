@@ -575,6 +575,7 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
             "claim" => "AI Import: Claim Receipt / Invoice",
             "vehicle" => "AI Import: Fuel & Compliance",
             "staff" => "AI Import: Staff ID / Permit / Leave",
+            "company" => "Upload: Company Certificates & Docs",
             "schedule" => "Upload: Schedule Sheet & Proof",
             _ => "AI Import & Upload"
         };
@@ -596,6 +597,7 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
             "claim" => "Drop Receipt / Invoice here to create a new claim\n(or drop onto a project folder below → 05_Claims)",
             "vehicle" => "Drop Fuel Statement / Compliance PDF here\nto add new odometer or compliance entries",
             "staff" => "Drop IC, Passport, Work Permit, License, or MC/Leave here\nto auto-extract and file under Staff Profile",
+            "company" => "Drop SSM, CIDB, SPAN, MOF, Bank Statement or LOA here\nto file under Companies/",
             "schedule" => "Drop Manual Schedule Sheet or Proof Photo here\n(auto-filed into YYYY / YYYY-MM / YYYY-MM-DD)",
             _ => "Drop files, folders, or .zip here\nto create a new entry"
         };
@@ -651,6 +653,7 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
             "schedule" => "Search date, staff ID or file…",
             "vehicle" => "Search plate, category or file…",
             "staff" => "Search staff ID, name or file…",
+            "company" => "Search company, category or file…",
             "claim" => "Search claim ID, PV or file…",
             _ => "Search project code or file…"
         };
@@ -1197,6 +1200,18 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
                 "4. BROWSING FILES\n" +
                 "   Double-click any file to open it read-only, or right-click → 'Jump to Row in Excel'.",
                 "How to Use Server Files — Staff Manager", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        if (string.Equals(_managerKey, "company", StringComparison.OrdinalIgnoreCase))
+        {
+            MessageBox.Show(this,
+                "1. BROWSING COMPANY FILES\n" +
+                "   The tree shows /srv/SKSB_Files/Companies/, one folder per company.\n\n" +
+                "2. UPLOADING\n" +
+                "   Drag & drop company certificates (SSM, CIDB, SPAN, MOF), bank statements or LOA into the upload drawer above to file them under Companies/.\n\n" +
+                "3. OPENING FILES\n" +
+                "   Double-click any file to open it read-only.",
+                "How to Use Server Files — Company Manager", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
         bool project = !string.Equals(_managerKey, "claim", StringComparison.OrdinalIgnoreCase);

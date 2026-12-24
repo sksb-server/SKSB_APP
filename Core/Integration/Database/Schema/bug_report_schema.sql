@@ -16,9 +16,19 @@ CREATE TABLE IF NOT EXISTS public.bug_reports (
     status            VARCHAR(30)  NOT NULL DEFAULT 'Open',
     dev_notes         TEXT         NOT NULL DEFAULT '',
     runtime_log_tail  TEXT         NOT NULL DEFAULT '',
+    category          VARCHAR(40)  NOT NULL DEFAULT '',
+    priority          VARCHAR(20)  NOT NULL DEFAULT 'Normal',
+    duplicate_of      BIGINT       NULL REFERENCES public.bug_reports(bug_id) ON DELETE SET NULL,
+    triaged_at        TIMESTAMPTZ  NULL,
     created_at        TIMESTAMPTZ  NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at        TIMESTAMPTZ  NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+-- Inbox sorting columns for existing deployments.
+ALTER TABLE public.bug_reports ADD COLUMN IF NOT EXISTS category     VARCHAR(40) NOT NULL DEFAULT '';
+ALTER TABLE public.bug_reports ADD COLUMN IF NOT EXISTS priority     VARCHAR(20) NOT NULL DEFAULT 'Normal';
+ALTER TABLE public.bug_reports ADD COLUMN IF NOT EXISTS duplicate_of BIGINT      NULL REFERENCES public.bug_reports(bug_id) ON DELETE SET NULL;
+ALTER TABLE public.bug_reports ADD COLUMN IF NOT EXISTS triaged_at   TIMESTAMPTZ  NULL;
 
 CREATE TABLE IF NOT EXISTS public.bug_report_attachments (
     attachment_id  BIGSERIAL PRIMARY KEY,
@@ -32,6 +42,9 @@ CREATE TABLE IF NOT EXISTS public.bug_report_attachments (
 
 CREATE INDEX IF NOT EXISTS ix_bug_reports_status_created
     ON public.bug_reports (status, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS ix_bug_reports_triage
+    ON public.bug_reports (status, priority, category, created_at DESC);
 
 CREATE INDEX IF NOT EXISTS ix_bug_report_attachments_bug_id
     ON public.bug_report_attachments (bug_id);

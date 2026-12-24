@@ -397,7 +397,7 @@ public record StaffDetails
 // 2b. STAFF SALARY HISTORY ("StaffSalaryTable"; editable write sheet backed by Salary_Increment Source Files)
 // =========================================================================
 
-[TablePolicy(HistoryGuard = true, PrimaryKeyHeader = "Salary ID", RequiredFileHeader = "Source File", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
+[TablePolicy(HistoryGuard = true, PrimaryKeyHeader = "Salary ID", RequiredFileHeader = "Source", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
 [ExcelTable("StaffSalaryTable")]
 public record StaffSalary : IStaffSourceFileRow, IReviewableRow
 {
@@ -473,7 +473,7 @@ public record StaffSalary : IStaffSourceFileRow, IReviewableRow
     public string Remarks { get; set; } = string.Empty;
 
     [JsonIgnore]
-    [ExcelColumn("Source File")]
+    [ExcelColumn("Source")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
     public string SourceFileDisplay { get; set; } = string.Empty;
 
@@ -496,7 +496,7 @@ public record StaffSalary : IStaffSourceFileRow, IReviewableRow
 // 2c. STAFF LEAVES ("StaffLeavesTable"; editable input sheet + SQL Payroll LV_APP mirror rows)
 // =========================================================================
 
-[TablePolicy(IsAdditive = true, PrimaryKeyHeader = "Leave ID", RequiredFileHeader = "Source File", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
+[TablePolicy(IsAdditive = true, PrimaryKeyHeader = "Leave ID", RequiredFileHeader = "Source", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
 [ExcelTable("StaffLeavesTable")]
 public record StaffLeave : IStaffSourceFileRow, IReviewableRow
 {
@@ -591,7 +591,7 @@ public record StaffLeave : IStaffSourceFileRow, IReviewableRow
     }
 
     [JsonIgnore]
-    [ExcelColumn("Source File")]
+    [ExcelColumn("Source")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
     public string SourceFileDisplay { get; set; } = string.Empty;
 
@@ -653,7 +653,7 @@ public abstract record StaffLicenseBase : IStaffSourceFileRow, IReviewableRow
     public decimal Cost { get; set; } = 0.00m;
 
     [JsonIgnore]
-    [ExcelColumn("Source File")]
+    [ExcelColumn("Source")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
     public string SourceFileDisplay { get; set; } = string.Empty;
 
@@ -668,7 +668,7 @@ public abstract record StaffLicenseBase : IStaffSourceFileRow, IReviewableRow
 // 3. VEHICLE LICENSES TABLE ("VehicleLicensesTable")
 // =========================================================================
 
-[TablePolicy(IsAdditive = true, HistoryGuard = true, PrimaryKeyHeader = "Vehicle License ID", RequiredFileHeader = "Source File", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
+[TablePolicy(IsAdditive = true, HistoryGuard = true, PrimaryKeyHeader = "Vehicle License ID", RequiredFileHeader = "Source", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
 [ExcelTable("VehicleLicensesTable")]
 public record VehicleLicense : StaffLicenseBase
 {
@@ -709,7 +709,7 @@ public record VehicleLicense : StaffLicenseBase
 // 4. SKILL LICENSES & TYPES ("SkillLicensesTable", "SkillLicenseTypesTable")
 // =========================================================================
 
-[TablePolicy(IsAdditive = true, HistoryGuard = true, PrimaryKeyHeader = "Skill License ID", RequiredFileHeader = "Source File", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
+[TablePolicy(IsAdditive = true, HistoryGuard = true, PrimaryKeyHeader = "Skill License ID", RequiredFileHeader = "Source", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
 [ExcelTable("SkillLicensesTable")]
 public record SkillLicense : StaffLicenseBase
 {
@@ -749,7 +749,7 @@ public record SkillLicense : StaffLicenseBase
 // 4b. WORK PERMITS ("WorkPermitsTable"; PLKS / foreign worker permits)
 // =========================================================================
 
-[TablePolicy(IsAdditive = true, HistoryGuard = true, PrimaryKeyHeader = "Permit ID", RequiredFileHeader = "Source File", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
+[TablePolicy(IsAdditive = true, HistoryGuard = true, PrimaryKeyHeader = "Permit ID", RequiredFileHeader = "Source", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.ApprovableRejectable)]
 [ExcelTable("WorkPermitsTable")]
 public record WorkPermit : StaffLicenseBase
 {

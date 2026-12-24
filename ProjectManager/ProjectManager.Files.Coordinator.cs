@@ -14,7 +14,7 @@ using SKSB_App.Core.WorkbookSave.SheetMapper;
 internal static class ProjectFilesCoordinator
 {
     internal const string ProjectCodeHeader = "Project Code";
-    internal const string FilesHeader = "Files";
+    internal const string FilesHeader = "Source";
 
     private static readonly object _sync = new();
     private static Dictionary<string, Dictionary<string, int>> _counts = new(StringComparer.OrdinalIgnoreCase);

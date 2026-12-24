@@ -2597,6 +2597,8 @@ WHERE {idCol} = @Id;", new { FileId = fileId, Id = rowId }, trans);
             AddText(diffs, "State", Text(row, "state"), local.State);
             AddText(diffs, "Credit Term", Text(row, "credit_term"), local.CreditTerm);
             AddText(diffs, "Notes", Text(row, "notes"), local.Notes);
+            AddText(diffs, "Document", Text(row, "document_path"), local.DocumentPath);
+            AddText(diffs, "Review Status", Text(row, "review_status"), local.ReviewStatus);
             return diffs;
         }
 
@@ -3136,6 +3138,10 @@ WHERE {idCol} = @Id;", new { FileId = fileId, Id = rowId }, trans);
         public DateTime? LastTxnDate { get; init; }
         public DateTime? ErpSyncedAt { get; init; }
         public string Notes { get; init; } = string.Empty;
+        public string DocumentPath { get; init; } = string.Empty;
+        public string ReviewStatus { get; init; } = "Pending_Review";
+        public string ReviewedBy { get; init; } = string.Empty;
+        public DateTime? ReviewedAt { get; init; }
         public DateTime? ExpectedUpdatedAt { get; init; }
     }
 
@@ -3232,6 +3238,10 @@ WHERE {idCol} = @Id;", new { FileId = fileId, Id = rowId }, trans);
         LastTxnDate = c.LastTxnDate?.ToDateTime(TimeOnly.MinValue),
         ErpSyncedAt = c.ErpSyncedAt,
         Notes = (c.Notes ?? string.Empty).Trim(),
+        DocumentPath = (c.DocumentPath ?? string.Empty).Trim(),
+        ReviewStatus = string.IsNullOrWhiteSpace(c.ReviewStatus) ? "Pending_Review" : c.ReviewStatus.Trim(),
+        ReviewedBy = (c.ReviewedBy ?? string.Empty).Trim(),
+        ReviewedAt = c.ReviewedAt,
         ExpectedUpdatedAt = ToConcurrencyToken(expectedUpdatedAt)
     };
 
@@ -3455,12 +3465,12 @@ WHERE EXISTS (SELECT 1 FROM unnest(dismissed_projects) AS x WHERE UPPER(TRIM(x))
     private const string CompanyColumns =
         "company_id, legal_company_name, short_company_name, default_sql_account_project, ar_code, ap_code, is_internal, is_customer, is_supplier, is_workshop, is_active, " +
         "category, brn, tin, contact_person, phone_primary, phone_secondary, email, address, postcode, city, state, credit_term, credit_limit, " +
-        "ar_outstanding, ap_outstanding, last_txn_date, erp_synced_at, notes, updated_at";
+        "ar_outstanding, ap_outstanding, last_txn_date, erp_synced_at, notes, document_path, review_status, reviewed_by, reviewed_at, updated_at";
 
     private const string CompanyValues =
         "@CompanyId, @LegalCompanyName, @ShortCompanyName, @DefaultSqlAccountProject, @ArCode, @ApCode, @IsInternal, @IsCustomer, @IsSupplier, @IsWorkshop, @IsActive, " +
         "@Category, @Brn, @Tin, @ContactPerson, @PhonePrimary, @PhoneSecondary, @Email, @Address, @Postcode, @City, @State, @CreditTerm, @CreditLimit, " +
-        "@ArOutstanding, @ApOutstanding, @LastTxnDate, @ErpSyncedAt, @Notes, clock_timestamp()";
+        "@ArOutstanding, @ApOutstanding, @LastTxnDate, @ErpSyncedAt, @Notes, @DocumentPath, @ReviewStatus, @ReviewedBy, @ReviewedAt, clock_timestamp()";
 
     private const string SqlCompanyInsert = "INSERT INTO company_master (" + CompanyColumns + ") VALUES (" + CompanyValues + ")";
 
@@ -3483,6 +3493,8 @@ WHERE EXISTS (SELECT 1 FROM unnest(dismissed_projects) AS x WHERE UPPER(TRIM(x))
             city = EXCLUDED.city, state = EXCLUDED.state, credit_term = EXCLUDED.credit_term, credit_limit = EXCLUDED.credit_limit,
             ar_outstanding = EXCLUDED.ar_outstanding, ap_outstanding = EXCLUDED.ap_outstanding, last_txn_date = EXCLUDED.last_txn_date,
             erp_synced_at = EXCLUDED.erp_synced_at, notes = EXCLUDED.notes,
+            document_path = EXCLUDED.document_path, review_status = EXCLUDED.review_status,
+            reviewed_by = EXCLUDED.reviewed_by, reviewed_at = EXCLUDED.reviewed_at,
             updated_at = GREATEST(clock_timestamp(), company_master.updated_at + INTERVAL '1 millisecond')";
 
     private const string SqlCompanyFullUpsert = SqlCompanyInsert + " ON CONFLICT (company_id) DO UPDATE SET" + SqlCompanyFullSetClause + ";";
@@ -3496,6 +3508,7 @@ WHERE EXISTS (SELECT 1 FROM unnest(dismissed_projects) AS x WHERE UPPER(TRIM(x))
             phone_secondary = @PhoneSecondary, email = @Email, address = @Address, postcode = @Postcode, city = @City, state = @State,
             credit_term = @CreditTerm, credit_limit = @CreditLimit, ar_outstanding = @ArOutstanding, ap_outstanding = @ApOutstanding,
             last_txn_date = @LastTxnDate, erp_synced_at = @ErpSyncedAt, notes = @Notes,
+            document_path = @DocumentPath, review_status = @ReviewStatus, reviewed_by = @ReviewedBy, reviewed_at = @ReviewedAt,
             updated_at = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond')
         WHERE company_id = @CompanyId
           AND ABS(EXTRACT(EPOCH FROM (updated_at - @ExpectedUpdatedAt))) < 0.001;";
@@ -4067,6 +4080,10 @@ ALTER TABLE company_master ADD COLUMN IF NOT EXISTS ap_outstanding  NUMERIC(15,2
 ALTER TABLE company_master ADD COLUMN IF NOT EXISTS last_txn_date   DATE;
 ALTER TABLE company_master ADD COLUMN IF NOT EXISTS erp_synced_at   TIMESTAMPTZ;
 ALTER TABLE company_master ADD COLUMN IF NOT EXISTS notes           TEXT          NOT NULL DEFAULT '';
+ALTER TABLE company_master ADD COLUMN IF NOT EXISTS document_path   TEXT          NOT NULL DEFAULT '';
+ALTER TABLE company_master ADD COLUMN IF NOT EXISTS review_status   VARCHAR(30)   NOT NULL DEFAULT 'Pending_Review';
+ALTER TABLE company_master ADD COLUMN IF NOT EXISTS reviewed_by     VARCHAR(100)  NOT NULL DEFAULT '';
+ALTER TABLE company_master ADD COLUMN IF NOT EXISTS reviewed_at     TIMESTAMPTZ   NULL;
 UPDATE company_master SET is_internal = TRUE, is_active = TRUE
  WHERE company_id BETWEEN 1 AND 14 AND (is_internal IS DISTINCT FROM TRUE OR is_active IS DISTINCT FROM TRUE);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_company_master_ar_code ON company_master (ar_code) WHERE COALESCE(ar_code, '') <> '';
@@ -4084,7 +4101,13 @@ CREATE TABLE IF NOT EXISTS company_bank_accounts (
     is_active    BOOLEAN      NOT NULL DEFAULT TRUE,
     updated_at   TIMESTAMPTZ  NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
-CREATE UNIQUE INDEX IF NOT EXISTS ux_company_bank_accounts_key ON company_bank_accounts (company_id, source_role, account_no);", transaction: trans);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_company_bank_accounts_key ON company_bank_accounts (company_id, source_role, account_no);
+ALTER TABLE company_bank_accounts ADD COLUMN IF NOT EXISTS is_primary      BOOLEAN      NOT NULL DEFAULT FALSE;
+ALTER TABLE company_bank_accounts ADD COLUMN IF NOT EXISTS proof_file_path TEXT         NOT NULL DEFAULT '';
+ALTER TABLE company_bank_accounts ADD COLUMN IF NOT EXISTS review_status   VARCHAR(30)  NOT NULL DEFAULT 'Pending_Review';
+ALTER TABLE company_bank_accounts ADD COLUMN IF NOT EXISTS reviewed_by     VARCHAR(100) NOT NULL DEFAULT '';
+ALTER TABLE company_bank_accounts ADD COLUMN IF NOT EXISTS reviewed_at     TIMESTAMPTZ  NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS ux_company_bank_accounts_one_primary ON company_bank_accounts (company_id) WHERE is_primary = TRUE AND is_active = TRUE;", transaction: trans);
     }
 
     // =========================================================================

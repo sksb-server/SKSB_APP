@@ -17,8 +17,9 @@ using SKSB_App.Core.WorkbookSave.SheetMapper;
 /// </summary>
 internal static class ClaimFilesCoordinator
 {
-    public const string ReceiptHeader = "Claim Files";
+    public const string ReceiptHeader = "Source";
     public const string LegacyReceiptHeader = "Receipt File";
+    public const string LegacyClaimFilesHeader = "Claim Files";
     public const string PendingLabel = FileButtonCellStyler.PendingLabel;
     public const string AttachLabel = FileButtonCellStyler.AttachLabel;
     public const string SourceImport = "ClaimImport";
@@ -33,6 +34,7 @@ internal static class ClaimFilesCoordinator
         if (string.IsNullOrWhiteSpace(header)) return false;
         string n = TableMapper.NormalizeHeader(header);
         return string.Equals(n, TableMapper.NormalizeHeader(ReceiptHeader), StringComparison.OrdinalIgnoreCase)
+            || string.Equals(n, TableMapper.NormalizeHeader(LegacyClaimFilesHeader), StringComparison.OrdinalIgnoreCase)
             || string.Equals(n, TableMapper.NormalizeHeader(LegacyReceiptHeader), StringComparison.OrdinalIgnoreCase);
     }
 
@@ -169,14 +171,16 @@ internal static class ClaimFilesCoordinator
         try
         {
             dynamic lo = ws.ListObjects[tableName];
-            bool hasPrimary = false, hasLegacy = false;
+            bool hasPrimary = false;
+            string? legacy = null;
             foreach (dynamic col in lo.ListColumns)
             {
-                string n = Convert.ToString(col.Name) ?? string.Empty;
-                if (string.Equals(n.Trim(), ReceiptHeader, StringComparison.OrdinalIgnoreCase)) hasPrimary = true;
-                else if (string.Equals(n.Trim(), LegacyReceiptHeader, StringComparison.OrdinalIgnoreCase)) hasLegacy = true;
+                string n = (Convert.ToString(col.Name) ?? string.Empty).Trim();
+                if (string.Equals(n, ReceiptHeader, StringComparison.OrdinalIgnoreCase)) hasPrimary = true;
+                else if (legacy == null && (string.Equals(n, LegacyClaimFilesHeader, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(n, LegacyReceiptHeader, StringComparison.OrdinalIgnoreCase))) legacy = n;
             }
-            if (!hasPrimary && hasLegacy) header = LegacyReceiptHeader;
+            if (!hasPrimary && legacy != null) header = legacy;
         }
         catch (Exception ex)
         {

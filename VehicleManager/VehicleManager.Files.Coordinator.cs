@@ -16,7 +16,7 @@ using SKSB_App.Core.WorkbookSave.SheetMapper;
 /// </summary>
 internal static class OdometerFilesCoordinator
 {
-    public const string SourceFileHeader = "Source File";
+    public const string SourceFileHeader = "Source";
     public const string PendingLabel = FileButtonCellStyler.PendingLabel;
     public const string AttachLabel = FileButtonCellStyler.AttachLabel;
     public const string SourceFuelImport = "FuelImport";
