@@ -544,7 +544,7 @@ internal static class ServerSyncCommands
 
         const string selectSql =
             "SELECT COALESCE(payroll_dockey, leave_id) AS doc_key, staff_id, leave_date, leave_type, leave_day, COALESCE(description, '') AS description " +
-            "FROM staff_leaves WHERE leave_date = @D";
+            "FROM staff_leaves WHERE leave_date <= @D AND COALESCE(leave_end_date, leave_date) >= @D";
         const string orderSql = " ORDER BY staff_id, COALESCE(payroll_dockey, leave_id);";
 
         try

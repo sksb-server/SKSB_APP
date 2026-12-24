@@ -1,6 +1,17 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.6.13",
+        "date":  "2026-12-24",
+        "notes":  [
+                      "Schedule Manager: Add \u0027+ Add Team Slot\u0027 for separate teams on the same project",
+                      "Schedule Manager: Keep each team\u0027s own Team Leader and fix \u003e10 worker / \u003e4 vehicle team expansion",
+                      "Schedule Manager: Updated schedule board printing layout",
+                      "Staff Manager: Added \u0027Date To\u0027 support for multi-day staff leaves",
+                      "Company \u0026 Project Manager: Improved company ID/name dropdown list syncing"
+                  ]
+    },
+    {
         "version":  "1.6.12",
         "date":  "2026-12-24",
         "notes":  [

@@ -1185,11 +1185,14 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
                 staff_id       BIGINT NOT NULL,
                 leave_date     DATE NOT NULL,
                 leave_type     VARCHAR(64) NOT NULL,
+                leave_end_date DATE NULL,
                 leave_day      NUMERIC(5,2) NOT NULL DEFAULT 1.0,
                 description    TEXT DEFAULT '',
                 updated_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
-            CREATE INDEX IF NOT EXISTS ix_staff_leaves_leave_date ON staff_leaves (leave_date);", transaction: trans);
+            ALTER TABLE staff_leaves ADD COLUMN IF NOT EXISTS leave_end_date DATE NULL;
+            CREATE INDEX IF NOT EXISTS ix_staff_leaves_leave_date ON staff_leaves (leave_date);
+            CREATE INDEX IF NOT EXISTS ix_staff_leaves_leave_end_date ON staff_leaves (leave_end_date);", transaction: trans);
 
         // Manual (Staff Manager-entered) leaves are keyed by leave_id, payroll mirrors by payroll_dockey: keep manual
         // leave_ids at/above the floor so COALESCE(payroll_dockey, leave_id) never collides with a DOCKEY.
@@ -1292,7 +1295,8 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
         conn.Execute(@"
             ALTER TABLE IF EXISTS staff_leaves ADD COLUMN IF NOT EXISTS status VARCHAR(32) NOT NULL DEFAULT 'Approved';
             ALTER TABLE IF EXISTS staff_leaves ADD COLUMN IF NOT EXISTS approved_by VARCHAR(120) NOT NULL DEFAULT '';
-            ALTER TABLE IF EXISTS staff_leaves ADD COLUMN IF NOT EXISTS approved_date DATE NULL;", transaction: trans);
+            ALTER TABLE IF EXISTS staff_leaves ADD COLUMN IF NOT EXISTS approved_date DATE NULL;
+            ALTER TABLE IF EXISTS staff_leaves ADD COLUMN IF NOT EXISTS leave_end_date DATE NULL;", transaction: trans);
 
         // Built-in skill license types for HR folders (CIDB green card, NIOSH safety passport).
         conn.Execute(@"
@@ -1972,6 +1976,7 @@ WHERE {idCol} = @Id;", new { FileId = fileId, Id = rowId }, trans);
         public long LeaveId { get; init; }
         public long StaffId { get; init; }
         public DateTime LeaveDate { get; init; }
+        public DateTime? LeaveEndDate { get; init; }
         public string LeaveType { get; init; } = string.Empty;
         public decimal LeaveDay { get; init; }
         public string Description { get; init; } = string.Empty;
@@ -1987,6 +1992,7 @@ WHERE {idCol} = @Id;", new { FileId = fileId, Id = rowId }, trans);
         LeaveId = l.LeaveID,
         StaffId = l.StaffID,
         LeaveDate = l.LeaveDate.ToDateTime(TimeOnly.MinValue),
+        LeaveEndDate = l.LeaveEndDate.HasValue && l.LeaveEndDate.Value > l.LeaveDate ? l.LeaveEndDate.Value.ToDateTime(TimeOnly.MinValue) : (DateTime?)null,
         LeaveType = Clip(l.LeaveType, 64),
         LeaveDay = decimal.Round(l.LeaveDay, 2, MidpointRounding.AwayFromZero),
         Description = (l.Description ?? string.Empty).Trim(),
@@ -1999,11 +2005,12 @@ WHERE {idCol} = @Id;", new { FileId = fileId, Id = rowId }, trans);
 
     private static bool IsPayrollLeave(StaffLeave l) => l.PayrollDocKey is > 0 && l.PayrollDocKey == l.LeaveID;
     private static bool IsValidManualLeave(StaffLeave l) =>
-        l != null && !IsPayrollLeave(l) && l.StaffID > 0 && l.LeaveDay > 0m && !string.IsNullOrWhiteSpace(l.LeaveType);
+        l != null && !IsPayrollLeave(l) && l.StaffID > 0 && l.LeaveDay > 0m && !string.IsNullOrWhiteSpace(l.LeaveType)
+        && !(l.LeaveEndDate.HasValue && l.LeaveEndDate.Value < l.LeaveDate);
 
     private const string SqlStaffLeaveInsertNewId = @"
-        INSERT INTO staff_leaves (leave_id, payroll_dockey, staff_id, leave_date, leave_type, leave_day, description, status, review_status, approved_by, approved_date, updated_at)
-        VALUES (nextval(pg_get_serial_sequence('staff_leaves', 'leave_id')), NULL, @StaffId, @LeaveDate, @LeaveType, @LeaveDay, @Description, @Status, @ReviewStatus, @ApprovedBy, @ApprovedDate, clock_timestamp());";
+        INSERT INTO staff_leaves (leave_id, payroll_dockey, staff_id, leave_date, leave_end_date, leave_type, leave_day, description, status, review_status, approved_by, approved_date, updated_at)
+        VALUES (nextval(pg_get_serial_sequence('staff_leaves', 'leave_id')), NULL, @StaffId, @LeaveDate, @LeaveEndDate, @LeaveType, @LeaveDay, @Description, @Status, @ReviewStatus, @ApprovedBy, @ApprovedDate, clock_timestamp());";
 
     /// <summary>
     /// Manual rows only (never touches a payroll-mirrored row sharing the leave_id). Never inserts a client-chosen
@@ -2013,6 +2020,7 @@ WHERE {idCol} = @Id;", new { FileId = fileId, Id = rowId }, trans);
         UPDATE staff_leaves SET
             staff_id    = @StaffId,
             leave_date  = @LeaveDate,
+            leave_end_date = @LeaveEndDate,
             leave_type  = @LeaveType,
             leave_day   = @LeaveDay,
             description = @Description,
@@ -2037,6 +2045,7 @@ WHERE {idCol} = @Id;", new { FileId = fileId, Id = rowId }, trans);
         UPDATE staff_leaves SET
             staff_id    = @StaffId,
             leave_date  = @LeaveDate,
+            leave_end_date = @LeaveEndDate,
             leave_type  = @LeaveType,
             leave_day   = @LeaveDay,
             description = @Description,

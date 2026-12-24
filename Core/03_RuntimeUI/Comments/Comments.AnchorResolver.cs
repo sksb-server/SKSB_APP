@@ -38,7 +38,7 @@ public static class CommentAnchorResolver
         ["VehicleLicensesTable"] = F(new[] { "License ID" }, new[] { "Staff ID", "License Class" }, new[] { "Staff ID", "Staff Name", "License Class" }),
         ["SkillLicensesTable"] = F(new[] { "Skill License ID", "License ID" }, new[] { "Staff ID", "Skill Type" }, new[] { "Staff ID", "Staff Name", "Skill Type" }),
         ["StaffSalaryTable"] = F(new[] { "Salary ID" }, new[] { "Staff ID", "Effective Date" }, new[] { "Staff ID", "Effective Date" }),
-        ["StaffLeavesTable"] = F(new[] { "Leave ID", "DocKey" }, new[] { "Staff ID", "Start Date" }, new[] { "Staff ID", "Start Date" }),
+        ["StaffLeavesTable"] = F(new[] { "Leave ID", "DocKey" }, new[] { "Staff ID", "Date From", "Start Date" }, new[] { "Staff ID", "Date From", "Start Date" }),
         // Vehicle
         ["AllVehiclesTable"] = P(new[] { "Vehicle Plate" }, new[] { "Vehicle Plate", "Vehicle Model", "Vehicle Type" }),
         ["MaintenancesTable"] = P(new[] { "Maintenance ID" }, new[] { "Maintenance ID", "Vehicle Plate" }, "Maintenance #"),

@@ -97,12 +97,15 @@ public static partial class ServerDispatcher
             payroll_dockey BIGINT UNIQUE,
             staff_id       BIGINT NOT NULL,
             leave_date     DATE NOT NULL,
+            leave_end_date DATE NULL,
             leave_type     VARCHAR(64) NOT NULL,
             leave_day      NUMERIC(5,2) NOT NULL DEFAULT 1.0,
             description    TEXT DEFAULT '',
             updated_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
+        ALTER TABLE IF EXISTS staff_leaves ADD COLUMN IF NOT EXISTS leave_end_date DATE NULL;
         CREATE INDEX IF NOT EXISTS ix_staff_leaves_leave_date ON staff_leaves (leave_date);
+        CREATE INDEX IF NOT EXISTS ix_staff_leaves_leave_end_date ON staff_leaves (leave_end_date);
 
         ALTER TABLE daily_project_schedules ADD COLUMN IF NOT EXISTS team_leader_staff_id BIGINT;
         ALTER TABLE worker_preferences ADD COLUMN IF NOT EXISTS home_store VARCHAR(50) NOT NULL DEFAULT 'Auto';

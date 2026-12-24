@@ -315,13 +315,13 @@ public record ProjectDetails
     // Optional column: required on GeneralProjectsTable, absent on InternalProjectsTable.
     // Category-aware 'SQL Account Project' defaults are applied by ProjectManager's sheet-change observer.
     [ExcelColumn("Company ID", isRequired: false)]
-    [ColumnRule("CompaniesTable[Company ID]", IsRequired = true)]
-    [ColumnSync("Company Name", "CompaniesTable[Company ID]", "CompaniesTable[Short Company Name]")]
+    [ColumnRule("CompanyIDList", IsRequired = true)]
+    [ColumnSync("Company Name", "CompanyIDList", "CompanyNameList")]
     public long CompanyID { get; set; }
 
     [ExcelColumn("Company Name")]
-    [ColumnRule("CompaniesTable[Short Company Name]", IsRequired = false)]
-    [ColumnSync("Company ID", "CompaniesTable[Short Company Name]", "CompaniesTable[Company ID]")]
+    [ColumnRule("CompanyNameList", IsRequired = false)]
+    [ColumnSync("Company ID", "CompanyNameList", "CompanyIDList")]
     public string CompanyName { get; set; } = string.Empty;
 
     [ExcelColumn("SQL Account Project", isRequired: false)]

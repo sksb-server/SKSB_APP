@@ -127,6 +127,7 @@ public static class ServerSyncCommands
         RowDelta.Norm(l.LeaveID),
         RowDelta.Norm(l.StaffID),
         RowDelta.Norm(l.LeaveDate),
+        RowDelta.Norm(l.LeaveEndDate),
         RowDelta.Norm(l.LeaveType),
         RowDelta.Norm(l.LeaveDay),
         RowDelta.Norm(l.Description),
@@ -162,6 +163,7 @@ public static class ServerSyncCommands
     private static string StaffLeaveCoreFingerprint(StaffLeave l) => RowDelta.JoinFields(
         RowDelta.Norm(l.StaffID),
         RowDelta.Norm(l.LeaveDate),
+        RowDelta.Norm(l.LeaveEndDate),
         RowDelta.Norm(l.LeaveType),
         RowDelta.Norm(l.LeaveDay),
         l.Status.ToString());
@@ -185,7 +187,7 @@ public static class ServerSyncCommands
 
     /// <summary>Every leave field except the approval state / trail (Unapproved, Pending_Claims, Approved and Rejected are equivalent here).</summary>
     private static string LeaveDataFingerprint(StaffLeave l) => RowDelta.JoinFields(
-        RowDelta.Norm(l.StaffID), RowDelta.Norm(l.LeaveDate), RowDelta.Norm(l.LeaveType), RowDelta.Norm(l.LeaveDay), RowDelta.Norm(l.Description));
+        RowDelta.Norm(l.StaffID), RowDelta.Norm(l.LeaveDate), RowDelta.Norm(l.LeaveEndDate), RowDelta.Norm(l.LeaveType), RowDelta.Norm(l.LeaveDay), RowDelta.Norm(l.Description));
 
     private static void CaptureApprovalBaselines(List<StaffRecord> serverList)
     {
@@ -881,13 +883,15 @@ public static class ServerSyncCommands
                 ? StaffLeaveStatus.Pending_Claims : StaffLeaveStatus.Unapproved;
         else if (!Enum.TryParse<StaffLeaveStatus>(statusText, true, out st))
             st = StaffLeaveStatus.Approved;
+        var leaveDate = lr.leave_date != null ? DateOnly.FromDateTime((DateTime)lr.leave_date) : DateOnly.FromDateTime(DateTime.Today);
         return WithSourceFile(new StaffLeave
     {
         LeaveID = lr.payroll_dockey != null ? Convert.ToInt64(lr.payroll_dockey) : (lr.leave_id != null ? Convert.ToInt64(lr.leave_id) : 0),
         PayrollDocKey = lr.payroll_dockey != null ? Convert.ToInt64(lr.payroll_dockey) : (long?)null,
         StaffID = Convert.ToInt64(lr.staff_id),
         StaffName = staffName,
-        LeaveDate = lr.leave_date != null ? DateOnly.FromDateTime((DateTime)lr.leave_date) : DateOnly.FromDateTime(DateTime.Today),
+        LeaveDate = leaveDate,
+        LeaveEndDate = ToNullableDateOnly(ServerSyncHelper.Col((object)lr, "leave_end_date")) ?? leaveDate,
         LeaveType = PayrollLeaveMapper.MapStatus((string)(lr.leave_type ?? string.Empty)).ToString(),
         LeaveDay = lr.leave_day != null ? Convert.ToDecimal(lr.leave_day) : 1m,
         Description = (string)(lr.description ?? string.Empty),

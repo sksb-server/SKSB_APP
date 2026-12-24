@@ -24,53 +24,33 @@ internal static class BoardPrinter
         {
             dynamic xlApp = ExcelDnaUtil.Application;
             object? wbObj = xlApp.ActiveWorkbook;
-            // Print the Duty Schedule when it is the active sheet; otherwise the Daily Schedule.
-            bool isDuty = false;
-            object? wsObj = null;
+            object? projectBoard = null, dutyBoard = null;
             if (wbObj != null)
             {
-                try
-                {
-                    object? active = ((dynamic)wbObj).ActiveSheet;
-                    if (active != null && ScheduleBoardMapper.IsDutyBoardSheet(active)) { wsObj = active; isDuty = true; }
-                }
-                catch { }
-                wsObj ??= (object?)SheetMapperHelper.ResolveSheetSafely(wbObj, ScheduleBoardMapper.SheetAliases, ScheduleBoardMapper.DefaultSheetName);
+                projectBoard = SheetMapperHelper.ResolveSheetSafely(wbObj, ScheduleBoardMapper.SheetAliases, ScheduleBoardMapper.DefaultSheetName);
+                dutyBoard = SheetMapperHelper.ResolveSheetSafely(wbObj, ScheduleBoardMapper.DutySheetAliases, ScheduleBoardMapper.DutyDefaultSheetName);
             }
-            if (wbObj == null || wsObj == null)
+            if (wbObj == null || (projectBoard == null && dutyBoard == null))
             {
                 MessageBox.Show("The 'Project Schedule' sheet was not found in the active workbook.", "Print Schedule", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
-            dynamic wb = wbObj;
 
-            DateOnly date = ScheduleBoardMapper.ReadDate(wsObj) ?? DateOnly.FromDateTime(DateTime.Today);
+            DateOnly date = (projectBoard != null ? ScheduleBoardMapper.ReadDate(projectBoard) : null)
+                ?? (dutyBoard != null ? ScheduleBoardMapper.ReadDate(dutyBoard) : null)
+                ?? DateOnly.FromDateTime(DateTime.Today);
 
             Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "SKSB_Print"));
-            pdfPath = Path.Combine(Path.GetTempPath(), "SKSB_Print", $"{(isDuty ? "Duty" : "Project")}_Schedule_{date:yyyy-MM-dd}_{DateTime.Now:HHmmss}.pdf");
+            pdfPath = Path.Combine(Path.GetTempPath(), "SKSB_Print", $"Schedule_{date:yyyy-MM-dd}_{DateTime.Now:HHmmss}.pdf");
 
-            Arrow.HideAll();
-
-            using var state = new ExcelPrintState(xlApp, wb);
-            try
-            {
-                state.Freeze();
-                using var prep = new SheetPrintPrep(xlApp, wsObj, date);
-                prep.Apply();
-                ((dynamic)wsObj).ExportAsFixedFormat(0, pdfPath, 0, true, false, Type.Missing, Type.Missing, false);
-            }
-            finally
-            {
-                state.Restore();
-            }
+            if (!TryExportCombinedSchedulePdf(wbObj, projectBoard, dutyBoard, pdfPath, includeEmptyPrimary: true))
+                throw new InvalidOperationException("The schedule PDF could not be generated.");
 
             Process.Start(new ProcessStartInfo(pdfPath) { UseShellExecute = true });
             try { ArchiveCurrentBoardsToServerFiles(date); }
             catch (Exception archiveEx) { AppLogger.Warn($"[BoardPrinter] Schedule PDF archive skipped: {archiveEx.Message}"); }
             AppLogger.Info($"[BoardPrinter] Exported schedule PDF: {pdfPath}");
-            SheetOperations.ShowStatusConfirmation(isDuty
-                ? $"Duty Schedule PDF opened ({date:dd MMM yyyy})."
-                : $"Project Schedule PDF opened ({date:dd MMM yyyy}).");
+            SheetOperations.ShowStatusConfirmation($"Schedule PDF opened ({date:dd MMM yyyy}).");
         }
         catch (Exception ex)
         {
@@ -136,32 +116,36 @@ internal static class BoardPrinter
     }
 
     /// <summary>
-    /// Exports the Project and/or Duty board into one multi-page PDF (one page per populated board). Silent: failures are
-    /// logged, never shown. Returns false when neither board has printable content or the export fails.
+    /// Renders Project Schedule, Duty Schedule (when present) and a compact 3-row Staff Leaves table onto one temporary
+    /// A4 landscape sheet and exports it as a single-page PDF. Silent: failures are logged, never shown. Returns false
+    /// when nothing is printable (unless <paramref name="includeEmptyPrimary"/>) or the export fails.
     /// </summary>
-    internal static bool TryExportCombinedSchedulePdf(object wbObj, object? projectBoardObj, object? dutyBoardObj, string outputPdfPath)
+    internal static bool TryExportCombinedSchedulePdf(object wbObj, object? projectBoardObj, object? dutyBoardObj, string outputPdfPath, bool includeEmptyPrimary = false)
     {
         dynamic xlApp = ExcelDnaUtil.Application;
         dynamic wb = wbObj;
         object? originalActiveSheet = null;
-        var preps = new List<SheetPrintPrep>();
+        dynamic? tempWs = null;
         ExcelPrintState? state = null;
         try
         {
-            var included = new List<(object Sheet, DateOnly Date)>();
-            if (projectBoardObj != null)
+            DateOnly? projDate = projectBoardObj != null ? ScheduleBoardMapper.ReadDate(projectBoardObj) : null;
+            DateOnly? dutyDate = dutyBoardObj != null ? ScheduleBoardMapper.ReadDate(dutyBoardObj) : null;
+            DateOnly date = projDate ?? dutyDate ?? DateOnly.FromDateTime(DateTime.Today);
+
+            var projSlots = projectBoardObj != null
+                ? ScheduleBoardMapper.Read(projectBoardObj, projDate ?? date) : new List<DailyProjectSchedule>();
+            var dutySlots = dutyBoardObj != null
+                ? ScheduleBoardMapper.Read(dutyBoardObj, dutyDate ?? date) : new List<DailyProjectSchedule>();
+
+            bool includeProject = projectBoardObj != null && projSlots.Any(HasPrintableProjectContent);
+            bool includeDuty = dutyBoardObj != null && dutySlots.Any(HasPrintableDutyContent);
+            if (includeEmptyPrimary && !includeProject && !includeDuty)
             {
-                DateOnly date = ScheduleBoardMapper.ReadDate(projectBoardObj) ?? DateOnly.FromDateTime(DateTime.Today);
-                var slots = ScheduleBoardMapper.Read(projectBoardObj, date);
-                if (slots.Any(HasPrintableProjectContent)) included.Add((projectBoardObj, date));
+                if (projectBoardObj != null) includeProject = true;
+                else if (dutyBoardObj != null) includeDuty = true;
             }
-            if (dutyBoardObj != null)
-            {
-                DateOnly date = ScheduleBoardMapper.ReadDate(dutyBoardObj) ?? DateOnly.FromDateTime(DateTime.Today);
-                var slots = ScheduleBoardMapper.Read(dutyBoardObj, date);
-                if (slots.Any(HasPrintableDutyContent)) included.Add((dutyBoardObj, date));
-            }
-            if (included.Count == 0) return false;
+            if (!includeProject && !includeDuty) return false;
 
             string? dir = Path.GetDirectoryName(outputPdfPath);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
@@ -172,25 +156,109 @@ internal static class BoardPrinter
             state = new ExcelPrintState(xlApp, wb);
             state.Freeze();
 
-            foreach (var (sheet, date) in included)
+            tempWs = wb.Worksheets.Add(Type.Missing, wb.Worksheets[wb.Worksheets.Count]);
+            tempWs.Name = "__SKSB_Print_" + Guid.NewGuid().ToString("N")[..8];
+
+            int projSlotCount = projSlots.Count > 0 ? projSlots.Max(s => s.SlotIndex) + 1 : (includeProject ? 1 : 0);
+            int dutySlotCount = dutySlots.Count > 0 ? dutySlots.Max(s => s.SlotIndex) + 1 : (includeDuty ? 1 : 0);
+            int maxSlotCount = Math.Max(1, Math.Max(projSlotCount, dutySlotCount));
+            int copyLastCol = ScheduleBoardMapper.SlotColumn(maxSlotCount - 1) + 3;
+            int printLastCol = ScheduleBoardMapper.SlotColumn(maxSlotCount - 1) + 1;
+
+            // Column widths: widest of the included boards.
+            for (int c = 1; c <= copyLastCol; c++)
             {
-                var prep = new SheetPrintPrep(xlApp, sheet, date);
-                preps.Add(prep);
-                prep.Apply();
+                double w = 0;
+                if (includeProject) try { w = Math.Max(w, (double)((dynamic)projectBoardObj!).Columns[c].ColumnWidth); } catch { }
+                if (includeDuty) try { w = Math.Max(w, (double)((dynamic)dutyBoardObj!).Columns[c].ColumnWidth); } catch { }
+                if (w > 0) try { tempWs.Columns[c].ColumnWidth = w; } catch { }
             }
 
-            if (included.Count == 1)
+            int nextRow = 1;
+            if (includeProject)
             {
-                ((dynamic)included[0].Sheet).ExportAsFixedFormat(0, outputPdfPath, 0, true, false, Type.Missing, Type.Missing, false);
+                bool dayData = projSlots.Any(s => s.Shift == Shifts.Morning);
+                bool nightData = projSlots.Any(s => s.Shift == Shifts.Night);
+                int lastRow = nightData ? 34 : 18;
+                CopyRangeValuesAndFormats(xlApp, projectBoardObj!, 1, lastRow, copyLastCol, tempWs, 1);
+                if (!dayData && nightData) try { tempWs.Rows["4:19"].Hidden = true; } catch { }
+                nextRow = lastRow + 1;
             }
-            else
+
+            if (includeDuty)
             {
-                foreach (var (sheet, _) in included)
-                    try { if (((dynamic)sheet).Visible != -1) ((dynamic)sheet).Visible = -1; } catch { }
-                ((dynamic)included[0].Sheet).Select(true);
-                ((dynamic)included[1].Sheet).Select(false);
-                ((dynamic)included[0].Sheet).ExportAsFixedFormat(0, outputPdfPath, 0, true, false, Type.Missing, Type.Missing, false);
+                bool dayData = dutySlots.Any(s => s.Shift == Shifts.Morning);
+                bool nightData = dutySlots.Any(s => s.Shift == Shifts.Night);
+                int lastRow = nightData ? 34 : 18;
+                if (includeProject)
+                {
+                    try { tempWs.Rows[nextRow].RowHeight = 8; } catch { }
+                    int bannerRow = nextRow + 1;
+                    try
+                    {
+                        dynamic banner = tempWs.Range[tempWs.Cells[bannerRow, 1], tempWs.Cells[bannerRow, printLastCol]];
+                        banner.Merge();
+                        banner.Value2 = "  Duty Schedule";
+                        banner.Interior.Color = 0xF0E8E2;
+                        banner.Font.Bold = true;
+                        banner.Font.Size = 10;
+                        banner.HorizontalAlignment = -4131;
+                        banner.VerticalAlignment = -4108;
+                        banner.BorderAround(1, 2);
+                        tempWs.Rows[bannerRow].RowHeight = 18;
+                    }
+                    catch (Exception ex) { AppLogger.Warn($"[BoardPrinter] Duty banner failed: {ex.Message}"); }
+                    int dutyDestStart = bannerRow + 1;
+                    CopyRangeValuesAndFormats(xlApp, dutyBoardObj!, 4, lastRow, copyLastCol, tempWs, dutyDestStart);
+                    if (!dayData && nightData) try { tempWs.Rows[$"{dutyDestStart}:{dutyDestStart + 15}"].Hidden = true; } catch { }
+                    nextRow = dutyDestStart + (lastRow - 4) + 1;
+                }
+                else
+                {
+                    CopyRangeValuesAndFormats(xlApp, dutyBoardObj!, 1, lastRow, copyLastCol, tempWs, 1);
+                    if (!dayData && nightData) try { tempWs.Rows["4:19"].Hidden = true; } catch { }
+                    nextRow = lastRow + 1;
+                }
             }
+
+            // Staff Leaves: spacer + exactly 3 rows.
+            try { tempWs.Rows[nextRow].RowHeight = 8; } catch { }
+            int leaveStart = nextRow + 1;
+            WriteLeavesTable(tempWs, leaveStart, maxSlotCount, date);
+            nextRow = leaveStart + 3;
+
+            for (int slot = 0; slot < maxSlotCount; slot++)
+            {
+                try { tempWs.Columns[ScheduleBoardMapper.SlotColumn(slot) + 2].Hidden = true; } catch { }
+                try { tempWs.Columns[ScheduleBoardMapper.SlotColumn(slot) + 3].Hidden = true; } catch { }
+            }
+
+            try { xlApp.PrintCommunication = false; } catch { }
+            try
+            {
+                dynamic ps = tempWs.PageSetup;
+                ps.PrintArea = $"$A$1:${ScheduleBoardMapper.ColumnLetter(printLastCol)}{nextRow - 1}";
+                ps.Orientation = 2;
+                ps.PaperSize = 9;
+                ps.Zoom = false;
+                ps.FitToPagesWide = 1;
+                ps.FitToPagesTall = 1;
+                ps.CenterHorizontally = true;
+                ps.CenterVertically = false;
+                ps.PrintComments = -4142;
+                ps.LeftMargin = xlApp.InchesToPoints(0.3);
+                ps.RightMargin = xlApp.InchesToPoints(0.3);
+                ps.TopMargin = xlApp.InchesToPoints(0.35);
+                ps.BottomMargin = xlApp.InchesToPoints(0.35);
+                ps.HeaderMargin = xlApp.InchesToPoints(0.2);
+                ps.FooterMargin = xlApp.InchesToPoints(0.2);
+            }
+            finally
+            {
+                try { xlApp.PrintCommunication = true; } catch { }
+            }
+
+            tempWs.ExportAsFixedFormat(0, outputPdfPath, 0, true, false, Type.Missing, Type.Missing, false);
         }
         catch (Exception ex)
         {
@@ -198,13 +266,117 @@ internal static class BoardPrinter
         }
         finally
         {
-            // Always ungroup first so restoring page setup / columns affects a single sheet at a time.
-            if (originalActiveSheet != null) try { ((dynamic)originalActiveSheet).Select(true); } catch { }
-            foreach (var prep in preps) prep.Dispose();
+            if (originalActiveSheet != null) try { ((dynamic)originalActiveSheet).Activate(); } catch { }
+            if (tempWs != null) try { tempWs.Delete(); } catch { }
             state?.Restore();
             state?.Dispose();
         }
         return File.Exists(outputPdfPath);
+    }
+
+    /// <summary>Copies rows (formats, borders, merges, then plain values) from a board sheet to the temp sheet.</summary>
+    private static void CopyRangeValuesAndFormats(dynamic xlApp, dynamic srcWs, int srcTopRow, int srcBottomRow, int copyLastCol, dynamic destWs, int destTopRow)
+    {
+        dynamic src = srcWs.Range[srcWs.Cells[srcTopRow, 1], srcWs.Cells[srcBottomRow, copyLastCol]];
+        dynamic dest = destWs.Cells[destTopRow, 1];
+        try
+        {
+            src.Copy();
+            dest.PasteSpecial(-4122);
+            dest.PasteSpecial(-4163);
+        }
+        finally
+        {
+            try { xlApp.CutCopyMode = false; } catch { }
+        }
+        for (int r = srcTopRow; r <= srcBottomRow; r++)
+        {
+            try
+            {
+                double h = (double)srcWs.Rows[r].RowHeight;
+                if (h > 0) destWs.Rows[destTopRow + (r - srcTopRow)].RowHeight = h;
+            }
+            catch { }
+        }
+    }
+
+    private static void WriteLeavesTable(dynamic ws, int leaveStart, int maxSlotCount, DateOnly date)
+    {
+        const int grey = 0xD1D5DB;
+        var items = (SheetMapper.LeavesFor(date)?.Values ?? Enumerable.Empty<StaffLeaveEntry>())
+            .Select(l => (Name: Roster.NameOf(l.StaffID, $"#{l.StaffID}"), Leave: l))
+            .OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(x => $"{x.Name} ({FormatLeaveCode(x.Leave)})")
+            .ToList();
+        int cells = 3 * maxSlotCount;
+
+        for (int r = 0; r < 3; r++)
+            try { ws.Rows[leaveStart + r].RowHeight = 16; } catch { }
+
+        try
+        {
+            dynamic label = ws.Range[ws.Cells[leaveStart, 1], ws.Cells[leaveStart + 2, 1]];
+            label.Merge();
+            label.Value2 = "Staff\nLeaves";
+            label.Font.Bold = true;
+            label.Font.Size = 9;
+            label.HorizontalAlignment = -4108;
+            label.VerticalAlignment = -4108;
+            label.WrapText = true;
+            label.Interior.Color = 0xF0E8E2;
+            label.Borders.LineStyle = 1;
+            label.Borders.Color = grey;
+        }
+        catch (Exception ex) { AppLogger.Warn($"[BoardPrinter] Leaves label failed: {ex.Message}"); }
+
+        for (int slot = 0; slot < maxSlotCount; slot++)
+        {
+            int col = ScheduleBoardMapper.SlotColumn(slot);
+            for (int r = 0; r < 3; r++)
+            {
+                try
+                {
+                    dynamic cell = ws.Range[ws.Cells[leaveStart + r, col], ws.Cells[leaveStart + r, col + 1]];
+                    cell.Merge();
+                    int idx = r * maxSlotCount + slot;
+                    string? text = null;
+                    if (items.Count == 0) { if (idx == 0) text = "No staff on leave"; }
+                    else if (idx < items.Count)
+                        text = (idx == cells - 1 && items.Count > cells) ? string.Join(", ", items.Skip(idx)) : items[idx];
+                    cell.Font.Size = 8.5;
+                    cell.HorizontalAlignment = -4131;
+                    cell.VerticalAlignment = -4108;
+                    cell.WrapText = false;
+                    cell.ShrinkToFit = true;
+                    if (text != null)
+                    {
+                        cell.Value2 = text;
+                        if (items.Count == 0) { cell.Font.Italic = true; cell.Font.Color = 0x78716C; }
+                    }
+                    cell.Borders.LineStyle = 1;
+                    cell.Borders.Color = grey;
+                }
+                catch (Exception ex) { AppLogger.Warn($"[BoardPrinter] Leaves cell failed: {ex.Message}"); }
+            }
+        }
+    }
+
+    private static string FormatLeaveCode(StaffLeaveEntry l)
+    {
+        string raw = (l.LeaveType ?? string.Empty).Trim();
+        string u = raw.ToUpperInvariant();
+        string code = u switch
+        {
+            "AL" or "ANNUAL" or "ANNUAL LEAVE" => "AL",
+            "MC" or "SICK" or "MEDICAL" or "SICK LEAVE" => "MC",
+            "UL" or "UNPAID" or "UNPAID LEAVE" => "UL",
+            "HL" or "HOSPITALISATION" or "HOSPITALIZATION" => "HL",
+            "ML" or "MATERNITY" or "MATERNITY LEAVE" => "ML",
+            "T/O" or "TO" or "TIME OFF" => "T/O",
+            _ => raw
+        };
+        if (l.LeaveDay > 0 && l.LeaveDay != 1m) code += $" {l.LeaveDay:0.##}";
+        return code;
     }
 
     private static bool HasPrintableProjectContent(DailyProjectSchedule s) =>
@@ -218,7 +390,7 @@ internal static class BoardPrinter
         || s.ActualStartTime.HasValue || s.ActualEndTime.HasValue || !string.IsNullOrWhiteSpace(s.Remarks);
 
     // =========================================================================
-    // 3. EXCEL STATE & PER-SHEET PRINT SETUP
+    // 3. EXCEL STATE
     // =========================================================================
 
     /// <summary>Captures and restores the Excel application flags touched while exporting.</summary>
@@ -267,130 +439,5 @@ internal static class BoardPrinter
         }
 
         public void Dispose() => Restore();
-    }
-
-    /// <summary>
-    /// Prepares one board sheet for an A4 landscape 1x1 print (hides each slot's Start/In + End/Out columns and the
-    /// empty Day rows) and restores columns, rows and PageSetup on dispose.
-    /// </summary>
-    private sealed class SheetPrintPrep : IDisposable
-    {
-        private readonly dynamic _xlApp;
-        private readonly dynamic _ws;
-        private readonly int _activeSlotCount, _lastCol, _lastRow;
-        private readonly bool _hideDayRows;
-        private readonly List<(int Col, bool WasHidden)> _hiddenCols = new();
-        private bool _rowsHidden, _rowsWereHidden, _psSet, _disposed;
-        private dynamic _ps = null!;
-        private object? _oPrintArea, _oOrientation, _oPaper, _oZoom, _oWide, _oTall, _oCenterH, _oCenterV, _oComments,
-            _oL, _oR, _oT, _oB, _oHdr, _oFtr;
-
-        public SheetPrintPrep(dynamic xlApp, object wsObj, DateOnly date)
-        {
-            _xlApp = xlApp;
-            _ws = wsObj;
-            var slots = ScheduleBoardMapper.Read(wsObj, date);
-            bool dayHasData = slots.Any(s => s.Shift == Shifts.Morning);
-            bool nightHasData = slots.Any(s => s.Shift == Shifts.Night);
-            _activeSlotCount = slots.Count > 0 ? slots.Max(s => s.SlotIndex) + 1 : 1;
-            _lastCol = ScheduleBoardMapper.SlotColumn(_activeSlotCount - 1) + 1;
-            _lastRow = nightHasData ? 34 : 18;
-            _hideDayRows = !dayHasData && nightHasData;
-        }
-
-        public void Apply()
-        {
-            // Hide each slot's Start / In (col 2) and End / Out (col 3); Code + Premix / Name + Skills stay printed.
-            for (int slot = 0; slot < _activeSlotCount; slot++)
-            {
-                for (int offset = 2; offset <= 3; offset++)
-                {
-                    int col = ScheduleBoardMapper.SlotColumn(slot) + offset;
-                    bool was = false;
-                    try { was = (bool)_ws.Columns[col].Hidden; } catch { }
-                    _hiddenCols.Add((col, was));
-                    try { _ws.Columns[col].Hidden = true; } catch { }
-                }
-            }
-
-            if (_hideDayRows)
-            {
-                try { _rowsWereHidden = (bool)_ws.Rows["4:19"].Hidden; } catch { }
-                try { _ws.Rows["4:19"].Hidden = true; _rowsHidden = true; } catch { }
-            }
-
-            _ps = _ws.PageSetup;
-            _psSet = true;
-            try { _xlApp.PrintCommunication = false; } catch { }
-            try { _oPrintArea = _ps.PrintArea; } catch { }
-            try { _oOrientation = _ps.Orientation; } catch { }
-            try { _oPaper = _ps.PaperSize; } catch { }
-            try { _oZoom = _ps.Zoom; } catch { }
-            try { _oWide = _ps.FitToPagesWide; } catch { }
-            try { _oTall = _ps.FitToPagesTall; } catch { }
-            try { _oCenterH = _ps.CenterHorizontally; } catch { }
-            try { _oCenterV = _ps.CenterVertically; } catch { }
-            try { _oComments = _ps.PrintComments; } catch { }
-            try { _oL = _ps.LeftMargin; } catch { }
-            try { _oR = _ps.RightMargin; } catch { }
-            try { _oT = _ps.TopMargin; } catch { }
-            try { _oB = _ps.BottomMargin; } catch { }
-            try { _oHdr = _ps.HeaderMargin; } catch { }
-            try { _oFtr = _ps.FooterMargin; } catch { }
-
-            _ps.PrintArea = $"$A$1:${ScheduleBoardMapper.ColumnLetter(_lastCol)}${_lastRow}";
-            _ps.Orientation = 2;
-            _ps.PaperSize = 9;
-            _ps.Zoom = false;
-            _ps.FitToPagesWide = 1;
-            _ps.FitToPagesTall = 1;
-            _ps.CenterHorizontally = true;
-            _ps.CenterVertically = false;
-            _ps.PrintComments = -4142;
-            _ps.LeftMargin = _xlApp.InchesToPoints(0.3);
-            _ps.RightMargin = _xlApp.InchesToPoints(0.3);
-            _ps.TopMargin = _xlApp.InchesToPoints(0.35);
-            _ps.BottomMargin = _xlApp.InchesToPoints(0.35);
-            _ps.HeaderMargin = _xlApp.InchesToPoints(0.2);
-            _ps.FooterMargin = _xlApp.InchesToPoints(0.2);
-            try { _xlApp.PrintCommunication = true; } catch { }
-        }
-
-        public void Dispose()
-        {
-            if (_disposed) return;
-            _disposed = true;
-            foreach (var (col, was) in _hiddenCols)
-                try { _ws.Columns[col].Hidden = was; } catch { }
-            if (_rowsHidden)
-                try { _ws.Rows["4:19"].Hidden = _rowsWereHidden; } catch { }
-
-            if (!_psSet) return;
-            try { _xlApp.PrintCommunication = false; } catch { }
-            try { if (_oPrintArea is string pa) _ps.PrintArea = pa; else _ps.PrintArea = false; } catch { }
-            try { if (_oOrientation != null) _ps.Orientation = _oOrientation; } catch { }
-            try { if (_oPaper != null) _ps.PaperSize = _oPaper; } catch { }
-            try
-            {
-                if (_oZoom is bool zb && !zb)
-                {
-                    _ps.Zoom = false;
-                    if (_oWide != null) _ps.FitToPagesWide = _oWide;
-                    if (_oTall != null) _ps.FitToPagesTall = _oTall;
-                }
-                else if (_oZoom != null) _ps.Zoom = _oZoom;
-            }
-            catch { }
-            try { if (_oCenterH != null) _ps.CenterHorizontally = _oCenterH; } catch { }
-            try { if (_oCenterV != null) _ps.CenterVertically = _oCenterV; } catch { }
-            try { if (_oComments != null) _ps.PrintComments = _oComments; } catch { }
-            try { if (_oL != null) _ps.LeftMargin = _oL; } catch { }
-            try { if (_oR != null) _ps.RightMargin = _oR; } catch { }
-            try { if (_oT != null) _ps.TopMargin = _oT; } catch { }
-            try { if (_oB != null) _ps.BottomMargin = _oB; } catch { }
-            try { if (_oHdr != null) _ps.HeaderMargin = _oHdr; } catch { }
-            try { if (_oFtr != null) _ps.FooterMargin = _oFtr; } catch { }
-            try { _xlApp.PrintCommunication = true; } catch { }
-        }
     }
 }

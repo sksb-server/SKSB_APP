@@ -503,10 +503,19 @@ public record StaffLeave : IStaffSourceFileRow, IReviewableRow
     /// <summary>Manual <c>staff_leaves.leave_id</c> values start here so they never collide with SQL Payroll DOCKEYs.</summary>
     public const long ManualLeaveIdFloor = 1_000_000_000_000_000L;
 
-    [ExcelColumn("Date", isRequired: true)]
+    [ExcelColumn("Date From", isRequired: true)]
     [ColumnDefault(DefaultKind.Today)]
     [ColumnRule(IsRequired = true)]
     public DateOnly LeaveDate { get; set; } = DateOnly.FromDateTime(DateTime.Today);
+
+    /// <summary>Optional inclusive end date for long leaves; null/blank = single day (<see cref="LeaveDate"/>).</summary>
+    [ExcelColumn("Date To", isRequired: false)]
+    [ColumnDefault(DefaultKind.Today)]
+    [ColumnRule(IsRequired = false)]
+    public DateOnly? LeaveEndDate { get; set; }
+
+    [JsonIgnore]
+    public DateOnly EffectiveEndDate => LeaveEndDate.HasValue && LeaveEndDate.Value >= LeaveDate ? LeaveEndDate.Value : LeaveDate;
 
     /// <summary>
     /// <c>COALESCE(payroll_dockey, leave_id)</c>: SQL Payroll <c>LV_APP.DOCKEY</c> for mirrored rows, the server

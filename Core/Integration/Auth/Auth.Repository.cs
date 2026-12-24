@@ -341,7 +341,8 @@ public static class AuthRepository
         try
         {
             return conn.Query<long>(
-                "SELECT DISTINCT staff_id FROM staff_leaves WHERE leave_date = CURRENT_DATE AND leave_day > 0 " +
+                "SELECT DISTINCT staff_id FROM staff_leaves WHERE leave_date <= CURRENT_DATE " +
+                "AND COALESCE(leave_end_date, leave_date) >= CURRENT_DATE AND leave_day > 0 " +
                 "AND COALESCE(status, 'Approved') = 'Approved'").ToHashSet();
         }
         catch (PostgresException ex) when (ex.SqlState == "42703")
@@ -354,6 +355,7 @@ public static class AuthRepository
     private sealed class UpcomingLeaveRow
     {
         public DateTime LeaveDate { get; set; }
+        public DateTime? LeaveEndDate { get; set; }
         public string LeaveType { get; set; } = string.Empty;
     }
 
@@ -379,7 +381,10 @@ public static class AuthRepository
                 .Where(m => !string.IsNullOrWhiteSpace(m)).ToList();
             if (managers.Count == 0) return null;
 
-            const string selectPart = "SELECT leave_date AS LeaveDate, COALESCE(leave_type, '') AS LeaveType FROM staff_leaves " +
+            const string selectPart = "SELECT leave_date AS LeaveDate, leave_end_date AS LeaveEndDate, COALESCE(leave_type, '') AS LeaveType FROM staff_leaves " +
+                "WHERE staff_id = @staffId AND leave_date <= CURRENT_DATE + @lookaheadDays " +
+                "AND COALESCE(leave_end_date, leave_date) >= CURRENT_DATE AND leave_day > 0 ";
+            const string legacySelectPart = "SELECT leave_date AS LeaveDate, COALESCE(leave_type, '') AS LeaveType FROM staff_leaves " +
                 "WHERE staff_id = @staffId AND leave_date >= CURRENT_DATE AND leave_date <= CURRENT_DATE + @lookaheadDays " +
                 "AND leave_day > 0 ";
             List<UpcomingLeaveRow> leaves;
@@ -390,9 +395,24 @@ public static class AuthRepository
             }
             catch (PostgresException ex) when (ex.SqlState == "42703")
             {
-                leaves = conn.Query<UpcomingLeaveRow>(selectPart + "ORDER BY leave_date ASC", new { staffId, lookaheadDays }).ToList();
+                leaves = conn.Query<UpcomingLeaveRow>(legacySelectPart + "ORDER BY leave_date ASC", new { staffId, lookaheadDays }).ToList();
             }
             if (leaves.Count == 0) return null;
+
+            // Expand each (possibly multi-day) leave across [max(start, today), min(end, today + lookahead)].
+            var today = DateOnly.FromDateTime(DateTime.Today);
+            var windowEnd = today.AddDays(lookaheadDays);
+            var expanded = new List<(DateOnly Day, string LeaveType)>();
+            foreach (var l in leaves)
+            {
+                var start = DateOnly.FromDateTime(l.LeaveDate);
+                var end = l.LeaveEndDate.HasValue ? DateOnly.FromDateTime(l.LeaveEndDate.Value) : start;
+                if (end < start) end = start;
+                if (start < today) start = today;
+                if (end > windowEnd) end = windowEnd;
+                for (var d = start; d <= end; d = d.AddDays(1)) expanded.Add((d, l.LeaveType));
+            }
+            if (expanded.Count == 0) return null;
 
             var delegations = conn.Query<DelegationWindowRow>(@"
                 SELECT starts_on AS StartsOn, ends_on AS EndsOn, manager_key AS ManagerKey
@@ -403,7 +423,7 @@ public static class AuthRepository
             string runType = string.Empty;
             int runDays = 0;
             var uncovered = new List<string>();
-            foreach (var group in leaves.GroupBy(l => DateOnly.FromDateTime(l.LeaveDate)).OrderBy(g => g.Key))
+            foreach (var group in expanded.GroupBy(l => l.Day).OrderBy(g => g.Key))
             {
                 DateOnly day = group.Key;
                 var missing = managers.Where(mk => !delegations.Any(d =>
@@ -418,7 +438,7 @@ public static class AuthRepository
                 runStart ??= day;
                 runEnd = day;
                 runDays++;
-                if (runType.Length == 0) runType = group.First().LeaveType.Trim();
+                if (runType.Length == 0) runType = (group.First().LeaveType ?? string.Empty).Trim();
                 foreach (string mk in missing) if (!uncovered.Contains(mk)) uncovered.Add(mk);
             }
             if (runStart == null) return null;

@@ -490,9 +490,13 @@ public static partial class SheetMapper
     {
         try
         {
-            DataList.SyncValues("CompanyIDList", companies.Select(c => c.CompanyID.ToString(CultureInfo.InvariantCulture)));
-            DataList.SyncValues("LegalCompanyNameList", companies.Select(c => c.LegalCompanyName).Where(n => n.Length > 0));
-            DataList.SyncValues("CompanyNameList", companies.Select(c => c.ShortCompanyName).Where(n => n.Length > 0));
+            var ordered = companies.Where(c => c.CompanyID > 0).OrderBy(c => c.CompanyID).ToList();
+            if (ordered.Count == 0) return;
+            DataList.SyncValues("CompanyIDList", ordered.Select(c => c.CompanyID.ToString(CultureInfo.InvariantCulture)));
+            DataList.SyncValues("LegalCompanyNameList", ordered.Select(c =>
+                !string.IsNullOrWhiteSpace(c.LegalCompanyName) ? c.LegalCompanyName : c.ShortCompanyName));
+            DataList.SyncValues("CompanyNameList", ordered.Select(c =>
+                !string.IsNullOrWhiteSpace(c.ShortCompanyName) ? c.ShortCompanyName : c.LegalCompanyName));
         }
         catch (Exception ex)
         {

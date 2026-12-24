@@ -979,7 +979,7 @@ internal static partial class SheetMapper
     }
 
     /// <summary>Leaves of the cached date by staff, or null when <paramref name="date"/> is not the cached date.</summary>
-    private static IReadOnlyDictionary<long, StaffLeaveEntry>? LeavesFor(DateOnly date) =>
+    internal static IReadOnlyDictionary<long, StaffLeaveEntry>? LeavesFor(DateOnly date) =>
         _calendarDate == date ? _calendarLeavesByStaffId : null;
 
     private static bool IsHolidayFor(DateOnly date) => _calendarDate == date && _calendarIsHoliday;

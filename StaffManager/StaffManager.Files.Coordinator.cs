@@ -33,7 +33,7 @@ internal static class StaffFilesCoordinator
         new("SkillLicensesTable", "staff_skill_licenses", "Skill License ID", StaffFileCategory.SkillLicense, "Renew Date", "Skill License Type"),
         new("WorkPermitsTable", "staff_work_permits", "Permit ID", StaffFileCategory.WorkPermit, "Renew Date", "Permit Number"),
         new("StaffSalaryTable", "staff_salaries", "Salary ID", StaffFileCategory.SalaryIncrement, "Date", string.Empty),
-        new("StaffLeavesTable", "staff_leaves", "Leave ID", StaffFileCategory.LeaveMc, "Date", "Leave Type")
+        new("StaffLeavesTable", "staff_leaves", "Leave ID", StaffFileCategory.LeaveMc, "Date From", "Leave Type")
     };
 
     internal static StaffFileTableInfo? FindByExcelTable(string? name)

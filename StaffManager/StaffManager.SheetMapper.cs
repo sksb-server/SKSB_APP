@@ -206,7 +206,11 @@ public static partial class SheetMapper
             if (s == null) continue;
             BackfillChildren(s);
             StampReviewChanges(s, reviewTables);
-            foreach (var l in s.Leaves ?? new List<StaffLeave>()) NormalizeLeaveApproval(l, hasLeaveStatusColumn, hasIsApprovedColumn);
+            foreach (var l in s.Leaves ?? new List<StaffLeave>())
+            {
+                NormalizeLeaveApproval(l, hasLeaveStatusColumn, hasIsApprovedColumn);
+                if (l != null && !l.LeaveEndDate.HasValue) l.LeaveEndDate = l.LeaveDate; // blank "Date To" = single day
+            }
             s.RecomputeSalaryChain();
         }
 
@@ -234,6 +238,18 @@ public static partial class SheetMapper
             }
         }
 
+        // a2. "Date To" must not precede "Date From".
+        foreach (var s in result.Data)
+        {
+            foreach (var l in s?.Leaves ?? new List<StaffLeave>())
+            {
+                if (l == null || !l.LeaveEndDate.HasValue || l.LeaveEndDate.Value >= l.LeaveDate) continue;
+                var (sheet, row, col) = locator.Locate(StaffLeavesTableName, StaffLeaveAliases, "Leave ID", l.LeaveID, "Date To");
+                result.Errors.Add(new ValidationIssue(ValidationSeverity.Error, sheet, StaffLeavesTableName, row, col, "Date To",
+                    $"Leave #{l.LeaveID}: Date To ({l.LeaveEndDate.Value:dd/MM/yyyy}) cannot be earlier than Date From ({l.LeaveDate:dd/MM/yyyy})."));
+            }
+        }
+
         // b. Approved non-exempt leaves need a Leave / MC Source File (new or core-edited rows only).
         if (!offline)
         {
@@ -249,7 +265,7 @@ public static partial class SheetMapper
                         hasIsApprovedColumn ? "Review Status" : hasLeaveStatusColumn ? "Status" : "Source");
                     result.Errors.Add(new ValidationIssue(ValidationSeverity.Error, sheet, StaffLeavesTableName, row, col,
                         hasIsApprovedColumn ? "Review Status" : hasLeaveStatusColumn ? "Status" : "Source",
-                        $"Leave #{l.LeaveID} ({l.LeaveType} on {l.LeaveDate:dd/MM/yyyy}) cannot be Approved without attaching a Leave / MC Source File."));
+                        $"Leave #{l.LeaveID} ({l.LeaveType} on {LeaveRangeText(l)}) cannot be Approved without attaching a Leave / MC Source File."));
                 }
             }
         }
@@ -262,6 +278,11 @@ public static partial class SheetMapper
         SourceFilePolicy.ValidateTable(result.Data, LeaveFileRule, locator, result.Errors, result.Warnings, offline);
         return result;
     }
+
+    /// <summary>Single date, or <c>dd/MM/yyyy–dd/MM/yyyy</c> when the leave spans a range.</summary>
+    private static string LeaveRangeText(StaffLeave l) => l.EffectiveEndDate > l.LeaveDate
+        ? $"{l.LeaveDate:dd/MM/yyyy}–{l.EffectiveEndDate:dd/MM/yyyy}"
+        : $"{l.LeaveDate:dd/MM/yyyy}";
 
     private static void BackfillChildren(StaffRecord s)
     {
@@ -571,7 +592,7 @@ public static partial class SheetMapper
         IsCoreModified = ServerSyncCommands.IsLeaveCoreModified,
         IsExempt = l => StaffLeave.IsFileExemptLeaveType(l.LeaveType),
         HasProof = l => StaffFilesCoordinator.HasProofFor(l),
-        DescribeRow = (s, l) => $"Leave #{l.LeaveID} ({l.LeaveType} on {l.LeaveDate:dd/MM/yyyy}) of Staff #{s.StaffID} ({s.StaffDetails.StaffName})",
+        DescribeRow = (s, l) => $"Leave #{l.LeaveID} ({l.LeaveType} on {LeaveRangeText(l)}) of Staff #{s.StaffID} ({s.StaffDetails.StaffName})",
         OnMarkAsLocalDraft = l => l.SourceFileDisplay = FileButtonCellStyler.DraftAttachLabel,
         MinDraftTempId = StaffLeave.ManualLeaveIdFloor
     };
