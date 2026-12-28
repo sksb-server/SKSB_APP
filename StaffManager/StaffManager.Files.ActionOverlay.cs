@@ -98,7 +98,7 @@ internal static class StaffFileActionOverlay
         });
     }
 
-    private static void OpenServerFile(long fileId, string name)
+    internal static void OpenServerFile(long fileId, string name)
     {
         try
         {

@@ -5,7 +5,7 @@ using SKSB_App.Core.Integration.Database;
 using System.Globalization;
 using System.Text.Json;
 
-public sealed record PayrollShadowRunRequest(string Company, int PayYear, int PayMonth, string RunType = "MONTHLY", string CreatedBy = "SYSTEM",
+public sealed record PayrollShadowRunRequest(string Company, int PayYear, int PayMonth, string RunType = "Regular", string CreatedBy = "SYSTEM",
     decimal WorkingDaysPerMonth = 26m, decimal HoursPerDay = 8m, decimal OtMultiplier = 1.5m);
 
 public sealed record PayrollShadowRunSummary(long RunId, string Company, int PayYear, int PayMonth, int Headcount,
@@ -18,12 +18,16 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
 {
     private sealed class PayCodeRow { public string PayCode { get; set; } = ""; public string? Category { get; set; } public bool IsEpfApplicable { get; set; } public bool IsSocsoApplicable { get; set; } public bool IsEisApplicable { get; set; } public bool IsPcbApplicable { get; set; } }
     private sealed class ConfigRow { public string Scheme { get; set; } = ""; public string? ResidencyGroup { get; set; } public string? Params { get; set; } }
-    private sealed class StaffRow { public long StaffId { get; set; } public string? StaffName { get; set; } public string? Nric { get; set; } public string? Nationality { get; set; } public string? BankName { get; set; } public string? BankAccount { get; set; } public long EmploymentId { get; set; } public DateTime EffectiveFrom { get; set; } public DateTime? EffectiveTo { get; set; } public DateTime? JoinDate { get; set; } public DateTime? ResignDate { get; set; } }
-    private sealed class SalaryRow { public long StaffId { get; set; } public string? SalaryBasis { get; set; } public decimal SalaryRate { get; set; } }
+    private sealed class StaffRow { public long StaffId { get; set; } public string? StaffName { get; set; } public string? Nric { get; set; } public string? Nationality { get; set; } public string? BankName { get; set; } public string? BankAccount { get; set; } public long EmploymentId { get; set; } public DateTime EffectiveFrom { get; set; } public DateTime? EffectiveTo { get; set; } public DateTime? JoinDate { get; set; } public DateTime? ResignDate { get; set; } public decimal? EpfEeRateOverride { get; set; } }
+    private sealed class SalaryRow { public long StaffId { get; set; } public long? EmploymentId { get; set; } public string? SalaryBasis { get; set; } public decimal SalaryRate { get; set; } }
     private sealed class AttRow { public long StaffId { get; set; } public int DaysWorked { get; set; } public decimal OtHours { get; set; } }
-    private sealed class LeaveRow { public long StaffId { get; set; } public decimal UnpaidLeaveDays { get; set; } }
+    private sealed class OverlapRow { public long StaffId { get; set; } public string Companies { get; set; } = ""; }
+    private sealed class LeaveSpanRow { public long StaffId { get; set; } public DateTime LeaveDate { get; set; } public DateTime? LeaveEndDate { get; set; } public decimal LeaveDay { get; set; } }
 
-    private sealed record LineOut(string PayCode, string Description, decimal Units, decimal Rate, decimal Amount);
+    private sealed class AdjustmentRow { public long AdjustmentId { get; set; } public long StaffId { get; set; } public long? EmploymentId { get; set; } public string PayCode { get; set; } = ""; public string? Description { get; set; } public decimal Units { get; set; } public decimal Rate { get; set; } public decimal Amount { get; set; } public long? SourceClaimId { get; set; } public long? SourceFileId { get; set; } }
+    private sealed class ClaimLinkRow { public long ClaimId { get; set; } public long StaffId { get; set; } public string PayrollPayCode { get; set; } = ""; public string? Description { get; set; } public decimal Amount { get; set; } public long? ReceiptFileId { get; set; } }
+
+    private sealed record LineOut(string PayCode, string Description, decimal Units, decimal Rate, decimal Amount, string SourceRef = "SHADOW_GEN", long? SourceFileId = null);
     private sealed record ItemOut(StaffRow Staff, SalaryRow Salary, int DaysWorked, decimal OtHours, decimal UnpaidDays, PayrollCalculationResult Calc, List<LineOut> Lines, string Notes);
 
     public PayrollShadowRunSummary GenerateAndSaveShadowRun(PayrollShadowRunRequest request)
@@ -46,35 +50,111 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
         var configs = db.Query<ConfigRow>(@"SELECT scheme, residency_group, params::text AS params FROM public.payroll_statutory_configs
             WHERE effective_from <= @PeriodEnd AND (effective_to IS NULL OR effective_to >= @PeriodEnd) ORDER BY effective_from DESC", p).ToList();
 
+        // ---- Optional Phase 3 schema feature detection (safe pre- and post-migration) ----
+        bool hasEpfOverrideCol = HasColumn("staff_employment_history", "epf_ee_rate_override");
+        bool hasSalaryEmpCol = HasColumn("staff_salaries", "employment_id");
+
         // ---- Staff, salary, attendance, leave ----
-        var staff = db.Query<StaffRow>(@"SELECT DISTINCT ON (m.staff_id) m.staff_id, m.staff_name, m.nric, m.nationality, m.bank_name, m.bank_account, h.employment_id,
-                h.effective_from, h.effective_to, m.join_date, m.resign_date
+        var epfOverrideSelect = hasEpfOverrideCol ? "h.epf_ee_rate_override" : "NULL::numeric AS epf_ee_rate_override";
+        var staff = db.Query<StaffRow>($@"SELECT DISTINCT ON (m.staff_id) m.staff_id, m.staff_name, m.nric, m.nationality, m.bank_name, m.bank_account, h.employment_id,
+                h.effective_from, h.effective_to, m.join_date, m.resign_date, {epfOverrideSelect}
             FROM public.staff_employment_history h JOIN public.staff_master m ON m.staff_id = h.staff_id
             WHERE h.company = @Company AND h.effective_from <= @PeriodEnd AND (h.effective_to IS NULL OR h.effective_to >= @PeriodStart)
               AND (m.join_date IS NULL OR m.join_date <= @PeriodEnd) AND (m.resign_date IS NULL OR m.resign_date >= @PeriodStart)
             ORDER BY m.staff_id, h.employment_id DESC", p).ToList();
-        var salaries = db.Query<SalaryRow>(@"SELECT DISTINCT ON (staff_id) staff_id, salary_basis, salary_rate FROM public.staff_salaries
-            WHERE effective_date <= @PeriodEnd ORDER BY staff_id, effective_date DESC, salary_id DESC", p).ToDictionary(r => r.StaffId);
+
+        var dualCompanyMap = db.Query<OverlapRow>(@"SELECT staff_id, string_agg(DISTINCT company, ', ' ORDER BY company) AS companies
+            FROM public.staff_employment_history
+            WHERE effective_from <= @PeriodEnd AND (effective_to IS NULL OR effective_to >= @PeriodStart)
+            GROUP BY staff_id HAVING COUNT(DISTINCT company) > 1", p)
+            .ToDictionary(r => r.StaffId, r => r.Companies);
+
+        var salaryRows = hasSalaryEmpCol
+            ? db.Query<SalaryRow>(@"SELECT DISTINCT ON (staff_id, employment_id) staff_id, employment_id, salary_basis, salary_rate FROM public.staff_salaries
+                WHERE effective_date <= @PeriodEnd ORDER BY staff_id, employment_id, effective_date DESC, salary_id DESC", p).ToList()
+            : db.Query<SalaryRow>(@"SELECT DISTINCT ON (staff_id) staff_id, NULL::bigint AS employment_id, salary_basis, salary_rate FROM public.staff_salaries
+                WHERE effective_date <= @PeriodEnd ORDER BY staff_id, effective_date DESC, salary_id DESC", p).ToList();
+
+        SalaryRow? PickSalary(long staffId, long employmentId) =>
+            salaryRows.FirstOrDefault(r => r.StaffId == staffId && r.EmploymentId == employmentId)
+            ?? salaryRows.FirstOrDefault(r => r.StaffId == staffId && r.EmploymentId == null);
+
         var attendance = db.Query<AttRow>(@"SELECT staff_id, (COUNT(*) FILTER (WHERE COALESCE(regular_shift, 0) > 0 OR clock_in_time IS NOT NULL))::int AS days_worked,
                 COALESCE(SUM(COALESCE(ot_hours, 0) + COALESCE(additional_ot_hours, 0)), 0) AS ot_hours
             FROM public.daily_attendances WHERE schedule_date BETWEEN @PeriodStart AND @PeriodEnd GROUP BY staff_id", p).ToDictionary(r => r.StaffId);
-        var leaves = db.Query<LeaveRow>(@"SELECT staff_id, COALESCE(SUM(leave_day), 0) AS unpaid_leave_days FROM public.staff_leaves
-            WHERE leave_type = 'Unpaid_Leave' AND leave_date BETWEEN @PeriodStart AND @PeriodEnd AND COALESCE(LOWER(status), '') NOT IN ('rejected', 'cancelled')
-            GROUP BY staff_id", p).ToDictionary(r => r.StaffId);
+
+        var leaves = db.Query<LeaveSpanRow>(@"SELECT staff_id, leave_date, leave_end_date, COALESCE(leave_day, 0) AS leave_day FROM public.staff_leaves
+            WHERE leave_type = 'Unpaid_Leave'
+              AND leave_date <= @PeriodEnd AND COALESCE(leave_end_date, leave_date) >= @PeriodStart
+              AND COALESCE(LOWER(status), '') NOT IN ('rejected', 'cancelled')", p)
+            .GroupBy(r => r.StaffId)
+            .ToDictionary(g => g.Key, g => g.Sum(lv =>
+            {
+                var start = lv.LeaveDate.Date;
+                var end = (lv.LeaveEndDate ?? lv.LeaveDate).Date;
+                if (end < start) end = start;
+                int spanDays = (end - start).Days + 1;
+                var ovStart = start > periodStart ? start : periodStart;
+                var ovEnd = end < periodEnd ? end : periodEnd;
+                int ovDays = ovEnd >= ovStart ? (ovEnd - ovStart).Days + 1 : 0;
+                return spanDays <= 1 || ovDays == spanDays ? lv.LeaveDay : Math.Round(lv.LeaveDay * ovDays / spanDays, 2, MidpointRounding.AwayFromZero);
+            }));
+
+        // ---- Phase 4 variable pay inputs (guarded; safe pre-migration) ----
+        var adjustments = new List<AdjustmentRow>();
+        var importedClaimIds = new HashSet<long>();
+        if (HasTable("payroll_adjustments"))
+        {
+            adjustments = db.Query<AdjustmentRow>(@"SELECT adjustment_id, staff_id, employment_id, pay_code, description, units, rate, amount, source_claim_id, source_file_id
+                FROM public.payroll_adjustments
+                WHERE company = @Company AND COALESCE(review_status, '') <> 'Rejected'
+                  AND ((is_recurring = FALSE AND pay_year = @PayYear AND pay_month = @PayMonth)
+                    OR (is_recurring = TRUE AND effective_from <= @PeriodEnd AND (effective_to IS NULL OR effective_to >= @PeriodStart)))
+                ORDER BY adjustment_id", new { request.Company, request.PayYear, request.PayMonth, PeriodStart = periodStart, PeriodEnd = periodEnd }).ToList();
+            foreach (var a in adjustments) if (a.SourceClaimId.HasValue) importedClaimIds.Add(a.SourceClaimId.Value);
+        }
+
+        var claimLinks = new List<ClaimLinkRow>();
+        bool hasClaimPayCode = HasColumn("claims_master", "payroll_pay_code");
+        bool hasTypePayCode = HasColumn("lookup_sql_claim_types", "payroll_pay_code");
+        if (hasClaimPayCode && HasColumn("claims_master", "payroll_period_year") && HasColumn("claims_master", "payroll_period_month"))
+        {
+            var descSel = HasColumn("claims_master", "description") ? "c.description" : "NULL::text AS description";
+            var fileSel = HasColumn("claims_master", "receipt_file_id") ? "c.receipt_file_id" : "NULL::bigint AS receipt_file_id";
+            var codeExpr = "UPPER(BTRIM(c.payroll_pay_code))";
+            var joinSql = "";
+            var dateExpr = HasColumn("claims_master", "payout_date") && HasColumn("claims_master", "receipt_date") ? "COALESCE(c.payout_date, c.receipt_date)"
+                         : HasColumn("claims_master", "payout_date") ? "c.payout_date" : "c.receipt_date";
+            var yearExpr = $"COALESCE(c.payroll_period_year, EXTRACT(YEAR FROM {dateExpr})::int)";
+            var monthExpr = $"COALESCE(c.payroll_period_month, EXTRACT(MONTH FROM {dateExpr})::int)";
+            claimLinks = db.Query<ClaimLinkRow>($@"SELECT c.claim_id, c.staff_id, {codeExpr} AS payroll_pay_code, {descSel}, c.amount, {fileSel}
+                FROM public.claims_master c
+                {joinSql}
+                WHERE c.direction = 'Out' AND COALESCE(c.is_approved, FALSE) = TRUE AND c.payroll_pay_code IS NOT NULL AND BTRIM(c.payroll_pay_code) <> ''
+                  AND {yearExpr} = @PayYear AND {monthExpr} = @PayMonth
+                ORDER BY c.claim_id", new { request.PayYear, request.PayMonth }).ToList();
+        }
 
         var otCode = rules.ContainsKey("OT_15") || !rules.ContainsKey("OT_1_5") ? "OT_15" : "OT_1_5";
         var items = new List<ItemOut>();
         foreach (var s in staff.OrderBy(x => x.StaffId))
         {
             var name = string.IsNullOrWhiteSpace(s.StaffName) ? $"#{s.StaffId}" : s.StaffName!;
-            if (!salaries.TryGetValue(s.StaffId, out var sal)) { warnings.Add($"{name}: no salary record; skipped."); continue; }
+            var sal = PickSalary(s.StaffId, s.EmploymentId);
+            if (sal == null) { warnings.Add($"{name}: no salary record; skipped."); continue; }
             attendance.TryGetValue(s.StaffId, out var att);
-            leaves.TryGetValue(s.StaffId, out var lv);
-            int days = att?.DaysWorked ?? 0; decimal ot = att?.OtHours ?? 0m, ul = lv?.UnpaidLeaveDays ?? 0m;
+            leaves.TryGetValue(s.StaffId, out decimal ul);
+            int days = att?.DaysWorked ?? 0; decimal ot = att?.OtHours ?? 0m;
             bool monthly = !string.Equals(sal.SalaryBasis, "Daily", StringComparison.OrdinalIgnoreCase);
             var rate = sal.SalaryRate;
 
             var itemNotes = new List<string>();
+            if (dualCompanyMap.TryGetValue(s.StaffId, out var multiCos))
+            {
+                var dupNote = $"ERROR: Concurrent active employment in multiple companies ({multiCos}) — review and fix duplicate spell";
+                itemNotes.Add(dupNote);
+                warnings.Add($"{name}: {dupNote}.");
+            }
             DateTime activeStart = s.EffectiveFrom > periodStart ? s.EffectiveFrom : periodStart;
             if (s.JoinDate.HasValue && s.JoinDate.Value > activeStart) activeStart = s.JoinDate.Value;
             DateTime activeEnd = s.EffectiveTo.HasValue && s.EffectiveTo.Value < periodEnd ? s.EffectiveTo.Value : periodEnd;
@@ -108,15 +188,20 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
                 lines.Add(new("UL", "Unpaid leave", ul, Math.Round(daily, 4), Math.Round(daily * ul, 2, MidpointRounding.AwayFromZero)));
             }
 
+            foreach (var adj in adjustments.Where(a => a.StaffId == s.StaffId && (!a.EmploymentId.HasValue || a.EmploymentId.Value == s.EmploymentId)))
+                lines.Add(new(adj.PayCode, string.IsNullOrWhiteSpace(adj.Description) ? adj.PayCode : adj.Description!, adj.Units, adj.Rate, adj.Amount, $"ADJ:{adj.AdjustmentId}", adj.SourceFileId));
+            foreach (var c in claimLinks.Where(c => c.StaffId == s.StaffId && !importedClaimIds.Contains(c.ClaimId)))
+                lines.Add(new(c.PayrollPayCode, string.IsNullOrWhiteSpace(c.Description) ? $"Claim #{c.ClaimId}" : c.Description!, 1m, c.Amount, c.Amount, $"CLAIM:{c.ClaimId}", c.ReceiptFileId));
+
             bool foreign = !string.IsNullOrWhiteSpace(s.Nationality) && !string.Equals(s.Nationality!.Trim(), "Malaysian", StringComparison.OrdinalIgnoreCase);
             int? age = foreign ? null : TryDeriveAgeFromNric(s.Nric, periodEnd);
             if (!foreign && age == null) warnings.Add($"{name}: age not derivable from NRIC; assumed under 60.");
-            var emp = new PayrollEmployeeInput(s.StaffId, name, foreign, age ?? 30);
+            var emp = new PayrollEmployeeInput(s.StaffId, name, foreign, age ?? 30, EpfEmployeeRateOverride: s.EpfEeRateOverride);
             var group = PayrollStatutoryEngine.ResolveResidencyGroup(foreign, emp.AgeYears);
             var calc = PayrollStatutoryEngine.Calculate(emp, lines.Select(l => new PayrollLineInput(l.PayCode, l.Amount, l.Description)).ToList(), rules,
                 BuildEpf(configs, group), BuildSocso(configs, group), BuildEis(configs, group), BuildPcb(configs, group));
             foreach (var w in calc.Warnings) { warnings.Add($"{name}: {w}"); itemNotes.Add(w); }
-            items.Add(new ItemOut(s, sal, days, ot, ul, calc, lines, string.Join("; ", itemNotes)));
+            items.Add(new ItemOut(s, sal, days, ot, ul, calc, lines, JsonSerializer.Serialize(itemNotes)));
         }
 
         decimal Sum(Func<PayrollCalculationResult, decimal> f) => items.Sum(i => f(i.Calc));
@@ -141,7 +226,7 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
             runId = conn.ExecuteScalar<long>(@"INSERT INTO public.payroll_runs
                 (company, pay_year, pay_month, run_type, period_start, period_end, status, is_shadow_run, headcount, total_gross, total_deductions, total_net,
                  total_epf_emp, total_epf_empr, total_socso_emp, total_socso_empr, total_eis_emp, total_eis_empr, total_pcb, remarks, created_by, updated_at)
-                VALUES (@Company, @PayYear, @PayMonth, @RunType, @PeriodStart, @PeriodEnd, 'DRAFT', TRUE, @Headcount, @Gross, @Ded, @Net,
+                VALUES (@Company, @PayYear, @PayMonth, @RunType, @PeriodStart, @PeriodEnd, 'Draft', TRUE, @Headcount, @Gross, @Ded, @Net,
                  @EpfEe, @EpfEr, @SocEe, @SocEr, @EisEe, @EisEr, @Pcb, 'Shadow run (generated)', @CreatedBy, CURRENT_TIMESTAMP) RETURNING run_id",
                 new { request.Company, request.PayYear, request.PayMonth, request.RunType, PeriodStart = periodStart, PeriodEnd = periodEnd, Headcount = items.Count,
                       Gross = gross, Ded = ded, Net = net, EpfEe = epfEe, EpfEr = epfEr, SocEe = socEe, SocEr = socEr, EisEe = eisEe, EisEr = eisEr, Pcb = pcb, request.CreatedBy }, trx);
@@ -153,14 +238,14 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
                     (run_id, staff_id, employment_id, salary_basis, salary_rate, days_worked, ot_hours, unpaid_leave_days, gross_pay, total_deductions, net_pay,
                      epf_emp, epf_empr, socso_emp, socso_empr, eis_emp, eis_empr, pcb, bank_name, bank_account, source_file_id, review_status, review_reason, calc_notes, updated_at)
                     VALUES (@RunId, @StaffId, @EmploymentId, @Basis, @Rate, @Days, @Ot, @Ul, @Gross, @Ded, @Net,
-                     @EpfEe, @EpfEr, @SocEe, @SocEr, @EisEe, @EisEr, @Pcb, @BankName, @BankAccount, NULL, 'Pending', 'No Source', @Notes, CURRENT_TIMESTAMP) RETURNING item_id",
-                    new { RunId = runId, it.Staff.StaffId, it.Staff.EmploymentId, Basis = it.Salary.SalaryBasis, Rate = it.Salary.SalaryRate, Days = it.DaysWorked, Ot = it.OtHours, Ul = it.UnpaidDays,
+                     @EpfEe, @EpfEr, @SocEe, @SocEr, @EisEe, @EisEr, @Pcb, @BankName, @BankAccount, NULL, 'Pending', 'No Source', @Notes::jsonb, CURRENT_TIMESTAMP) RETURNING item_id",
+                    new { RunId = runId, it.Staff.StaffId, it.Staff.EmploymentId, Basis = it.Salary.SalaryBasis ?? "", Rate = it.Salary.SalaryRate, Days = it.DaysWorked, Ot = it.OtHours, Ul = it.UnpaidDays,
                           Gross = c.GrossEarnings, Ded = c.TotalDeductions, Net = c.NetPay, EpfEe = c.EpfEmployee, EpfEr = c.EpfEmployer, SocEe = c.SocsoEmployee, SocEr = c.SocsoEmployer,
-                          EisEe = c.EisEmployee, EisEr = c.EisEmployer, Pcb = c.PcbMonthly, it.Staff.BankName, it.Staff.BankAccount, Notes = string.IsNullOrEmpty(it.Notes) ? null : it.Notes }, trx);
+                          EisEe = c.EisEmployee, EisEr = c.EisEmployer, Pcb = c.PcbMonthly, BankName = it.Staff.BankName ?? "", BankAccount = it.Staff.BankAccount ?? "", Notes = string.IsNullOrWhiteSpace(it.Notes) ? "[]" : it.Notes }, trx);
 
                 conn.Execute(@"INSERT INTO public.payroll_item_lines (item_id, pay_code, description, units, rate, amount, source_ref, source_file_id, created_at)
-                    VALUES (@ItemId, @PayCode, @Description, @Units, @Rate, @Amount, 'SHADOW_GEN', NULL, CURRENT_TIMESTAMP)",
-                    it.Lines.Select(l => new { ItemId = itemId, l.PayCode, l.Description, l.Units, l.Rate, l.Amount }).ToList(), trx);
+                    VALUES (@ItemId, @PayCode, @Description, @Units, @Rate, @Amount, @SourceRef, @SourceFileId, CURRENT_TIMESTAMP)",
+                    it.Lines.Select(l => new { ItemId = itemId, l.PayCode, l.Description, l.Units, l.Rate, l.Amount, l.SourceRef, l.SourceFileId }).ToList(), trx);
             }
         });
 
@@ -172,7 +257,9 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
     public static int? TryDeriveAgeFromNric(string? nric, DateTime asOfDate)
     {
         var digits = new string((nric ?? string.Empty).Where(char.IsDigit).ToArray());
-        if (digits.Length < 6) return null;
+        if (digits.Length is < 6 or > 12) return null;
+        // staff_master.nric is stored as a numeric integer, so leading zeros (e.g. 2000-2003 births) are stripped.
+        if (digits.Length < 12) digits = digits.PadLeft(12, '0');
         if (!int.TryParse(digits.AsSpan(0, 2), out var yy) || !int.TryParse(digits.AsSpan(2, 2), out var mm) || !int.TryParse(digits.AsSpan(4, 2), out var dd)) return null;
         var year = yy + (yy > asOfDate.Year % 100 ? 1900 : 2000);
         if (mm is < 1 or > 12 || dd < 1 || dd > DateTime.DaysInMonth(year, mm)) return null;
@@ -180,6 +267,15 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
         var age = asOfDate.Year - dob.Year - (asOfDate.Date < dob.AddYears(asOfDate.Year - dob.Year) ? 1 : 0);
         return age is >= 0 and <= 120 ? age : null;
     }
+
+    private bool HasTable(string tableName) =>
+        db.Query<int>(@"SELECT COUNT(*)::int FROM information_schema.tables WHERE table_schema = 'public' AND table_name = @Table",
+            new { Table = tableName }).FirstOrDefault() > 0;
+
+    private bool HasColumn(string tableName, string columnName) =>
+        db.Query<int>(@"SELECT COUNT(*)::int FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = @Table AND column_name = @Col",
+            new { Table = tableName, Col = columnName }).FirstOrDefault() > 0;
 
     // ---- Config parsing (null => engine default) ----
     private static string ToDbResidencyKey(string scheme, PayrollResidencyGroup group) =>

@@ -8,13 +8,17 @@ using System.Text.RegularExpressions;
 internal sealed class TelegramPushPreviewDialog : Form
 {
     private readonly List<(string Name, string Title, string Body)> _willSend;
-    private readonly ListBox _lbSend = new(), _lbDone = new(), _lbUnlinked = new();
+    private readonly List<(string Name, string Title, string Body)> _already;
+    private readonly CheckedListBox _lbSend = new(), _lbDone = new();
+    private readonly ListBox _lbUnlinked = new();
+    private readonly Button _btnSend = new();
     private readonly Label _lblPreviewHdr = new();
     private readonly RichTextBox _rtb = new();
 
     public TelegramPushPreviewDialog(DateOnly targetDate, List<(string Name, string Title, string Body)> willSend,
-        List<string> already, List<string> unlinked, bool isEarlyFuturePush)
+        List<(string Name, string Title, string Body)> already, List<string> unlinked, bool isEarlyFuturePush)
     {
+        _already = already;
         string dateStr = targetDate.ToString("yyyy-MM-dd");
         var date = targetDate.ToDateTime(TimeOnly.MinValue);
         _willSend = willSend;
@@ -49,12 +53,13 @@ internal sealed class TelegramPushPreviewDialog : Form
 
         // Buttons
         var bar = new Panel { Dock = DockStyle.Bottom, Height = 52, Padding = new Padding(12) };
-        var send = new Button
-        {
-            Text = $"Send to {willSend.Count} Worker(s)", DialogResult = DialogResult.OK, Enabled = willSend.Count > 0,
-            Dock = DockStyle.Right, Width = 190, BackColor = Color.FromArgb(0, 136, 204), ForeColor = Color.White,
-            FlatStyle = FlatStyle.Flat
-        };
+        var send = _btnSend;
+        send.DialogResult = DialogResult.OK;
+        send.Dock = DockStyle.Right;
+        send.Width = 190;
+        send.BackColor = Color.FromArgb(0, 136, 204);
+        send.ForeColor = Color.White;
+        send.FlatStyle = FlatStyle.Flat;
         send.FlatAppearance.BorderSize = 0;
         var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Dock = DockStyle.Right, Width = 100 };
         var gap = new Panel { Dock = DockStyle.Right, Width = 8 };
@@ -62,23 +67,49 @@ internal sealed class TelegramPushPreviewDialog : Form
         bar.Controls.Add(gap);
         bar.Controls.Add(send);
         CancelButton = cancel;
-        if (send.Enabled) AcceptButton = send;
+        AcceptButton = send;
 
         // Left tabs
         var tabs = new TabControl { Dock = DockStyle.Fill };
-        void AddTab(string text, ListBox lb, IEnumerable<string> items, string? note = null)
+        void AddTab(string text, ListBox lb, IEnumerable<string> items, string? note = null, bool checkedDefault = false)
         {
             var tp = new TabPage(text);
             lb.Dock = DockStyle.Fill;
             lb.IntegralHeight = false;
-            lb.Items.AddRange(items.Cast<object>().ToArray());
-            tp.Controls.Add(lb);
-            if (note != null)
-                tp.Controls.Add(new Label { Dock = DockStyle.Top, Height = 44, Text = note, ForeColor = Color.DarkOrange, Padding = new Padding(4) });
+            if (lb is CheckedListBox clb)
+            {
+                clb.CheckOnClick = false;
+                foreach (var it in items) clb.Items.Add(it, checkedDefault);
+                clb.ItemCheck += (_, _) => BeginInvoke(UpdateSendButton);
+                clb.MouseDown += (_, e) =>
+                {
+                    int i = clb.IndexFromPoint(e.Location);
+                    if (i >= 0 && e.X < 20) clb.SetItemChecked(i, !clb.GetItemChecked(i));
+                };
+                tp.Controls.Add(clb);
+                var top = new Panel { Dock = DockStyle.Top, Height = note != null ? 44 : 28 };
+                var all = new Button { Text = "All", Dock = DockStyle.Left, Width = 50 };
+                var none = new Button { Text = "None", Dock = DockStyle.Left, Width = 50 };
+                all.Click += (_, _) => SetAll(clb, true);
+                none.Click += (_, _) => SetAll(clb, false);
+                if (note != null)
+                    top.Controls.Add(new Label { Dock = DockStyle.Fill, Text = note, ForeColor = Color.DarkOrange, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(6, 0, 0, 0) });
+                top.Controls.Add(none);
+                top.Controls.Add(all);
+                tp.Controls.Add(top);
+            }
+            else
+            {
+                lb.Items.AddRange(items.Cast<object>().ToArray());
+                tp.Controls.Add(lb);
+                if (note != null)
+                    tp.Controls.Add(new Label { Dock = DockStyle.Top, Height = 44, Text = note, ForeColor = Color.DarkOrange, Padding = new Padding(4) });
+            }
             tabs.TabPages.Add(tp);
         }
-        AddTab($"Will Send ({willSend.Count})", _lbSend, willSend.Select(w => w.Name));
-        AddTab($"Already Sent ({already.Count})", _lbDone, already);
+        AddTab($"Will Send ({willSend.Count})", _lbSend, willSend.Select(w => w.Name), null, true);
+        AddTab($"Already Sent ({already.Count})", _lbDone, already.Select(w => w.Name),
+            "Check a worker below to force re-send their schedule notification.");
         AddTab($"Not Linked ({unlinked.Count})", _lbUnlinked, unlinked,
             "These workers are on the board but haven't linked Telegram yet.");
 
@@ -125,28 +156,47 @@ internal sealed class TelegramPushPreviewDialog : Form
 
         _lbSend.SelectedIndexChanged += (_, _) => ShowSelected(_lbSend, "Ready to send");
         _lbDone.SelectedIndexChanged += (_, _) => ShowSelected(_lbDone, "Already sent");
-        _lbUnlinked.SelectedIndexChanged += (_, _) => ShowSelected(_lbUnlinked, "Not linked on Telegram");
+        _lbUnlinked.SelectedIndexChanged += (_, _) => NotLinked();
         tabs.SelectedIndexChanged += (_, _) =>
         {
             if (tabs.SelectedIndex == 0) ShowSelected(_lbSend, "Ready to send");
-            else
-            {
-                _lblPreviewHdr.Text = tabs.SelectedIndex == 1 ? "Already sent — no change" : "Not linked — will not be notified";
-                _rtb.Clear();
-            }
+            else if (tabs.SelectedIndex == 1) ShowSelected(_lbDone, "Already sent");
+            else NotLinked();
         };
 
+        UpdateSendButton();
         if (_lbSend.Items.Count > 0) _lbSend.SelectedIndex = 0;
         else _lblPreviewHdr.Text = "Nothing to send";
     }
 
+    public IReadOnlyList<int> SelectedSendIndices => _lbSend.CheckedIndices.Cast<int>().ToList();
+    public IReadOnlyList<int> SelectedResendIndices => _lbDone.CheckedIndices.Cast<int>().ToList();
+
+    private static void SetAll(CheckedListBox clb, bool value)
+    {
+        for (int i = 0; i < clb.Items.Count; i++) clb.SetItemChecked(i, value);
+    }
+
+    private void UpdateSendButton()
+    {
+        int s = _lbSend.CheckedIndices.Count, r = _lbDone.CheckedIndices.Count;
+        _btnSend.Text = s > 0 && r > 0 ? $"Send ({s} + {r} resend)"
+            : r > 0 ? $"Resend to {r} Worker(s)"
+            : $"Send to {s} Worker(s)";
+        _btnSend.Enabled = s + r > 0;
+    }
+
+    private void NotLinked()
+    {
+        _lblPreviewHdr.Text = "Not linked — will not be notified";
+        _rtb.Clear();
+    }
+
     private void ShowSelected(ListBox lb, string status)
     {
-        if (lb.SelectedIndex < 0) return;
+        if (lb.SelectedIndex < 0) { _rtb.Clear(); return; }
         _lblPreviewHdr.Text = $"Preview for {lb.SelectedItem} — {status}";
-        _rtb.Clear();
-        if (lb != _lbSend) return;
-        var (_, title, body) = _willSend[lb.SelectedIndex];
+        var (_, title, body) = lb == _lbSend ? _willSend[lb.SelectedIndex] : _already[lb.SelectedIndex];
         Render(title + "\n\n" + body);
     }
 

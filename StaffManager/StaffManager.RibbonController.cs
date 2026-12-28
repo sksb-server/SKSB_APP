@@ -59,6 +59,16 @@ public class RibbonController : ManagerRibbonBase
                           getScreentip='GetCustomScreentip'
                           getSupertip='GetCustomSupertip'
                           onAction='OnSendTelegramInviteClicked' />
+                </group>
+                <group id='grpStaffPayroll' getLabel='GetCustomLabel'>
+                  <button id='btnRunShadowPayroll'
+                          getEnabled='GetEditActionEnabled'
+                          getLabel='GetCustomLabel'
+                          size='large'
+                          imageMso='Calculator'
+                          getScreentip='GetCustomScreentip'
+                          getSupertip='GetCustomSupertip'
+                          onAction='OnRunShadowPayrollClicked' />
                 </group>";
 
     protected override string FileTreeManagerKey => "staff";
@@ -86,6 +96,8 @@ public class RibbonController : ManagerRibbonBase
             () => ExcelAsyncUtil.QueueAsMacro(() => OnPushStaffToTerminalClicked(null!)), requireOnline: true),
         AiCommand("staff.send_telegram_invite", "Send Telegram Invite", "staff", AiCommandTier.HighImpact, "Send Telegram bot invites to the selected staff.", ManagerAccessLevel.Edit,
             () => ExcelAsyncUtil.QueueAsMacro(() => OnSendTelegramInviteClicked(null!)), requireOnline: true),
+        AiCommand("staff.run_shadow_payroll", "Run Shadow Payroll", "staff", AiCommandTier.HighImpact, "Generate a non-authoritative shadow payroll run for a company and month.", ManagerAccessLevel.Edit,
+            () => ExcelAsyncUtil.QueueAsMacro(() => OnRunShadowPayrollClicked(null!)), requireOnline: true),
     });
 
     public void OnPushStaffToTerminalClicked(IRibbonControl control)
@@ -98,5 +110,11 @@ public class RibbonController : ManagerRibbonBase
     {
         if (AuthContext.IsCurrentWorkbookReadOnly) return;
         TelegramInvite.RunForSelectedStaff();
+    }
+
+    public void OnRunShadowPayrollClicked(IRibbonControl control)
+    {
+        if (AuthContext.IsCurrentWorkbookReadOnly) return;
+        PayrollShadowRun.Run();
     }
 }

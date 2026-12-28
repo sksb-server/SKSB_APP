@@ -43,6 +43,18 @@ public class Events : ManagerEventsBase<InventoryDataset>
     // =========================================================================
     // 2. COMMAND ENTRY POINTS (Excel-DNA only registers commands on non-generic types)
     // =========================================================================
+    public override void AutoOpen()
+    {
+        base.AutoOpen();
+        InventoryFileActionOverlay.Register();
+    }
+
+    public override void AutoClose()
+    {
+        InventoryFileActionOverlay.Unregister();
+        base.AutoClose();
+    }
+
     public static void RunHotKeySave() => ExecuteHotKeySave();
 
     public static void RunDelayedAutoLoad() => ExecuteDelayedAutoLoad();

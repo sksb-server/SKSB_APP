@@ -1,15 +1,15 @@
 -- Idempotent backfill for cross-company employment spells discovered in G:\Fiza_ADMIN_HR\2025-2026\SALARY\*\PAYSLIP\
 -- Keeps permanent staff_id; sets source_file_id = NULL, review_status = 'Pending', review_reason = 'No Source'.
 
--- 1) DEENIA BINTI ZULKEFLY (staff_id = 8): concurrently paid by both SKSB (RM 3,300 basic) and PMSB (RM 1,800 basic)
---    across 2025/01 - 2026/11 payslips.
+-- 1) DEENIA BINTI ZULKEFLY (staff_id = 8): appears in both SKSB and PMSB payslips (2025/01 - 2026/11).
+--    Kept flagged for HR review/cleanup via error flagging rather than silently merging.
 INSERT INTO public.staff_employment_history
     (staff_id, company, payroll_emp_code, department, job_title, effective_from, effective_to, reason, source_file_id, review_status, review_reason)
 SELECT
     8, 'Pipesmore Sdn. Bhd.', NULL, h.department, h.job_title,
     DATE '2025-01-01', NULL,
-    'Concurrent dual-company payroll (backfilled from 2025-2026 PAYSLIP archive)',
-    NULL, 'Pending', 'No Source'
+    'Concurrent dual-company payslips detected in 2025-2026 archive (verify DB error)',
+    NULL, 'Pending', 'Needs Review: Concurrent dual-company overlap (No Source)'
 FROM public.staff_employment_history h
 WHERE h.staff_id = 8
   AND h.company = 'Seleksi Kekal Sdn. Bhd.'

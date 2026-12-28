@@ -7,6 +7,7 @@ using System.Text.Json;
 using Dapper;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Database;
+using SKSB_App.Core.WorkbookOpen.Sheet;
 
 /// <summary>
 /// Immediately pushes the selected date's saved schedule to linked workers via the Telegram bot queue
@@ -191,20 +192,36 @@ internal static class TelegramPush
             var toSend = messages.Where(p => !p.AlreadyPushed).ToList();
             var already = messages.Where(p => p.AlreadyPushed).ToList();
 
+            List<int> selectedSend, selectedResend;
             using (var dlg = new TelegramPushPreviewDialog(
                 targetDate,
                 toSend.Select(p => (p.Name, p.Title, p.Body)).ToList(),
-                already.Select(p => p.Name).ToList(),
+                already.Select(p => (p.Name, p.Title, p.Body)).ToList(),
                 unlinked,
                 isEarlyFuturePush))
             {
-                if (dlg.ShowDialog() != DialogResult.OK) return;
+                AppLogger.Info($"[TelegramPush] Opening preview dialog for {dateStr} (toSend={toSend.Count}, already={already.Count}, unlinked={unlinked.Count}, xll={typeof(TelegramPush).Assembly.Location})");
+                var owner = ExcelOwnerWindow.TryCreate();
+                var result = owner != null ? dlg.ShowDialog(owner) : dlg.ShowDialog();
+                if (result != DialogResult.OK) return;
+                selectedSend = dlg.SelectedSendIndices.ToList();
+                selectedResend = dlg.SelectedResendIndices.ToList();
             }
 
-            int queued = 0, skipped = 0;
+            int queued = 0, skipped = 0, resent = 0;
             db.ExecuteInTransaction((conn, trans) =>
             {
-                foreach (var p in toSend)
+                foreach (var p in selectedResend.Select(i => already[i]))
+                {
+                    int n = conn.Execute(
+                        @"INSERT INTO public.bot_notifications (staff_id, category, title, body, dedup_key)
+                          VALUES (@staffId, 'schedule', @title, @body, @dedupKey)
+                          ON CONFLICT (dedup_key) WHERE dedup_key IS NOT NULL DO NOTHING",
+                        new { staffId = p.StaffId, title = p.Title, body = p.Body,
+                              dedupKey = $"sched:{dateStr}:{p.StaffId}:resend:{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}" }, trans);
+                    if (n > 0) resent++;
+                }
+                foreach (var p in selectedSend.Select(i => toSend[i]))
                 {
                     int n = conn.Execute(
                         @"INSERT INTO public.bot_notifications (staff_id, category, title, body, dedup_key)
@@ -221,7 +238,8 @@ internal static class TelegramPush
             string summary =
                 $"Schedule push for {dateStr} complete:\n\n" +
                 $"• Queued for Telegram: {queued} worker(s)\n" +
-                $"• Already pushed (unchanged): {already.Count + skipped} worker(s)\n";
+                $"• Already pushed (unchanged): {already.Count - resent + skipped} worker(s)\n";
+            if (resent > 0) summary += $"• Re-sent (manual override): {resent} worker(s)\n";
             if (unlinked.Count > 0) summary += $"• Not linked on Telegram: {unlinked.Count} worker(s)\n";
             summary += "\nLinked workers will receive their message within ~1 minute. Auto-push will not re-send unless the schedule is edited.";
             MessageBox.Show(summary, Title, MessageBoxButtons.OK, MessageBoxIcon.Information);

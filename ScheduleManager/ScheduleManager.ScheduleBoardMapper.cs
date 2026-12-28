@@ -786,6 +786,65 @@ internal static class ScheduleBoardMapper
         return messages;
     }
 
+    /// <summary>Structured duplicate-worker conflicts: shift, worker, slot indexes and exact worker cells (slot index, index in <c>slot.Workers</c>).</summary>
+    internal static List<(Shifts Shift, string Worker, List<int> Slots, List<(int SlotIndex, int Index)> Occurrences)> FindDuplicateWorkerConflicts(
+        IEnumerable<DailyProjectSchedule> slots, DateOnly date, IEnumerable<AttendanceEntry> entries)
+    {
+        var list = slots.ToList();
+        var spans = AttendanceRollupService.BuildSpans(entries, date, BoardContext.DayStartTime, BoardContext.NextDayStartTime, list, BoardContext.OTStartTime);
+        return ComputeWorkerConflicts(list, spans, date)
+            .Select(c => (c.Shift, c.Worker, c.Slots, c.Cells.Select(x => (x.Slot, x.Index)).ToList()))
+            .ToList();
+    }
+
+    /// <summary>Exact header cell of a slot on a board sheet (the Premix Holes cell is one column right); (0, 0) when unknown.</summary>
+    internal static (int Row, int Col) GetSlotHeaderCell(Shifts shift, int slotIndex, bool premixCol = false)
+    {
+        var band = Bands.FirstOrDefault(b => b.Shift == shift);
+        if (band == null || slotIndex < 0) return (0, 0);
+        return (band.HeaderRow, SlotColumn(slotIndex) + (premixCol ? 1 : 0));
+    }
+
+    /// <summary>
+    /// Locates a board cell: section 'H' = project header, 'P' = premix cell, 'W' = worker named <paramref name="matchValue"/>,
+    /// 'V' = vehicle plate. Worker / vehicle fall back to the first row of the section (e.g. merged spillover chunks). Never throws.
+    /// </summary>
+    internal static bool TryFindBoardCell(object wsObj, Shifts shift, int slotIndex, char section, string? matchValue, out int row, out int col)
+    {
+        row = 0; col = 0;
+        try
+        {
+            var band = Bands.FirstOrDefault(b => b.Shift == shift);
+            if (band == null || slotIndex < 0) return false;
+            col = SlotColumn(slotIndex);
+            switch (char.ToUpperInvariant(section))
+            {
+                case 'H': row = band.HeaderRow; return true;
+                case 'P': row = band.HeaderRow; col += 1; return true;
+                case 'W':
+                case 'V':
+                    bool worker = char.ToUpperInvariant(section) == 'W';
+                    int first = worker ? band.FirstWorkerRow : band.FirstVehicleRow;
+                    int last = worker ? band.LastWorkerRow : band.LastVehicleRow;
+                    row = first;
+                    if (!string.IsNullOrWhiteSpace(matchValue))
+                    {
+                        dynamic ws = wsObj;
+                        for (int r = first; r <= last; r++)
+                        {
+                            string text = ((object?)ws.Cells[r, col].Value2)?.ToString()?.Trim() ?? string.Empty;
+                            if (worker) text = ScheduleMatchEngine.StripPercent(text);
+                            if (text.Equals(matchValue.Trim(), StringComparison.OrdinalIgnoreCase)) { row = r; break; }
+                        }
+                    }
+                    return true;
+            }
+        }
+        catch { }
+        row = 0; col = 0;
+        return false;
+    }
+
     /// <summary>
     /// Slots flagged as duplicate projects. Always empty: the same project in several slots of one band is a valid
     /// "+ Add Team Slot" ("(Team 1)", "(Team 2)") layout. Kept so the highlight plumbing stays intact.

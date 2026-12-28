@@ -17,6 +17,10 @@ CREATE TABLE IF NOT EXISTS inventory_items (
     standard_cost         NUMERIC(14,4) NOT NULL DEFAULT 0,
     reorder_level         NUMERIC(14,4) NOT NULL DEFAULT 0,
     default_location_code VARCHAR(40)   NULL REFERENCES inventory_locations(location_code),
+    storage_room          VARCHAR(60)   NOT NULL DEFAULT '',
+    shelf_code            VARCHAR(40)   NOT NULL DEFAULT '',
+    shelf_row             VARCHAR(20)   NOT NULL DEFAULT '',
+    shelf_col             VARCHAR(20)   NOT NULL DEFAULT '',
     sql_item_code         VARCHAR(120)  NOT NULL DEFAULT '',
     is_active             BOOLEAN       NOT NULL DEFAULT TRUE,
     remarks               TEXT          NOT NULL DEFAULT '',
@@ -36,6 +40,10 @@ CREATE TABLE IF NOT EXISTS inventory_tools (
     cost_per_use          NUMERIC(14,2) NOT NULL DEFAULT 0,
     owner_company_id      BIGINT        NULL,
     current_location_code VARCHAR(40)   NULL REFERENCES inventory_locations(location_code),
+    storage_room          VARCHAR(60)   NOT NULL DEFAULT '',
+    shelf_code            VARCHAR(40)   NOT NULL DEFAULT '',
+    shelf_row             VARCHAR(20)   NOT NULL DEFAULT '',
+    shelf_col             VARCHAR(20)   NOT NULL DEFAULT '',
     assigned_staff_id     BIGINT        NULL,
     status                VARCHAR(24)   NOT NULL DEFAULT 'Available',
     remarks               TEXT          NOT NULL DEFAULT '',
@@ -68,3 +76,11 @@ CREATE INDEX IF NOT EXISTS ix_inventory_transactions_tx_date       ON inventory_
 CREATE INDEX IF NOT EXISTS ix_inventory_transactions_project_id    ON inventory_transactions (project_id);
 CREATE INDEX IF NOT EXISTS ix_inventory_transactions_tool_asset    ON inventory_transactions (tool_asset_code);
 CREATE INDEX IF NOT EXISTS ix_inventory_transactions_claim_id      ON inventory_transactions (claim_id) WHERE claim_id IS NOT NULL;
+ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS storage_room VARCHAR(60) NOT NULL DEFAULT '';
+ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS shelf_code   VARCHAR(40) NOT NULL DEFAULT '';
+ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS shelf_row    VARCHAR(20) NOT NULL DEFAULT '';
+ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS shelf_col    VARCHAR(20) NOT NULL DEFAULT '';
+ALTER TABLE inventory_tools ADD COLUMN IF NOT EXISTS storage_room VARCHAR(60) NOT NULL DEFAULT '';
+ALTER TABLE inventory_tools ADD COLUMN IF NOT EXISTS shelf_code   VARCHAR(40) NOT NULL DEFAULT '';
+ALTER TABLE inventory_tools ADD COLUMN IF NOT EXISTS shelf_row    VARCHAR(20) NOT NULL DEFAULT '';
+ALTER TABLE inventory_tools ADD COLUMN IF NOT EXISTS shelf_col    VARCHAR(20) NOT NULL DEFAULT '';

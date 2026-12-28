@@ -140,6 +140,7 @@ public static partial class SheetMapper
         OnPopulateAuxiliaryTables = (wb, masters) =>
         {
             PopulateSkillLicenseTypesFromCache((object)wb);
+            PopulateAllowanceTypesFromCache((object)wb);
             ApplySalaryRowFormats((object)wb, masters);
             InitializeStaffSummaryContext((object)wb, masters);
             StyleSourceFileColumns((object)wb);
@@ -965,6 +966,86 @@ public static partial class SheetMapper
             });
         }
         catch { }
+    }
+
+    // =========================================================================
+    // 3b. ALLOWANCE TYPES (AllowanceTypesTable; optional - quietly absent in older templates)
+    // =========================================================================
+    private const string AllowanceTypesTableName = "AllowanceTypesTable";
+
+    /// <summary>Finds the worksheet hosting <see cref="AllowanceTypesTableName"/>, or null when the template has none.</summary>
+    private static dynamic? FindAllowanceTypesSheet(object wbObj)
+    {
+        try
+        {
+            dynamic wb = wbObj;
+            foreach (dynamic ws in wb.Worksheets)
+            {
+                foreach (dynamic lo in ws.ListObjects)
+                {
+                    if (string.Equals(Convert.ToString((object)lo.Name), AllowanceTypesTableName, StringComparison.OrdinalIgnoreCase))
+                        return ws;
+                }
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    private static void PopulateAllowanceTypesFromCache(object wbObj)
+    {
+        try { WriteAllowanceTypes(wbObj, ServerSyncCommands.FetchAllowanceTypesFromDb()); }
+        catch { }
+    }
+
+    public static void PopulateAllowanceTypesTable(bool showDialogIfFailed = false)
+    {
+        try
+        {
+            dynamic xlApp = ExcelDnaUtil.Application;
+            using (SheetOperations.FreezeEventsOnly((object?)xlApp))
+            {
+                dynamic? wb = xlApp.ActiveWorkbook;
+                if (wb == null) return;
+                WriteAllowanceTypes((object)wb, ServerSyncCommands.FetchAllowanceTypesFromDb());
+            }
+        }
+        catch (Exception ex)
+        {
+            if (showDialogIfFailed)
+                System.Windows.Forms.MessageBox.Show($"Failed populating allowance types: {ex.Message}");
+        }
+    }
+
+    private static void WriteAllowanceTypes(object wbObj, List<AllowanceType>? types)
+    {
+        if (types == null || types.Count == 0) return; // keep user-typed rows when the catalog is empty/offline
+        dynamic? ws = FindAllowanceTypesSheet(wbObj);
+        if (ws == null) return;
+        TableMapper.PopulateTableSafe<AllowanceType>((object)ws, AllowanceTypesTableName, types);
+        DataList.SyncValues("AllowanceTypeList", types.Where(t => t.IsActive && !string.IsNullOrWhiteSpace(t.AllowanceName)).Select(t => t.AllowanceName));
+    }
+
+    /// <summary>Returns the sheet's allowance catalog, or null when the workbook has no <c>AllowanceTypesTable</c>.</summary>
+    public static List<AllowanceType>? ExtractAllowanceTypes()
+    {
+        try
+        {
+            dynamic xlApp = ExcelDnaUtil.Application;
+            dynamic? wb = xlApp.ActiveWorkbook;
+            if (wb == null) return null;
+            dynamic? ws = FindAllowanceTypesSheet((object)wb);
+            if (ws == null) return null;
+
+            var distinct = TableMapper.ExtractFromTable<AllowanceType>((object)ws, AllowanceTypesTableName)
+                .Where(t => !string.IsNullOrWhiteSpace(t.AllowanceName))
+                .GroupBy(t => t.AllowanceName.Trim(), StringComparer.OrdinalIgnoreCase)
+                .Select(g => { var t = g.First(); t.AllowanceName = g.Key; return t; })
+                .ToList();
+            DataList.SyncValues("AllowanceTypeList", distinct.Where(t => t.IsActive).Select(t => t.AllowanceName));
+            return distinct;
+        }
+        catch { return null; }
     }
 
     public static List<SkillLicenseType> ExtractSkillLicenseTypes()

@@ -487,21 +487,40 @@ internal static partial class SheetMapper
             warnings.AddRange(ruleWarnings);
 
             LoadingOverlay.Report("Validating schedule & worker availability...");
-            var scheduleErrors = new List<string>();
-            var scheduleWarnings = new List<string>();
+            string boardSheetName = ScheduleBoardMapper.DefaultSheetName;
+            try { boardSheetName = Convert.ToString(board!.Name) ?? boardSheetName; } catch { }
+            string dutyBoardSheetName = "Duty Schedule";
+            if (dutyBoard != null) { try { dutyBoardSheetName = Convert.ToString(dutyBoard!.Name) ?? dutyBoardSheetName; } catch { } }
+
+            // MergeBoardSlots re-indexes slots per shift (project board first, then duty board): map each merged slot back to its sheet + original column.
+            var ownerMap = new Dictionary<(Shifts Shift, int Index), (object? Ws, string Name, int Index)>();
+            foreach (var shift in projectSlots.Concat(dutySlots).Select(s => s.Shift).Distinct())
+            {
+                int idx = 0;
+                foreach (var s in projectSlots.Where(x => x.Shift == shift).OrderBy(x => x.SlotIndex))
+                    ownerMap[(shift, idx++)] = ((object)board!, boardSheetName, s.SlotIndex);
+                foreach (var s in dutySlots.Where(x => x.Shift == shift).OrderBy(x => x.SlotIndex))
+                    ownerMap[(shift, idx++)] = (dutyBoard != null ? (object)dutyBoard : null, dutyBoardSheetName, s.SlotIndex);
+            }
+
             if (dutyBoard != null)
             {
                 static string SlotLabel(DailyProjectSchedule s) => $"{(s.Shift == Shifts.Night ? "Night" : "Day")} Work slot {s.SlotIndex + 1}";
                 foreach (var s in projectSlots.Where(s => !string.IsNullOrWhiteSpace(s.ProjectID) && ScheduleBoardMapper.IsDutySlot(s)))
-                    scheduleErrors.Add($"  [Project Schedule - {SlotLabel(s)}]: '{s.ProjectID}' is a Duty or Internal project and must be scheduled on 'Duty Schedule'.");
+                {
+                    var (hr, hc) = ScheduleBoardMapper.GetSlotHeaderCell(s.Shift, s.SlotIndex);
+                    errors.Add(new ValidationIssue(ValidationSeverity.Error, boardSheetName, string.Empty, hr, hc, "Project Code",
+                        $"{SlotLabel(s)}: '{s.ProjectID}' is a Duty or Internal project and must be scheduled on 'Duty Schedule'."));
+                }
                 foreach (var s in dutySlots.Where(s => !string.IsNullOrWhiteSpace(s.ProjectID) && !ScheduleBoardMapper.IsDutySlot(s)))
-                    scheduleErrors.Add($"  [Duty Schedule - {SlotLabel(s)}]: '{s.ProjectID}' is a General project and must be scheduled on 'Project Schedule'.");
+                {
+                    var (hr, hc) = ScheduleBoardMapper.GetSlotHeaderCell(s.Shift, s.SlotIndex);
+                    errors.Add(new ValidationIssue(ValidationSeverity.Error, dutyBoardSheetName, string.Empty, hr, hc, "Project Code",
+                        $"{SlotLabel(s)}: '{s.ProjectID}' is a General project and must be scheduled on 'Project Schedule'."));
+                }
             }
-            ValidateSchedule(record, scheduleErrors, scheduleWarnings);
-            string boardSheetName = ScheduleBoardMapper.DefaultSheetName;
-            try { boardSheetName = Convert.ToString(board!.Name) ?? boardSheetName; } catch { }
-            errors.AddRange(scheduleErrors.Select(m => ValidationIssue.FromLegacyMessage(ValidationSeverity.Error, m, boardSheetName)));
-            warnings.AddRange(scheduleWarnings.Select(m => ValidationIssue.FromLegacyMessage(ValidationSeverity.Warning, m, boardSheetName)));
+            ValidateSchedule(record, errors, warnings, wbObj, boardSheetName,
+                (shift, index) => ownerMap.TryGetValue((shift, index), out var o) ? o : ((object?)board, boardSheetName, index));
 
             // ---- roll punches + board up into the daily attendance rows that get persisted ----
             LoadingOverlay.Report("Rolling up daily worker attendance...");
@@ -536,38 +555,169 @@ internal static partial class SheetMapper
             : (defaultRow, defaultCol);
     }
 
-    private static void ValidateSchedule(ScheduleRecord record, List<string> errors, List<string> warnings)
+    /// <summary>Lazily reads table bodies (only when a finding needs an exact cell) and locates rows by cell value. Never throws.</summary>
+    private sealed class TableLocator
+    {
+        private sealed record Snapshot(string Sheet, int StartRow, int StartCol, string[] Headers, object[,] Grid, int Rows);
+
+        private readonly object _wb;
+        private readonly Dictionary<string, Snapshot?> _cache = new(StringComparer.OrdinalIgnoreCase);
+
+        public TableLocator(object wb) => _wb = wb;
+
+        public string SheetName(string[] aliases, string defaultName)
+        {
+            try
+            {
+                dynamic? ws = SheetMapperHelper.ResolveSheetSafely(_wb, aliases, defaultName);
+                if (ws != null) return Convert.ToString(ws.Name) ?? defaultName;
+            }
+            catch { }
+            return defaultName;
+        }
+
+        private Snapshot? Load(string[] aliases, string defaultName, string table)
+        {
+            if (_cache.TryGetValue(table, out var cached)) return cached;
+            Snapshot? snap = null;
+            try
+            {
+                dynamic? ws = SheetMapperHelper.ResolveSheetSafely(_wb, aliases, defaultName);
+                if (ws != null)
+                {
+                    dynamic lo = ws.ListObjects[table];
+                    dynamic? body = lo.DataBodyRange;
+                    if (body != null)
+                    {
+                        int rows = (int)body.Rows.Count, cols = (int)body.Columns.Count;
+                        object[,] headerGrid = TableMapper.GetRange2DValues(lo.HeaderRowRange, 1, cols);
+                        object[,] grid = TableMapper.GetRange2DValues(body, rows, cols);
+                        var headers = new string[cols];
+                        for (int c = 0; c < cols; c++)
+                            headers[c] = headerGrid[headerGrid.GetLowerBound(0), headerGrid.GetLowerBound(1) + c]?.ToString()?.Trim() ?? string.Empty;
+                        snap = new Snapshot(Convert.ToString(ws.Name) ?? defaultName, (int)body.Row, (int)body.Column, headers, grid, Math.Min(rows, grid.GetLength(0)));
+                    }
+                }
+            }
+            catch { }
+            _cache[table] = snap;
+            return snap;
+        }
+
+        private static string CellText(string header, object? v) => v switch
+        {
+            null => string.Empty,
+            DateTime dt => dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            double d when header.Contains("date", StringComparison.OrdinalIgnoreCase) => DateTime.FromOADate(d).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            _ => v.ToString()?.Trim() ?? string.Empty
+        };
+
+        /// <summary>Cell (column <paramref name="targetHeader"/>) of the <paramref name="occurrence"/>-th data row whose <paramref name="matchHeader"/> value satisfies <paramref name="match"/>; row 0 when not found.</summary>
+        public (string Sheet, int Row, int Col) Find(string[] aliases, string defaultName, string table, string matchHeader, Func<string, bool> match, string targetHeader, int occurrence = 0)
+        {
+            var snap = Load(aliases, defaultName, table);
+            if (snap == null) return (defaultName, 0, 0);
+            try
+            {
+                int mc = Array.FindIndex(snap.Headers, h => h.Equals(matchHeader, StringComparison.OrdinalIgnoreCase));
+                int tc = Array.FindIndex(snap.Headers, h => h.Equals(targetHeader, StringComparison.OrdinalIgnoreCase));
+                if (mc < 0) return (snap.Sheet, 0, 0);
+                int targetCol = snap.StartCol + (tc >= 0 ? tc : mc);
+                int r0 = snap.Grid.GetLowerBound(0), c0 = snap.Grid.GetLowerBound(1);
+                int seen = 0;
+                for (int r = 0; r < snap.Rows; r++)
+                {
+                    if (!match(CellText(snap.Headers[mc], snap.Grid[r0 + r, c0 + mc]))) continue;
+                    if (seen++ < occurrence) continue;
+                    return (snap.Sheet, snap.StartRow + r, targetCol);
+                }
+            }
+            catch { }
+            return (snap.Sheet, 0, 0);
+        }
+    }
+
+    private static void ValidateSchedule(
+        ScheduleRecord record,
+        List<ValidationIssue> errors,
+        List<ValidationIssue> warnings,
+        object wbObj,
+        string boardSheetName,
+        Func<Shifts, int, (object? Ws, string Name, int Index)> ownerOf)
     {
         DateOnly scheduleDate = record.DailyScheduleDate;
         var dayEntries = record.AttendanceEntries
             .Where(e => DeviceSyncManager.IsInWorkingDay(e.Date, e.Time, scheduleDate, record.DayStartTime, record.NextDayStartTime)).ToList();
+        var tables = new TableLocator(wbObj);
+
+        void Add(bool isError, string sheet, string table, int row, int col, string header, string message) =>
+            (isError ? errors : warnings).Add(new ValidationIssue(isError ? ValidationSeverity.Error : ValidationSeverity.Warning, sheet, table, row, col, header, message));
+        void AddAt(bool isError, (string Sheet, int Row, int Col) loc, string table, string header, string message) =>
+            Add(isError, loc.Sheet, table, loc.Row, loc.Col, header, message);
+        static string SlotLabel(DailyProjectSchedule s) => $"{(s.Shift == Shifts.Night ? "Night" : "Day")} Work slot {s.SlotIndex + 1}";
+        static string Norm(string s) => s.Replace('_', ' ').Trim();
 
         // Duplicate workers within a shift band block the save.
-        errors.AddRange(ScheduleBoardMapper.FindDuplicateWorkers(record.Projects, record.DailyScheduleDate, record.AttendanceEntries));
-        errors.AddRange(ScheduleBoardMapper.FindDuplicateProjects(record.Projects));
+        foreach (var c in ScheduleBoardMapper.FindDuplicateWorkerConflicts(record.Projects, record.DailyScheduleDate, record.AttendanceEntries))
+        {
+            string label = c.Shift == Shifts.Night ? "Night Work" : "Day Work";
+            string where = string.Join(", ", c.Slots.Select(s => $"slot {s + 1}"));
+            string msg = $"{label}: Worker '{c.Worker}' is assigned more than once ({where}).";
+            string sheet = boardSheetName;
+            int row = 0, col = 0;
+            var occ = c.Occurrences.FirstOrDefault();
+            if (occ != default)
+            {
+                var slot = record.Projects.FirstOrDefault(s => s.Shift == c.Shift && s.SlotIndex == occ.SlotIndex);
+                var owner = ownerOf(c.Shift, occ.SlotIndex);
+                sheet = owner.Name;
+                string cellWorker = slot != null && occ.Index >= 0 && occ.Index < slot.Workers.Count ? slot.Workers[occ.Index] : c.Worker;
+                if (owner.Ws != null) ScheduleBoardMapper.TryFindBoardCell(owner.Ws, c.Shift, owner.Index, 'W', cellWorker, out row, out col);
+            }
+            Add(true, sheet, string.Empty, row, col, "Staff Name", msg);
+        }
+        errors.AddRange(ScheduleBoardMapper.FindDuplicateProjects(record.Projects)
+            .Select(m => ValidationIssue.FromLegacyMessage(ValidationSeverity.Error, m, boardSheetName)));
 
         // Public Holidays sheet: valid date, description, no duplicate dates.
         if (record.HasPublicHolidaysSheet)
         {
+            string[] al = PublicHolidaysAliases;
             foreach (var h in record.PublicHolidays)
             {
-                if (h.HolidayDate.Year <= 2000) errors.Add($"Public Holidays: invalid or missing Holiday Date (description '{h.Description}').");
-                else if (string.IsNullOrWhiteSpace(h.Description)) errors.Add($"Public Holidays: {h.HolidayDate:dd/MM/yyyy} has no Description.");
+                if (h.HolidayDate.Year <= 2000)
+                    AddAt(true, tables.Find(al, "Public Holidays", PublicHolidaysTableName, "Description", v => v.Equals(h.Description?.Trim() ?? string.Empty, StringComparison.OrdinalIgnoreCase), "Holiday Date"),
+                        PublicHolidaysTableName, "Holiday Date", $"Invalid or missing Holiday Date (description '{h.Description}').");
+                else if (string.IsNullOrWhiteSpace(h.Description))
+                    AddAt(true, tables.Find(al, "Public Holidays", PublicHolidaysTableName, "Holiday Date", v => v == h.HolidayDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), "Description"),
+                        PublicHolidaysTableName, "Description", $"{h.HolidayDate:dd/MM/yyyy} has no Description.");
             }
             foreach (var g in record.PublicHolidays.Where(h => h.HolidayDate.Year > 2000).GroupBy(h => h.HolidayDate).Where(g => g.Count() > 1))
-                errors.Add($"Public Holidays: duplicate Holiday Date {g.Key:dd/MM/yyyy}.");
+                AddAt(true, tables.Find(al, "Public Holidays", PublicHolidaysTableName, "Holiday Date", v => v == g.Key.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), "Holiday Date", occurrence: 1),
+                    PublicHolidaysTableName, "Holiday Date", $"Duplicate Holiday Date {g.Key:dd/MM/yyyy}.");
         }
 
         foreach (var slot in record.Projects)
         {
-            string label = $"{(slot.Shift == Shifts.Night ? "Night" : "Day")} Work slot {slot.SlotIndex + 1}";
+            string label = SlotLabel(slot);
+            var owner = ownerOf(slot.Shift, slot.SlotIndex);
+            var (hRow, hCol) = ScheduleBoardMapper.GetSlotHeaderCell(slot.Shift, owner.Index);
+            var (pRow, pCol) = ScheduleBoardMapper.GetSlotHeaderCell(slot.Shift, owner.Index, premixCol: true);
+
             if (slot.Workers.Count > 0 && slot.ProjectID.Length == 0)
-                warnings.Add($"  [Project Schedule - {label}]: workers are assigned but no project code is set.");
+                Add(false, owner.Name, string.Empty, hRow, hCol, "Project Code", $"{label}: workers are assigned but no project code is set.");
             if (slot.ProjectID.Length > 0 && !DailyDispatchTokens.IsPlaceholder(slot.ProjectID) && Roster.FindProject(slot.ProjectID) == null)
-                warnings.Add($"  [Project Schedule - {label}]: project '{slot.ProjectID}' was not found in project master.");
+                Add(false, owner.Name, string.Empty, hRow, hCol, "Project Code", $"{label}: project '{slot.ProjectID}' was not found in project master.");
 
             if (slot.PremixHoles > 0 && !Roster.SupportsPremixHoles(slot.ProjectID))
-                errors.Add($"  [Project Schedule - {label}]: Premix Holes is only allowed for Road Reinstatement projects.");
+                Add(true, owner.Name, string.Empty, pRow, pCol, "Premix Holes", $"{label}: Premix Holes is only allowed for Road Reinstatement projects.");
+
+            void WorkerIssue(string worker, string message)
+            {
+                int r = 0, c = 0;
+                if (owner.Ws != null) ScheduleBoardMapper.TryFindBoardCell(owner.Ws, slot.Shift, owner.Index, 'W', worker, out r, out c);
+                Add(true, owner.Name, string.Empty, r, c, "Staff Name", message);
+            }
 
             // Resolution is against ALL attendance staff (a worker who resigned after this date, or who is already on a
             // historical row, resolves cleanly). Office / Admin staff resolve but cannot be scheduled; only field
@@ -576,33 +726,42 @@ internal static partial class SheetMapper
             {
                 var staff = Roster.FindAttendanceStaff(worker, scheduleDate);
                 if (staff == null)
-                    errors.Add($"  [Project Schedule - {label}]: '{worker}' is not a known field worker (a team name must be expanded first).");
+                    WorkerIssue(worker, $"{label}: '{worker}' is not a known field worker (a team name must be expanded first).");
                 else if (!Roster.IsFieldDepartment(staff.Department))
-                    errors.Add($"  [Project Schedule - {label}]: '{worker}' is {staff.Department} staff and cannot be assigned to Project Schedule (only field workers can be scheduled).");
+                    WorkerIssue(worker, $"{label}: '{worker}' is {staff.Department} staff and cannot be assigned to Project Schedule (only field workers can be scheduled).");
                 else if (!Roster.IsActiveOn(staff, scheduleDate))
-                    errors.Add($"  [Project Schedule - {label}]: '{worker}' was not employed on {scheduleDate:yyyy-MM-dd} ({Roster.DescribeInactive(staff, scheduleDate)}).");
+                    WorkerIssue(worker, $"{label}: '{worker}' was not employed on {scheduleDate:yyyy-MM-dd} ({Roster.DescribeInactive(staff, scheduleDate)}).");
             }
             foreach (var plate in slot.Vehicles.Distinct(StringComparer.OrdinalIgnoreCase))
             {
                 var vehicle = Roster.FindVehicle(plate);
+                string? vehicleMsg = null;
                 if (vehicle == null)
+                    vehicleMsg = $"{label}: vehicle '{plate}' was not found in vehicle master.";
+                else
                 {
-                    warnings.Add($"  [Project Schedule - {label}]: vehicle '{plate}' was not found in vehicle master.");
-                    continue;
+                    var eval = Roster.EvaluateVehicleOn(vehicle, scheduleDate);
+                    if (!eval.IsValid)
+                        vehicleMsg = $"{label}: vehicle '{plate}' is invalid on {scheduleDate:dd/MM/yyyy} ({eval.ShortNote}).";
                 }
-                var eval = Roster.EvaluateVehicleOn(vehicle, scheduleDate);
-                if (!eval.IsValid)
-                    warnings.Add($"  [Project Schedule - {label}]: vehicle '{plate}' is invalid on {scheduleDate:dd/MM/yyyy} ({eval.ShortNote}).");
+                if (vehicleMsg == null) continue;
+                int r = 0, c = 0;
+                if (owner.Ws != null) ScheduleBoardMapper.TryFindBoardCell(owner.Ws, slot.Shift, owner.Index, 'V', plate, out r, out c);
+                Add(false, owner.Name, string.Empty, r, c, "Vehicle Plate", vehicleMsg);
             }
         }
 
+        const string PrefTable = "WorkerPreferencesTable";
+        const string PrefSheetDefault = "Preference";
         ServerSyncCommands.EnsureLicensesLoaded();
         foreach (var p in record.Preferences)
         {
+            Func<string, bool> isPref = v => v == p.StaffID.ToString(CultureInfo.InvariantCulture);
             var illegal = p.OtherSkills.Where(s => BoardContext.IsLicensedSkill(s))
                 .Select(s => s.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             if (illegal.Count > 0)
-                errors.Add($"  [Preference]: Staff ID '{p.StaffID}' has licensed skill(s) in 'Other Skills' ({string.Join(", ", illegal)}) — licensed skills are populated automatically in 'Licensed Skills' from Staff Manager.");
+                AddAt(true, tables.Find(PreferenceAliases, PrefSheetDefault, PrefTable, "Staff ID", isPref, "Other Skills"),
+                    PrefTable, "Other Skills", $"Staff ID '{p.StaffID}' has licensed skill(s) in 'Other Skills' ({string.Join(", ", illegal)}) — licensed skills are populated automatically in 'Licensed Skills' from Staff Manager.");
 
             if (!string.IsNullOrWhiteSpace(p.PrimarySkill))
             {
@@ -615,41 +774,49 @@ internal static partial class SheetMapper
                 if (!held && inactive != null)
                 {
                     if (Roster.IsActiveOn(p.StaffID, scheduleDate))
-                        warnings.Add($"  [Preference]: Staff ID '{p.StaffID}' has Primary Skill '{primary}', but their {inactive.Value.Detail} — they will not count as a qualified {primary} on {scheduleDate:dd/MM/yyyy}.");
+                        AddAt(false, tables.Find(PreferenceAliases, PrefSheetDefault, PrefTable, "Staff ID", isPref, "Primary Skill"),
+                            PrefTable, "Primary Skill", $"Staff ID '{p.StaffID}' has Primary Skill '{primary}', but their {inactive.Value.Detail} — they will not count as a qualified {primary} on {scheduleDate:dd/MM/yyyy}.");
                 }
                 else if (!held)
-                    errors.Add($"  [Preference]: Staff ID '{p.StaffID}' has Primary Skill '{primary}', which is not in their 'Licensed Skills' or 'Other Skills'.");
+                    AddAt(true, tables.Find(PreferenceAliases, PrefSheetDefault, PrefTable, "Staff ID", isPref, "Primary Skill"),
+                        PrefTable, "Primary Skill", $"Staff ID '{p.StaffID}' has Primary Skill '{primary}', which is not in their 'Licensed Skills' or 'Other Skills'.");
             }
         }
+
+        const string EntriesSheetDefault = "Attendance Entries";
+        (string Sheet, int Row, int Col) EntryLoc(string matchHeader, Func<string, bool> match, string target, int occurrence = 0) =>
+            tables.Find(EntriesAliases, EntriesSheetDefault, EntriesTableName, matchHeader, match, target, occurrence);
+        static Func<string, bool> IsStaff(long id) => v => v == id.ToString(CultureInfo.InvariantCulture);
+
         if (record.AttendanceEntries.Any(e => e.StaffID <= 0))
-            errors.Add("  [Attendance Entries]: Field 'Staff ID' is required and cannot be empty.");
+            AddAt(true, EntryLoc("Staff ID", v => v.Length == 0 || v == "0", "Staff ID"), EntriesTableName, "Staff ID", "Field 'Staff ID' is required and cannot be empty.");
         foreach (var id in dayEntries.Where(e => e.StaffID > 0).Select(e => e.StaffID).Distinct())
         {
             var staff = Roster.FindAttendanceStaff(id);
             if (staff == null)
-                warnings.Add($"  [Attendance Entries]: Staff ID '{id}' is not a known staff member; those punches are excluded from the attendance rollup.");
+                AddAt(false, EntryLoc("Staff ID", IsStaff(id), "Staff ID"), EntriesTableName, "Staff ID", $"Staff ID '{id}' is not a known staff member; those punches are excluded from the attendance rollup.");
             else if (!Roster.IsActiveOn(staff, scheduleDate))
-                warnings.Add($"  [Attendance Entries]: Staff ID '{id}' ({staff.ShortName}) was not employed on {scheduleDate:yyyy-MM-dd} ({Roster.DescribeInactive(staff, scheduleDate)}); those punches are excluded from the attendance rollup.");
+                AddAt(false, EntryLoc("Staff ID", IsStaff(id), "Staff ID"), EntriesTableName, "Staff ID", $"Staff ID '{id}' ({staff.ShortName}) was not employed on {scheduleDate:yyyy-MM-dd} ({Roster.DescribeInactive(staff, scheduleDate)}); those punches are excluded from the attendance rollup.");
         }
 
         foreach (var g in record.Preferences.Where(p => p.StaffID > 0).GroupBy(p => p.StaffID).Where(g => g.Count() > 1))
-            errors.Add($"  [Preference]: Duplicate Staff ID '{g.Key}' in 'WorkerPreferencesTable'.");
+            AddAt(true, tables.Find(PreferenceAliases, PrefSheetDefault, PrefTable, "Staff ID", IsStaff(g.Key), "Staff ID", occurrence: 1), PrefTable, "Staff ID", $"Duplicate Staff ID '{g.Key}' in 'WorkerPreferencesTable'.");
         foreach (var g in record.Teams.Where(t => !string.IsNullOrWhiteSpace(t.TeamName)).GroupBy(t => t.TeamName.Trim(), StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1))
-            errors.Add($"  [Preference]: Duplicate team '{g.Key}' in 'TeamTable'.");
+            AddAt(true, tables.Find(PreferenceAliases, PrefSheetDefault, "TeamTable", "Team Name", v => v.Equals(g.Key, StringComparison.OrdinalIgnoreCase), "Team Name", occurrence: 1), "TeamTable", "Team Name", $"Duplicate team '{g.Key}' in 'TeamTable'.");
         foreach (var g in record.Skills.Where(s => !string.IsNullOrWhiteSpace(s.SkillName)).GroupBy(s => s.SkillName.Trim(), StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1))
-            errors.Add($"  [Preference]: Duplicate skill '{g.Key}' in 'SkillsTable'.");
+            AddAt(true, tables.Find(PreferenceAliases, PrefSheetDefault, "SkillsTable", "Skill Name", v => v.Equals(g.Key, StringComparison.OrdinalIgnoreCase), "Skill Name", occurrence: 1), "SkillsTable", "Skill Name", $"Duplicate skill '{g.Key}' in 'SkillsTable'.");
         foreach (var g in record.ProjectSkillRequirements.Where(r => r.ProjectType != ProjectType.None).GroupBy(r => r.ProjectType).Where(g => g.Count() > 1))
-            errors.Add($"  [Preference]: Duplicate project type '{g.Key}' in 'ProjectRequirementsTable'.");
+            AddAt(true, tables.Find(PreferenceAliases, PrefSheetDefault, "ProjectRequirementsTable", "Project Type", v => Norm(v).Equals(Norm(g.Key.ToString()), StringComparison.OrdinalIgnoreCase), "Project Type", occurrence: 1), "ProjectRequirementsTable", "Project Type", $"Duplicate project type '{g.Key}' in 'ProjectRequirementsTable'.");
 
         foreach (var g in record.AttendanceEntries.GroupBy(e => (e.Date, e.Time, e.StaffID, e.EntryType, e.Source)).Where(g => g.Count() > 1))
-            errors.Add($"  [Attendance Entries]: Staff {g.Key.StaffID} has {g.Count()} identical {g.Key.Source} {g.Key.EntryType} punches at {g.Key.Date:dd/MM/yyyy} {g.Key.Time:HH:mm}.");
+            AddAt(true, EntryLoc("Staff ID", IsStaff(g.Key.StaffID), "Staff ID", occurrence: 1), EntriesTableName, "Staff ID", $"Staff {g.Key.StaffID} has {g.Count()} identical {g.Key.Source} {g.Key.EntryType} punches at {g.Key.Date:dd/MM/yyyy} {g.Key.Time:HH:mm}.");
 
         foreach (var day in dayEntries.Where(e => e.IsApproved).GroupBy(e => e.StaffID))
         {
             var ordered = day.OrderBy(e => e.Date).ThenBy(e => e.Time).ToList();
             var effective = AttendanceRollupService.EffectiveTimeline(ordered);
             if (effective.Count > 0 && effective[0].EntryType == AttendanceEntryType.CheckOut)
-                warnings.Add($"  [Attendance Entries]: Staff {day.Key} on {scheduleDate:dd/MM/yyyy} starts with a CheckOut and has no earlier CheckIn.");
+                AddAt(false, EntryLoc("Staff ID", IsStaff(day.Key), "Staff ID"), EntriesTableName, "Staff ID", $"Staff {day.Key} on {scheduleDate:dd/MM/yyyy} starts with a CheckOut and has no earlier CheckIn.");
 
             foreach (var entryType in new[] { AttendanceEntryType.CheckIn, AttendanceEntryType.CheckOut })
             {
@@ -657,20 +824,40 @@ internal static partial class SheetMapper
                 if (ofType.Any(AttendanceRollupService.IsManualOverride)) continue;
                 if (ofType.Any(e => e.Source == AttendanceSource.Manual && string.IsNullOrWhiteSpace(e.OverrideReason))
                     && ofType.Any(e => e.Source != AttendanceSource.Manual))
-                    warnings.Add($"  [Attendance Entries]: Staff {day.Key} on {scheduleDate:dd/MM/yyyy} has a Manual {entryType} with no 'Override Reason' alongside a non-manual {entryType}; add an Override Reason if it is meant to override the other punch.");
+                    AddAt(false, EntryLoc("Staff ID", IsStaff(day.Key), "Override Reason"), EntriesTableName, "Override Reason", $"Staff {day.Key} on {scheduleDate:dd/MM/yyyy} has a Manual {entryType} with no 'Override Reason' alongside a non-manual {entryType}; add an Override Reason if it is meant to override the other punch.");
             }
         }
 
         int pending = dayEntries.Count(e => e.ReviewStatus == ReviewStatus.Pending_Review);
         if (pending > 0)
-            warnings.Add($"  [Attendance Entries]: {pending} entr{(pending == 1 ? "y is" : "ies are")} pending review and excluded from the attendance rollup until 'Review Status' is Approved.");
+            AddAt(false, EntryLoc("Review Status", v => Norm(v).StartsWith("Pending", StringComparison.OrdinalIgnoreCase), "Review Status"), EntriesTableName, "Review Status",
+                $"{pending} entr{(pending == 1 ? "y is" : "ies are")} pending review and excluded from the attendance rollup until 'Review Status' is Approved.");
         int rejected = dayEntries.Count(e => e.ReviewStatus == ReviewStatus.Rejected);
         if (rejected > 0)
-            warnings.Add($"  [Attendance Entries]: {rejected} rejected entr{(rejected == 1 ? "y is" : "ies are")} excluded from the attendance rollup.");
+            AddAt(false, EntryLoc("Review Status", v => Norm(v).StartsWith("Rejected", StringComparison.OrdinalIgnoreCase), "Review Status"), EntriesTableName, "Review Status",
+                $"{rejected} rejected entr{(rejected == 1 ? "y is" : "ies are")} excluded from the attendance rollup.");
 
         // Project Start / End auto-filled from fallbacks, inverted windows, and Clock-Outs that fell back to the project End.
-        warnings.AddRange(AttendanceRollupService.CollectTimeWarnings(scheduleDate, record.Projects, record.AttendanceEntries,
-            record.DayStartTime, record.NextDayStartTime, record.OTStartTime).Select(w => "  " + w));
+        foreach (var w in AttendanceRollupService.CollectTimeWarnings(scheduleDate, record.Projects, record.AttendanceEntries,
+                     record.DayStartTime, record.NextDayStartTime, record.OTStartTime))
+        {
+            string sheet = boardSheetName;
+            int row = 0, col = 0;
+            var m = TimeWarningTarget.Match(w);
+            if (m.Success)
+            {
+                Shifts? shift = m.Groups["band"].Success ? (m.Groups["band"].Value.StartsWith("Night", StringComparison.OrdinalIgnoreCase) ? Shifts.Night : Shifts.Morning) : null;
+                string pid = m.Groups["pid"].Value;
+                var slot = record.Projects.FirstOrDefault(s => (shift == null || s.Shift == shift) && s.ProjectID.Equals(pid, StringComparison.OrdinalIgnoreCase));
+                if (slot != null)
+                {
+                    var owner = ownerOf(slot.Shift, slot.SlotIndex);
+                    sheet = owner.Name;
+                    (row, col) = ScheduleBoardMapper.GetSlotHeaderCell(slot.Shift, owner.Index);
+                }
+            }
+            Add(false, sheet, string.Empty, row, col, row > 0 ? "Project Code" : string.Empty, w);
+        }
 
         // 100% active field-worker accountability: every worker is planned, on approved leave, or has a Project/Duty check-in.
         var activeWorkers = Roster.ActiveOn(scheduleDate);
@@ -689,14 +876,21 @@ internal static partial class SheetMapper
         foreach (var staff in activeWorkers)
         {
             if (clockedInStaffIds.Contains(staff.Id) && !checkedInWithProjectStaffIds.Contains(staff.Id))
-                warnings.Add($"  [Daily Attendance]: {staff.ShortName} (#{staff.Id}) clocked in on {scheduleDate:dd/MM/yyyy} with no Project/Duty check-in.");
+                Add(false, tables.SheetName(MasterSheetAliases, "Daily Attendances"), string.Empty, 0, 0, string.Empty,
+                    $"{staff.ShortName} (#{staff.Id}) clocked in on {scheduleDate:dd/MM/yyyy} with no Project/Duty check-in.");
             if (!plannedStaffIds.Contains(staff.Id) && !leaveStaffIds.Contains(staff.Id))
             {
                 string targetStore = StoreStaging.ResolveStagingStore(staff.Id, scheduleDate, dayEntries, prefsById);
-                warnings.Add($"  [Project Schedule]: {staff.ShortName} (#{staff.Id}) is active on {scheduleDate:dd/MM/yyyy} with no Project/Duty assignment and no approved leave — will default to {StoreStaging.FormatStoreLabel(targetStore)} on Proceed with Save.");
+                Add(false, boardSheetName, string.Empty, 0, 0, string.Empty,
+                    $"{staff.ShortName} (#{staff.Id}) is active on {scheduleDate:dd/MM/yyyy} with no Project/Duty assignment and no approved leave — will default to {StoreStaging.FormatStoreLabel(targetStore)} on Proceed with Save.");
             }
         }
     }
+
+    /// <summary>Extracts the shift band and project id from a <c>CollectTimeWarnings</c> line ("[Day Work] PROJ: ..." or "... checked into PROJ at ...").</summary>
+    private static readonly System.Text.RegularExpressions.Regex TimeWarningTarget = new(
+        @"\[(?<band>Day|Night) Work\]\s+(?<pid>[^\s:]+):|checked into\s+(?<pid>\S+)\s+at\b",
+        System.Text.RegularExpressions.RegexOptions.Compiled);
 
     // =========================================================================
     // 2a. STORE STAGING (STOR PJ / STOR KLANG)

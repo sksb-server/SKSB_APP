@@ -128,6 +128,19 @@ public static class InventoryToolStatuses
     public static readonly string[] All = [Available, InUse, Maintenance, Damaged, Lost, Disposed];
 }
 
+public static class InventoryLocationFormatter
+{
+    /// <summary>Formats "Room / Shelf / Row-Col", skipping blank parts.</summary>
+    public static string FormatBinLocation(string? room, string? shelf, string? row, string? col)
+    {
+        var r = (row ?? string.Empty).Trim();
+        var c = (col ?? string.Empty).Trim();
+        var rowCol = r.Length > 0 && c.Length > 0 ? $"{r}-{c}" : (r.Length > 0 ? r : c);
+        return string.Join(" / ", new[] { (room ?? string.Empty).Trim(), (shelf ?? string.Empty).Trim(), rowCol }
+            .Where(p => p.Length > 0));
+    }
+}
+
 // =========================================================================
 // 2. INVENTORY RECORDS
 // =========================================================================
@@ -152,8 +165,14 @@ public class InventoryItemRecord
     [ExcelColumn("Standard Cost")] public decimal StandardCost { get; set; }
     [ExcelColumn("Reorder Level")] public decimal ReorderLevel { get; set; }
     [ExcelColumn("Default Location")] public string? DefaultLocationCode { get; set; }
+    [ExcelColumn("Storage Room")] public string StorageRoom { get; set; } = string.Empty;
+    [ExcelColumn("Shelf")] public string ShelfCode { get; set; } = string.Empty;
+    [ExcelColumn("Row")] public string ShelfRow { get; set; } = string.Empty;
+    [ExcelColumn("Col")] public string ShelfCol { get; set; } = string.Empty;
     [ExcelColumn("SQL Item Code")] public string SqlItemCode { get; set; } = string.Empty;
     [ExcelColumn("Active")] public bool IsActive { get; set; } = true;
+    /// <summary>Display-only file summary (from public.inventory_files); never persisted on the entity table.</summary>
+    [ExcelColumn("Photo")] public string Photo { get; set; } = string.Empty;
     [ExcelColumn("Remarks")] public string Remarks { get; set; } = string.Empty;
 }
 
@@ -171,8 +190,14 @@ public class InventoryToolRecord
     [ExcelColumn("Cost Per Use")] public decimal CostPerUse { get; set; }
     [ExcelColumn("Owner Company ID")] public long? OwnerCompanyId { get; set; }
     [ExcelColumn("Current Location")] public string? CurrentLocationCode { get; set; }
+    [ExcelColumn("Storage Room")] public string StorageRoom { get; set; } = string.Empty;
+    [ExcelColumn("Shelf")] public string ShelfCode { get; set; } = string.Empty;
+    [ExcelColumn("Row")] public string ShelfRow { get; set; } = string.Empty;
+    [ExcelColumn("Col")] public string ShelfCol { get; set; } = string.Empty;
     [ExcelColumn("Assigned Staff ID")] public long? AssignedStaffId { get; set; }
     [ExcelColumn("Status")] public string Status { get; set; } = InventoryToolStatuses.Available;
+    /// <summary>Display-only file summary (from public.inventory_files); never persisted on the entity table.</summary>
+    [ExcelColumn("Photo")] public string Photo { get; set; } = string.Empty;
     [ExcelColumn("Remarks")] public string Remarks { get; set; } = string.Empty;
 }
 
@@ -193,6 +218,10 @@ public class InventoryCheckInRecord
     [ExcelColumn("Company ID")] public long? CompanyId { get; set; }
     [ExcelColumn("Reference No")] public string ReferenceNo { get; set; } = string.Empty;
     [ExcelColumn("Claim ID")] public long? ClaimId { get; set; }
+    /// <summary>Display-only summary of attached claim files (from public.claim_files); never persisted on inventory_transactions.</summary>
+    [ExcelColumn("Claim Files")] public string ClaimFiles { get; set; } = string.Empty;
+    /// <summary>Display-only file summary (from public.inventory_files); never persisted on the entity table.</summary>
+    [ExcelColumn("Photo")] public string Photo { get; set; } = string.Empty;
     [ExcelColumn("Remarks")] public string Remarks { get; set; } = string.Empty;
 }
 
@@ -212,6 +241,8 @@ public class InventoryCheckOutRecord
     [ExcelColumn("Vehicle Plate")] public string VehiclePlate { get; set; } = string.Empty;
     [ExcelColumn("Company ID")] public long? CompanyId { get; set; }
     [ExcelColumn("Reference No")] public string ReferenceNo { get; set; } = string.Empty;
+    /// <summary>Display-only file summary (from public.inventory_files); never persisted on the entity table.</summary>
+    [ExcelColumn("Photo")] public string Photo { get; set; } = string.Empty;
     [ExcelColumn("Remarks")] public string Remarks { get; set; } = string.Empty;
 }
 
@@ -233,6 +264,7 @@ public class InventoryStockBalanceRow
     [ExcelColumn("Category")] public string Category { get; set; } = string.Empty;
     [ExcelColumn("UOM")] public string Uom { get; set; } = string.Empty;
     [ExcelColumn("Location Code")] public string LocationCode { get; set; } = string.Empty;
+    [ExcelColumn("Bin Location")] public string BinLocation { get; set; } = string.Empty;
     [ExcelColumn("Qty On Hand")] public decimal QtyOnHand { get; set; }
     [ExcelColumn("Standard Cost")] public decimal StandardCost { get; set; }
     [ExcelColumn("Stock Value")] public decimal StockValue { get; set; }

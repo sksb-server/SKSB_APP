@@ -218,6 +218,7 @@ public static class SheetMapper
                     Category = item?.Category ?? string.Empty,
                     Uom = item?.Uom ?? string.Empty,
                     LocationCode = g.Key.Loc,
+                    BinLocation = item != null ? InventoryLocationFormatter.FormatBinLocation(item.StorageRoom, item.ShelfCode, item.ShelfRow, item.ShelfCol) : string.Empty,
                     QtyOnHand = qty,
                     StandardCost = cost,
                     StockValue = Math.Round(qty * cost, 2),

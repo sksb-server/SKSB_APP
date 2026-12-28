@@ -99,7 +99,15 @@ CREATE INDEX IF NOT EXISTS ix_inventory_transactions_item_location ON inventory_
 CREATE INDEX IF NOT EXISTS ix_inventory_transactions_tx_date       ON inventory_transactions (tx_date);
 CREATE INDEX IF NOT EXISTS ix_inventory_transactions_project_id    ON inventory_transactions (project_id);
 CREATE INDEX IF NOT EXISTS ix_inventory_transactions_tool_asset    ON inventory_transactions (tool_asset_code);
-CREATE INDEX IF NOT EXISTS ix_inventory_transactions_claim_id      ON inventory_transactions (claim_id) WHERE claim_id IS NOT NULL;";
+CREATE INDEX IF NOT EXISTS ix_inventory_transactions_claim_id      ON inventory_transactions (claim_id) WHERE claim_id IS NOT NULL;
+ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS storage_room VARCHAR(60) NOT NULL DEFAULT '';
+ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS shelf_code   VARCHAR(40) NOT NULL DEFAULT '';
+ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS shelf_row    VARCHAR(20) NOT NULL DEFAULT '';
+ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS shelf_col    VARCHAR(20) NOT NULL DEFAULT '';
+ALTER TABLE inventory_tools ADD COLUMN IF NOT EXISTS storage_room VARCHAR(60) NOT NULL DEFAULT '';
+ALTER TABLE inventory_tools ADD COLUMN IF NOT EXISTS shelf_code   VARCHAR(40) NOT NULL DEFAULT '';
+ALTER TABLE inventory_tools ADD COLUMN IF NOT EXISTS shelf_row    VARCHAR(20) NOT NULL DEFAULT '';
+ALTER TABLE inventory_tools ADD COLUMN IF NOT EXISTS shelf_col    VARCHAR(20) NOT NULL DEFAULT '';";
 
     /// <summary>Runs the idempotent inventory DDL once per process on the supplied connection.</summary>
     public static void EnsureInventorySchema(IDbConnection conn)
@@ -133,6 +141,18 @@ CREATE INDEX IF NOT EXISTS ix_inventory_transactions_claim_id      ON inventory_
     private static int? InvIntN(object? v) => v is null or DBNull ? null : Convert.ToInt32(v);
     private static decimal InvDec(object? v) => v is null or DBNull ? 0m : Convert.ToDecimal(v);
 
+    private static string SummarizeClaimFiles(List<string> names)
+    {
+        var named = names.Where(n => !string.IsNullOrWhiteSpace(n)).ToList();
+        return names.Count switch
+        {
+            0 => string.Empty,
+            1 => named.Count == 1 ? named[0] : "1 file",
+            2 => named.Count == 2 ? $"{named[0]}, {named[1]}" : "2 files",
+            _ => named.Count > 0 ? $"{names.Count} files ({named[0]}, ...)" : $"{names.Count} files"
+        };
+    }
+
     public static InventoryDataset LoadInventoryDataset(out string error)
     {
         error = string.Empty;
@@ -161,7 +181,9 @@ CREATE INDEX IF NOT EXISTS ix_inventory_transactions_claim_id      ON inventory_
                     {
                         ItemCode = InvStr(m["item_code"]), ItemName = InvStr(m["item_name"]), Category = InvStr(m["category"]),
                         Uom = InvStr(m["uom"]), StandardCost = InvDec(m["standard_cost"]), ReorderLevel = InvDec(m["reorder_level"]),
-                        DefaultLocationCode = InvStrN(m["default_location_code"]), SqlItemCode = InvStr(m["sql_item_code"]),
+                        DefaultLocationCode = InvStrN(m["default_location_code"]),
+                        StorageRoom = InvStr(m["storage_room"]), ShelfCode = InvStr(m["shelf_code"]),
+                        ShelfRow = InvStr(m["shelf_row"]), ShelfCol = InvStr(m["shelf_col"]), SqlItemCode = InvStr(m["sql_item_code"]),
                         IsActive = (bool)m["is_active"], Remarks = InvStr(m["remarks"])
                     });
                 }
@@ -175,6 +197,8 @@ CREATE INDEX IF NOT EXISTS ix_inventory_transactions_claim_id      ON inventory_
                         PurchaseDate = InvDateN(m["purchase_date"]), PurchasePrice = InvDec(m["purchase_price"]),
                         ExpectedUses = InvIntN(m["expected_uses"]), CostPerUse = InvDec(m["cost_per_use"]),
                         OwnerCompanyId = InvLongN(m["owner_company_id"]), CurrentLocationCode = InvStrN(m["current_location_code"]),
+                        StorageRoom = InvStr(m["storage_room"]), ShelfCode = InvStr(m["shelf_code"]),
+                        ShelfRow = InvStr(m["shelf_row"]), ShelfCol = InvStr(m["shelf_col"]),
                         AssignedStaffId = InvLongN(m["assigned_staff_id"]), Status = InvStr(m["status"]), Remarks = InvStr(m["remarks"])
                     });
                 }
@@ -211,6 +235,60 @@ CREATE INDEX IF NOT EXISTS ix_inventory_transactions_claim_id      ON inventory_
                             ClaimId = InvLongN(m["claim_id"]), Remarks = InvStr(m["remarks"])
                         });
                     }
+                }
+
+                // Display-only claim file summary; failures must never fail the load.
+                var claimIds = ds.CheckIns.Where(c => c.ClaimId is > 0).Select(c => c.ClaimId!.Value).Distinct().ToArray();
+                if (claimIds.Length > 0)
+                {
+                    try
+                    {
+                        var files = new Dictionary<long, List<string>>();
+                        foreach (var f in conn.Query("SELECT claim_id, file_name FROM public.claim_files WHERE claim_id = ANY(@ClaimIds) ORDER BY claim_id, sort_order, file_id;", new { ClaimIds = claimIds }, trans))
+                        {
+                            var fm = (IDictionary<string, object>)f;
+                            var cid = Convert.ToInt64(fm["claim_id"]);
+                            if (!files.TryGetValue(cid, out var list)) files[cid] = list = new List<string>();
+                            list.Add(InvStr(fm["file_name"]).Trim());
+                        }
+                        foreach (var c in ds.CheckIns)
+                            if (c.ClaimId is > 0 && files.TryGetValue(c.ClaimId.Value, out var names))
+                                c.ClaimFiles = SummarizeClaimFiles(names);
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLogger.Warn($"[ServerDispatcher.Inventory] Claim file summary skipped: {ex.Message}");
+                    }
+                }
+
+                // Display-only Photo summary from public.inventory_files; table may not exist yet -> never fail the load.
+                // SAVEPOINT keeps the outer transaction alive if the table is missing.
+                conn.Execute("SAVEPOINT inv_photo_sum;", transaction: trans);
+                try
+                {
+                    var photos =new Dictionary<(string Type, string Id), List<string>>();
+                    foreach (var f in conn.Query("SELECT entity_type, entity_id, COALESCE(NULLIF(display_name, ''), original_name) AS file_name FROM public.inventory_files WHERE NOT is_deleted ORDER BY uploaded_at DESC, file_id DESC;", transaction: trans))
+                    {
+                        var fm = (IDictionary<string, object>)f;
+                        var key = (InvStr(fm["entity_type"]).Trim().ToLowerInvariant(), InvStr(fm["entity_id"]).Trim().ToUpperInvariant());
+                        if (!photos.TryGetValue(key, out var list)) photos[key] = list = new List<string>();
+                        list.Add(InvStr(fm["file_name"]).Trim());
+                    }
+                    if (photos.Count > 0)
+                    {
+                        string PhotoOf(string type, string? id) =>
+                            !string.IsNullOrWhiteSpace(id) && photos.TryGetValue((type, id.Trim().ToUpperInvariant()), out var n)
+                                ? SummarizeClaimFiles(n) : string.Empty;
+                        foreach (var i in ds.Items) i.Photo = PhotoOf("item", i.ItemCode);
+                        foreach (var t in ds.Tools) t.Photo = PhotoOf("tool", t.AssetCode);
+                        foreach (var c in ds.CheckIns) if (c.CheckInId > 0) c.Photo = PhotoOf("tx", c.CheckInId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                        foreach (var c in ds.CheckOuts) if (c.CheckOutId > 0) c.Photo = PhotoOf("tx", c.CheckOutId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    try { conn.Execute("ROLLBACK TO SAVEPOINT inv_photo_sum;", transaction: trans); } catch { }
+                    AppLogger.Warn($"[ServerDispatcher.Inventory] Photo summary skipped: {ex.Message}");
                 }
             });
         }
@@ -258,12 +336,15 @@ ON CONFLICT (location_code) DO UPDATE SET
                 {
                     ItemCode = InvKey(x.ItemCode), ItemName = (x.ItemName ?? "").Trim(), Category = string.IsNullOrWhiteSpace(x.Category) ? "Other" : x.Category.Trim(),
                     Uom = string.IsNullOrWhiteSpace(x.Uom) ? "PCS" : x.Uom.Trim(), x.StandardCost, x.ReorderLevel,
-                    DefaultLocationCode = InvKey(x.DefaultLocationCode), SqlItemCode = x.SqlItemCode ?? "", x.IsActive, Remarks = x.Remarks ?? ""
+                    DefaultLocationCode = InvKey(x.DefaultLocationCode),
+                    StorageRoom = (x.StorageRoom ?? "").Trim(), ShelfCode = (x.ShelfCode ?? "").Trim(),
+                    ShelfRow = (x.ShelfRow ?? "").Trim(), ShelfCol = (x.ShelfCol ?? "").Trim(), SqlItemCode = x.SqlItemCode ?? "", x.IsActive, Remarks = x.Remarks ?? ""
                 }).ToList();
                 if (items.Count > 0) conn.Execute(@"
-INSERT INTO inventory_items (item_code, item_name, category, uom, standard_cost, reorder_level, default_location_code, sql_item_code, is_active, remarks)
-VALUES (@ItemCode, @ItemName, @Category, @Uom, @StandardCost, @ReorderLevel, @DefaultLocationCode, @SqlItemCode, @IsActive, @Remarks)
+INSERT INTO inventory_items (item_code, item_name, category, uom, standard_cost, reorder_level, default_location_code, storage_room, shelf_code, shelf_row, shelf_col, sql_item_code, is_active, remarks)
+VALUES (@ItemCode, @ItemName, @Category, @Uom, @StandardCost, @ReorderLevel, @DefaultLocationCode, @StorageRoom, @ShelfCode, @ShelfRow, @ShelfCol, @SqlItemCode, @IsActive, @Remarks)
 ON CONFLICT (item_code) DO UPDATE SET
+    storage_room = EXCLUDED.storage_room, shelf_code = EXCLUDED.shelf_code, shelf_row = EXCLUDED.shelf_row, shelf_col = EXCLUDED.shelf_col,
     item_name = EXCLUDED.item_name, category = EXCLUDED.category, uom = EXCLUDED.uom, standard_cost = EXCLUDED.standard_cost,
     reorder_level = EXCLUDED.reorder_level, default_location_code = EXCLUDED.default_location_code,
     sql_item_code = EXCLUDED.sql_item_code, is_active = EXCLUDED.is_active, remarks = EXCLUDED.remarks,
@@ -274,14 +355,17 @@ ON CONFLICT (item_code) DO UPDATE SET
                     AssetCode = InvKey(x.AssetCode), ToolName = (x.ToolName ?? "").Trim(), Category = string.IsNullOrWhiteSpace(x.Category) ? "Other" : x.Category.Trim(),
                     Brand = x.Brand ?? "", Model = x.Model ?? "", SerialNo = x.SerialNo ?? "", PurchaseDate = InvDt(x.PurchaseDate),
                     x.PurchasePrice, x.ExpectedUses, x.CostPerUse, x.OwnerCompanyId, CurrentLocationCode = InvKey(x.CurrentLocationCode),
+                    StorageRoom = (x.StorageRoom ?? "").Trim(), ShelfCode = (x.ShelfCode ?? "").Trim(),
+                    ShelfRow = (x.ShelfRow ?? "").Trim(), ShelfCol = (x.ShelfCol ?? "").Trim(),
                     x.AssignedStaffId, Status = string.IsNullOrWhiteSpace(x.Status) ? InventoryToolStatuses.Available : x.Status.Trim(), Remarks = x.Remarks ?? ""
                 }).ToList();
                 if (tools.Count > 0) conn.Execute(@"
 INSERT INTO inventory_tools (asset_code, tool_name, category, brand, model, serial_no, purchase_date, purchase_price, expected_uses, cost_per_use,
-                             owner_company_id, current_location_code, assigned_staff_id, status, remarks)
+                             owner_company_id, current_location_code, storage_room, shelf_code, shelf_row, shelf_col, assigned_staff_id, status, remarks)
 VALUES (@AssetCode, @ToolName, @Category, @Brand, @Model, @SerialNo, @PurchaseDate, @PurchasePrice, @ExpectedUses, @CostPerUse,
-        @OwnerCompanyId, @CurrentLocationCode, @AssignedStaffId, @Status, @Remarks)
+        @OwnerCompanyId, @CurrentLocationCode, @StorageRoom, @ShelfCode, @ShelfRow, @ShelfCol, @AssignedStaffId, @Status, @Remarks)
 ON CONFLICT (asset_code) DO UPDATE SET
+    storage_room = EXCLUDED.storage_room, shelf_code = EXCLUDED.shelf_code, shelf_row = EXCLUDED.shelf_row, shelf_col = EXCLUDED.shelf_col,
     tool_name = EXCLUDED.tool_name, category = EXCLUDED.category, brand = EXCLUDED.brand, model = EXCLUDED.model,
     serial_no = EXCLUDED.serial_no, purchase_date = EXCLUDED.purchase_date, purchase_price = EXCLUDED.purchase_price,
     expected_uses = EXCLUDED.expected_uses, cost_per_use = EXCLUDED.cost_per_use, owner_company_id = EXCLUDED.owner_company_id,

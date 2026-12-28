@@ -185,7 +185,7 @@ internal static class ServerSyncCommands
         RowDelta.Norm(c.TaxAmount), (c.Status == ClaimStatus.Rejected ? ClaimStatus.Pending_Approval : c.Status).ToString(),
         RowDelta.Norm(c.PvNo), RowDelta.Norm(c.PayoutDate), ServerDispatcher.NormalizeClaimSource(c.SubmittedVia),
         ServerDispatcher.NormalizeClaimDirection(c.Direction), ServerDispatcher.NormalizeClaimFlowType(c.FlowType),
-        RowDelta.Norm(c.DueDate), RowDelta.Norm(c.Remarks));
+        RowDelta.Norm(c.DueDate), RowDelta.Norm(c.Remarks), (c.PayrollPayCode ?? string.Empty).Trim().ToUpperInvariant());
 
     private static void CaptureApprovalBaseline(IEnumerable<ClaimRecord> rows) =>
         ClaimApprovalBaseline.Capture(rows, c => c.ClaimId, ClaimApprovalState, ClaimDataFingerprint, c => c.ClaimId > 0 && !IsApprovalExempt(c));
@@ -260,7 +260,8 @@ internal static class ServerSyncCommands
         ServerDispatcher.NormalizeClaimSource(c.SubmittedVia),
         ServerDispatcher.NormalizeClaimDirection(c.Direction),
         ServerDispatcher.NormalizeClaimFlowType(c.FlowType),
-        RowDelta.Norm(c.DueDate));
+        RowDelta.Norm(c.DueDate),
+        (c.PayrollPayCode ?? string.Empty).Trim().ToUpperInvariant());
 
     private static void AddDiff(List<BlockedSyncedFieldDiff> diffs, string header, string server, string sheet)
     {
@@ -283,6 +284,7 @@ internal static class ServerSyncCommands
         AddDiff(d, "Receipt Date", RowDelta.Norm(o.ReceiptDate), RowDelta.Norm(c.ReceiptDate));
         AddDiff(d, "Project Code", RowDelta.NormUpperKey(o.ProjectId), RowDelta.NormUpperKey(c.ProjectId));
         AddDiff(d, "Payment Account", RowDelta.Norm(o.PaymentMethodGl), RowDelta.Norm(c.PaymentMethodGl));
+        AddDiff(d, "Payroll Pay Code", (o.PayrollPayCode ?? string.Empty).Trim().ToUpperInvariant(), (c.PayrollPayCode ?? string.Empty).Trim().ToUpperInvariant());
         AddDiff(d, "Staff ID", RowDelta.Norm(o.StaffId), RowDelta.Norm(c.StaffId));
         AddDiff(d, "Other Staffs", RowDelta.Norm(o.OtherStaffs), RowDelta.Norm(c.OtherStaffs));
         AddDiff(d, "GL Code", (o.ResolvedGlCode ?? string.Empty).Trim().ToUpperInvariant(), (c.ResolvedGlCode ?? string.Empty).Trim().ToUpperInvariant());
@@ -711,7 +713,7 @@ _lastSaveOutcome = new SaveOutcome(null, touched, false);
     {
         List<ClaimRecord> all;
         lock (_cacheSync) all = _baselineRecords.Values.ToList();
-        return all.Where(c => c.ClaimId > 0 && c.IsPettyCash && c.ReviewStatus == ReviewStatus.Approved && !IsClaimSyncedToErp(c)
+        return all.Where(c => c.ClaimId > 0 && c.IsPettyCash && c.ReviewStatus == ReviewStatus.Approved && !c.IsAddToPayroll && !IsClaimSyncedToErp(c)
                               && c.Status != ClaimStatus.Rejected && c.Status != ClaimStatus.Paid).ToList();
     }
 
@@ -720,7 +722,7 @@ _lastSaveOutcome = new SaveOutcome(null, touched, false);
     {
         List<ClaimRecord> all;
         lock (_cacheSync) all = _baselineRecords.Values.ToList();
-        return all.Where(c => c.ClaimId > 0 && c.IsPettyCash && !c.IsFromSqlAccounting && !IsClaimSyncedToErp(c)
+        return all.Where(c => c.ClaimId > 0 && c.IsPettyCash && !c.IsAddToPayroll && !c.IsFromSqlAccounting && !IsClaimSyncedToErp(c)
                               && c.Status != ClaimStatus.Rejected && c.Status != ClaimStatus.Paid).ToList();
     }
 
@@ -1062,6 +1064,12 @@ _lastSaveOutcome = new SaveOutcome(null, touched, false);
             var paymentNames = CurrentPaymentAccounts.Select(a => a.Description.Trim()).Where(n => n.Length > 0)
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             if (paymentNames.Count > 0) DataList.SyncValues("PaymentAccountList", paymentNames);
+
+            var payCodes = new List<string>();
+            try { if (!ServerEnvironment.SimulateOffline) payCodes = ServerDispatcher.FetchActivePayrollPayCodes(); }
+            catch (Exception ex) { AppLogger.Warn($"[{Module}] Payroll pay code list fetch failed: {ex.Message}"); }
+            if (payCodes.Count == 0) payCodes = new List<string> { "CLAIM", "ADV_PAID", "ADV", "ALLOW", "BONUS", "COMM", "DED", "LOAN" };
+            DataList.SyncValues("PayrollPayCodeList", payCodes);
 
             DataList.SyncValues("TaxCodeList", ClaimTaxCodes.All.Where(c => c.Length > 0).ToList());
             DataList.SyncValues("ClaimDirectionList", ClaimDirections.All.Where(c => c.Length > 0).ToList());

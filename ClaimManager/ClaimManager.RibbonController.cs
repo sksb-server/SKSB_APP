@@ -53,8 +53,10 @@ public class RibbonController : ManagerRibbonBase
     public void OnSplitClaimClicked(IRibbonControl control) =>
         ExcelAsyncUtil.QueueAsMacro(() => SheetMapper.RunSplitActiveClaim());
 
-    protected override void RegisterCustomAiCommands() => AiCommandRegistry.Register(
-        AiCommand("claim.split_claim", "Split Claim", "claim", AiCommandTier.Confirm, "Split the selected claim.", ManagerAccessLevel.Edit, () => OnSplitClaimClicked(null!)));
+    protected override void RegisterCustomAiCommands() => AiCommandRegistry.RegisterRange(new[]
+    {
+        AiCommand("claim.split_claim", "Split Claim", "claim", AiCommandTier.Confirm, "Split the selected claim.", ManagerAccessLevel.Edit, () => OnSplitClaimClicked(null!)),
+    });
     protected override string FileTreeManagerKey => "claim";
 
     protected override void OnFileTreeNavigateToEntity(string entityId) => SheetMapper.SelectClaimRow(entityId);

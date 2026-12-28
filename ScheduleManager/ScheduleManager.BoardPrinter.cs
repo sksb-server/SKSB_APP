@@ -160,12 +160,14 @@ internal static class BoardPrinter
             var dutySlots = dutyBoardObj != null
                 ? ScheduleBoardMapper.Read(dutyBoardObj, dutyDate ?? date) : new List<DailyProjectSchedule>();
 
-            bool includeProject = projectBoardObj != null && projSlots.Any(HasPrintableProjectContent);
-            bool includeDuty = dutyBoardObj != null && dutySlots.Any(HasPrintableDutyContent);
+            var projStaffedSlots = StaffedSlots(projSlots, false);
+            var dutyStaffedSlots = StaffedSlots(dutySlots, false);
+            bool includeProject = projectBoardObj != null && projStaffedSlots.Count > 0;
+            bool includeDuty = dutyBoardObj != null && dutyStaffedSlots.Count > 0;
             if (includeEmptyPrimary && !includeProject && !includeDuty)
             {
-                if (projectBoardObj != null) includeProject = true;
-                else if (dutyBoardObj != null) includeDuty = true;
+                if (projectBoardObj != null) { includeProject = true; projStaffedSlots = new List<int> { 0 }; }
+                else if (dutyBoardObj != null) { includeDuty = true; dutyStaffedSlots = new List<int> { 0 }; }
             }
             if (!includeProject && !includeDuty) return false;
 
@@ -178,29 +180,21 @@ internal static class BoardPrinter
             state = new ExcelPrintState(xlApp, wb);
             state.Freeze();
 
-            tempWs = wb.Worksheets.Add(Type.Missing, wb.Worksheets[wb.Worksheets.Count]);
+            tempWs =wb.Worksheets.Add(Type.Missing, wb.Worksheets[wb.Worksheets.Count]);
             try { tempWs.Name = "__SKSB_Print_" + Guid.NewGuid().ToString("N")[..8]; } catch { }
 
-            int projSlotCount = projSlots.Count > 0 ? projSlots.Max(s => s.SlotIndex) + 1 : (includeProject ? 1 : 0);
-            int dutySlotCount = dutySlots.Count > 0 ? dutySlots.Max(s => s.SlotIndex) + 1 : (includeDuty ? 1 : 0);
-            int maxSlotCount = Math.Max(1, Math.Max(projSlotCount, dutySlotCount));
-            int copyLastCol = ScheduleBoardMapper.SlotColumn(maxSlotCount - 1) + 3;
+            int maxSlotCount = Math.Max(1, Math.Max(includeProject ? projStaffedSlots.Count : 0, includeDuty ? dutyStaffedSlots.Count : 0));
             int printLastCol = ScheduleBoardMapper.SlotColumn(maxSlotCount - 1) + 1;
 
-            // Column widths: widest of the included boards.
-            for (int c = 1; c <= copyLastCol; c++)
-            {
-                double w = 0;
-                if (includeProject) try { w = Math.Max(w, (double)((dynamic)projectBoardObj!).Columns[c].ColumnWidth); } catch { }
-                if (includeDuty) try { w = Math.Max(w, (double)((dynamic)dutyBoardObj!).Columns[c].ColumnWidth); } catch { }
-                if (w > 0) try { tempWs.Columns[c].ColumnWidth = w; } catch { }
-            }
+            // Column widths: widest of the included boards (compacted slot mapping).
+            if (includeProject) ApplyCompactWidths(projectBoardObj!, projStaffedSlots, tempWs);
+            if (includeDuty) ApplyCompactWidths(dutyBoardObj!, dutyStaffedSlots, tempWs);
 
             int nextRow = 1;
             if (includeProject)
             {
                 const int lastRow = 18;
-                CopyRangeValuesAndFormats(xlApp, projectBoardObj!, 1, lastRow, copyLastCol, tempWs, 1);
+                CopyCompacted(xlApp, projectBoardObj!, projStaffedSlots, 1, lastRow, tempWs, 1);
                 nextRow = lastRow + 1;
             }
 
@@ -226,12 +220,12 @@ internal static class BoardPrinter
                     }
                     catch (Exception ex) { AppLogger.Warn($"[BoardPrinter] Duty banner failed: {ex.Message}"); }
                     int dutyDestStart = bannerRow + 1;
-                    CopyRangeValuesAndFormats(xlApp, dutyBoardObj!, 4, lastRow, copyLastCol, tempWs, dutyDestStart);
+                    CopyCompacted(xlApp, dutyBoardObj!, dutyStaffedSlots, 4, lastRow, tempWs, dutyDestStart);
                     nextRow = dutyDestStart + (lastRow - 4) + 1;
                 }
                 else
                 {
-                    CopyRangeValuesAndFormats(xlApp, dutyBoardObj!, 1, lastRow, copyLastCol, tempWs, 1);
+                    CopyCompacted(xlApp, dutyBoardObj!, dutyStaffedSlots, 1, lastRow, tempWs, 1);
                     nextRow = lastRow + 1;
                 }
             }
@@ -316,12 +310,14 @@ internal static class BoardPrinter
             var dutySlots = dutyBoardObj != null
                 ? ScheduleBoardMapper.Read(dutyBoardObj, dutyDate ?? date) : new List<DailyProjectSchedule>();
 
-            bool includeProject = projectBoardObj != null && projSlots.Any(HasPrintableProjectContent);
-            bool includeDuty = dutyBoardObj != null && dutySlots.Any(HasPrintableDutyContent);
+            var projStaffedSlots = StaffedSlots(projSlots, true);
+            var dutyStaffedSlots = StaffedSlots(dutySlots, true);
+            bool includeProject = projectBoardObj != null && projStaffedSlots.Count > 0;
+            bool includeDuty = dutyBoardObj != null && dutyStaffedSlots.Count > 0;
             if (includeEmptyPrimary && !includeProject && !includeDuty)
             {
-                if (projectBoardObj != null) includeProject = true;
-                else if (dutyBoardObj != null) includeDuty = true;
+                if (projectBoardObj != null) { includeProject = true; projStaffedSlots = new List<int> { 0 }; }
+                else if (dutyBoardObj != null) { includeDuty = true; dutyStaffedSlots = new List<int> { 0 }; }
             }
             if (!includeProject && !includeDuty) return false;
 
@@ -334,32 +330,21 @@ internal static class BoardPrinter
             state = new ExcelPrintState(xlApp, wb);
             state.Freeze();
 
-            var boards = new List<(object Board, int SlotCount)>();
-            if (includeProject)
-                boards.Add((projectBoardObj!, Math.Max(1, projSlots.Count > 0 ? projSlots.Max(s => s.SlotIndex) + 1 : 1)));
-            if (includeDuty)
-                boards.Add((dutyBoardObj!, Math.Max(1, dutySlots.Count > 0 ? dutySlots.Max(s => s.SlotIndex) + 1 : 1)));
+            var boards = new List<(object Board, List<int> Slots)>();
+            if (includeProject) boards.Add((projectBoardObj!, projStaffedSlots));
+            if (includeDuty) boards.Add((dutyBoardObj!, dutyStaffedSlots));
 
-            foreach (var (board, slotCount) in boards)
+            foreach (var (board, slots) in boards)
             {
-                int copyLastCol = ScheduleBoardMapper.SlotColumn(slotCount - 1) + 3;
+                int slotCount = Math.Max(1, slots.Count);
                 int printLastCol = ScheduleBoardMapper.SlotColumn(slotCount - 1) + 1;
 
                 dynamic ws = wb.Worksheets.Add(Type.Missing, wb.Worksheets[wb.Worksheets.Count]);
                 tempSheets.Add(ws);
                 try { ws.Name = "__SKSB_Print_" + Guid.NewGuid().ToString("N")[..8]; } catch { }
 
-                for (int c = 1; c <= copyLastCol; c++)
-                {
-                    try
-                    {
-                        double w = (double)((dynamic)board).Columns[c].ColumnWidth;
-                        if (w > 0) ws.Columns[c].ColumnWidth = w;
-                    }
-                    catch { }
-                }
-
-                CopyRangeValuesAndFormats(xlApp, board, 1, 34, copyLastCol, ws, 1);
+                ApplyCompactWidths(board, slots, ws);
+                CopyCompacted(xlApp, board, slots, 1, 34, ws, 1);
 
                 for (int slot = 0; slot < slotCount; slot++)
                 {
@@ -538,15 +523,89 @@ internal static class BoardPrinter
         return code;
     }
 
-    private static bool HasPrintableProjectContent(DailyProjectSchedule s) =>
-        !string.IsNullOrWhiteSpace(s.ProjectID) &&
-        (!(DailyDispatchTokens.IsPlaceholder(s.ProjectID) && s.Workers.Count == 0 && s.Vehicles.Count == 0
-            && !s.ActualStartTime.HasValue && !s.ActualEndTime.HasValue)
-         || s.Workers.Count > 0 || s.Vehicles.Count > 0 || s.PremixHoles > 0);
+    private static bool HasStaff(DailyProjectSchedule s) => s.Workers.Any(w => !string.IsNullOrWhiteSpace(w));
 
-    private static bool HasPrintableDutyContent(DailyProjectSchedule s) =>
-        s.Workers.Count > 0 || s.Vehicles.Count > 0 || s.PremixHoles > 0
-        || s.ActualStartTime.HasValue || s.ActualEndTime.HasValue || !string.IsNullOrWhiteSpace(s.Remarks);
+    /// <summary>Sorted distinct slot indices with staff (Day only, or Day + Night when requested).</summary>
+    private static List<int> StaffedSlots(IEnumerable<DailyProjectSchedule> slots, bool includeNight) =>
+        slots.Where(s => (s.Shift == Shifts.Morning || (includeNight && s.Shift == Shifts.Night)) && HasStaff(s))
+             .Select(s => s.SlotIndex).Distinct().OrderBy(i => i).ToList();
+
+    /// <summary>Sets temp-sheet widths for col A and each compacted slot (widest across boards).</summary>
+    private static void ApplyCompactWidths(dynamic board, List<int> slots, dynamic destWs)
+    {
+        void Set(int srcCol, int dstCol)
+        {
+            try
+            {
+                double w = (double)board.Columns[srcCol].ColumnWidth;
+                double cur = 0;
+                try { cur = (double)destWs.Columns[dstCol].ColumnWidth; } catch { }
+                if (w > 0 && (w > cur || dstCol == 1)) destWs.Columns[dstCol].ColumnWidth = w;
+            }
+            catch { }
+        }
+        Set(1, 1);
+        for (int k = 0; k < slots.Count; k++)
+            for (int o = 0; o < ScheduleBoardMapper.SlotWidth; o++)
+                Set(ScheduleBoardMapper.SlotColumn(slots[k]) + o, ScheduleBoardMapper.SlotColumn(k) + o);
+    }
+
+    /// <summary>Copies rows srcTop..srcBottom with staffed slots compacted left; title rows 1..3 copied over the compacted width.</summary>
+    private static void CopyCompacted(dynamic xlApp, dynamic srcWs, List<int> slots, int srcTop, int srcBottom, dynamic destWs, int destTop)
+    {
+        int k = Math.Max(1, slots.Count);
+        int bodyTop = srcTop;
+        if (srcTop <= 3)
+        {
+            int headLastCol = ScheduleBoardMapper.SlotColumn(k - 1) + ScheduleBoardMapper.SlotWidth - 1;
+            CopyBlock(xlApp, srcWs, srcTop, Math.Min(3, srcBottom), 1, headLastCol, destWs, destTop, 1);
+            bodyTop = 4;
+        }
+        if (bodyTop <= srcBottom)
+        {
+            int dTop = destTop + (bodyTop - srcTop);
+            CopyBlock(xlApp, srcWs, bodyTop, srcBottom, 1, 1, destWs, dTop, 1);
+            for (int i = 0; i < slots.Count; i++)
+            {
+                int sc = ScheduleBoardMapper.SlotColumn(slots[i]);
+                CopyBlock(xlApp, srcWs, bodyTop, srcBottom, sc, sc + ScheduleBoardMapper.SlotWidth - 1,
+                    destWs, dTop, ScheduleBoardMapper.SlotColumn(i));
+            }
+        }
+        for (int r = srcTop; r <= srcBottom; r++)
+        {
+            try
+            {
+                double h = (double)srcWs.Rows[r].RowHeight;
+                if (h > 0) destWs.Rows[destTop + (r - srcTop)].RowHeight = h;
+            }
+            catch { }
+        }
+    }
+
+    private static void CopyBlock(dynamic xlApp, dynamic srcWs, int r1, int r2, int c1, int c2, dynamic destWs, int destRow, int destCol)
+    {
+        dynamic src = srcWs.Range[srcWs.Cells[r1, c1], srcWs.Cells[r2, c2]];
+        try
+        {
+            src.Copy(destWs.Cells[destRow, destCol]);
+            try
+            {
+                dynamic formulaCells = src.SpecialCells(-4123);
+                foreach (dynamic cell in formulaCells)
+                {
+                    try { destWs.Cells[(int)cell.Row - r1 + destRow, (int)cell.Column - c1 + destCol].Value2 = cell.Value2; }
+                    catch { }
+                }
+            }
+            catch { /* no formula cells */ }
+        }
+        catch (Exception ex) { AppLogger.Warn($"[BoardPrinter] CopyBlock failed: {ex.Message}"); }
+        finally
+        {
+            try { xlApp.CutCopyMode = false; } catch { }
+        }
+    }
 
     // =========================================================================
     // 3. EXCEL STATE

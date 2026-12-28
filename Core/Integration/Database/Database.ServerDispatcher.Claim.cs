@@ -292,6 +292,19 @@ ON CONFLICT (gl_code) DO UPDATE SET
         AppLogger.Info($"[ServerDispatcher] Payment accounts synced ({clean.Count}).");
     }
 
+    /// <summary>Active payroll pay codes for the Claims Out "Payroll Pay Code" dropdown; empty on error / missing table.</summary>
+    public static List<string> FetchActivePayrollPayCodes()
+    {
+        var list = new List<string>();
+        Db.ExecuteInTransaction((conn, trans) =>
+        {
+            list = conn.Query<string>(
+                    "SELECT pay_code FROM public.payroll_pay_codes WHERE is_active = TRUE ORDER BY sort_order, pay_code;", transaction: trans)
+                .Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim().ToUpperInvariant()).Distinct().ToList();
+        });
+        return list;
+    }
+
     public static List<AccountingPaymentAccountRow> FetchSqlPaymentAccounts()
     {
         var list = new List<AccountingPaymentAccountRow>();
@@ -603,7 +616,8 @@ ORDER BY c.receipt_date DESC, c.claim_id DESC;", transaction: trans)
             DueDate = ServerSyncHelper.ValidDate(ServerSyncHelper.Col(row, "due_date")),
             ErpSourceTable = ServerSyncHelper.ColumnText(row, "erp_source_table").Trim(),
             CompanyCode = ServerSyncHelper.ColumnText(row, "company_code").Trim(),
-            PaymentMethodGl = ServerSyncHelper.ColumnText(row, "payment_method_gl").Trim()
+            PaymentMethodGl = ServerSyncHelper.ColumnText(row, "payment_method_gl").Trim(),
+            PayrollPayCode = ServerSyncHelper.ColumnText(row, "payroll_pay_code").Trim().ToUpperInvariant()
         };
         string reviewText = ServerSyncHelper.ColumnText(row, "review_status").Trim();
         if (reviewText.Length > 0 && Enum.TryParse<ReviewStatus>(reviewText, ignoreCase: true, out var rs))
@@ -630,17 +644,18 @@ ORDER BY c.receipt_date DESC, c.claim_id DESC;", transaction: trans)
 INSERT INTO claims_master (claim_id, receipt_date, project_id, sql_account_project_code, staff_id, other_staffs, claim_type_code, vehicle_plate,
     resolved_gl_code, description, vendor_name, receipt_no, amount, tax_code, tax_amount, status, pv_no, payout_date,
     remarks, receipt_file_id, receipt_file_name, is_approved, approved_by, approved_date, review_status, review_reason, reviewed_by, reviewed_at, submitted_via,
-    direction, flow_type, due_date, erp_source_table, company_code, payment_method_gl, item_code, tool_asset_code, qty, location_code, created_at, updated_at)
+    direction, flow_type, due_date, erp_source_table, company_code, payment_method_gl, payroll_pay_code, item_code, tool_asset_code, qty, location_code, created_at, updated_at)
 VALUES (@ClaimId, @ReceiptDate, @ProjectId, @SqlAccountProjectCode, @StaffId, @OtherStaffs, @ClaimTypeCode, @VehiclePlate,
     @ResolvedGlCode, @Description, @VendorName, @ReceiptNo, @Amount, @TaxCode, @TaxAmount, @Status, @PvNo, @PayoutDate,
     @Remarks, @ReceiptFileId, @ReceiptFileName, @IsApproved, @ApprovedBy, @ApprovedDate, @ReviewStatus, @ReviewReason, @ReviewedBy, @ReviewedAt, @SubmittedVia,
-    @Direction, @FlowType, @DueDate, @ErpSourceTable, @CompanyCode, @PaymentMethodGl, @ItemCode, @ToolAssetCode, @Qty, @LocationCode, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)";
+    @Direction, @FlowType, @DueDate, @ErpSourceTable, @CompanyCode, @PaymentMethodGl, @PayrollPayCode, @ItemCode, @ToolAssetCode, @Qty, @LocationCode, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)";
 
     private const string SqlClaimSetColumns = @"
     receipt_date     = @ReceiptDate,
     project_id       = @ProjectId,
     sql_account_project_code = COALESCE(NULLIF(@SqlAccountProjectCode, ''), claims_master.sql_account_project_code),
     payment_method_gl = @PaymentMethodGl,
+    payroll_pay_code = @PayrollPayCode,
     staff_id        = @StaffId,
     other_staffs     = @OtherStaffs,
     claim_type_code  = @ClaimTypeCode,
@@ -746,6 +761,7 @@ WHERE claim_id = @ClaimId
             ErpSourceTable = Truncate(RowDelta.Norm(c.ErpSourceTable), 16),
             CompanyCode = Truncate(RowDelta.Norm(c.CompanyCode), 40),
             PaymentMethodGl = Truncate(RowDelta.Norm(c.PaymentMethodGl), 40),
+            PayrollPayCode = string.IsNullOrWhiteSpace(c.PayrollPayCode) ? null : Truncate(c.PayrollPayCode.Trim().ToUpperInvariant(), 40),
             ExpectedUpdatedAt = expectedUpdatedAt
         };
     }
@@ -823,7 +839,8 @@ WHERE claim_id = @ClaimId
         c.ReceiptFileId is > 0 ? RowDelta.Norm(c.ReceiptFileName) : string.Empty,
         NormalizeClaimDirection(c.Direction),
         NormalizeClaimFlowType(c.FlowType),
-        RowDelta.Norm(c.DueDate));
+        RowDelta.Norm(c.DueDate),
+        (c.PayrollPayCode ?? string.Empty).Trim().ToUpperInvariant());
 
     /// <summary>
     /// Saves new / changed claims in one transaction. New rows (<c>ClaimId &lt;= 0</c>) take

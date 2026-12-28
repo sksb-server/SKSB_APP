@@ -481,6 +481,24 @@ public static class ServerSyncCommands
                 ServerDispatcher.PersistStaffDelta(payload, forceOverwrite);
             }
 
+            // Sheet-first allowances (only when AllowanceTypesTable exists in the workbook; never blocks the staff save).
+            try
+            {
+                var allowanceTypes = SheetMapper.ExtractAllowanceTypes();
+                if (allowanceTypes != null && ServerEnvironment.IsOnline)
+                {
+                    using (PostgreSqlService.UseAuditSource("Staff Manager"))
+                    {
+                        SaveAllowanceTypesToDb(allowanceTypes);
+                        SyncStaffAllowanceAdjustmentsFromSheet(staffList);
+                    }
+                }
+            }
+            catch (Exception allowEx)
+            {
+                AppLogger.Warn($"[StaffManager] Allowance sync skipped: {allowEx.Message}");
+            }
+
             try
             {
                 SKSB_App.Core.Integration.Auth.AuthRepository.SyncStaffProfilesFromStaffManager(
@@ -1086,7 +1104,9 @@ public static class ServerSyncCommands
                         FlattenHours = a.total_flattened_hours != null ? Convert.ToDecimal(a.total_flattened_hours) : 0m
                     });
                 }
-                return ApplySalaryRates(staff, rows);
+                var salaried = ApplySalaryRates(staff, rows);
+                AppendEmploymentSpellRows(db, staff.StaffID, salaried);
+                return salaried;
             }
             catch (Exception ex)
             {
@@ -1126,6 +1146,159 @@ public static class ServerSyncCommands
             });
         }
         return ApplySalaryRates(staff, rows.OrderByDescending(r => r.Date).ToList());
+    }
+
+    // =========================================================================
+    // STAFF SUMMARY: EMPLOYMENT SPELLS + DUAL-COMPANY / NO-SOURCE FLAGS
+    // =========================================================================
+    /// <summary>
+    /// Appends one readable row per employment spell (Date = effective from, Time = "from -> to/Present",
+    /// Projects = company + flags). Never throws: a missing table or query failure is skipped.
+    /// </summary>
+    private static void AppendEmploymentSpellRows(PostgreSqlService db, long staffId, List<StaffSummaryRow> rows)
+    {
+        try
+        {
+            if (!db.ExecuteScalar<bool>("SELECT to_regclass('public.staff_employment_history') IS NOT NULL")) return;
+            var spells = db.Query<dynamic>(
+                @"SELECT h.company, h.effective_from, h.effective_to, h.source_file_id, COALESCE(h.review_status, '') AS review_status,
+                         EXISTS (SELECT 1 FROM public.staff_employment_history o
+                                  WHERE o.staff_id = h.staff_id AND o.employment_id <> h.employment_id AND o.company <> h.company
+                                    AND o.effective_from <= COALESCE(h.effective_to, DATE '9999-12-31')
+                                    AND h.effective_from <= COALESCE(o.effective_to, DATE '9999-12-31')) AS dual_overlap
+                    FROM public.staff_employment_history h
+                   WHERE h.staff_id = @StaffId
+                   ORDER BY h.effective_from DESC;",
+                new { StaffId = staffId }).ToList();
+
+            foreach (var s in spells)
+            {
+                DateOnly from = ToDateOnly((object?)s.effective_from);
+                DateOnly to = ToDateOnly((object?)s.effective_to);
+                var flags = new List<string>();
+                if ((bool)(s.dual_overlap ?? false)) flags.Add("DUAL-COMPANY OVERLAP");
+                string review = ((string?)(s.review_status ?? string.Empty)).Trim();
+                if (s.source_file_id == null || review.StartsWith("Pending", StringComparison.OrdinalIgnoreCase)) flags.Add("No Source / Pending");
+                rows.Add(new StaffSummaryRow
+                {
+                    Date = from,
+                    Time = $"{from:yyyy-MM-dd} -> {(to == default ? "Present" : to.ToString("yyyy-MM-dd"))}",
+                    Projects = $"Employment: {((string?)(s.company ?? string.Empty))?.Trim()}" + (flags.Count > 0 ? " | " + string.Join("; ", flags) : string.Empty)
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[StaffManager] Employment history summary skipped: {ex.Message}");
+        }
+    }
+
+    // =========================================================================
+    // ALLOWANCE TYPES (AllowanceTypesTable <-> public.payroll_allowance_types) + STAFF ALLOWANCE SYNC
+    // =========================================================================
+    /// <summary>Active + inactive allowance catalog from PostgreSQL; empty when offline or the table is missing.</summary>
+    public static List<AllowanceType> FetchAllowanceTypesFromDb()
+    {
+        var result = new List<AllowanceType>();
+        if (!ServerEnvironment.IsOnline) return result;
+        try
+        {
+            var db = new PostgreSqlService();
+            if (!db.ExecuteScalar<bool>("SELECT to_regclass('public.payroll_allowance_types') IS NOT NULL")) return result;
+            foreach (var r in db.Query<dynamic>(
+                "SELECT allowance_type_id, allowance_name, pay_code, default_amount, is_recurring, is_active, remarks FROM public.payroll_allowance_types ORDER BY allowance_name;"))
+            {
+                result.Add(new AllowanceType
+                {
+                    AllowanceTypeID = Convert.ToInt64((object)r.allowance_type_id),
+                    AllowanceName = ((string?)(r.allowance_name ?? string.Empty)) ?? string.Empty,
+                    PayCode = ((string?)(r.pay_code ?? string.Empty)) ?? string.Empty,
+                    DefaultAmount = r.default_amount != null ? Convert.ToDecimal((object)r.default_amount) : 0m,
+                    IsRecurring = r.is_recurring != null && (bool)r.is_recurring,
+                    IsActive = r.is_active != null && (bool)r.is_active,
+                    Remarks = ((string?)(r.remarks ?? string.Empty)) ?? string.Empty
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[StaffManager] Allowance types fetch skipped: {ex.Message}");
+        }
+        return result;
+    }
+
+    /// <summary>Idempotent upsert by allowance_name; no-op when offline, empty, or the table is missing.</summary>
+    public static void SaveAllowanceTypesToDb(List<AllowanceType> types)
+    {
+        if (types == null || types.Count == 0 || !ServerEnvironment.IsOnline) return;
+        var db = new PostgreSqlService();
+        if (!db.ExecuteScalar<bool>("SELECT to_regclass('public.payroll_allowance_types') IS NOT NULL")) return;
+        db.ExecuteInTransaction((conn, trans) =>
+        {
+            foreach (var t in types.Where(t => !string.IsNullOrWhiteSpace(t.AllowanceName)))
+            {
+                Dapper.SqlMapper.Execute(conn,
+                    @"INSERT INTO public.payroll_allowance_types (allowance_name, pay_code, default_amount, is_recurring, is_active, remarks)
+                      VALUES (@Name, @PayCode, @Amount, @Recurring, @Active, @Remarks)
+                      ON CONFLICT (allowance_name) DO UPDATE SET pay_code = EXCLUDED.pay_code, default_amount = EXCLUDED.default_amount,
+                          is_recurring = EXCLUDED.is_recurring, is_active = EXCLUDED.is_active, remarks = EXCLUDED.remarks, updated_at = CURRENT_TIMESTAMP;",
+                    new
+                    {
+                        Name = t.AllowanceName.Trim(),
+                        PayCode = string.IsNullOrWhiteSpace(t.PayCode) ? "ALLOW" : t.PayCode.Trim().ToUpperInvariant(),
+                        Amount = t.DefaultAmount,
+                        Recurring = t.IsRecurring,
+                        Active = t.IsActive,
+                        Remarks = t.Remarks ?? string.Empty
+                    }, trans);
+            }
+        });
+    }
+
+    /// <summary>
+    /// Mirrors each staff's multi-select "Allowance Types" cell into recurring payroll_adjustments rows: missing ones are
+    /// inserted as Pending / No Source; deselected Pending No-Source rows are soft-rejected. Approved or file-backed rows are never touched.
+    /// </summary>
+    public static void SyncStaffAllowanceAdjustmentsFromSheet(List<StaffRecord> staffRecords)
+    {
+        if (staffRecords == null || staffRecords.Count == 0 || !ServerEnvironment.IsOnline) return;
+        var db = new PostgreSqlService();
+        if (!db.ExecuteScalar<bool>("SELECT to_regclass('public.payroll_allowance_types') IS NOT NULL AND to_regclass('public.payroll_adjustments') IS NOT NULL")) return;
+        const string reason = "No Source (AllStaffsTable multi-select)";
+        db.ExecuteInTransaction((conn, trans) =>
+        {
+            foreach (var staff in staffRecords.Where(s => s.StaffID > 0))
+            {
+                var names = (staff.StaffDetails?.AllowanceTypes ?? string.Empty)
+                    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Select(n => n.ToLowerInvariant()).Distinct().ToArray();
+                var p = new { StaffId = staff.StaffID, Names = names, Reason = reason };
+
+                // Soft-deactivate deselected Pending / No Source rows created by this sheet flow.
+                Dapper.SqlMapper.Execute(conn,
+                    @"UPDATE public.payroll_adjustments a SET review_status = 'Rejected', review_reason = 'Deselected in AllStaffsTable', updated_at = CURRENT_TIMESTAMP
+                       WHERE a.staff_id = @StaffId AND a.is_recurring = TRUE AND a.allowance_type_id IS NOT NULL
+                         AND a.source_file_id IS NULL AND a.review_status = 'Pending' AND a.review_reason = @Reason
+                         AND NOT EXISTS (SELECT 1 FROM public.payroll_allowance_types t
+                                          WHERE t.allowance_type_id = a.allowance_type_id AND lower(t.allowance_name) = ANY(@Names));", p, trans);
+
+                if (names.Length == 0) continue;
+                Dapper.SqlMapper.Execute(conn,
+                    @"INSERT INTO public.payroll_adjustments
+                          (staff_id, employment_id, company, pay_code, description, units, rate, amount, is_recurring, effective_from,
+                           source_file_id, review_status, review_reason, allowance_type_id, created_by)
+                      SELECT @StaffId, h.employment_id, h.company, t.pay_code, t.allowance_name, 1, t.default_amount, t.default_amount, TRUE,
+                             COALESCE(h.effective_from, DATE '2025-01-01'), NULL, 'Pending', @Reason, t.allowance_type_id, 'AllStaffsTable'
+                        FROM public.payroll_allowance_types t
+                        CROSS JOIN LATERAL (SELECT employment_id, company, effective_from FROM public.staff_employment_history
+                                             WHERE staff_id = @StaffId AND (effective_to IS NULL OR effective_to >= CURRENT_DATE)
+                                             ORDER BY effective_from DESC LIMIT 1) h
+                       WHERE t.is_active = TRUE AND lower(t.allowance_name) = ANY(@Names)
+                         AND NOT EXISTS (SELECT 1 FROM public.payroll_adjustments x
+                                          WHERE x.staff_id = @StaffId AND x.allowance_type_id = t.allowance_type_id AND x.is_recurring = TRUE
+                                            AND x.review_status <> 'Rejected' AND (x.effective_to IS NULL OR x.effective_to >= CURRENT_DATE));", p, trans);
+            }
+        });
     }
 
     /// <summary>Resolves the salary effective on each row's date: hourly Salary Rate and Flatten Hours x rate.</summary>

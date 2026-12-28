@@ -247,6 +247,11 @@ public record StaffDetails
     [ColumnRule(IsRequired = false, Transform = TransformKind.Trim)]
     public string Company { get; set; } = string.Empty;
 
+    /// <summary>Optional multi-select (comma-separated <see cref="AllowanceType.AllowanceName"/>); templates without the column still bind.</summary>
+    [ExcelColumn("Allowance Types")]
+    [ColumnRule("AllowanceTypeList", IsRequired = false, IsWarningOnly = true, IsMultiSelect = true, TableName = "AllStaffsTable")]
+    public string AllowanceTypes { get; set; } = string.Empty;
+
     // Restored as long for backward compatibility with legacy importer/database mapping
     [ExcelColumn("IC Number")]
     [ColumnRule(IsRequired = false)]
@@ -813,6 +818,35 @@ public record SkillLicenseType
     [ExcelColumn("Display Icon")]
     [ColumnRule("DisplayIconList", IsRequired = false, IsWarningOnly = true)]
     public string DisplayIcon { get; set; } = string.Empty;
+}
+
+[TablePolicy(PrimaryKeyHeader = "Allowance Type")]
+[ExcelTable("AllowanceTypesTable")]
+public record AllowanceType
+{
+    public long AllowanceTypeID { get; set; } = 0;
+
+    [DataList("AllowanceTypeList")]
+    [ExcelColumn("Allowance Type", isRequired: true)]
+    [ColumnRule(IsRequired = true, IsUnique = true)]
+    public string AllowanceName { get; set; } = string.Empty;
+
+    [ExcelColumn("Pay Code")]
+    [ColumnRule(IsRequired = false)]
+    public string PayCode { get; set; } = "ALLOW";
+
+    [ExcelColumn("Default Amount")]
+    [ColumnRule(IsRequired = false)]
+    public decimal DefaultAmount { get; set; }
+
+    [ExcelColumn("Recurring")]
+    public bool IsRecurring { get; set; } = true;
+
+    [ExcelColumn("Active")]
+    public bool IsActive { get; set; } = true;
+
+    [ExcelColumn("Remarks")]
+    public string Remarks { get; set; } = string.Empty;
 }
 
 // =========================================================================

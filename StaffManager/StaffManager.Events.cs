@@ -96,6 +96,7 @@ public class Events : ManagerEventsBase<List<StaffRecord>>
         SheetMapper.RegisterSummaryHooks();
         SheetMapper.RegisterSkillTypeCascadeHooks();
         StaffFileActionOverlay.Register();
+        StaffFilesCoordinator.RegisterSourceTabProvider();
     }
 
     public override void AutoClose()
@@ -103,6 +104,7 @@ public class Events : ManagerEventsBase<List<StaffRecord>>
         SheetMapper.UnregisterSummaryHooks();
         SheetMapper.UnregisterSkillTypeCascadeHooks();
         StaffFileActionOverlay.Unregister();
+        StaffFilesCoordinator.UnregisterSourceTabProvider();
         CustomDropdowns.Clear();
         base.AutoClose();
     }
@@ -136,6 +138,7 @@ public class Events : ManagerEventsBase<List<StaffRecord>>
 
         // SkillLicenseTypesTable & SkillLicenseTypeList
         SheetMapper.PopulateSkillLicenseTypesTable(showDialogIfFailed: isInteractive);
+        SheetMapper.PopulateAllowanceTypesTable(); // no-op when the template has no AllowanceTypesTable
     }
 
     // =========================================================================

@@ -1,5 +1,6 @@
 namespace SKSB_App.StaffManager;
 
+using System.Globalization;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Database;
@@ -130,6 +131,7 @@ internal static class StaffFilesCoordinator
     /// <summary>Populate-time: restores server links and writes the 'Source File' label on every child row.</summary>
     internal static void PrepareForPopulate(IEnumerable<StaffRecord> staff)
     {
+        lock (_staffFileCacheLock) _staffFileCache.Clear();
         foreach (var s in staff)
             foreach (var row in AllRows(s))
             {
@@ -337,5 +339,243 @@ internal static class StaffFilesCoordinator
             return false;
         }
         return true;
+    }
+
+    // =========================================================================
+    // 7. CELL GUIDE SOURCE TAB PROVIDER
+    // =========================================================================
+    private sealed record StaffFileSummary(long FileId, string Category, string DisplayName, DateTime? DocumentDate);
+
+    private static readonly Dictionary<long, (DateTime FetchedUtc, List<StaffFileSummary> Files)> _staffFileCache = new();
+    private static readonly object _staffFileCacheLock = new();
+    private static readonly TimeSpan StaffFileCacheTtl = TimeSpan.FromMinutes(2);
+
+    private const string StaffFilesSql = @"
+SELECT file_id AS FileId, category AS Category,
+       COALESCE(NULLIF(TRIM(display_name), ''), NULLIF(TRIM(original_name), ''), 'File #' || file_id::text) AS DisplayName,
+       document_date AS DocumentDate
+FROM (
+    SELECT file_id, category, display_name, original_name, document_date,
+           ROW_NUMBER() OVER (PARTITION BY category ORDER BY document_date DESC NULLS LAST, file_id DESC) AS rn
+    FROM public.staff_files
+    WHERE staff_id = @StaffId AND is_deleted = FALSE
+) ranked
+WHERE rn <= 3
+ORDER BY category, document_date DESC NULLS LAST, file_id DESC;";
+
+    internal static void RegisterSourceTabProvider()
+    {
+        SKSB_App.Core.RuntimeUI.Guide.CellContextInspector.RegisterSourceTabProvider(SheetMapper.MasterTableName, ProvideMasterStaffSources);
+        foreach (var info in Tables)
+            SKSB_App.Core.RuntimeUI.Guide.CellContextInspector.RegisterSourceTabProvider(info.ExcelTable, ProvideChildTableSources);
+    }
+
+    internal static void UnregisterSourceTabProvider()
+    {
+        SKSB_App.Core.RuntimeUI.Guide.CellContextInspector.UnregisterSourceTabProvider(SheetMapper.MasterTableName);
+        foreach (var info in Tables)
+            SKSB_App.Core.RuntimeUI.Guide.CellContextInspector.UnregisterSourceTabProvider(info.ExcelTable);
+    }
+
+    private static List<StaffFileSummary> GetStaffFiles(long staffId)
+    {
+        if (staffId <= 0) return new List<StaffFileSummary>();
+        lock (_staffFileCacheLock)
+        {
+            if (_staffFileCache.TryGetValue(staffId, out var hit) && DateTime.UtcNow - hit.FetchedUtc < StaffFileCacheTtl)
+                return hit.Files;
+        }
+
+        var files = new List<StaffFileSummary>();
+        try
+        {
+            if (ServerEnvironment.IsOnline)
+                files = new PostgreSqlService().Query<StaffFileSummary>(StaffFilesSql, new { StaffId = staffId }).ToList();
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[StaffFiles] Source tab lookup failed for staff {staffId}: {ex.Message}");
+            files = new List<StaffFileSummary>();
+        }
+
+        lock (_staffFileCacheLock) _staffFileCache[staffId] = (DateTime.UtcNow, files);
+        return files;
+    }
+
+    private static bool TryReadRowText(dynamic table, dynamic cell, string headerName, out string value)
+    {
+        value = string.Empty;
+        try
+        {
+            object? headers = table.HeaderRowRange.Value2;
+            if (headers is not object[,] h) return false;
+            string want = headerName.Trim().ToLowerInvariant();
+            int col = -1;
+            for (int c = h.GetLowerBound(1); c <= h.GetUpperBound(1); c++)
+                if ((h[h.GetLowerBound(0), c]?.ToString() ?? string.Empty).Trim().ToLowerInvariant() == want) { col = c - h.GetLowerBound(1); break; }
+            if (col < 0) return false;
+
+            int firstCol = (int)table.Range.Column;
+            int row = (int)cell.Row;
+            object? v = table.Parent.Cells[row, firstCol + col].Value2;
+            value = v?.ToString()?.Trim() ?? string.Empty;
+            return true;
+        }
+        catch { return false; }
+    }
+
+    private static bool TryReadRowLong(dynamic table, dynamic cell, string headerName, out long value)
+    {
+        value = 0;
+        if (!TryReadRowText(table, cell, headerName, out string text)) return false;
+        if (long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out value)) return true;
+        if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double d)) { value = (long)d; return true; }
+        return false;
+    }
+
+    private static string FileCategoryLabel(string category) => StaffFileCategory.GetDisplayLabel(category);
+
+    private static SKSB_App.Core.RuntimeUI.Guide.SourceJumpItem OpenFileJump(string label, string? preview, long fileId)
+        => new(label, preview, null, null, null, null, () => StaffFileActionOverlay.OpenServerFile(fileId, label), "Open File");
+
+    private static string PreviewFor(StaffFileSummary f)
+        => FileCategoryLabel(f.Category) + (f.DocumentDate != null ? $" · {f.DocumentDate:yyyy-MM-dd}" : string.Empty);
+
+    private static bool LooksLikeMc(string leaveType)
+        => leaveType.Contains("MC", StringComparison.OrdinalIgnoreCase) || leaveType.Contains("Medical", StringComparison.OrdinalIgnoreCase);
+
+    private static void ProvideChildTableSources(dynamic sheet, dynamic cell, dynamic table, SKSB_App.Core.RuntimeUI.Guide.CellGuideSnapshot snap)
+    {
+        try
+        {
+            var info = FindByExcelTable(snap.TableName);
+            if (info == null) return;
+
+            TryReadRowLong(table, cell, info.IdHeader, out long rowId);
+            TryReadRowLong(table, cell, "Staff ID", out long staffId);
+            string categoryLabel = FileCategoryLabel(info.Category);
+            string leaveType = string.Empty;
+            bool isLeaves = info.ExcelTable == "StaffLeavesTable";
+            if (isLeaves) TryReadRowText(table, cell, info.TypeHeader, out leaveType);
+
+            var (fileIdOpt, fileName) = GetServerFile(info.DbTable, rowId);
+            if (fileIdOpt is > 0)
+            {
+                long fileId = fileIdOpt.Value;
+                string label = string.IsNullOrWhiteSpace(fileName) ? $"File #{fileId}" : fileName;
+                snap.LinkedFile = new SKSB_App.Core.RuntimeUI.Guide.SourceFileItem(label, fileId, null, false, null);
+                snap.EntityIdForFileTree = fileId.ToString(CultureInfo.InvariantCulture);
+                snap.ShowSourceFilesCard = true;
+                snap.OriginDisplayName = $"Staff Files ({categoryLabel})";
+                snap.SourceSummaryNote = $"Linked directly to this row via {info.DbTable}.source_file_id.";
+                snap.SourceJumps.Add(OpenFileJump(label, categoryLabel, fileId));
+                return;
+            }
+
+            if (isLeaves && rowId > 0 && rowId < StaffLeave.ManualLeaveIdFloor)
+            {
+                snap.OriginDisplayName = SKSB_App.Core.Types.Attributes.ExternalSystems.SqlPayroll;
+                snap.SourceSummaryNote = "Imported from SQL Payroll (no uploaded file required for Annual/Unpaid leave).";
+                if (staffId > 0 && LooksLikeMc(leaveType))
+                {
+                    foreach (var f in GetStaffFiles(staffId).Where(f => f.Category == StaffFileCategory.LeaveMc).Take(3))
+                        snap.SourceJumps.Add(OpenFileJump(f.DisplayName, PreviewFor(f), f.FileId));
+                }
+                else
+                {
+                    snap.ShowSourceFilesCard = false;
+                    snap.SourceFilesHiddenReason = "Imported from SQL Payroll — files are only attached for MC / medical leaves.";
+                }
+                return;
+            }
+
+            snap.OriginDisplayName = $"Staff Files ({categoryLabel})";
+            var candidates = new List<StaffFileSummary>();
+            if (staffId > 0 && (!isLeaves || LooksLikeMc(leaveType)))
+                candidates = GetStaffFiles(staffId).Where(f => f.Category == info.Category).Take(3).ToList();
+
+            if (candidates.Count > 0)
+            {
+                foreach (var f in candidates) snap.SourceJumps.Add(OpenFileJump(f.DisplayName, PreviewFor(f), f.FileId));
+                snap.SourceSummaryNote = "Not linked to this row yet. Double-click the Source column to link one, or open a recent file below.";
+            }
+            else
+            {
+                snap.SourceSummaryNote = "No file linked yet. Double-click the Source column to attach one.";
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[StaffFiles] ProvideChildTableSources failed: {ex.Message}");
+        }
+    }
+
+    private static void ProvideMasterStaffSources(dynamic sheet, dynamic cell, dynamic table, SKSB_App.Core.RuntimeUI.Guide.CellGuideSnapshot snap)
+    {
+        try
+        {
+            string header = snap.ColumnHeader?.Trim().ToLowerInvariant() ?? string.Empty;
+            string[] categories;
+            string? note = null;
+            bool hide = false;
+            switch (header)
+            {
+                case "staff id":
+                case "review status":
+                    categories = new[] { StaffFileCategory.PersonalFile }; hide = true;
+                    note = "System ID / approval workflow field — no source file.";
+                    break;
+                case "ic number": case "passport number": case "passport expiry date": case "nationality": case "staff name": case "short name":
+                    categories = new[] { StaffFileCategory.IcPassport, StaffFileCategory.PersonalFile }; break;
+                case "bank name": case "bank account": case "epf no": case "socso no": case "tax no":
+                    categories = new[] { StaffFileCategory.Payslip, StaffFileCategory.PersonalFile, StaffFileCategory.HrLetter }; break;
+                case "current salary":
+                    categories = new[] { StaffFileCategory.SalaryIncrement, StaffFileCategory.Payslip, StaffFileCategory.HrLetter };
+                    note = "Latest effective salary from StaffSalaryTable (backed by Salary Increment / Payslip files)."; break;
+                case "join date": case "resign date": case "contract status": case "job title": case "department": case "company": case "al entitlement": case "mc entitlement":
+                    categories = new[] { StaffFileCategory.HrLetter, StaffFileCategory.PersonalFile }; break;
+                case "phone number": case "nickname": case "email": case "app username": case "fallback access":
+                    categories = new[] { StaffFileCategory.PersonalFile }; break;
+                default:
+                    categories = new[] { StaffFileCategory.PersonalFile, StaffFileCategory.HrLetter, StaffFileCategory.IcPassport }; break;
+            }
+
+            if (hide)
+            {
+                snap.ShowSourceFilesCard = false;
+                snap.SourceFilesHiddenReason = note;
+                return;
+            }
+
+            TryReadRowLong(table, cell, "Staff ID", out long staffId);
+            snap.OriginDisplayName = $"Staff Files — {FileCategoryLabel(categories[0])}";
+            if (!string.IsNullOrWhiteSpace(note)) snap.SourceSummaryNote = note;
+            if (staffId <= 0) return;
+
+            var matches = GetStaffFiles(staffId)
+                .Where(f => Array.IndexOf(categories, f.Category) >= 0)
+                .OrderBy(f => Array.IndexOf(categories, f.Category))
+                .ThenByDescending(f => f.DocumentDate ?? DateTime.MinValue)
+                .ThenByDescending(f => f.FileId)
+                .Take(3).ToList();
+
+            if (matches.Count > 0)
+            {
+                var first = matches[0];
+                snap.LinkedFile = new SKSB_App.Core.RuntimeUI.Guide.SourceFileItem(first.DisplayName, first.FileId, null, false, FileCategoryLabel(first.Category));
+                snap.EntityIdForFileTree = first.FileId.ToString(CultureInfo.InvariantCulture);
+                snap.ShowSourceFilesCard = true;
+                foreach (var f in matches) snap.SourceJumps.Add(OpenFileJump(f.DisplayName, PreviewFor(f), f.FileId));
+            }
+            else
+            {
+                const string none = "No matching files found in Staff Files for this staff.";
+                snap.SourceSummaryNote = string.IsNullOrWhiteSpace(snap.SourceSummaryNote) ? none : snap.SourceSummaryNote + " " + none;
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[StaffFiles] ProvideMasterStaffSources failed: {ex.Message}");
+        }
     }
 }

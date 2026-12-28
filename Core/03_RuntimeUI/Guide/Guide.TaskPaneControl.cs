@@ -69,7 +69,18 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         ["schedule"] = ["attendance_vs_entries", "entries_date_filter", "entries_add_row", "board_date_switch", "project_times", "ot_and_icons", "no_time_labels"],
         ["staff"] = ["deactivate_staff", "payroll_sync", "terminal_push", "license_history", "summary_view", "email_and_access"],
         ["vehicle"] = ["retire_vehicle", "fuel_import", "sort_odometers", "service_history", "summary_view", "services_schedule"],
-        ["claim"] = ["import_receipts", "receipt_file", "sync_types", "export_pv", "summary_view"]
+        ["claim"] = ["import_receipts", "receipt_file", "sync_types", "export_pv", "summary_view"],
+        ["inventory"] = ["bin_location", "checkin_checkout", "brkt_scan", "claim_files", "summary_view"]
+    };
+
+    private static readonly HashSet<string> InventoryTables = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ItemsTable", "LocationsTable", "ToolsTable", "CheckInsTable", "CheckOutsTable", "StockSummaryTable"
+    };
+
+    private static readonly HashSet<string> InventorySheets = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Items", "Locations", "Tools", "Check In", "Check Out", "Stock Summary"
     };
 
     private static readonly HashSet<string> ClaimTables = new(StringComparer.OrdinalIgnoreCase)
@@ -396,7 +407,7 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         if (squashed.Length == 0) return string.Empty;
         if (squashed.EndsWith("manager", StringComparison.Ordinal))
             squashed = squashed[..^"manager".Length];
-        return squashed is "schedule" or "project" or "staff" or "vehicle" or "claim" ? squashed : string.Empty;
+        return squashed is "schedule" or "project" or "staff" or "vehicle" or "claim" or "inventory" ? squashed : string.Empty;
     }
 
     /// <summary>
@@ -433,6 +444,7 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         if (StaffTables.Contains(table)) return "staff";
         if (VehicleTables.Contains(table)) return "vehicle";
         if (ClaimTables.Contains(table) || ClaimSheets.Contains(sheet)) return "claim";
+        if (InventoryTables.Contains(table) || InventorySheets.Contains(sheet)) return "inventory";
         if (ProjectSheets.Contains(sheet)) return "project";
         if (StaffSheets.Contains(sheet)) return "staff";
         if (VehicleSheets.Contains(sheet)) return "vehicle";

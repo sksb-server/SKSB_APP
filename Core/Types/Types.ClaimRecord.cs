@@ -312,6 +312,11 @@ public record ClaimRecord : IReviewableRow
     [ColumnRule("PaymentAccountList", IsRequired = false)]
     public string PaymentAccount { get; set; } = string.Empty;
 
+    /// <summary>When set (e.g. CLAIM, ADV_PAID, ALLOW), excludes this claim from Petty Cash PV sync and auto-picks it in PayrollShadowRunService. Blank = actual cash flow.</summary>
+    [ExcelColumn("Payroll Pay Code", isRequired: false)]
+    [ColumnRule("PayrollPayCodeList", IsRequired = false, IsWarningOnly = true, TableName = "ClaimsOutTable")]
+    public string PayrollPayCode { get; set; } = string.Empty;
+
     /// <summary>SQL Accounting bank/cash GL code (e.g. "310-002"). Stored in claims_master.payment_method_gl.</summary>
     public string PaymentMethodGl { get; set; } = string.Empty;
 
@@ -414,6 +419,7 @@ public record ClaimRecord : IReviewableRow
     public string CompanyCode { get; set; } = string.Empty;
 
     [JsonIgnore]
+    public bool IsAddToPayroll => !string.IsNullOrWhiteSpace(PayrollPayCode);
     public bool IsPettyCash => string.Equals(FlowType, ClaimFlowTypes.PettyCash, StringComparison.OrdinalIgnoreCase);
 
     [JsonIgnore]

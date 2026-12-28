@@ -1,6 +1,18 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.7.1",
+        "date":  "2026-12-28",
+        "notes":  [
+                      "Added Inventory Manager bin locations (room, shelf, row, col), photo attachments, and claim file summaries",
+                      "Added Run Shadow Payroll ribbon button, allowance types, and payroll adjustment syncing in Staff Manager",
+                      "Added linked staff file quick-open previews in the Guide Source tab",
+                      "Improved Schedule Manager board printing by compacting empty slots and adding exact cell jump for conflicts",
+                      "Updated Schedule Telegram Push preview dialog and Claim Manager sync support",
+                      "Updated Claim, Inventory, and Staff templates and synced all 5 UI/tooltip languages"
+                  ]
+    },
+    {
         "version":  "1.7.0",
         "date":  "2026-12-28",
         "notes":  [

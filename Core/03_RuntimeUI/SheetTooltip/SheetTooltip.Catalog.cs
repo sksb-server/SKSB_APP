@@ -17,6 +17,7 @@ public static class SheetTooltipCatalog
     private static readonly Color Project = ColorTranslator.FromHtml("#A5B592");
     private static readonly Color Schedule = ColorTranslator.FromHtml("#F3A447");
     private static readonly Color Claim = ColorTranslator.FromHtml("#9C85C0");
+    private static readonly Color Inventory = ColorTranslator.FromHtml("#8A995B");
 
     private static readonly Dictionary<string, SheetTooltipEntry> _entries = Build();
 
@@ -65,6 +66,14 @@ public static class SheetTooltipCatalog
         Add("Claims In", SheetMode.Input, "sheet.claimsin.desc", Claim);
         Add("Claim Summary", SheetMode.ReadOnly, "sheet.claimsummary.desc", Claim);
         Add("Claim Types", SheetMode.ReadOnly, "sheet.claimtypes.desc", Claim);
+
+        // InventoryManager
+        Add("Stock Summary", SheetMode.ReadOnly, "sheet.summary.desc", Inventory);
+        Add("Items", SheetMode.Input, "sheet.items.desc", Inventory);
+        Add("Locations", SheetMode.Input, "sheet.locations.desc", Inventory);
+        Add("Tools", SheetMode.Input, "sheet.tools.desc", Inventory);
+        Add("Check In", SheetMode.Input, "sheet.checkin.desc", Inventory);
+        Add("Check Out", SheetMode.Input, "sheet.checkout.desc", Inventory);
 
         return d;
     }

@@ -94,7 +94,7 @@ public sealed class ChildTableBinding<TMaster, TChild, TKey> : IChildTableBindin
                     long childId = ChildPrimaryKeySelector(child);
                     if (childId > 0 && !seenIds.Add(childId))
                     {
-                        errors.Add($"  [{DefaultSheetName}]: Duplicate {ChildPrimaryKeyLabel} '{childId}'.");
+                        errors.Add($"  {RowPrefix((object)ws, ChildPrimaryKeyLabel, childId.ToString(System.Globalization.CultureInfo.InvariantCulture), 1)}[{DefaultSheetName}]: Duplicate {ChildPrimaryKeyLabel} '{childId}'.");
                     }
                 }
 
@@ -105,7 +105,7 @@ public sealed class ChildTableBinding<TMaster, TChild, TKey> : IChildTableBindin
                 }
                 else if (reportMissingFk)
                 {
-                    errors.Add($"  [{DefaultSheetName}]: {masterKeyLabel} '{fk}' does not exist in '{masterSheetName}'.");
+                    errors.Add($"  {RowPrefix((object)ws, masterKeyLabel, fk?.ToString() ?? string.Empty, 0)}[{DefaultSheetName}]: {masterKeyLabel} '{fk}' does not exist in '{masterSheetName}'.");
                 }
             }
         }
@@ -116,6 +116,40 @@ public sealed class ChildTableBinding<TMaster, TChild, TKey> : IChildTableBindin
             AppLogger.Error($"[WorkbookMapper] Failed extracting '{TableName}'", ex);
             errors.Add($"  [{DefaultSheetName}]: Failed reading '{TableName}': {ex.Message}");
         }
+    }
+
+    /// <summary>
+    /// Lazily finds the Excel row of the <paramref name="occurrence"/>-th data row whose <paramref name="label"/> column equals
+    /// <paramref name="value"/> and returns <c>"Row N "</c> (empty when not found). Only called when an error is emitted.
+    /// </summary>
+    private string RowPrefix(object wsObj, string label, string value, int occurrence)
+    {
+        try
+        {
+            dynamic lo = ((dynamic)wsObj).ListObjects[TableName];
+            dynamic? body = lo.DataBodyRange;
+            if (body == null) return string.Empty;
+            int rows = (int)body.Rows.Count, cols = (int)body.Columns.Count;
+            object[,] headerGrid = TableMapper.GetRange2DValues(lo.HeaderRowRange, 1, cols);
+            int hr = headerGrid.GetLowerBound(0), hc = headerGrid.GetLowerBound(1);
+            int col = -1;
+            for (int c = 0; c < cols; c++)
+                if (string.Equals(headerGrid[hr, hc + c]?.ToString()?.Trim(), label, StringComparison.OrdinalIgnoreCase)) { col = c; break; }
+            if (col < 0) return string.Empty;
+
+            object[,] grid = TableMapper.GetRange2DValues(body, rows, cols);
+            int r0 = grid.GetLowerBound(0), c0 = grid.GetLowerBound(1);
+            int seen = 0;
+            for (int r = 0; r < Math.Min(rows, grid.GetLength(0)); r++)
+            {
+                string cell = grid[r0 + r, c0 + col]?.ToString()?.Trim() ?? string.Empty;
+                if (!string.Equals(cell, value?.Trim(), StringComparison.OrdinalIgnoreCase)) continue;
+                if (seen++ < occurrence) continue;
+                return $"Row {(int)body.Row + r} ";
+            }
+        }
+        catch { }
+        return string.Empty;
     }
 
     public void Populate(object wbObj, IList<TMaster> masters)

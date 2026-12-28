@@ -16,8 +16,8 @@ public static class AiAppHelpIndex
     private const int MaxResultChars = 3500;
     private const int MaxSnippetChars = 400;
 
-    private static readonly string[] _managers = { "project", "schedule", "staff", "vehicle", "claim", "portal" };
-    private static readonly string[] _managerWords = { "schedule", "project", "staff", "vehicle", "claim" };
+    private static readonly string[] _managers = { "project", "schedule", "staff", "vehicle", "claim", "inventory", "portal" };
+    private static readonly string[] _managerWords = { "schedule", "project", "staff", "vehicle", "claim", "inventory" };
 
     private static readonly HashSet<string> _stopWords = new(StringComparer.Ordinal)
     {

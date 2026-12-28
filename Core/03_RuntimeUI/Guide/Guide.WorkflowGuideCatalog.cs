@@ -1,6 +1,6 @@
 ﻿namespace SKSB_App.Core.RuntimeUI.Guide;
 
-/// <summary>Single source of truth for the five Manager workflow guides. Excel-free so Portal and AI help search can read it.</summary>
+/// <summary>Single source of truth for the six Manager workflow guides. Excel-free so Portal and AI help search can read it.</summary>
 public static class WorkflowGuideCatalog
 {
     // =========================================================================
@@ -14,7 +14,7 @@ public static class WorkflowGuideCatalog
             new WorkflowGuideStep("Select the Working Day & Load from System",
                 "Click Previous Day, Today, or Next Day in the Ribbon (or change the date in cells A2/B2). Load from System also pulls new biometric punches from the thumbprint terminal when it is reachable on the office network, and keeps your unsaved drafts (only conflicting drafts are offered for discard). Unscheduled approved check-ins are auto-added to the board (highlighted until saved). Editing past dates is guarded by PastRecordGuard."),
             new WorkflowGuideStep("Assign Workers/Teams & Vehicles on the Daily Schedule",
-                "Assign workers/teams and vehicles to Day and Night project slots (enter manual Project Start/End times or premix holes when needed). Duplicate worker assignments on the same slot block saving until resolved. Recurring slots live on Daily Dispatch (Dispatch Type: Project vs Duty). Use Auto-Assign to Store for anyone left unassigned, Print Schedule for a clean PDF for site supervisors, and Push Schedule to send the saved schedule to linked workers on Telegram immediately (otherwise it auto-pushes at 7:00 PM or 30 min after save)."),
+                "Assign workers/teams and vehicles to Day and Night project slots (enter manual Project Start/End times or premix holes when needed). General projects belong on Project Schedule and Duty/Internal projects belong on Duty Schedule; cross-board placement and duplicate worker assignments block saving until resolved (the exact conflicting cell is highlighted). Recurring slots live on Daily Dispatch (Dispatch Type: Project vs Duty). Use Auto-Assign to Store for anyone left unassigned, Print Schedule for a clean PDF for site supervisors, and Push Schedule to send the saved schedule to linked workers on Telegram immediately (otherwise it auto-pushes at 7:00 PM or 30 min after save)."),
             new WorkflowGuideStep("Review Attendance Entries & Proofs",
                 "Review Telegram & WhatsApp check-ins in the Photo / Proof column of Attendance Entries (from Daily Attendances, open a cell's Cell Guide → Source tab and press 'Open in Entries'): double-click (or use the ▾ dropdown) to view the photo, approve the entry, or attach a missing proof. The Server Files pane lists date-sorted AttendanceProofs & ScheduleSheets — drop manual schedule sheets or proofs there. Use the Check-In Sites button for geofence coordinates & GPS policy. WhatsApp check-ins start Pending until set to Approved; void bad punches by setting Review Status = Rejected or Cancelled (with a Review Reason). Add an Override Reason on every Manual override."),
             new WorkflowGuideStep("Check the Automatic Attendance Rollup",
@@ -186,6 +186,40 @@ public static class WorkflowGuideCatalog
         ManagerKey: "claim");
 
     // =========================================================================
+    // INVENTORY
+    // =========================================================================
+    public static WorkflowGuideSpec Inventory { get; } = new(
+        WindowTitle: "Inventory, Tools & Stock Movement Guide",
+        Subtitle: "Manage consumable items, reusable tools, storage locations, bin positions, and daily stock movements — with automatic Stock Summary rollups and AI-assisted BRKT PDF extraction.",
+        Steps: new[]
+        {
+            new WorkflowGuideStep("Load Inventory from System",
+                "Click Load in the Ribbon (or open from Portal) to pull the latest Locations, Items, Tools, Check In, Check Out, and Stock Summary records from PostgreSQL (or the offline snapshot)."),
+            new WorkflowGuideStep("Maintain Locations, Items & Tools",
+                "Set up stores/sites on Locations, consumables on Items, and reusable assets on Tools. Fill the optional bin coordinates (Storage Room, Shelf, Row, Col) so storekeepers can locate stock quickly — they combine into Bin Location on Stock Summary."),
+            new WorkflowGuideStep("Log Check In & Claim Receipts",
+                "Record incoming parts or tools (purchases, returns, transfers in, or positive adjustments) on Check In. When a Check In row links to a Claim Manager claim, the read-only Claim Files column summarizes attached receipts/photos from public.claim_files."),
+            new WorkflowGuideStep("Log Check Out or Scan BRKT PDFs",
+                "Record outgoing usage, tool issues, transfers out, disposals, or negative adjustments on Check Out. Click Scan BRKT PDFs in the Ribbon to extract parts (Section 7.0) and tools (Section 4.0) from scanned BRKT PDFs into reviewable draft Check Out rows (defaults to projects starting 2026-11-01 or later)."),
+            new WorkflowGuideStep("Review Stock Summary & Save (Ctrl+S)",
+                "Check Stock Summary for auto-calculated Qty On Hand, Bin Location, Stock Value, and Low Stock alerts. Click Save (Ctrl+S) to validate and commit new and edited records — inventory records are never bulk-deleted."),
+        },
+        RulesHeading: "Quick Inventory Rules",
+        Rules: new[]
+        {
+            new WorkflowGuideRule("Locations & Bin Coordinates",
+                "Storage Room, Shelf, Row, and Col on Items and Tools are optional and format automatically into the combined Bin Location column on Stock Summary."),
+            new WorkflowGuideRule("Never Bulk-Deleted",
+                "Saving validates and upserts new/edited rows only; existing inventory transactions are never wiped on save."),
+            new WorkflowGuideRule("BRKT PDF Extraction",
+                "Extracted rows start as reviewable drafts on Check Out. Verify item/tool codes, quantities, and locations before saving (Ctrl+S)."),
+            new WorkflowGuideRule("Claim Files (Read-Only)",
+                "Claim Files on Check In mirrors attachments linked in Claim Manager (public.claim_files). Upload or change receipt files inside Claim Manager."),
+        },
+        AccentColor: GuideManagerPalette.Inventory.Base,
+        ManagerKey: "inventory");
+
+    // =========================================================================
     // LOOKUP
     // =========================================================================
     public static IReadOnlyDictionary<string, WorkflowGuideSpec> All { get; } =
@@ -196,6 +230,7 @@ public static class WorkflowGuideCatalog
             ["staff"] = Staff,
             ["vehicle"] = Vehicle,
             ["claim"] = Claim,
+            ["inventory"] = Inventory,
         };
 
     public static WorkflowGuideSpec? GetByManagerKey(string? managerKey)
@@ -217,6 +252,7 @@ public readonly record struct GuideManagerPalette(
     public static GuideManagerPalette Staff { get; } = new("staff", H(0x809EC2), H(0xE6ECF3), H(0xCCD8E7), H(0xB3C5DA), H(0x4E75A3), H(0x344E6D));
     public static GuideManagerPalette Vehicle { get; } = new("vehicle", H(0xE7BC29), H(0xFAF2D4), H(0xF5E4A9), H(0xF1D77F), H(0xB79315), H(0x7A620E));
     public static GuideManagerPalette Claim { get; } = new("claim", H(0x9C85C0), H(0xEBE7F2), H(0xD7CEE6), H(0xC4B6D9), H(0x7153A1), H(0x4C376B));
+    public static GuideManagerPalette Inventory { get; } = new("inventory", H(0x8A995B), H(0xEFF2E5), H(0xD7DEBD), H(0xAEBE7B), H(0x333A1C), H(0x222613));
     public static GuideManagerPalette Default => Staff;
 
     private static GuideManagerPalette? TryResolve(string? key)
@@ -230,6 +266,7 @@ public readonly record struct GuideManagerPalette(
             "staff" => Staff,
             "vehicle" => Vehicle,
             "claim" => Claim,
+            "inventory" => Inventory,
             _ => null
         };
     }
@@ -244,7 +281,7 @@ public readonly record struct GuideManagerPalette(
         if (p.HasValue) return p.Value;
         if (fallbackAccent is Color c)
         {
-            foreach (var cand in new[] { Schedule, Project, Staff, Vehicle, Claim })
+            foreach (var cand in new[] { Schedule, Project, Staff, Vehicle, Claim, Inventory })
                 if (cand.Base.R == c.R && cand.Base.G == c.G && cand.Base.B == c.B) return cand;
         }
         return Default;
