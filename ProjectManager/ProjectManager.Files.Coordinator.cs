@@ -25,6 +25,82 @@ internal static class ProjectFilesCoordinator
     private static string Key(string? code) => (code ?? string.Empty).Trim();
 
     // =========================================================================
+    // 1b. CELL GUIDE SOURCE TAB PROVIDER
+    // =========================================================================
+    internal static void RegisterSourceTabProvider()
+    {
+        SKSB_App.Core.RuntimeUI.Guide.CellContextInspector.RegisterSourceTabProvider(SheetMapper.GeneralTableName, ProvideProjectSources);
+        SKSB_App.Core.RuntimeUI.Guide.CellContextInspector.RegisterSourceTabProvider(SheetMapper.InternalTableName, ProvideProjectSources);
+    }
+
+    internal static void UnregisterSourceTabProvider()
+    {
+        SKSB_App.Core.RuntimeUI.Guide.CellContextInspector.UnregisterSourceTabProvider(SheetMapper.GeneralTableName);
+        SKSB_App.Core.RuntimeUI.Guide.CellContextInspector.UnregisterSourceTabProvider(SheetMapper.InternalTableName);
+    }
+
+    /// <summary>Names the owning manager for cross-manager / calculated metric columns and hides the file card there. Macro thread.</summary>
+    private static void ProvideProjectSources(dynamic sheet, dynamic cell, dynamic table, SKSB_App.Core.RuntimeUI.Guide.CellGuideSnapshot snap)
+    {
+        static void Set(SKSB_App.Core.RuntimeUI.Guide.CellGuideSnapshot s, string origin, string note, string reason)
+        {
+            s.OriginDisplayName = origin;
+            s.SourceSummaryNote = note;
+            s.ShowSourceFilesCard = false;
+            s.SourceFilesHiddenReason = reason;
+        }
+
+        string h = (snap.ColumnHeader ?? string.Empty).Trim();
+        switch (h.ToLowerInvariant())
+        {
+            case "workers":
+            case "vehicles":
+                Set(snap, "Schedule Manager", "Synced with Schedule Manager (daily_project_schedules).",
+                    "Crew and vehicle assignments come from Schedule Manager, not uploaded project files.");
+                break;
+            case "days worked":
+            case "total hours":
+            case "total overtime hours":
+                Set(snap, "Schedule Manager", "Rolled up from Schedule Manager attendance and daily schedules.",
+                    "Calculated from Schedule Manager records — files are not attached to this metric.");
+                break;
+            case "labour cost":
+                Set(snap, "Schedule Manager", "Calculated from Schedule Manager attendance × effective staff salary.",
+                    "Calculated from attendance and salary records — files are not attached to this metric.");
+                break;
+            case "total odometer":
+            case "fuel cost":
+                Set(snap, "Vehicle Manager", "Rolled up from Vehicle Manager odometer / fuel logs.",
+                    "Calculated from Vehicle Manager records — files are not attached to this metric.");
+                break;
+            case "claim cost":
+            case "actual return":
+                Set(snap, "Claim Manager", "Rolled up from linked claims in Claim Manager.",
+                    "Calculated from Claim Manager records — files are not attached to this metric.");
+                break;
+            case "parts cost":
+            case "tool cost":
+                Set(snap, "Inventory Manager", "Rolled up from Inventory Manager check-outs linked to this project.",
+                    "Calculated from Inventory Manager records — files are not attached to this metric.");
+                break;
+            case "actual project cost":
+            case "profit / margin":
+                Set(snap, "Project Manager", "Calculated from other columns in this project row.",
+                    "Calculated formula metric — files are not attached to this metric.");
+                break;
+            case "reference no":
+            case "source":
+                snap.ShowSourceFilesCard = true;
+                break;
+            default:
+                if (snap.LinkedFile == null && snap.OriginalSourceFile == null
+                    && string.IsNullOrWhiteSpace(snap.LiveOriginKind) && string.IsNullOrWhiteSpace(snap.OriginDisplayName))
+                    snap.OriginDisplayName = "Project Manager";
+                break;
+        }
+    }
+
+    // =========================================================================
     // 2. COUNT CACHE
     // =========================================================================
     internal static void RefreshCountsFromServer()

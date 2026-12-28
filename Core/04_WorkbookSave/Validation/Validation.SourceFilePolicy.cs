@@ -166,68 +166,60 @@ public static class SourceFilePolicy
                 if (rule.IsSavedServerRow(child))
                 {
                     if (rule.IsCoreModified(child))
-                        errors.Add(new ValidationIssue(ValidationSeverity.Error, sheet, rule.ExcelTable, row, col, rule.SourceFileHeader,
-                            $"{desc} requires a Source File before editing — attach a Source File first (Remarks-only edits are allowed)."));
+                        warnings.Add(new ValidationIssue(ValidationSeverity.Warning, sheet, rule.ExcelTable, row, col, rule.SourceFileHeader,
+                            $"{desc} has no Source File — saved; attach a Source File before approving."));
                     else
                         warnings.Add(new ValidationIssue(ValidationSeverity.Warning, sheet, rule.ExcelTable, row, col, rule.SourceFileHeader,
-                            $"{desc} has no proof — attach a Source File."));
+                            $"{desc} has no Source File — attach a Source File before approving."));
                 }
                 else
                 {
                     warnings.Add(new ValidationIssue(ValidationSeverity.Warning, sheet, rule.ExcelTable, row, col, rule.SourceFileHeader,
-                        $"{desc} has no Source File — kept as a local Draft on this PC until a file is attached."));
+                        $"{desc} has no Source File — saved as Pending; attach a Source File before approving."));
                 }
             }
         }
     }
 
     // -------------------------------------------------------------------------
-    // 3.2 Partition (save): strip file-less new rows into personal local Drafts
+    // 3.2 Partition (save): no-op under the unified "No Source" rule
     // -------------------------------------------------------------------------
     /// <summary>
-    /// Removes new, non-exempt, file-less child rows from each parent's server-bound collection and persists them as
-    /// personal Drafts (IDs reset to 0 in JSON). Returns the number of Drafts kept.
+    /// Under the unified No Source rule, new file-less rows are NO LONGER stripped into local-only Drafts: every row stays
+    /// in the server-bound collection and saves to PostgreSQL with <c>source_file_id = NULL</c> (Pending until a Source
+    /// File is attached). Legacy persisted local Draft files are cleared (when <paramref name="allowClearDrafts"/>)
+    /// so pre-change local drafts do not resurrect via <see cref="MergePersistedDrafts{TParent, TChild}"/> as duplicates
+    /// of rows now saved to the database. Always returns 0.
     /// </summary>
     public static int PartitionAndPersistDrafts<TParent, TChild>(
         IEnumerable<TParent> parents,
         ChildSourceFileRule<TParent, TChild> rule,
         bool allowClearDrafts = true)
     {
-        var localDrafts = new List<TChild>();
-        if (parents != null)
-        {
-            foreach (var parent in parents)
-            {
-                if (parent == null) continue;
-                var children = rule.GetCollection(parent);
-                if (children == null || children.Count == 0) continue;
+        if (parents == null) return 0;
 
-                var serverChildren = new List<TChild>(children.Count);
-                foreach (var child in children)
-                {
-                    if (child != null && rule.IsValidRow(child)
-                        && !rule.IsSavedServerRow(child)
-                        && !(rule.IsExempt?.Invoke(child) ?? false)
-                        && !rule.HasProof(child))
-                    {
-                        rule.BackfillFromParent?.Invoke(parent, child);
-                        TChild draft = CloneOrSelf(child);
-                        rule.SetId(draft, 0);
-                        localDrafts.Add(draft);
-                        continue;
-                    }
-                    serverChildren.Add(child);
-                }
-                rule.SetCollection(parent, serverChildren);
+        foreach (var parent in parents)
+        {
+            if (parent == null) continue;
+            var children = rule.GetCollection(parent);
+            if (children == null) continue;
+
+            // Keep every row; only backfill parent-derived fields (previously done for stripped drafts).
+            foreach (var child in children)
+            {
+                if (child != null && rule.IsValidRow(child)
+                    && !rule.IsSavedServerRow(child)
+                    && !(rule.IsExempt?.Invoke(child) ?? false)
+                    && !rule.HasProof(child))
+                    rule.BackfillFromParent?.Invoke(parent, child);
             }
         }
 
-        if (localDrafts.Count > 0 || allowClearDrafts)
-            PersonalDraftStore.SaveNamed(rule.ScopeKey, localDrafts);
-
-        if (localDrafts.Count > 0)
-            AppLogger.Info($"[SourceFilePolicy] Kept {localDrafts.Count} '{rule.ScopeKey}' row(s) as personal local Drafts.");
-        return localDrafts.Count;
+        // Clear any legacy local draft store so pre-change local drafts cannot resurrect as duplicates
+        // (via MergePersistedDrafts) once the same rows are saved to the database.
+        if (allowClearDrafts)
+            PersonalDraftStore.SaveNamed(rule.ScopeKey, new List<TChild>());
+        return 0;
     }
 
     // -------------------------------------------------------------------------

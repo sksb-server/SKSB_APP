@@ -99,6 +99,38 @@ public class PostgreSqlService
         }));
     }
 
+    private static readonly AsyncLocal<string?> _ambientAuditSource = new();
+
+    private sealed class AuditSourceScope(string? previous) : IDisposable
+    {
+        public void Dispose() => _ambientAuditSource.Value = previous;
+    }
+
+    /// <summary>Optionally names the module/action recorded as <c>app.source</c> for transactions opened within the scope.</summary>
+    public static IDisposable UseAuditSource(string source)
+    {
+        var scope = new AuditSourceScope(_ambientAuditSource.Value);
+        _ambientAuditSource.Value = source;
+        return scope;
+    }
+
+    /// <summary>Best-effort: sets transaction-local app.actor / app.source for audit triggers. Never aborts a save.</summary>
+    private static void ApplySessionAuditContext(IDbConnection db, IDbTransaction trans)
+    {
+        try
+        {
+            string actor = string.Empty;
+            try { actor = Auth.AuthContext.ResolvedUsername ?? string.Empty; } catch { }
+            string source = string.IsNullOrWhiteSpace(_ambientAuditSource.Value) ? "SKSB_App" : _ambientAuditSource.Value!;
+            db.Execute("SELECT set_config('app.actor', @actor, true), set_config('app.source', @source, true);",
+                new { actor, source }, transaction: trans);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[PostgreSqlService] Audit context not applied: {ex.Message}");
+        }
+    }
+
     public void ExecuteInTransaction(Action<IDbConnection, IDbTransaction> action)
     {
         WithSchemaDriftRetry(() => Guarded(() =>
@@ -106,6 +138,7 @@ public class PostgreSqlService
             using var db = CreateConnection();
             db.Open();
             using var trans = db.BeginTransaction();
+            ApplySessionAuditContext(db, trans);
             try
             {
                 action(db, trans);

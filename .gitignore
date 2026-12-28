@@ -373,3 +373,5 @@ SKSB_Release_Package.zip
 /ui.*.json
 /tooltips.*.json
 SqlAccBridge/appsettings.json
+# Ad-hoc root audit exports
+Thumbprint_*.xlsx

@@ -176,7 +176,8 @@ internal static class ServerSyncCommands
             LoadingOverlay.Report(
                 $"Saving {payload.Projects.Added.Count + payload.Projects.Modified.Count} project(s) and {payload.Companies.Added.Count + payload.Companies.Modified.Count} company(s)...",
                 "Writing changes to database...");
-            ServerDispatcher.PersistProjectDelta(payload, forceOverwrite);
+            using (PostgreSqlService.UseAuditSource("Project Manager"))
+                ServerDispatcher.PersistProjectDelta(payload, forceOverwrite);
             SheetMapper.ClearPendingCodeRenames();
 
             // 2b. Relocate stored files / folders whose path changed (best-effort; the DB save is already committed).
@@ -573,6 +574,8 @@ internal static class ServerSyncCommands
 
             ApplyDerivedClaimCosts(projects);
 
+            ApplyDerivedInventoryCosts(projects);
+
             ApplyDerivedReferenceNoSources(db, projects);
 
             // Only reached when the server answered: an empty result is an authoritative (empty) baseline.
@@ -949,6 +952,27 @@ internal static class ServerSyncCommands
         {
             if (ServerEnvironment.IsConnectionException(ex)) throw;
             AppLogger.Warn($"[{Module}] Derived claim cost calculation skipped: {ex.Message}");
+        }
+    }
+
+    private static void ApplyDerivedInventoryCosts(List<ProjectRecord> projects)
+    {
+        try
+        {
+            var totals = ServerDispatcher.FetchProjectInventoryCosts();
+            foreach (var project in projects)
+            {
+                string code = RowDelta.NormUpperKey(project.ProjectCode);
+                totals.TryGetValue(code, out var t);
+                project.ProjectDetails.PartsCost = t.PartsCost != 0m ? decimal.Round(t.PartsCost, 2, MidpointRounding.AwayFromZero) : null;
+                project.ProjectDetails.ToolCost = t.ToolCost != 0m ? decimal.Round(t.ToolCost, 2, MidpointRounding.AwayFromZero) : null;
+            }
+            AppLogger.Info($"[{Module}] Derived inventory cost across {totals.Count} project(s).");
+        }
+        catch (Exception ex)
+        {
+            if (ServerEnvironment.IsConnectionException(ex)) throw;
+            AppLogger.Warn($"[{Module}] Derived inventory cost calculation skipped: {ex.Message}");
         }
     }
 
@@ -1540,9 +1564,12 @@ internal static class ServerSyncCommands
             .ToList();
 
         if (valid.Count == 0) return;
-        DataList.SyncValues("StaffIDList", valid.Select(s => s.Id.ToString()).ToList());
-        DataList.SyncValues("StaffNameList", valid.Select(s => s.Short).ToList());
-        DataList.SyncValues("StaffShortNameList", valid.Select(s => s.Short).ToList());
+        DataList.SyncAlignedLists(new Dictionary<string, IEnumerable<string>>
+        {
+            ["StaffIDList"] = valid.Select(s => s.Id.ToString()).ToList(),
+            ["StaffNameList"] = valid.Select(s => s.Short).ToList(),
+            ["StaffShortNameList"] = valid.Select(s => s.Short).ToList(),
+        });
     }
 
     // VehiclePlateList and VehiclePlateTypeList stay index-aligned ("PLATE — Type" dropdown labels).
@@ -1553,13 +1580,16 @@ internal static class ServerSyncCommands
     {
         var companies = FetchCompanies().Where(c => c.CompanyID > 0).OrderBy(c => c.CompanyID).ToList();
         if (companies.Count == 0) return;
-        DataList.SyncValues("CompanyIDList", companies.Select(c => c.CompanyID.ToString()).ToList());
-        DataList.SyncValues("CompanyNameList", companies
-            .Select(c => !string.IsNullOrWhiteSpace(c.ShortCompanyName) ? c.ShortCompanyName : c.LegalCompanyName)
-            .ToList());
-        DataList.SyncValues("LegalCompanyNameList", companies
-            .Select(c => !string.IsNullOrWhiteSpace(c.LegalCompanyName) ? c.LegalCompanyName : c.ShortCompanyName)
-            .ToList());
+        DataList.SyncAlignedLists(new Dictionary<string, IEnumerable<string>>
+        {
+            ["CompanyIDList"] = companies.Select(c => c.CompanyID.ToString()).ToList(),
+            ["CompanyNameList"] = companies
+                .Select(c => !string.IsNullOrWhiteSpace(c.ShortCompanyName) ? c.ShortCompanyName : c.LegalCompanyName)
+                .ToList(),
+            ["LegalCompanyNameList"] = companies
+                .Select(c => !string.IsNullOrWhiteSpace(c.LegalCompanyName) ? c.LegalCompanyName : c.ShortCompanyName)
+                .ToList(),
+        });
     }
 
     private static void SyncProjectList()

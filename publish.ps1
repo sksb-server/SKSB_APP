@@ -97,7 +97,7 @@ $SlnxText = Get-Content $SlnxPath -Raw
 Invoke-ReleaseBuild $SlnxPath
 # Out-of-solution modules are optional: a failed build skips the module (its stale output is never packaged).
 $SkippedModules = @()
-foreach ($extra in @("ProjectManager", "ScheduleManager", "ClaimManager")) {
+foreach ($extra in @("ProjectManager", "ScheduleManager", "ClaimManager", "InventoryManager")) {
     $csproj = Join-Path $ScriptDir "$extra\$extra.csproj"
     if ((Test-Path $csproj) -and ($SlnxText -notmatch [regex]::Escape("$extra/$extra.csproj"))) {
         try { Invoke-ReleaseBuild $csproj }
@@ -145,7 +145,7 @@ if (Test-Path $LocalizationSource) {
 
 # 6. Collect AddIns strictly from each project's Release output (never Debug/obj)
 $RequiredAddInProjects = @("Core", "StaffManager", "VehicleManager", "CompanyManager", "ReportGenerator")
-$OptionalAddInProjects = @("ProjectManager", "ScheduleManager", "ClaimManager")
+$OptionalAddInProjects = @("ProjectManager", "ScheduleManager", "ClaimManager", "InventoryManager")
 foreach ($proj in ($RequiredAddInProjects + $OptionalAddInProjects)) {
     if ($SkippedModules -contains $proj) { continue }
     $rel = Join-Path $ScriptDir "$proj\bin\Release\net8.0-windows"

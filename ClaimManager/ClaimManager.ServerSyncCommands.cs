@@ -615,8 +615,12 @@ internal static class ServerSyncCommands
             lock (_cacheSync) { lastMax = _lastServerMaxUpdatedAt; lastCount = _lastServerCount; }
 
             EnsureLookupCaches();
-            var res = ServerDispatcher.PersistClaimsDeltaWithRemoteCheck(claims, ClaimBaseline, forceOverwrite, preDelta,
-                CurrentVehicleGlAccounts, lastMax, lastCount);
+            ServerDispatcher.ClaimDeltaSaveResult res;
+            using (PostgreSqlService.UseAuditSource("Claim Manager"))
+            {
+                res = ServerDispatcher.PersistClaimsDeltaWithRemoteCheck(claims, ClaimBaseline, forceOverwrite, preDelta,
+                    CurrentVehicleGlAccounts, lastMax, lastCount);
+            }
 
             List<ClaimRecord> snapshotCopy;
             if (res.FullList == null)

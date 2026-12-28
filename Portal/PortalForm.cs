@@ -21,8 +21,9 @@ using SKSB_App.Core.RuntimeUI.Progress;
 
 public class PortalForm : Form
 {
-    private const int ModuleButtonBaseWidth = 360;
-    private const int ModuleButtonBaseHeight = 64;
+    private const int ModuleButtonBaseWidth = 256;
+    private const int ModuleButtonBaseHeight = 56;
+    private const int ModuleGridColGap = 8;
     private const int SearchBarBaseHeight = 36;
     private bool _dpiRefitPending;
     private bool _isFittingLayout;
@@ -47,8 +48,11 @@ public class PortalForm : Form
     private Label _lblLanguage = null!;
     private ComboBox _cmbLanguage = null!;
     private Button _btnReportBug = null!;
-    private Button _btnDictionary = null!;
-    private Button _btnEditTemplate = null!;
+    private Button _btnTools = null!;
+    private ContextMenuStrip _toolsMenu = null!;
+    private ToolStripMenuItem _miDictionary = null!;
+    private ToolStripMenuItem _miEditTemplate = null!;
+    private TableLayoutPanel _modulesHost = null!;
     private Label _lblFooter = null!;
     private readonly List<ModuleCardBinding> _moduleCards = new();
     private bool _editTemplateMode;
@@ -99,11 +103,11 @@ public class PortalForm : Form
     private static Action? _languageChangedHandler;
 
 #if !DEBUG
-    private Button? _btnResetTemplates;
+    private ToolStripMenuItem? _miResetTemplates;
 #endif
 #if DEBUG
-    private Button? _btnBugInbox;
-    private Button? _btnOfficeManager;
+    private ToolStripMenuItem? _miBugInbox;
+    private ToolStripMenuItem? _miOfficeManager;
     private OfficeManagerDialog? _officeManagerDialog;
     private int _openBugCount;
     private readonly string _debugBranchLabel;
@@ -1075,6 +1079,12 @@ public class PortalForm : Form
             Color.FromArgb(156, 133, 192), // Paper Accent 5 - Muted Lavender (#9C85C0)
             () => LaunchModule(ModuleRegistry.ClaimManager, ManagerKeys.Claim), ManagerKeys.Claim);
 
+        var btnInventory = CreateModuleButton(
+            () => Loc.T("module.inventory.name"),
+            () => Loc.T("module.inventory.desc"),
+            Color.FromArgb(0x8A, 0x99, 0x5B), // Paper Dark 2 - Dark Olive
+            () => LaunchModule(ModuleRegistry.InventoryManager, ManagerKeys.Inventory), ManagerKeys.Inventory);
+
         // Utility action row: bug reporting (+ Debug-only inbox)
         var actionRow = new FlowLayoutPanel
         {
@@ -1089,15 +1099,28 @@ public class PortalForm : Form
         _btnReportBug.Click += (s, e) => OpenBugReportDialog();
         actionRow.Controls.Add(_btnReportBug);
 
-        _btnDictionary = CreateUtilityButton(string.Empty);
-        _btnDictionary.Margin = new Padding(8, 0, 0, 0);
-        _btnDictionary.Click += (s, e) => OpenCollectiveDictionaryDialog();
-        actionRow.Controls.Add(_btnDictionary);
+        _toolsMenu = new ContextMenuStrip { ShowImageMargin = false, Font = new Font("Segoe UI", 9f, FontStyle.Regular) };
+        _miDictionary = new ToolStripMenuItem();
+        _miDictionary.Click += (s, e) => OpenCollectiveDictionaryDialog();
+        _toolsMenu.Items.Add(_miDictionary);
 
+        _miEditTemplate = new ToolStripMenuItem();
+        _miEditTemplate.Click += (s, e) =>
+        {
+            _editTemplateMode = !_editTemplateMode;
+            UpdateEditTemplateVisuals();
+        };
+        _toolsMenu.Items.Add(_miEditTemplate);
+
+#if !DEBUG
+        _miResetTemplates = new ToolStripMenuItem { Enabled = PortalRouter.HasAnyCustomTemplates() };
+        _miResetTemplates.Click += (s, e) => ResetTemplatesClicked();
+        _toolsMenu.Items.Add(_miResetTemplates);
+#endif
 #if DEBUG
-        _btnBugInbox = CreateUtilityButton(string.Empty);
-        _btnBugInbox.Margin = new Padding(8, 0, 0, 0);
-        _btnBugInbox.Click += async (s, e) =>
+        _toolsMenu.Items.Add(new ToolStripSeparator());
+        _miBugInbox = new ToolStripMenuItem();
+        _miBugInbox.Click += async (s, e) =>
         {
             if (!EnsureDebugAdmin()) return;
             using (var inbox = new BugReportInboxDialog())
@@ -1106,33 +1129,17 @@ public class PortalForm : Form
             }
             await RefreshBugInboxCountAsync();
         };
-        actionRow.Controls.Add(_btnBugInbox);
+        _toolsMenu.Items.Add(_miBugInbox);
 
-        _btnOfficeManager = CreateUtilityButton("Office Manager");
-        _btnOfficeManager.Margin = new Padding(8, 0, 0, 0);
-        _btnOfficeManager.Click += (s, e) =>
-        {
-            ShowOfficeManagerDialog();
-        };
-        actionRow.Controls.Add(_btnOfficeManager);
+        _miOfficeManager = new ToolStripMenuItem("Office Manager");
+        _miOfficeManager.Click += (s, e) => ShowOfficeManagerDialog();
+        _toolsMenu.Items.Add(_miOfficeManager);
 #endif
 
-        _btnEditTemplate = CreateUtilityButton(string.Empty);
-        _btnEditTemplate.Margin = new Padding(8, 0, 0, 0);
-        _btnEditTemplate.Click += (s, e) =>
-        {
-            _editTemplateMode = !_editTemplateMode;
-            UpdateEditTemplateVisuals();
-        };
-        actionRow.Controls.Add(_btnEditTemplate);
-
-#if !DEBUG
-        _btnResetTemplates = CreateUtilityButton(string.Empty);
-        _btnResetTemplates.Margin = new Padding(8, 0, 0, 0);
-        _btnResetTemplates.Enabled = PortalRouter.HasAnyCustomTemplates();
-        _btnResetTemplates.Click += (s, e) => ResetTemplatesClicked();
-        actionRow.Controls.Add(_btnResetTemplates);
-#endif
+        _btnTools = CreateUtilityButton(string.Empty);
+        _btnTools.Margin = new Padding(8, 0, 0, 0);
+        _btnTools.Click += (s, e) => _toolsMenu.Show(_btnTools, new Point(0, _btnTools.Height));
+        actionRow.Controls.Add(_btnTools);
 
         // Footer: Runtime Status
         _lblFooter = new Label
@@ -1151,12 +1158,16 @@ public class PortalForm : Form
         layout.Controls.Add(_searchBar);
         layout.Controls.Add(_pnlNoAccess);
         layout.Controls.Add(_pnlLeaveNudge);
-        layout.Controls.Add(btnScheduler);
-        layout.Controls.Add(btnProject);
-        layout.Controls.Add(btnStaff);
-        layout.Controls.Add(btnVehicle);
-        layout.Controls.Add(btnClaim);
-        layout.Controls.Add(btnCompany);
+        _modulesHost = new TableLayoutPanel
+        {
+            ColumnCount = 1,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Margin = new Padding(0),
+            Padding = new Padding(0)
+        };
+        _modulesHost.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        layout.Controls.Add(_modulesHost);
         layout.Controls.Add(actionRow);
 
         // Footer row: [runtime status] ............ [Language: ComboBox]
@@ -1257,18 +1268,16 @@ public class PortalForm : Form
 
             _btnReportBug.Text = Loc.T("portal.reportBug");
             _btnReportBug.Tag = "ui::portal.reportBug";
-            _btnDictionary.Text = Loc.T("portal.dictionary");
-            _btnDictionary.Tag = "ui::portal.dictionary";
+            _btnTools.Text = Loc.T("portal.tools") + " ▾";
+            _btnTools.Tag = "ui::portal.tools";
+            _miDictionary.Text = Loc.T("portal.dictionary");
             _searchBar?.ApplyLanguage();
             if (_searchDropdown is { Visible: true } && _searchBar != null) RefreshSearchDropdownLanguage();
 #if DEBUG
             UpdateBugInboxText();
 #else
-            if (_btnResetTemplates != null)
-            {
-                _btnResetTemplates.Text = Loc.T("portal.resetTemplates");
-                _btnResetTemplates.Tag = "ui::portal.resetTemplates";
-            }
+            if (_miResetTemplates != null)
+                _miResetTemplates.Text = Loc.T("portal.resetTemplates");
 #endif
             _lblFooter.Text = Loc.T("portal.footer", Environment.Version.Major, FolderRegistry.SKSB_App.GetPath());
 
@@ -1297,17 +1306,18 @@ public class PortalForm : Form
             int baseHeight = (int)Math.Round(ModuleButtonBaseHeight * scale);
             int required = (int)Math.Round(ModuleButtonBaseWidth * scale);
 
-            using var g = _moduleCards[0].Button.CreateGraphics();
+            using var g = CreateGraphics();
             using var titleFont = new Font("Segoe UI", 10.5f, FontStyle.Bold);
             using var subFont = new Font("Segoe UI", 8.5f, FontStyle.Regular);
             foreach (var card in _moduleCards)
             {
+                if (!card.Button.Visible) continue;
                 int barWidth = Math.Max(4, (int)Math.Round(6f * scale));
                 float textX = barWidth + (12f * scale);
                 float titleW = g.MeasureString(card.GetTitle(), titleFont).Width;
                 float subW = g.MeasureString(card.GetSubtitle(), subFont).Width;
                 float badgeW = 0f;
-                var badges = GetCardBadges(card.ManagerKey, AuthContext.GetAccess(card.ManagerKey));
+                var badges = GetCardBadges(card.ManagerKey, AuthContext.GetAccess(card.ManagerKey), includeTierBadge: false);
                 using var badgeFont = new Font("Segoe UI", 7.5f, FontStyle.Bold);
                 float launchW = g.MeasureString(Loc.T("portal.launchingBadge"), badgeFont).Width + (12f * scale);
                 float openW = g.MeasureString(Loc.T("portal.openBadge"), badgeFont).Width + (12f * scale) + (10f * scale);
@@ -1324,7 +1334,8 @@ public class PortalForm : Form
             }
             if (_searchBar != null)
             {
-                if (_searchBar.Width != required) _searchBar.Width = required;
+                int gridW = (required * 2) + (int)Math.Round(ModuleGridColGap * scale);
+                if (_searchBar.Width != gridW) _searchBar.Width = gridW;
                 int searchH = (int)Math.Round(SearchBarBaseHeight * scale);
                 if (_searchBar.Height != searchH) _searchBar.Height = searchH;
             }
@@ -1494,7 +1505,7 @@ public class PortalForm : Form
                     if (!IsDisposed && IsHandleCreated)
                         BeginInvoke(new Action(() =>
                         {
-                            if (_btnResetTemplates != null) _btnResetTemplates.Enabled = PortalRouter.HasAnyCustomTemplates();
+                            if (_miResetTemplates != null) _miResetTemplates.Enabled = PortalRouter.HasAnyCustomTemplates();
                         }));
                 }
                 catch { }
@@ -1502,7 +1513,7 @@ public class PortalForm : Form
             });
         }
 #if !DEBUG
-        if (_btnResetTemplates != null) _btnResetTemplates.Enabled = PortalRouter.HasAnyCustomTemplates();
+        if (_miResetTemplates != null) _miResetTemplates.Enabled = PortalRouter.HasAnyCustomTemplates();
 #endif
         SwitchNotificationUser(session, isOnline);
         RefreshAuthUi();
@@ -2116,6 +2127,7 @@ public class PortalForm : Form
                 "vehicle" => (ModuleRegistry.VehicleManager, ManagerKeys.Vehicle),
                 "claim" => (ModuleRegistry.ClaimManager, ManagerKeys.Claim),
                 "company" => (ModuleRegistry.CompanyManager, ManagerKeys.Company),
+                "inventory" => (ModuleRegistry.InventoryManager, ManagerKeys.Inventory),
                 _ => null
             };
             if (target != null) LaunchModule(target.Value.Pair, target.Value.Key);
@@ -2268,6 +2280,7 @@ public class PortalForm : Form
                 (ManagerKeys.Staff, ModuleRegistry.StaffManager),
                 (ManagerKeys.Vehicle, ModuleRegistry.VehicleManager),
                 (ManagerKeys.Claim, ModuleRegistry.ClaimManager),
+                (ManagerKeys.Inventory, ModuleRegistry.InventoryManager),
                 (ManagerKeys.Company, ModuleRegistry.CompanyManager)
             };
             var quick = new ToolStripMenuItem(Loc.T("portal.tray.quickLaunch"));
@@ -2440,21 +2453,110 @@ public class PortalForm : Form
         return path;
     }
 
-    private static List<(string Text, Color Fill, Color Fore)> GetCardBadges(string managerKey, ManagerAccessLevel level)
+    private static List<(string Text, Color Fill, Color Fore)> GetCardBadges(string managerKey, ManagerAccessLevel level, bool includeTierBadge = true)
     {
         var list = new List<(string Text, Color Fill, Color Fore)>();
         if (AuthContext.IsApproveOnly(managerKey))
-            list.Add((Loc.T("portal.user.badgeApproveOnly"), Color.FromArgb(254, 243, 199), Color.FromArgb(146, 64, 14)));
+        {
+            if (includeTierBadge) list.Add((Loc.T("portal.user.badgeApproveOnly"), Color.FromArgb(254, 243, 199), Color.FromArgb(146, 64, 14)));
+        }
         else if (AuthContext.IsReadOnly(managerKey))
-            list.Add((Loc.T("portal.user.badgeReadOnly"), Color.FromArgb(226, 232, 240), Color.FromArgb(71, 85, 105)));
+        {
+            if (includeTierBadge) list.Add((Loc.T("portal.user.badgeReadOnly"), Color.FromArgb(226, 232, 240), Color.FromArgb(71, 85, 105)));
+        }
         else if (level >= ManagerAccessLevel.Edit)
         {
             if (AuthContext.CurrentSession?.CoverageGrants.ContainsKey(managerKey) == true)
                 list.Add((Loc.T("portal.user.badgeCoverage"), Color.FromArgb(209, 250, 229), Color.FromArgb(4, 120, 87)));
-            if (AuthContext.CanApprove(managerKey))
+            if (includeTierBadge && AuthContext.CanApprove(managerKey))
                 list.Add((Loc.T("portal.user.badgeApprover"), Color.FromArgb(224, 231, 255), Color.FromArgb(55, 48, 163)));
         }
         return list;
+    }
+
+    // Domain order inside each access section. Add future modules (e.g. ManagerKeys.Forecast) here.
+    private static readonly string[] ModuleDisplayOrder =
+    {
+        // Operations
+        ManagerKeys.Schedule, ManagerKeys.Project, /* forecast */
+        // Resources
+        ManagerKeys.Staff, ManagerKeys.Vehicle, ManagerKeys.Inventory,
+        // Finance & Admin
+        ManagerKeys.Claim, ManagerKeys.Company
+    };
+
+    /// <summary>Re-buckets visible cards into Edit &amp; Approve / Approve Only / Editor / View Only sections of a 2-column grid.</summary>
+    private void RebuildModuleSections()
+    {
+        if (_modulesHost == null || _modulesHost.IsDisposed) return;
+        var editApprove = new List<ModuleCardBinding>();
+        var approveOnly = new List<ModuleCardBinding>();
+        var editor = new List<ModuleCardBinding>();
+        var viewOnly = new List<ModuleCardBinding>();
+        int Rank(ModuleCardBinding c)
+        {
+            int i = Array.FindIndex(ModuleDisplayOrder, k => string.Equals(k, c.ManagerKey, StringComparison.OrdinalIgnoreCase));
+            return i < 0 ? int.MaxValue : i;
+        }
+        foreach (var card in _moduleCards.OrderBy(Rank))
+        {
+            var level = AuthContext.GetAccess(card.ManagerKey);
+            if (level == ManagerAccessLevel.None) continue;
+            if (AuthContext.CanApprove(card.ManagerKey))
+            {
+                if (AuthContext.IsApproveOnly(card.ManagerKey)) approveOnly.Add(card);
+                else editApprove.Add(card);
+            }
+            else if (level >= ManagerAccessLevel.Edit) editor.Add(card);
+            else if (AuthContext.IsReadOnly(card.ManagerKey)) viewOnly.Add(card);
+        }
+
+        _modulesHost.SuspendLayout();
+        try
+        {
+            var old = _modulesHost.Controls.Cast<Control>().ToList();
+            foreach (var card in _moduleCards) if (card.Button.Parent != null) card.Button.Parent.Controls.Remove(card.Button);
+            _modulesHost.Controls.Clear();
+            _modulesHost.RowStyles.Clear();
+            foreach (var c in old) c.Dispose();
+
+            AddSection(Loc.T("portal.section.editApprove"), editApprove, Color.FromArgb(55, 48, 163));
+            AddSection(Loc.T("portal.section.approveOnly"), approveOnly, Color.FromArgb(146, 64, 14));
+            AddSection(Loc.T("portal.section.editor"), editor, Color.FromArgb(15, 118, 110));
+            AddSection(Loc.T("portal.section.viewOnly"), viewOnly, Color.FromArgb(100, 116, 139));
+        }
+        finally { _modulesHost.ResumeLayout(true); }
+    }
+
+    private void AddSection(string title, List<ModuleCardBinding> cards, Color headerColor)
+    {
+        if (cards.Count == 0) return;
+        var header = new Label
+        {
+            Text = $"{title.ToUpperInvariant()} ({cards.Count})",
+            Font = new Font("Segoe UI", 8f, FontStyle.Bold),
+            ForeColor = headerColor,
+            AutoSize = true,
+            Margin = new Padding(0, 4, 0, 6)
+        };
+        var grid = new TableLayoutPanel
+        {
+            ColumnCount = 2,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Margin = new Padding(0, 0, 0, 4),
+            Padding = new Padding(0)
+        };
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        for (int i = 0; i < cards.Count; i++)
+        {
+            var btn = cards[i].Button;
+            btn.Margin = new Padding(0, 0, i % 2 == 0 ? ModuleGridColGap : 0, 8);
+            grid.Controls.Add(btn, i % 2, i / 2);
+        }
+        _modulesHost.Controls.Add(header);
+        _modulesHost.Controls.Add(grid);
     }
 
     private void RefreshAuthUi(bool fit = true)
@@ -2479,6 +2581,8 @@ public class PortalForm : Form
             btn.Invalidate();
         }
 
+        RebuildModuleSections();
+
         _pnlNoAccess.Visible = visible == 0;
         if (visible == 0)
         {
@@ -2486,7 +2590,7 @@ public class PortalForm : Form
                 ? (_isOnlineSession ? Loc.T("portal.user.notSignedIn") : Loc.T("portal.user.noAccessOffline"))
                 : Loc.T("portal.user.noAccessOnline");
         }
-        _btnEditTemplate.Enabled = visible > 0;
+        if (_miEditTemplate != null) _miEditTemplate.Enabled = visible > 0;
         if (visible == 0 && _editTemplateMode) { _editTemplateMode = false; UpdateEditTemplateVisuals(); }
 
         if (IsHandleCreated)
@@ -2822,6 +2926,7 @@ public class PortalForm : Form
             "staff" => (ModuleRegistry.StaffManager, ManagerKeys.Staff),
             "vehicle" => (ModuleRegistry.VehicleManager, ManagerKeys.Vehicle),
             "claim" => (ModuleRegistry.ClaimManager, ManagerKeys.Claim),
+            "inventory" => (ModuleRegistry.InventoryManager, ManagerKeys.Inventory),
             _ => null
         };
         if (target == null) return false;
@@ -2947,7 +3052,7 @@ public class PortalForm : Form
         };
 #if DEBUG
         actions.Add(new(SearchHitKind.Button, "action:bugInbox", "Bug Inbox", string.Empty,
-            Invoke: () => _btnBugInbox?.PerformClick()));
+            Invoke: () => _miBugInbox?.PerformClick()));
         actions.Add(new(SearchHitKind.Button, "action:officeManager", "Office Manager", string.Empty,
             Invoke: ShowOfficeManagerDialog));
 #endif
@@ -3080,8 +3185,8 @@ public class PortalForm : Form
                     btn.Invalidate();
                 }
 #if !DEBUG
-                if (edit && _btnResetTemplates != null)
-                    _btnResetTemplates.Enabled = PortalRouter.HasAnyCustomTemplates();
+                if (edit && _miResetTemplates != null)
+                    _miResetTemplates.Enabled = PortalRouter.HasAnyCustomTemplates();
 #endif
             }
         }
@@ -3094,6 +3199,7 @@ public class PortalForm : Form
         if (string.Equals(managerKey, ManagerKeys.Staff, StringComparison.OrdinalIgnoreCase)) return "staff";
         if (string.Equals(managerKey, ManagerKeys.Vehicle, StringComparison.OrdinalIgnoreCase)) return "vehicle";
         if (string.Equals(managerKey, ManagerKeys.Company, StringComparison.OrdinalIgnoreCase)) return "company";
+        if (string.Equals(managerKey, ManagerKeys.Inventory, StringComparison.OrdinalIgnoreCase)) return "inventory";
         return "claim";
     }
 
@@ -3111,14 +3217,15 @@ public class PortalForm : Form
     private void UpdateEditTemplateVisuals()
     {
         RefreshOpenManagers();
+        if (_btnTools == null || _miEditTemplate == null || _lblSubheader == null) return;
         if (_editTemplateMode)
         {
-            _btnEditTemplate.Text = Loc.T("portal.editTemplateOn");
-            _btnEditTemplate.Tag = "ui::portal.editTemplateOn";
-            _btnEditTemplate.BackColor = Color.FromArgb(254, 243, 199);
-            _btnEditTemplate.ForeColor = Color.FromArgb(180, 83, 9);
-            _btnEditTemplate.FlatAppearance.BorderColor = Color.FromArgb(245, 158, 11);
-            _btnEditTemplate.FlatAppearance.MouseOverBackColor = Color.FromArgb(253, 230, 138);
+            _miEditTemplate.Text = Loc.T("portal.editTemplateOn");
+            _miEditTemplate.Checked = true;
+            _btnTools.BackColor = Color.FromArgb(254, 243, 199);
+            _btnTools.ForeColor = Color.FromArgb(180, 83, 9);
+            _btnTools.FlatAppearance.BorderColor = Color.FromArgb(245, 158, 11);
+            _btnTools.FlatAppearance.MouseOverBackColor = Color.FromArgb(253, 230, 138);
 #if DEBUG
             _lblSubheader.Text = Loc.T("portal.subheader.editDebug");
             _lblSubheader.Tag = "ui::portal.subheader.editDebug";
@@ -3130,12 +3237,12 @@ public class PortalForm : Form
         }
         else
         {
-            _btnEditTemplate.Text = Loc.T("portal.editTemplate");
-            _btnEditTemplate.Tag = "ui::portal.editTemplate";
-            _btnEditTemplate.BackColor = Color.White;
-            _btnEditTemplate.ForeColor = Color.FromArgb(79, 70, 229);
-            _btnEditTemplate.FlatAppearance.BorderColor = Color.FromArgb(226, 232, 240);
-            _btnEditTemplate.FlatAppearance.MouseOverBackColor = Color.FromArgb(238, 242, 255);
+            _miEditTemplate.Text = Loc.T("portal.editTemplate");
+            _miEditTemplate.Checked = false;
+            _btnTools.BackColor = Color.White;
+            _btnTools.ForeColor = Color.FromArgb(79, 70, 229);
+            _btnTools.FlatAppearance.BorderColor = Color.FromArgb(226, 232, 240);
+            _btnTools.FlatAppearance.MouseOverBackColor = Color.FromArgb(238, 242, 255);
             _lblSubheader.Text = Loc.T("portal.subheader");
             _lblSubheader.Tag = "ui::portal.subheader";
             _lblSubheader.ForeColor = Color.FromArgb(100, 116, 139);
@@ -3158,7 +3265,7 @@ public class PortalForm : Form
             else
                 MessageBox.Show(this, Loc.T("portal.resetTemplates.done", count), title, MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
-        if (_btnResetTemplates != null) _btnResetTemplates.Enabled = PortalRouter.HasAnyCustomTemplates();
+        if (_miResetTemplates != null) _miResetTemplates.Enabled = PortalRouter.HasAnyCustomTemplates();
     }
 #endif
 
@@ -3229,11 +3336,11 @@ public class PortalForm : Form
 #if DEBUG
     private async Task RefreshBugInboxCountAsync()
     {
-        if (_btnBugInbox == null) return;
+        if (_miBugInbox == null) return;
         try
         {
             int count = await Task.Run(BugReportRepository.GetOpenBugCount);
-            if (_btnBugInbox.IsDisposed) return;
+            if (_miBugInbox.IsDisposed) return;
             _openBugCount = count;
             UpdateBugInboxText();
         }
@@ -3242,8 +3349,8 @@ public class PortalForm : Form
 
     private void UpdateBugInboxText()
     {
-        if (_btnBugInbox == null || _btnBugInbox.IsDisposed) return;
-        _btnBugInbox.Text = _openBugCount > 0 ? Loc.T("portal.bugInboxCount", _openBugCount) : Loc.T("portal.bugInbox");
+        if (_miBugInbox == null || _miBugInbox.IsDisposed) return;
+        _miBugInbox.Text = _openBugCount > 0 ? Loc.T("portal.bugInboxCount", _openBugCount) : Loc.T("portal.bugInbox");
     }
 #endif
 
@@ -3253,11 +3360,11 @@ public class PortalForm : Form
         {
             Width = ModuleButtonBaseWidth,
             Height = ModuleButtonBaseHeight,
-            Anchor = AnchorStyles.Left | AnchorStyles.Right,
+            Anchor = AnchorStyles.Left | AnchorStyles.Top,
             BackColor = Color.White,
             FlatStyle = FlatStyle.Flat,
             Cursor = Cursors.Hand,
-            Margin = new Padding(0, 0, 0, 10)
+            Margin = new Padding(0, 0, 0, 8)
         };
         btn.FlatAppearance.BorderColor = Color.FromArgb(226, 232, 240);
         btn.FlatAppearance.MouseOverBackColor = Color.FromArgb(241, 245, 249);
@@ -3292,7 +3399,7 @@ public class PortalForm : Form
             }
             bool launching = _launchingManagerKeys.Contains(binding.ManagerKey);
             bool isOpen = !launching && _openManagerKeys.Contains(binding.ManagerKey);
-            var accessBadges = GetCardBadges(binding.ManagerKey, access);
+            var accessBadges = GetCardBadges(binding.ManagerKey, access, includeTierBadge: false);
             using var badgeFont = new Font("Segoe UI", 7.5f, FontStyle.Bold);
             float right = btn.ClientSize.Width - (10f * scale);
             float gap = 6f * scale;

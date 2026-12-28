@@ -63,6 +63,8 @@ public class Events : ManagerEventsBase<List<ProjectRecord>>
                 string? key = SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.NormalizeRowKey(p.ProjectCode);
                 if (key != null && !string.IsNullOrWhiteSpace(p.ProjectDetails.CreatedBy))
                     SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.SeedRowSource("AllProjectsTable", key, null, p.ProjectDetails.CreatedBy);
+                if (key != null && (!string.IsNullOrWhiteSpace(p.ProjectDetails.ApprovedBy) || p.ProjectDetails.ApprovedAt.HasValue))
+                    SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.SeedRowApproval("AllProjectsTable", key, p.ProjectDetails.ApprovedBy, p.ProjectDetails.ApprovedAt);
             }
         },
         ValidateOfflinePayload = list => list.Count > 0 && list.TrueForAll(p => !string.IsNullOrWhiteSpace(p.ProjectCode)),
@@ -90,11 +92,13 @@ public class Events : ManagerEventsBase<List<ProjectRecord>>
         ProjectFileActionOverlay.Register();
         SKSB_App.Core.RuntimeUI.Guide.CellContextInspector.RegisterWorkflowGuideProvider(SheetMapper.GeneralTableName, SheetMapper.BuildRowWorkflowGuide);
         SKSB_App.Core.RuntimeUI.Guide.CellContextInspector.RegisterWorkflowGuideProvider(SheetMapper.InternalTableName, SheetMapper.BuildRowWorkflowGuide);
+        ProjectFilesCoordinator.RegisterSourceTabProvider();
     }
 
     public override void AutoClose()
     {
         ProjectFileActionOverlay.Unregister();
+        ProjectFilesCoordinator.UnregisterSourceTabProvider();
         SKSB_App.Core.RuntimeUI.Guide.CellContextInspector.UnregisterWorkflowGuideProvider(SheetMapper.GeneralTableName);
         SKSB_App.Core.RuntimeUI.Guide.CellContextInspector.UnregisterWorkflowGuideProvider(SheetMapper.InternalTableName);
         SheetMapper.UnregisterSummaryHooks();

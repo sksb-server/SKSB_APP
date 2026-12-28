@@ -136,7 +136,10 @@ internal static class ServerSyncCommands
             }
             else
             {
-                ServerDispatcher.UpsertCompanyBankAccounts(fixedList);
+                using (PostgreSqlService.UseAuditSource("Company Manager"))
+                {
+                    ServerDispatcher.UpsertCompanyBankAccounts(fixedList);
+                }
             }
             _baselineBanks = _baselineBanks.Where(b => b.CompanyID != companyId).Concat(fixedList).ToList();
             return true;
@@ -224,15 +227,18 @@ internal static class ServerSyncCommands
             AppLogger.Info($"[{Module}.SaveCompaniesWithDelta] force={force}, Companies={companies.Count}, " +
                 $"Added={delta.Added.Count}, Modified={delta.Modified.Count}, Fallback={delta.FallbackUpsert.Count}, BankAccounts={banks.Count}");
 
-            ServerDispatcher.SaveCompaniesDelta(delta, force);
-            if (canViewSensitive)
+            using (PostgreSqlService.UseAuditSource("Company Manager"))
             {
-                // Only new/changed accounts are written, so stale baseline rows never overwrite another user's dialog edits.
-                var baseFp = _baselineBanks.GroupBy(BankKey).ToDictionary(g => g.Key, g => BankFingerprint(g.First()));
-                var changedBanks = banks.Where(b => !baseFp.TryGetValue(BankKey(b), out var fp) || fp != BankFingerprint(b)).ToList();
-                // A changed primary flag must also reach the demoted siblings so the one-primary index stays consistent.
-                if (changedBanks.Count > 0) ServerDispatcher.UpsertCompanyBankAccounts(changedBanks);
-                _baselineBanks = banks.Select(b => b with { }).ToList();
+                ServerDispatcher.SaveCompaniesDelta(delta, force);
+                if (canViewSensitive)
+                {
+                    // Only new/changed accounts are written, so stale baseline rows never overwrite another user's dialog edits.
+                    var baseFp = _baselineBanks.GroupBy(BankKey).ToDictionary(g => g.Key, g => BankFingerprint(g.First()));
+                    var changedBanks = banks.Where(b => !baseFp.TryGetValue(BankKey(b), out var fp) || fp != BankFingerprint(b)).ToList();
+                    // A changed primary flag must also reach the demoted siblings so the one-primary index stays consistent.
+                    if (changedBanks.Count > 0) ServerDispatcher.UpsertCompanyBankAccounts(changedBanks);
+                    _baselineBanks = banks.Select(b => b with { }).ToList();
+                }
             }
 
             // Committed. RefreshAfterSave re-fetches and re-captures the baseline (fresh updated_at tokens) right after;

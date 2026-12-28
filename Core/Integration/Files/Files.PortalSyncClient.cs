@@ -60,9 +60,12 @@ public static class PortalSyncClient
         return JsonSerializer.Deserialize<T>(body, _json) ?? new T();
     }
 
-    public static async Task<PortalSyncStatusResponse> GetStatusAsync(CancellationToken ct = default)
+    public static async Task<PortalSyncStatusResponse> GetStatusAsync(string? group = null, CancellationToken ct = default)
     {
-        using var req = NewRequest(HttpMethod.Get, $"{BaseUrl}/status");
+        string url = !string.IsNullOrWhiteSpace(group)
+            ? $"{BaseUrl}/status?group={Uri.EscapeDataString(group.Trim())}"
+            : $"{BaseUrl}/status";
+        using var req = NewRequest(HttpMethod.Get, url);
         using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
         return await ReadAsync<PortalSyncStatusResponse>(resp, "status").ConfigureAwait(false);
     }

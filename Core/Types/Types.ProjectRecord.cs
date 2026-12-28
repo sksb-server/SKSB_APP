@@ -426,8 +426,18 @@ public record ProjectDetails
     [ColumnOrigin(DataOriginKind.Derived, Detail = "Linked outbound claims", AllowManualOverride = false)]
     public decimal? ClaimCost { get; set; }
 
+    [ExcelColumn("Parts Cost")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Inventory parts check-out rollup", AllowManualOverride = false)]
+    public decimal? PartsCost { get; set; }
+
+    [ExcelColumn("Tool Cost")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Inventory tool issue rollup", AllowManualOverride = false)]
+    public decimal? ToolCost { get; set; }
+
     // ---- Excel formula columns (Z:AA): never written by PopulateTableSafe; mirrored in C# for the database ----
-    [ColumnCalculate("[Fuel Cost] + [Labour Cost] + [Claim Cost]")]
+    [ColumnCalculate("[Fuel Cost] + [Labour Cost] + [Claim Cost] + [Parts Cost] + [Tool Cost]")]
     [ExcelColumn("Actual Project Cost")]
     public decimal? ActualProjectCost { get; set; }
 

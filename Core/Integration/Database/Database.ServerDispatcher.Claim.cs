@@ -85,6 +85,10 @@ ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS due_date         DATE        
 ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS erp_source_table VARCHAR(16) NOT NULL DEFAULT '';
 ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS company_code     VARCHAR(40) NOT NULL DEFAULT '';
 ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS payment_method_gl VARCHAR(40) NOT NULL DEFAULT '';
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS item_code VARCHAR(60) NULL;
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS tool_asset_code VARCHAR(60) NULL;
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS qty NUMERIC(14,4) NULL;
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS location_code VARCHAR(40) NULL;
 CREATE TABLE IF NOT EXISTS lookup_sql_payment_accounts (
     gl_code          VARCHAR(40)  PRIMARY KEY,
     description      VARCHAR(160) NOT NULL DEFAULT '',
@@ -574,6 +578,10 @@ ORDER BY c.receipt_date DESC, c.claim_id DESC;", transaction: trans)
             ClaimType = code.Length == 0 ? string.Empty : typeDesc.Length > 0 ? typeDesc : code,
             VehiclePlate = plate,
             Description = ServerSyncHelper.ColumnText(row, "description"),
+            ItemCode = ServerSyncHelper.ColumnText(row, "item_code").Trim(),
+            ToolAssetCode = ServerSyncHelper.ColumnText(row, "tool_asset_code").Trim(),
+            Qty = ServerSyncHelper.Col(row, "qty") is null or DBNull ? null : ServerSyncHelper.Dec(ServerSyncHelper.Col(row, "qty")),
+            LocationCode = ServerSyncHelper.ColumnText(row, "location_code").Trim(),
             VendorName = ServerSyncHelper.ColumnText(row, "vendor_name"),
             ReceiptNo = ServerSyncHelper.ColumnText(row, "receipt_no"),
             Amount = ServerSyncHelper.Dec(ServerSyncHelper.Col(row, "amount")),
@@ -622,11 +630,11 @@ ORDER BY c.receipt_date DESC, c.claim_id DESC;", transaction: trans)
 INSERT INTO claims_master (claim_id, receipt_date, project_id, sql_account_project_code, staff_id, other_staffs, claim_type_code, vehicle_plate,
     resolved_gl_code, description, vendor_name, receipt_no, amount, tax_code, tax_amount, status, pv_no, payout_date,
     remarks, receipt_file_id, receipt_file_name, is_approved, approved_by, approved_date, review_status, review_reason, reviewed_by, reviewed_at, submitted_via,
-    direction, flow_type, due_date, erp_source_table, company_code, payment_method_gl, created_at, updated_at)
+    direction, flow_type, due_date, erp_source_table, company_code, payment_method_gl, item_code, tool_asset_code, qty, location_code, created_at, updated_at)
 VALUES (@ClaimId, @ReceiptDate, @ProjectId, @SqlAccountProjectCode, @StaffId, @OtherStaffs, @ClaimTypeCode, @VehiclePlate,
     @ResolvedGlCode, @Description, @VendorName, @ReceiptNo, @Amount, @TaxCode, @TaxAmount, @Status, @PvNo, @PayoutDate,
     @Remarks, @ReceiptFileId, @ReceiptFileName, @IsApproved, @ApprovedBy, @ApprovedDate, @ReviewStatus, @ReviewReason, @ReviewedBy, @ReviewedAt, @SubmittedVia,
-    @Direction, @FlowType, @DueDate, @ErpSourceTable, @CompanyCode, @PaymentMethodGl, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)";
+    @Direction, @FlowType, @DueDate, @ErpSourceTable, @CompanyCode, @PaymentMethodGl, @ItemCode, @ToolAssetCode, @Qty, @LocationCode, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)";
 
     private const string SqlClaimSetColumns = @"
     receipt_date     = @ReceiptDate,
@@ -639,6 +647,10 @@ VALUES (@ClaimId, @ReceiptDate, @ProjectId, @SqlAccountProjectCode, @StaffId, @O
     vehicle_plate    = @VehiclePlate,
     resolved_gl_code = @ResolvedGlCode,
     description      = @Description,
+    item_code        = @ItemCode,
+    tool_asset_code  = @ToolAssetCode,
+    qty              = @Qty,
+    location_code    = @LocationCode,
     vendor_name      = @VendorName,
     receipt_no       = @ReceiptNo,
     amount           = @Amount,
@@ -648,7 +660,7 @@ VALUES (@ClaimId, @ReceiptDate, @ProjectId, @SqlAccountProjectCode, @StaffId, @O
     pv_no            = @PvNo,
     payout_date      = @PayoutDate,
     remarks          = @Remarks,
-    is_approved      = @IsApproved,
+    is_approved     = @IsApproved,
     approved_by      = @ApprovedBy,
     approved_date    = @ApprovedDate,
     review_status    = @ReviewStatus,
@@ -682,6 +694,13 @@ WHERE claim_id = @ClaimId
               !string.IsNullOrWhiteSpace(c.ProjectId) &&
               ResolveClaimTypeCode(c).Length > 0;
 
+    private static string? NullIfBlankUpper(string? s, int max)
+    {
+        var t = (s ?? string.Empty).Trim().ToUpperInvariant();
+        if (t.Length == 0) return null;
+        return t.Length <= max ? t : t[..max];
+    }
+
     private static object ToClaimRow(ClaimRecord c, IReadOnlyList<VehicleGlAccountRecord> vehicleGl, DateTime? expectedUpdatedAt = null)
     {
         string code = ResolveClaimTypeCode(c, vehicleGl);
@@ -698,6 +717,10 @@ WHERE claim_id = @ClaimId
             VehiclePlate = plate,
             ResolvedGlCode = ResolveVehicleGlCode(code, plate, vehicleGl).ResolvedCode,
             Description = RowDelta.Norm(c.Description),
+            ItemCode = NullIfBlankUpper(c.ItemCode, 60),
+            ToolAssetCode = NullIfBlankUpper(c.ToolAssetCode, 60),
+            Qty = c.Qty is > 0m ? decimal.Round(c.Qty.Value, 4) : (decimal?)null,
+            LocationCode = NullIfBlankUpper(c.LocationCode, 40),
             VendorName = RowDelta.Norm(c.VendorName),
             ReceiptNo = RowDelta.Norm(c.ReceiptNo),
             Amount = decimal.Round(c.Amount, 2),
@@ -964,6 +987,13 @@ WHERE claim_id = @ClaimId
         });
 
         foreach (var (claim, id) in assigned) claim.ClaimId = id;
+
+        // Best-effort Inventory Check In stubs (runs after commit; never throws).
+        var savedClaimsForInventory = new List<ClaimRecord>(assigned.Select(a => a.Claim));
+        savedClaimsForInventory.AddRange(delta.FallbackUpsert);
+        savedClaimsForInventory.AddRange(delta.Added);
+        savedClaimsForInventory.AddRange(delta.Modified.Select(m => m.Record));
+        EnsureClaimInventoryStubsBestEffort(savedClaimsForInventory, vehicleGl);
 
         AppLogger.Info($"[ServerDispatcher] Claim delta saved (force={forceOverwrite}): new {newRows.Count}, " +
             $"+{delta.Added.Count}/~{delta.Modified.Count}/fallback {delta.FallbackUpsert.Count}/={delta.UnchangedCount}.");
@@ -2361,7 +2391,8 @@ SELECT UPPER(TRIM(project_id)) AS project_id, SUM(amount + tax_amount) AS total
 FROM claims_master
 WHERE (status IN ('Approved', 'Paid') OR (is_approved = TRUE AND status NOT IN ('Rejected', 'Settled')))
   AND direction = 'Out' AND status <> 'Settled'
-GROUP BY UPPER(TRIM(project_id));", transaction: trans))
+  AND COALESCE(COALESCE(NULLIF(UPPER(TRIM(resolved_gl_code)), ''), NULLIF(UPPER(TRIM(claim_type_code)), '')) <> ALL(@InvGlCodes), TRUE)
+GROUP BY UPPER(TRIM(project_id));", new { InvGlCodes = InventoryQualifyingGlCodes }, transaction: trans))
             {
                 string key = ServerSyncHelper.ColumnText((object)r, "project_id");
                 if (key.Length > 0) totals[key] = ServerSyncHelper.Dec(ServerSyncHelper.Col((object)r, "total"));

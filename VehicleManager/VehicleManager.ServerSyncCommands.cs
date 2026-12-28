@@ -444,7 +444,10 @@ internal static class ServerSyncCommands
                 $"InsuranceClaims={vehicles.Sum(v => v.InsuranceClaims?.Count ?? 0)}, Odometers={vehicles.Sum(v => v.OdometerLogs.Count)}");
 
             // 4. Single transaction (rolled back on any conflict); local snapshots only after the server accepted it.
-            ServerDispatcher.PersistVehicleDelta(payload, forceOverwrite);
+            using (PostgreSqlService.UseAuditSource("Vehicle Manager"))
+            {
+                ServerDispatcher.PersistVehicleDelta(payload, forceOverwrite);
+            }
 
             SaveAuxiliarySnapshots(workshops, insuranceCompanies, fuelCards, fuelCompanies);
             OfflineSnapshot.Save(vehicleList, writeToDatabase: false);

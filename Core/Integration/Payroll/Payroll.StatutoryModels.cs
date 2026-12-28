@@ -1,0 +1,32 @@
+namespace SKSB_App.Core.Integration.Payroll;
+
+public enum PayrollPayCategory { Earning, Deduction, Statutory, Adjustment }
+
+public enum PayrollResidencyGroup { LocalUnder60, Local60Plus, Foreign }
+
+public sealed record PayCodeRule(string PayCode, PayrollPayCategory Category, bool IsEpfApplicable, bool IsSocsoApplicable, bool IsEisApplicable, bool IsPcbApplicable);
+
+/// <summary>Amount is always positive; Category determines the sign.</summary>
+public sealed record PayrollLineInput(string PayCode, decimal Amount, string Description = "", bool? EpfOverride = null, bool? SocsoOverride = null, bool? EisOverride = null, bool? PcbOverride = null);
+
+public sealed record PayrollEmployeeInput(long StaffId, string Name, bool IsForeign, int AgeYears, decimal? EpfEmployeeRateOverride = null, bool IsMarriedSpouseNotWorking = false, int QualifyingChildren = 0, decimal? MonthlyPcbOverride = null);
+
+public sealed record EpfRuleConfig(decimal EeRate, decimal ErRateLow, decimal ErRateHigh, decimal HighThreshold = 5000m, decimal MinWage = 10m, decimal BracketStepLow = 20m, decimal BracketStepHigh = 100m);
+
+public sealed record SocsoRuleConfig(int Category, decimal EeRate, decimal ErRate, decimal WageCeiling = 6000m, decimal MaxAssumedWage = 5950m, bool ErHalfDown5Sen = false);
+
+public sealed record EisRuleConfig(decimal EeRate, decimal ErRate, decimal WageCeiling = 6000m, decimal MaxAssumedWage = 5950m, decimal MaxContribution = 11.90m, bool Exempt = false);
+
+public sealed record PcbBracket(decimal UpperLimit, decimal MarginalRate);
+
+public sealed record PcbRuleConfig(decimal PersonalRelief, decimal EpfReliefCap, decimal SpouseRelief, decimal ChildRelief, decimal RebateThreshold, decimal RebateAmount, IReadOnlyList<PcbBracket> Brackets);
+
+public sealed record PayrollCalculationResult(
+    long StaffId, PayrollResidencyGroup ResidencyGroup,
+    decimal GrossEarnings, decimal NonStatutoryDeductions,
+    decimal EpfWage, decimal EpfEmployee, decimal EpfEmployer,
+    decimal SocsoWage, decimal SocsoEmployee, decimal SocsoEmployer,
+    decimal EisWage, decimal EisEmployee, decimal EisEmployer,
+    decimal PcbTaxableWage, decimal PcbMonthly,
+    decimal TotalDeductions, decimal NetPay,
+    IReadOnlyList<string> Warnings);

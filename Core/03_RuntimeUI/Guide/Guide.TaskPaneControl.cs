@@ -611,8 +611,8 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
                 : $"{string.Format(Loc.T("history.label.approvedBy"), _snapshot.RowApprovedBy)} · {_snapshot.RowApprovedAt}";
         }
         _historyControl.SetSourceInfo(
-            data ? First(_snapshot.LiveOriginKind, _snapshot.LiveRowSource, _snapshot.StaticOriginKind) : null,
-            data ? First(_snapshot.ProvenanceHeadline, _snapshot.ProvenanceRuleLine) : null,
+            data ? First(_snapshot.OriginDisplayName, _snapshot.LiveOriginKind, _snapshot.LiveRowSource, _snapshot.StaticOriginKind) : null,
+            data ? First(_snapshot.SourceSummaryNote, _snapshot.ProvenanceHeadline, _snapshot.ProvenanceRuleLine) : null,
             data ? (_snapshot.LinkedFile?.DisplayName ?? _snapshot.OriginalSourceFile?.DisplayName ?? _snapshot.RowFileSlotText) : null,
             data ? _snapshot.RowProvenanceLine : null,
             approved);
@@ -785,6 +785,14 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         // ---- 1. Data Source ----
         var ds = NewCard(width);
         ds.Controls.Add(MakeSectionHeader(Loc.T("guide.source.card.dataSource"), inner));
+        if (!string.IsNullOrWhiteSpace(s.OriginDisplayName))
+        {
+            ds.Controls.Add(MakeLabel(s.OriginDisplayName!, inner, TextPrimary, bold: true));
+            if (!string.IsNullOrWhiteSpace(s.SourceSummaryNote))
+                ds.Controls.Add(MakeLabel(s.SourceSummaryNote!, inner, TextMuted));
+        }
+        else if (!string.IsNullOrWhiteSpace(s.SourceSummaryNote))
+            ds.Controls.Add(MakeLabel(s.SourceSummaryNote!, inner, TextMuted));
         bool hasLive = !string.IsNullOrWhiteSpace(s.LiveOriginKind);
         bool hasRowSrc = !hasLive && !string.IsNullOrWhiteSpace(s.LiveRowSource);
         bool hasFile = !hasLive && !hasRowSrc && s.SupportsAiOrFileInput
@@ -823,8 +831,11 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
             if (!string.IsNullOrWhiteSpace(s.ProvenanceRuleLine))
                 ds.Controls.Add(MakeLabel(s.ProvenanceRuleLine!, inner, TextMuted));
         }
-        if (s.SourceJumps.Count == 0 && !hasLive && !hasRowSrc && !hasFile)
+        if (s.SourceJumps.Count == 0 && !hasLive && !hasRowSrc && !hasFile
+            && string.IsNullOrWhiteSpace(s.OriginDisplayName) && string.IsNullOrWhiteSpace(s.SourceSummaryNote))
             ds.Controls.Add(MakeLabel(Loc.T("guide.source.noSources"), inner, TextMuted, italic: true));
+        if (!s.ShowSourceFilesCard && !string.IsNullOrWhiteSpace(s.SourceFilesHiddenReason))
+            ds.Controls.Add(MakeLabel(s.SourceFilesHiddenReason!, inner, TextMuted, size: 8F, italic: true));
         foreach (var j in s.SourceJumps)
         {
             string text = string.IsNullOrWhiteSpace(j.ValuePreview) ? j.Label : $"{j.Label} = {j.ValuePreview}";
@@ -844,6 +855,8 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         AddRow(ds);
 
         // ---- 2. Linked file / original source ----
+        if (s.ShowSourceFilesCard)
+        {
         var fc = NewCard(width);
         fc.Controls.Add(MakeSectionHeader(Loc.T("guide.source.card.files"), inner));
         if (!string.IsNullOrWhiteSpace(s.EditedFromSummary))
@@ -880,15 +893,20 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         }));
         fc.Controls.Add(MakeLabel(Loc.T("guide.source.serverFilesHint"), inner, TextMuted, size: 8F, italic: true));
         AddRow(fc);
+        }
 
         // ---- 3. Approval ----
         if (s.SupportsRowApproval)
         {
             var ap = NewCard(width);
             ap.Controls.Add(MakeSectionHeader(Loc.T("guide.source.card.approval"), inner));
-            bool noWho = string.IsNullOrWhiteSpace(s.RowApprovedBy) && string.IsNullOrWhiteSpace(s.RowApprovedAt);
+            bool hasBy = !string.IsNullOrWhiteSpace(s.RowApprovedBy);
+            bool hasAt = !string.IsNullOrWhiteSpace(s.RowApprovedAt);
             string statusText = s.IsRowApproved
-                ? (noWho ? "Approved" : Loc.Tip("guide.prov.approved", s.RowApprovedBy ?? "?", s.RowApprovedAt ?? "?"))
+                ? (hasBy && hasAt ? Loc.Tip("guide.prov.approved", s.RowApprovedBy!, s.RowApprovedAt!)
+                    : hasBy ? string.Format(Loc.T("history.label.approvedBy"), s.RowApprovedBy!) + "."
+                    : hasAt ? string.Format(Loc.T("guide.source.approvedAtNoWho"), s.RowApprovedAt!)
+                    : Loc.T("guide.source.approvedNoWho"))
                 : s.RowHasRequiredFile ? Loc.T("guide.source.pendingApproval") : Loc.T("guide.source.draftNoFile");
             ap.Controls.Add(MakeLabel(statusText, inner, s.IsRowApproved ? TextPrimary : TextMuted));
             bool approved = s.IsRowApproved;

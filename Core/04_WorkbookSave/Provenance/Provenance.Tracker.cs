@@ -299,6 +299,32 @@ public static class ProvenanceTracker
         catch (Exception ex) { AppLogger.Warn($"[ProvenanceTracker] SeedRowSource failed for {tableName}|{rowKey}: {ex.Message}"); }
     }
 
+    /// <summary>Seeds approver/time from persisted data without marking the row dirty or overwriting existing values.</summary>
+    public static void SeedRowApproval(string tableName, string rowKey, string? approvedBy, DateTime? approvedAtUtc)
+    {
+        try
+        {
+            if (IsDisabled || string.IsNullOrWhiteSpace(rowKey)) return;
+            if (string.IsNullOrWhiteSpace(approvedBy) && approvedAtUtc == null) return;
+            string? at = approvedAtUtc.HasValue
+                ? DateTime.SpecifyKind(approvedAtUtc.Value.Kind == DateTimeKind.Local ? approvedAtUtc.Value.ToUniversalTime() : approvedAtUtc.Value, DateTimeKind.Utc).ToString("o", System.Globalization.CultureInfo.InvariantCulture)
+                : null;
+            string tk = ResolveTableKey(tableName);
+            Store().AddOrUpdate(
+                MakeKey(tk, rowKey),
+                _ => Serialize(new RowProvenanceRecord { TableKey = tk, RowKey = rowKey, ApprovedBy = NullIfBlank(approvedBy), ApprovedAt = at }),
+                (_, existing) =>
+                {
+                    var r = Deserialize(existing);
+                    bool changed = false;
+                    if (string.IsNullOrWhiteSpace(r.ApprovedBy) && !string.IsNullOrWhiteSpace(approvedBy)) { r.ApprovedBy = approvedBy; changed = true; }
+                    if (string.IsNullOrWhiteSpace(r.ApprovedAt) && at != null) { r.ApprovedAt = at; changed = true; }
+                    return changed ? Serialize(r) : existing;
+                });
+        }
+        catch (Exception ex) { AppLogger.Warn($"[ProvenanceTracker] SeedRowApproval failed for {tableName}|{rowKey}: {ex.Message}"); }
+    }
+
     private static string? NullIfBlank(string? s) => string.IsNullOrWhiteSpace(s) ? null : s;
 
     public static void ClearField(string tableName, string rowKey, string header)

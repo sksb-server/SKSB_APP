@@ -1175,6 +1175,7 @@ internal static class ScheduleBoardMapper
             var endFallback = new bool[slotCount];
             var workerComments = new string?[WorkerRowsPerBand, slotCount];
             var vehicleComments = new string?[VehicleRowsPerBand, slotCount];
+            var odoFormats = new string?[VehicleRowsPerBand, slotCount];
             var inFormats = new string?[WorkerRowsPerBand, slotCount];
             var outFormats = new string?[WorkerRowsPerBand, slotCount];
             var inFallback = new bool[WorkerRowsPerBand, slotCount];
@@ -1281,6 +1282,10 @@ internal static class ScheduleBoardMapper
                         vehicleTypes.Add(v.Type);
                         vehicles[i, c0 + 1] = BoardContext.IconFor(v.Type);
                         vehicles[i, c0 + 2] = v.Odometer > 0 ? (double)v.Odometer : EmptyOdometerDash;
+                        if (v.Odometer > 0)
+                            odoFormats[i, slot] = VehicleRecord.IsHourMeterType(v.Type)
+                                ? RuleRegistry.OdometerHoursFormat
+                                : RuleRegistry.OdometerKmFormat;
                         var eval = Roster.EvaluateVehicleOn(v, date);
                         if (!eval.IsValid) vehicleComments[i, slot] = eval.FormatComment(date);
                     }
@@ -1397,11 +1402,16 @@ internal static class ScheduleBoardMapper
 
             try { ws.Range[ws.Cells[band.FirstVehicleRow, FirstSlotColumn], ws.Cells[band.LastVehicleRow, FirstSlotColumn + cols - 1]].ClearComments(); } catch { }
             for (int slot = 0; slot < slotCount; slot++)
+            {
+                try { ws.Range[ws.Cells[band.FirstVehicleRow, SlotColumn(slot) + 2], ws.Cells[band.LastVehicleRow, SlotColumn(slot) + 2]].NumberFormat = "General"; } catch { }
                 for (int i = 0; i < VehicleRowsPerBand; i++)
                 {
-                    if (string.IsNullOrEmpty(vehicleComments[i, slot])) continue;
-                    try { ApplySizedComment(ws.Cells[band.FirstVehicleRow + i, SlotColumn(slot)], vehicleComments[i, slot]!); } catch { }
+                    if (!string.IsNullOrEmpty(odoFormats[i, slot]))
+                        try { ws.Cells[band.FirstVehicleRow + i, SlotColumn(slot) + 2].NumberFormat = odoFormats[i, slot]; } catch { }
+                    if (!string.IsNullOrEmpty(vehicleComments[i, slot]))
+                        try { ApplySizedComment(ws.Cells[band.FirstVehicleRow + i, SlotColumn(slot)], vehicleComments[i, slot]!); } catch { }
                 }
+            }
 
             try { ws.Range[ws.Cells[band.HeaderRow, FirstSlotColumn], ws.Cells[band.HeaderRow, FirstSlotColumn + cols - 1]].ClearComments(); } catch { }
             for (int slot = 0; slot < slotCount; slot++)

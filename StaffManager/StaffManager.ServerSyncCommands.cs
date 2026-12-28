@@ -476,7 +476,10 @@ public static class ServerSyncCommands
 
             // Single FK-safe transaction: lookup types + staff_master + child licenses (rolled back on any conflict).
             LoadingOverlay.Report(Loc.T("save.overlay.committing"), Loc.T("save.overlay.committingDetail"));
-            ServerDispatcher.PersistStaffDelta(payload, forceOverwrite);
+            using (PostgreSqlService.UseAuditSource("Staff Manager"))
+            {
+                ServerDispatcher.PersistStaffDelta(payload, forceOverwrite);
+            }
 
             try
             {

@@ -12,8 +12,8 @@ internal static class DynamicCostToggle
     {
         ComponentsByTable = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
         {
-            [SheetMapper.GeneralTableName] = new[] { "Fuel Cost", "Labour Cost", "Claim Cost" },
-            [SheetMapper.InternalTableName] = new[] { "Labour Cost", "Claim Cost" }
+            [SheetMapper.GeneralTableName] = new[] { "Fuel Cost", "Labour Cost", "Claim Cost", "Parts Cost", "Tool Cost" },
+            [SheetMapper.InternalTableName] = new[] { "Labour Cost", "Claim Cost", "Parts Cost", "Tool Cost" }
         },
         CostHeader = "Actual Project Cost",
         DependentHeaders = new[] { "Profit / Margin" },

@@ -262,6 +262,19 @@ public record ClaimRecord : IReviewableRow
     [ExcelColumn("Description")]
     public string Description { get; set; } = string.Empty;
 
+    /// <summary>Optional inventory tagging (Out claims): item / tool / qty / location used for auto Check In on approval.</summary>
+    [ExcelColumn("Item Code", isRequired: false)]
+    public string ItemCode { get; set; } = string.Empty;
+
+    [ExcelColumn("Tool Asset Code", isRequired: false)]
+    public string ToolAssetCode { get; set; } = string.Empty;
+
+    [ExcelColumn("Qty", isRequired: false)]
+    public decimal? Qty { get; set; }
+
+    [ExcelColumn("Location Code", isRequired: false)]
+    public string LocationCode { get; set; } = string.Empty;
+
     [ExcelColumn("Vendor / Merchant")]
     public string VendorName { get; set; } = string.Empty;
 

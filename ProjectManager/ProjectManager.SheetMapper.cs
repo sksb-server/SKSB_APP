@@ -1489,7 +1489,7 @@ internal static partial class SheetMapper
         public string Find(string companyId, string companyName)
         {
             string id = NormalizeId(companyId);
-            if (id.Length > 0 && _byId.TryGetValue(id, out var byId)) return byId;
+            if (id.Length > 0 && _byId.TryGetValue(id, out var byId) && !string.IsNullOrWhiteSpace(byId)) return byId;
             if (companyName.Length > 0 && _byName.TryGetValue(companyName.Trim(), out var byName)) return byName;
             return string.Empty;
         }

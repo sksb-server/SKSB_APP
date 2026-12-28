@@ -1,6 +1,18 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.7.0",
+        "date":  "2026-12-28",
+        "notes":  [
+                      "Added Inventory Manager module and template for tracking items, tools, and stock",
+                      "Grouped Portal modules by access level (Edit \u0026 Approve, Approve Only, Editor, View Only)",
+                      "Added Vehicle Manager ribbon controls and improved cell source inspection",
+                      "Added payroll statutory calculation engine and employment history support",
+                      "Added audit context tracking and Claim/Company/Project/Schedule sync improvements",
+                      "Synced all 5 languages for updated UI labels and tooltips"
+                  ]
+    },
+    {
         "version":  "1.6.15",
         "date":  "2026-12-28",
         "notes":  [

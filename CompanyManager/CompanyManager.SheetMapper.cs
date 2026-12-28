@@ -492,11 +492,14 @@ public static partial class SheetMapper
         {
             var ordered = companies.Where(c => c.CompanyID > 0).OrderBy(c => c.CompanyID).ToList();
             if (ordered.Count == 0) return;
-            DataList.SyncValues("CompanyIDList", ordered.Select(c => c.CompanyID.ToString(CultureInfo.InvariantCulture)));
-            DataList.SyncValues("LegalCompanyNameList", ordered.Select(c =>
-                !string.IsNullOrWhiteSpace(c.LegalCompanyName) ? c.LegalCompanyName : c.ShortCompanyName));
-            DataList.SyncValues("CompanyNameList", ordered.Select(c =>
-                !string.IsNullOrWhiteSpace(c.ShortCompanyName) ? c.ShortCompanyName : c.LegalCompanyName));
+            DataList.SyncAlignedLists(new Dictionary<string, IEnumerable<string>>
+            {
+                ["CompanyIDList"] = ordered.Select(c => c.CompanyID.ToString(CultureInfo.InvariantCulture)).ToList(),
+                ["LegalCompanyNameList"] = ordered.Select(c =>
+                    !string.IsNullOrWhiteSpace(c.LegalCompanyName) ? c.LegalCompanyName : c.ShortCompanyName).ToList(),
+                ["CompanyNameList"] = ordered.Select(c =>
+                    !string.IsNullOrWhiteSpace(c.ShortCompanyName) ? c.ShortCompanyName : c.LegalCompanyName).ToList(),
+            });
         }
         catch (Exception ex)
         {

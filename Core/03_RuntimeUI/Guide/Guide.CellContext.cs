@@ -144,6 +144,10 @@ public sealed class CellGuideSnapshot
     public string? RowFileSlotHeader { get; set; }
     public string? RowFileSlotText { get; set; }
     public string? EditedFromSummary { get; set; }
+    public string? OriginDisplayName { get; set; }
+    public string? SourceSummaryNote { get; set; }
+    public bool ShowSourceFilesCard { get; set; } = true;
+    public string? SourceFilesHiddenReason { get; set; }
     public string? EntityIdForFileTree { get; set; }
     public bool SupportsRowApproval { get; set; }
     public bool IsRowApproved { get; set; }

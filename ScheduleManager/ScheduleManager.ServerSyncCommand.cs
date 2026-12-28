@@ -63,7 +63,9 @@ internal static class ServerSyncCommands
                 $"prefs={schedule.Preferences.Count}, teams={schedule.Teams.Count}, skills={schedule.Skills?.Count ?? 0}, projSkillReqs={schedule.ProjectSkillRequirements?.Count ?? 0}");
 
             // 1. PostgreSQL: single transaction, rolled back on any conflict.
-            int draftsCreated = ServerDispatcher.PersistScheduleDelta(payload, forceOverwrite);
+            int draftsCreated;
+            using (PostgreSqlService.UseAuditSource("Schedule Manager"))
+                draftsCreated = ServerDispatcher.PersistScheduleDelta(payload, forceOverwrite);
             if (draftsCreated > 0)
             {
                 // New iJob codes replaced DISPATCH:* placeholders: reload project_master on next roster access.

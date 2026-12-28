@@ -266,6 +266,7 @@ public static class CellContextInspector
         if (o.Kind == DataOriginKind.Unspecified) return;
 
         snap.StaticOriginKind = o.Kind.ToString();
+        snap.ShowSourceFilesCard = !(o.Kind is DataOriginKind.Derived or DataOriginKind.SystemId);
         snap.AllowManualOverride = o.AllowManualOverride;
         var policy = RuleRegistry.GetTablePolicy(tableName);
         snap.RequiredFileHeader = o.SourceFileHeader ?? policy?.RequiredFileHeader;
@@ -524,9 +525,19 @@ public static class CellContextInspector
         snap.RowApprovedBy = !string.IsNullOrWhiteSpace(rowRec?.ApprovedBy) ? rowRec!.ApprovedBy
             : !string.IsNullOrWhiteSpace(entry?.ApprovedBy) ? entry!.ApprovedBy : sheetApprovedBy;
         snap.RowApprovedAt = !string.IsNullOrWhiteSpace(rowRec?.ApprovedBy) ? rowRec!.ApprovedAt : entry?.ApprovedAt;
+        if (string.IsNullOrWhiteSpace(snap.RowApprovedAt)) snap.RowApprovedAt = null;
+        else
+        {
+            string when = FormatWhen(snap.RowApprovedAt);
+            snap.RowApprovedAt = when == "?" ? null : when;
+        }
+        if ((entry != null && (entry.FileId.HasValue || !string.IsNullOrWhiteSpace(entry.FileName))) || snap.OriginalSourceFile != null)
+            snap.ShowSourceFilesCard = true;
         bool readOnly = false;
         try { readOnly = SKSB_App.Core.Integration.Auth.AuthContext.IsCurrentWorkbookReadOnly; } catch { }
         snap.CanApproveRow = snap.SupportsRowApproval && !readOnly && (snap.IsRowApproved || snap.RowHasRequiredFile);
+        if (snap.SupportsRowApproval && !snap.RowHasRequiredFile && !snap.IsRowApproved)
+            snap.RowProvenanceTags.Add(new ProvenanceTag(Loc.T("guide.prov.tag.noSource"), ProvenanceTagTone.Pending, Loc.T("guide.source.draftNoFile")));
         snap.RowKeyForApproval = cr?.RowKey;
         // FileTree.FindEntityNode matches: numeric FileId, folder LinkedEntityId, folder name prefix. Prefer FileId, then PK value, then RowKey.
         string? entityId = snap.LinkedFile?.FileId is long lfid ? lfid.ToString() : null;
