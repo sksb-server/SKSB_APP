@@ -65,7 +65,6 @@ public sealed class MyProfileDialog : Form
     private readonly TextBox _txtEmail = new();
     private readonly ComboBox _cmbLanguage = new();
     private readonly Label _lblLangLocked = new();
-    private readonly ComboBox _cmbShift = new();
     private readonly ComboBox _cmbRestDay = new();
 
     // Read-only
@@ -254,15 +253,12 @@ public sealed class MyProfileDialog : Form
         _txtNickname.MaxLength = 60;
         _txtPhone.MaxLength = 32;
         _txtEmail.MaxLength = 200;
-        foreach (var cmb in new[] { _cmbLanguage, _cmbShift, _cmbRestDay }) cmb.DropDownStyle = ComboBoxStyle.DropDownList;
+        foreach (var cmb in new[] { _cmbLanguage, _cmbRestDay }) cmb.DropDownStyle = ComboBoxStyle.DropDownList;
 
         foreach (var lang in AppLanguageInfo.All)
             _cmbLanguage.Items.Add(new Item(AppLanguageInfo.ToCode(lang), AppLanguageInfo.GetDisplayName(lang)));
-        foreach (string s in new[] { "None", "Morning", "Afternoon", "Night" })
-            _cmbShift.Items.Add(new Item(s, Loc.T("profile.shift." + s)));
         foreach (string d in new[] { "None", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday" })
             _cmbRestDay.Items.Add(new Item(d, Loc.T("profile.day." + d)));
-        _cmbShift.SelectedIndex = 0;
         _cmbRestDay.SelectedIndex = 0;
 
         _lblNickname.Text = Loc.T("profile.field.nickname");
@@ -279,9 +275,10 @@ public sealed class MyProfileDialog : Form
         body.SetColumnSpan(_txtEmail, 3);
         r++;
         AddField(body, r, 0, FieldLabel(Loc.T("profile.field.language")), _cmbLanguage);
-        AddField(body, r++, 2, FieldLabel(Loc.T("profile.field.shift")), _cmbShift);
+        AddField(body, r++, 2, FieldLabel(Loc.T("profile.field.restDay")), _cmbRestDay);
+        while (body.RowStyles.Count <= r) body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         body.Controls.Add(_lblLangLocked, 1, r);
-        AddField(body, r, 2, FieldLabel(Loc.T("profile.field.restDay")), _cmbRestDay);
+        body.SetColumnSpan(_lblLangLocked, 3);
         return card;
     }
 
@@ -601,7 +598,6 @@ public sealed class MyProfileDialog : Form
         _cmbLanguage.SelectedIndex = li >= 0 ? li : AppLanguageInfo.IndexOf(Loc.CurrentLanguage);
         _lblLangLocked.Visible = s.LanguageLocked;
 
-        SelectByKey(_cmbShift, s.PreferredShift);
         SelectByKey(_cmbRestDay, s.RestDayPreference);
         _lblName.Text = string.IsNullOrWhiteSpace(s.DisplayName) ? s.Username : $"{s.DisplayName}  (@{s.Username})";
     }
@@ -775,7 +771,7 @@ public sealed class MyProfileDialog : Form
         _txtNickname.Enabled = _txtEmail.Enabled = enabled;
         _txtPhone.Enabled = enabled && isStaff;
         _cmbLanguage.Enabled = enabled && _snapshot?.LanguageLocked != true;
-        _cmbShift.Enabled = _cmbRestDay.Enabled = enabled && isStaff;
+        _cmbRestDay.Enabled = enabled && isStaff;
         _btnSave.Enabled = enabled;
     }
 
@@ -798,7 +794,6 @@ public sealed class MyProfileDialog : Form
             Phone = isStaff ? _txtPhone.Text.Trim() : string.Empty,
             Email = _txtEmail.Text.Trim(),
             PreferredLanguage = lang,
-            PreferredShift = (_cmbShift.SelectedItem as Item)?.Key ?? "None",
             RestDayPreference = (_cmbRestDay.SelectedItem as Item)?.Key ?? "None"
         };
         try

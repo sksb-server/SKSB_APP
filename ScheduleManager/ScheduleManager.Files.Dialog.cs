@@ -31,7 +31,7 @@ internal sealed class AttendanceProofDialog : Form
     };
     private readonly Button _openExternal = new() { Text = "Open External", AutoSize = true, Enabled = false };
     private readonly Button _saveCopy = new() { Text = "Save Copy...", AutoSize = true, Enabled = false };
-    private readonly Button _upload = new() { Text = "↑ Upload / Replace Proof Photo...", AutoSize = true };
+    private readonly Button _upload = new() { Text = "↑ Upload / Attach Proof Photo...", AutoSize = true };
     private readonly Button _toggleApproval = new() { AutoSize = true };
     private readonly Button _reject = new() { Text = "✕ Reject Entry", AutoSize = true };
     private readonly Button _close = new() { Text = "Close", AutoSize = true, DialogResult = DialogResult.Cancel };
@@ -113,7 +113,7 @@ internal sealed class AttendanceProofDialog : Form
         Controls.Add(root);
 
         bool locked = AuthContext.IsCurrentWorkbookReadOnly;
-        _upload.Enabled = !locked && !ServerEnvironment.IsOffline;
+        _upload.Enabled = CanUpload;
         _toggleApproval.Enabled = !locked;
         _reject.Enabled = !locked;
 
@@ -520,9 +520,12 @@ internal sealed class AttendanceProofDialog : Form
         }
         finally
         {
-            _upload.Enabled = !AuthContext.IsCurrentWorkbookReadOnly && !ServerEnvironment.IsOffline;
+            _upload.Enabled = CanUpload;
         }
     }
+
+    /// <summary>No-replace rule: upload is only offered while the row has no proof photo yet.</summary>
+    private bool CanUpload => !AuthContext.IsCurrentWorkbookReadOnly && !ServerEnvironment.IsOffline && !ScheduleFilesCoordinator.HasProof(_entry);
 
     private void ShowError(string title, Exception ex)
     {

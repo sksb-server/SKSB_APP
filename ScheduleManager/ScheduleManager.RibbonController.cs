@@ -59,9 +59,13 @@ public class RibbonController : ManagerRibbonBase
                           getScreentip='GetCustomScreentip' getSupertip='GetCustomSupertip' />
                 </group>
                 <group id='grpScheduleBoard' getLabel='GetCustomLabel'>
-                  <button id='btnPrintSchedule' getLabel='GetCustomLabel' size='large' imageMso='FilePrintPreview' onAction='OnPrintScheduleClicked'
-                          getScreentip='GetCustomScreentip'
-                          getSupertip='GetCustomSupertip' />
+                  <menu id='mnuPrintSchedule' getLabel='GetCustomLabel' size='large' imageMso='FilePrintPreview'
+                        getScreentip='GetCustomScreentip' getSupertip='GetCustomSupertip'>
+                    <button id='btnPrintPlannedSchedule' getLabel='GetCustomLabel' imageMso='FilePrintPreview' onAction='OnPrintPlannedScheduleClicked'
+                            getScreentip='GetCustomScreentip' getSupertip='GetCustomSupertip' />
+                    <button id='btnPrintRecordSchedule' getLabel='GetCustomLabel' imageMso='FilePrint' onAction='OnPrintRecordScheduleClicked'
+                            getScreentip='GetCustomScreentip' getSupertip='GetCustomSupertip' />
+                  </menu>
                   <button id='btnStageStore' getLabel='GetCustomLabel' size='large' imageMso='GroupSmartArtQuickStyles' onAction='OnStageStoreWorkersClicked'
                           getEnabled='GetEditActionEnabled'
                           getScreentip='GetCustomScreentip'
@@ -102,7 +106,13 @@ public class RibbonController : ManagerRibbonBase
         ExcelAsyncUtil.QueueAsMacro(() => SheetMapper.GoToDate(DateOnly.FromDateTime(DateTime.Today)));
 
     public void OnPrintScheduleClicked(IRibbonControl control) =>
-        ExcelAsyncUtil.QueueAsMacro(() => BoardPrinter.ExportPrintableSchedulePdf());
+        ExcelAsyncUtil.QueueAsMacro(() => BoardPrinter.ExportPrintableSchedulePdf(SchedulePrintMode.Planned));
+
+    public void OnPrintPlannedScheduleClicked(IRibbonControl control) =>
+        ExcelAsyncUtil.QueueAsMacro(() => BoardPrinter.ExportPrintableSchedulePdf(SchedulePrintMode.Planned));
+
+    public void OnPrintRecordScheduleClicked(IRibbonControl control) =>
+        ExcelAsyncUtil.QueueAsMacro(() => BoardPrinter.ExportPrintableSchedulePdf(SchedulePrintMode.Record));
 
     public void OnStageStoreWorkersClicked(IRibbonControl _) =>
         ExcelAsyncUtil.QueueAsMacro(() => SheetMapper.StageUnassignedWorkersOnBoard());
@@ -119,7 +129,8 @@ public class RibbonController : ManagerRibbonBase
         AiCommand("schedule.today", "Go to Today", "schedule", AiCommandTier.Safe, "Go to today's schedule.", ManagerAccessLevel.ReadOnly, () => OnTodayClicked(null!)),
         AiCommand("schedule.next_day", "Next Day", "schedule", AiCommandTier.Safe, "Go to the next schedule day.", ManagerAccessLevel.ReadOnly, () => OnNextDayClicked(null!)),
         AiCommand("schedule.check_in_sites", "Check In Sites", "schedule", AiCommandTier.Safe, "Check in the scheduled sites.", ManagerAccessLevel.ReadOnly, () => OnCheckInSitesClicked(null!)),
-        AiCommand("schedule.print", "Print Schedule", "schedule", AiCommandTier.Confirm, "Print the schedule.", ManagerAccessLevel.ReadOnly, () => OnPrintScheduleClicked(null!)),
+        AiCommand("schedule.print", "Print Schedule", "schedule", AiCommandTier.Confirm, "Print the Planned Schedule (1-page Day Work PDF).", ManagerAccessLevel.ReadOnly, () => OnPrintPlannedScheduleClicked(null!)),
+        AiCommand("schedule.print_record", "Print Full Record", "schedule", AiCommandTier.Confirm, "Print the Full Record schedule (Project and Duty with Night Work PDF).", ManagerAccessLevel.ReadOnly, () => OnPrintRecordScheduleClicked(null!)),
         AiCommand("schedule.stage_store", "Stage Store", "schedule", AiCommandTier.Confirm, "Stage store items for the schedule.", ManagerAccessLevel.Edit, () => OnStageStoreWorkersClicked(null!)),
         AiCommand("schedule.push_telegram", "Push Schedule to Telegram", "schedule", AiCommandTier.HighImpact, "Send the schedule to workers via Telegram.", ManagerAccessLevel.Edit, () => OnPushTelegramScheduleClicked(null!), requireOnline: true),
     });

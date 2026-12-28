@@ -113,22 +113,6 @@ internal static class ScheduleMatchEngine
                 : "Vehicle Fit: +0 / 15");
         }
 
-        // Preferred shift (10)
-        if (pref == null || pref.PreferredShift == Shifts.None)
-        {
-            score += 6;
-            lines?.Add("Preferred Shift: +6 / 10 (no preference)");
-        }
-        else if (BandOf(pref.PreferredShift) == slot.Band)
-        {
-            score += 10;
-            lines?.Add($"Preferred Shift: +10 / 10 ({slot.Band})");
-        }
-        else
-        {
-            lines?.Add($"Preferred Shift: +0 / 10 (prefers {BandOf(pref.PreferredShift)})");
-        }
-
         // Rest day (10)
         if (pref != null && pref.RestDayPreference != Days.None && ToDays(slot.Date.DayOfWeek) == pref.RestDayPreference)
         {
@@ -168,6 +152,9 @@ internal static class ScheduleMatchEngine
             score += 5;
             lines?.Add("Availability: +5 / 5");
         }
+
+        // Raw max is 90 (shift preference removed); rescale so a perfect match is still 100.
+        score *= 100.0 / 90.0;
 
         // Multi-project decay
         double load = sameShiftCount + (0.5 * otherShiftCount);

@@ -62,6 +62,30 @@ internal static partial class SheetMapper
         }
     }
 
+    internal const string WorkConfirmationsTableName = "WorkConfirmationsTable";
+    private static readonly string[] WorkConfirmationsAliases = { "Work Confirmations", "Work Confirmation", "Confirmations" };
+
+    private static DateOnly? _confirmDate;
+    private static IReadOnlyDictionary<long, WorkConfirmStatus>? _confirmByStaffId;
+
+    /// <summary>Work confirmations of the cached date by staff, or null when <paramref name="date"/> is not the cached date.</summary>
+    internal static IReadOnlyDictionary<long, WorkConfirmStatus>? WorkConfirmationsFor(DateOnly date) =>
+        _confirmDate == date ? _confirmByStaffId : null;
+
+    /// <summary>Caches the date's confirmations for the rollup and writes <c>WorkConfirmationsTable</c> when the optional sheet exists (no-op otherwise).</summary>
+    private static void PopulateWorkConfirmations(object wbObj, ScheduleRecord record)
+    {
+        _confirmDate = record.DailyScheduleDate;
+        _confirmByStaffId = record.WorkConfirmations.GroupBy(w => w.StaffID).ToDictionary(g => g.Key, g => g.First().Status);
+        try
+        {
+            dynamic? sheet = SheetMapperHelper.ResolveSheetSafely(wbObj, WorkConfirmationsAliases, "Work Confirmations");
+            if (sheet == null || !SheetMapperHelper.HasListObject(sheet, WorkConfirmationsTableName)) return;
+            TableMapper.PopulateTableSafe<DailyWorkConfirmation>((object)sheet!, WorkConfirmationsTableName, record.WorkConfirmations.OrderBy(w => w.StaffName).ToList());
+        }
+        catch (Exception ex) { AppLogger.Warn($"[ScheduleManager] WorkConfirmationsTable populate skipped: {ex.Message}"); }
+    }
+
     /// <summary>Optional sheet holding <c>PublicHolidaysTable</c>; absent in older templates (read reports <c>sheetPresent = false</c>).</summary>
     internal static readonly string[] PublicHolidaysAliases = { "Public Holidays", "Public Holiday", "Holidays" };
     private const string PublicHolidaysTableName = "PublicHolidaysTable";
@@ -105,6 +129,18 @@ internal static partial class SheetMapper
 
     internal static readonly string[] EntriesAliases = { "Attendance Entries", "Attendance_Entries" };
     internal const string EntriesTableName = "AttendanceEntriesTable";
+
+    private static List<AttendanceEntry> SortEntries(IEnumerable<AttendanceEntry> source)
+    {
+        var list = source.ToList();
+        foreach (var e in list) e.StaffName = Roster.NameOf(e.StaffID, e.StaffName);
+        return list
+            .OrderBy(e => ApprovalGuard.ReviewState(e) == RowApproval.Pending ? 0 : 1)
+            .ThenBy(e => e.StaffName ?? string.Empty, StringComparer.OrdinalIgnoreCase)
+            .ThenByDescending(e => e.Date)
+            .ThenByDescending(e => e.Time)
+            .ToList();
+    }
 
     /// <summary>Day Start Time parameter: working-day boundary; punches before it belong to the previous working day.</summary>
     internal const string DayStartCell = "C2";
@@ -473,7 +509,7 @@ internal static partial class SheetMapper
                 .Where(e => DeviceSyncManager.IsInWorkingDay(e.Date, e.Time, date.Value, record.DayStartTime, record.NextDayStartTime)).ToList();
             ApplyCachedPayrollCalendar(record);
             record.WorkerAttendance = AttendanceRollupService.Run(date.Value, punchesForDate, record.Projects, record.WorkerAttendance, record.DayStartTime, record.LateCutOffTime, record.OTStartTime, record.NextDayStartTime,
-                LeavesFor(date.Value));
+                LeavesFor(date.Value), null, WorkConfirmationsFor(date.Value));
 
             return (record, errors, warnings);
         }
@@ -731,7 +767,7 @@ internal static partial class SheetMapper
             var punchesForDate = record.AttendanceEntries
                 .Where(e => DeviceSyncManager.IsInWorkingDay(e.Date, e.Time, date, record.DayStartTime, record.NextDayStartTime)).ToList();
             record.WorkerAttendance = AttendanceRollupService.Run(date, punchesForDate, record.Projects, record.WorkerAttendance, record.DayStartTime, record.LateCutOffTime, record.OTStartTime, record.NextDayStartTime,
-                LeavesFor(date));
+                LeavesFor(date), null, WorkConfirmationsFor(date));
             AppLogger.Info($"[ScheduleManager] Proceed with Save: staged {staged} unaccounted worker(s) into Store staging slots.");
         }
         catch (Exception ex)
@@ -1103,6 +1139,7 @@ internal static partial class SheetMapper
                 }
                 PopulateDailyDispatchRules(wbObj, record.DailyDispatchRules);
                 PopulatePublicHolidays(wbObj, record.PublicHolidays);
+                PopulateWorkConfirmations(wbObj, record);
 
                 // The loaded date's day start / cut-off / OT start go on the sheet first so Reload (and the rollup below) use them.
                 if (attendanceSheet != null) WriteAttendanceParameters((object)attendanceSheet!, record.DayStartTime, record.LateCutOffTime, record.OTStartTime);
@@ -1138,11 +1175,9 @@ internal static partial class SheetMapper
                     LeavesFor(date), IsHolidayFor(date));
                 if (adminAutoEntries.Count > 0) record.AttendanceEntries.AddRange(adminAutoEntries);
 
-                var entries = record.AttendanceEntries
-                    .OrderByDescending(e => e.Date).ThenByDescending(e => e.Time).ToList();
+                var entries = SortEntries(record.AttendanceEntries);
                 var dayEntries = entries
                     .Where(e => DeviceSyncManager.IsInWorkingDay(e.Date, e.Time, date, BoardContext.DayStartTime, BoardContext.NextDayStartTime)).ToList();
-                foreach (var e in entries) e.StaffName = Roster.NameOf(e.StaffID, e.StaffName);
                 _loadedEntryFingerprints = baselineOverride == null
                     ? new HashSet<string>(entries.Select(EntryFingerprint), StringComparer.Ordinal)
                     : new HashSet<string>(baselineOverride.ServerEntries.Concat(adminAutoEntries).Select(EntryFingerprint), StringComparer.Ordinal);
@@ -1152,8 +1187,10 @@ internal static partial class SheetMapper
                     ScheduleFilesCoordinator.RememberServerEntries(entries);
                     ClearTableFilter(entriesSheet, EntriesTableName);
                     TableMapper.PopulateTableSafe<AttendanceEntry>((object)entriesSheet!, EntriesTableName, entries);
-                    ApplyDateFilter(entriesSheet, EntriesTableName, date);
-                    ScheduleFilesCoordinator.StyleProofColumn(entriesSheet);
+                    using (AppLogger.Scope($"ApplyDateFilter({date:yyyy-MM-dd})"))
+                        ApplyDateFilter(entriesSheet, EntriesTableName, date);
+                    using (AppLogger.Scope("StyleProofColumn"))
+                        ScheduleFilesCoordinator.StyleProofColumn(entriesSheet);
                 }
 
                 LoadingOverlay.Report("Rendering daily schedule board...");
@@ -1165,16 +1202,21 @@ internal static partial class SheetMapper
                     StageUnassignedWorkersIntoSlots(date, record.Projects, record.AttendanceEntries, record.Preferences);
                     autoStagedKeys.AddRange(record.Projects.Select(SlotKey));
                 }
-                RenderBoards((object)board!, (object?)dutyBoard, date, record.Projects, dayEntries);
-                var rendered = CaptureRenderedBaseline((object)board!, (object?)dutyBoard, date, autoStagedKeys, baselineOverride);
+                using (AppLogger.Scope($"RenderBoards({date:yyyy-MM-dd}, slots={record.Projects.Count})"))
+                    RenderBoards((object)board!, (object?)dutyBoard, date, record.Projects, dayEntries);
+                List<DailyProjectSchedule> rendered;
+                using (AppLogger.Scope("CaptureRenderedBaseline"))
+                    rendered = CaptureRenderedBaseline((object)board!, (object?)dutyBoard, date, autoStagedKeys, baselineOverride);
 
                 if (attendanceSheet != null)
                 {
                     LoadingOverlay.Report("Rolling up daily attendances...");
-                    var rows = AttendanceRollupService.Run(date,
-                        dayEntries,
-                        record.Projects, record.WorkerAttendance, BoardContext.DayStartTime, BoardContext.LateCutOff, BoardContext.OTStartTime, BoardContext.NextDayStartTime,
-                        LeavesFor(date), ScheduleBoardMapper.GetAutoAddedWorkerKeys());
+                    List<DailyWorkerAttendance> rows;
+                    using (AppLogger.Scope($"AttendanceRollupService.Run({date:yyyy-MM-dd})"))
+                        rows = AttendanceRollupService.Run(date,
+                            dayEntries,
+                            record.Projects, record.WorkerAttendance, BoardContext.DayStartTime, BoardContext.LateCutOff, BoardContext.OTStartTime, BoardContext.NextDayStartTime,
+                            LeavesFor(date), ScheduleBoardMapper.GetAutoAddedWorkerKeys(), WorkConfirmationsFor(date));
                     WriteAttendanceRows(attendanceSheet, rows, record.Projects, date, dayEntries);
                 }
 
@@ -1473,7 +1515,16 @@ internal static partial class SheetMapper
     private static void WriteAttendanceRows(dynamic attendanceSheet, List<DailyWorkerAttendance> rows, IReadOnlyList<DailyProjectSchedule> slots,
         DateOnly date, IReadOnlyList<AttendanceEntry> dayEntries)
     {
-        foreach (var r in rows) r.StaffName = Roster.NameOf(r.StaffID, r.StaffName);
+        foreach (var r in rows)
+        {
+            r.StaffName = Roster.NameOf(r.StaffID, r.StaffName);
+            r.Department = Roster.DepartmentOf(r.StaffID, r.Department);
+        }
+        rows = rows
+            .OrderBy(r => r.Department, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(r => r.StaffName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(r => r.StaffID)
+            .ToList();
         TableMapper.PopulateTableSafe<DailyWorkerAttendance>((object)attendanceSheet!, MasterTableName, rows);
         try { GreyOffBoardPlannedProjects(attendanceSheet, rows, slots); }
         catch (Exception ex) { AppLogger.Warn($"[ScheduleManager] Planned Projects greying failed: {ex.Message}"); }
@@ -1722,8 +1773,7 @@ internal static partial class SheetMapper
                     if (adminAutoEntries.Count > 0)
                     {
                         entries.AddRange(adminAutoEntries);
-                        entries = entries.OrderByDescending(e => e.Date).ThenByDescending(e => e.Time).ToList();
-                        foreach (var e in entries) e.StaffName = Roster.NameOf(e.StaffID, e.StaffName);
+                        entries = SortEntries(entries);
                         ClearTableFilter(entriesSheet, EntriesTableName);
                         TableMapper.PopulateTableSafe<AttendanceEntry>((object)entriesSheet!, EntriesTableName, entries);
                         ApplyDateFilter(entriesSheet, EntriesTableName, date.Value);
@@ -1746,7 +1796,7 @@ internal static partial class SheetMapper
                     var rows = AttendanceRollupService.Run(date.Value,
                         dayEntries,
                         slots, existing, BoardContext.DayStartTime, BoardContext.LateCutOff, BoardContext.OTStartTime, BoardContext.NextDayStartTime,
-                        LeavesFor(date.Value), ScheduleBoardMapper.GetAutoAddedWorkerKeys());
+                        LeavesFor(date.Value), ScheduleBoardMapper.GetAutoAddedWorkerKeys(), WorkConfirmationsFor(date.Value));
                     if (Signature(rows) != Signature(existing)) WriteAttendanceRows(attendanceSheet, rows, slots, date.Value, dayEntries);
                     else
                     {
@@ -1774,7 +1824,7 @@ internal static partial class SheetMapper
 
     private static string Signature(IEnumerable<DailyWorkerAttendance> rows) =>
         string.Join("|", rows.OrderBy(r => r.StaffID).Select(r =>
-            $"{r.StaffID}:{r.AttendanceStatus}:{r.ClockInTime:HH:mm}:{r.ClockOutTime:HH:mm}:{r.ClockInDisplayFormat}:{r.ClockOutDisplayFormat}:{r.ClockInIsFallback}:{r.ClockOutIsFallback}:{r.ProjectCheckIns}:{r.PlannedProjects}:{r.RegularShift}:{r.AdditionalShifts}:{r.OTHours}:{r.AdditionalOTHours}:{r.TotalFlattenedHours}:{r.IsAllocated}"));
+            $"{r.StaffID}:{r.Department}:{r.AttendanceStatus}:{r.ClockInTime:HH:mm}:{r.ClockOutTime:HH:mm}:{r.ClockInDisplayFormat}:{r.ClockOutDisplayFormat}:{r.ClockInIsFallback}:{r.ClockOutIsFallback}:{r.ProjectCheckIns}:{r.PlannedProjects}:{r.RegularShift}:{r.AdditionalShifts}:{r.OTHours}:{r.AdditionalOTHours}:{r.TotalFlattenedHours}:{r.IsAllocated}"));
 
     internal static void QueueRefresh(bool reloadContext, bool rollup)
     {
@@ -2385,9 +2435,8 @@ internal static partial class SheetMapper
             unknown += result.UnknownStaff;
             if (added == 0 && removedExistingDuplicates == 0) { ApplyDateFilter(entriesSheet, EntriesTableName, day); return; }
 
-            var all = clean.Concat(result.NewEntries).OrderByDescending(e => e.Date).ThenByDescending(e => e.Time).ToList();
             ServerSyncCommands.SyncLookupLists(day);
-            foreach (var e in all) e.StaffName = Roster.NameOf(e.StaffID, e.StaffName);
+            var all = SortEntries(clean.Concat(result.NewEntries));
             ClearTableFilter(entriesSheet, EntriesTableName);
             TableMapper.PopulateTableSafe<AttendanceEntry>((object)entriesSheet!, EntriesTableName, all);
             ApplyDateFilter(entriesSheet, EntriesTableName, day);
@@ -2449,9 +2498,8 @@ internal static partial class SheetMapper
                 return;
             }
 
-            var all = clean.Concat(toAdd).OrderByDescending(e => e.Date).ThenByDescending(e => e.Time).ToList();
             ServerSyncCommands.SyncLookupLists(selectedDate);
-            foreach (var e in all) e.StaffName = Roster.NameOf(e.StaffID, e.StaffName);
+            var all = SortEntries(clean.Concat(toAdd));
             ClearTableFilter(entriesSheet, EntriesTableName);
             TableMapper.PopulateTableSafe<AttendanceEntry>((object)entriesSheet!, EntriesTableName, all);
             ApplyDateFilter(entriesSheet, EntriesTableName, selectedDate);

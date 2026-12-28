@@ -49,6 +49,8 @@ public class RibbonController : ManagerRibbonBase
                           getScreentip='GetCustomScreentip'
                           getSupertip='GetCustomSupertip'
                           onAction='OnPushStaffToTerminalClicked' />
+                </group>
+                <group id='grpStaffTelegram' getLabel='GetCustomLabel'>
                   <button id='btnSendTelegramInvite'
                           getEnabled='GetEditActionEnabled'
                           getLabel='GetCustomLabel'
@@ -76,15 +78,16 @@ public class RibbonController : ManagerRibbonBase
     public static void OnHotKeySave() => Events.RunHotKeySave();
 
     // =========================================================================
-    // 3. THUMBPRINT TERMINAL PUSH CALLBACK
+    // 3. AI COMMANDS & CUSTOM RIBBON CALLBACKS
     // =========================================================================
     protected override void RegisterCustomAiCommands() => AiCommandRegistry.RegisterRange(new[]
     {
-        AiCommand("staff.push_terminal", "Push to Terminal", "staff", AiCommandTier.HighImpact, "Push staff data to the attendance terminal.", ManagerAccessLevel.Edit,
+        AiCommand("staff.push_terminal", "Push to Terminal", "staff", AiCommandTier.HighImpact, "Map active staff to thumbprint terminal UIDs and push updated IDs and names.", ManagerAccessLevel.Edit,
             () => ExcelAsyncUtil.QueueAsMacro(() => OnPushStaffToTerminalClicked(null!)), requireOnline: true),
         AiCommand("staff.send_telegram_invite", "Send Telegram Invite", "staff", AiCommandTier.HighImpact, "Send Telegram bot invites to the selected staff.", ManagerAccessLevel.Edit,
             () => ExcelAsyncUtil.QueueAsMacro(() => OnSendTelegramInviteClicked(null!)), requireOnline: true),
     });
+
     public void OnPushStaffToTerminalClicked(IRibbonControl control)
     {
         if (AuthContext.IsCurrentWorkbookReadOnly) return;

@@ -12,12 +12,14 @@ using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
 
+internal enum SchedulePrintMode { Planned, Record }
+
 internal static class BoardPrinter
 {
     // =========================================================================
     // 1. PDF EXPORT (interactive Ribbon)
     // =========================================================================
-    internal static void ExportPrintableSchedulePdf()
+    internal static void ExportPrintableSchedulePdf(SchedulePrintMode mode = SchedulePrintMode.Planned)
     {
         string? pdfPath = null;
         try
@@ -41,9 +43,14 @@ internal static class BoardPrinter
                 ?? DateOnly.FromDateTime(DateTime.Today);
 
             Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "SKSB_Print"));
-            pdfPath = Path.Combine(Path.GetTempPath(), "SKSB_Print", $"Schedule_{date:yyyy-MM-dd}_{DateTime.Now:HHmmss}.pdf");
+            string prefix = mode == SchedulePrintMode.Record ? "Schedule_Record" : "Schedule_Planned";
+            pdfPath = Path.Combine(Path.GetTempPath(), "SKSB_Print", $"{prefix}_{date:yyyy-MM-dd}_{DateTime.Now:HHmmss}.pdf");
 
-            if (!TryExportCombinedSchedulePdf(wbObj, projectBoard, dutyBoard, pdfPath, true, out string? error))
+            string? error;
+            bool ok = mode == SchedulePrintMode.Record
+                ? TryExportFullRecordSchedulePdf(wbObj, projectBoard, dutyBoard, pdfPath, true, out error)
+                : TryExportCombinedSchedulePdf(wbObj, projectBoard, dutyBoard, pdfPath, true, out error);
+            if (!ok)
                 throw new InvalidOperationException(string.IsNullOrWhiteSpace(error)
                     ? "The schedule PDF could not be generated."
                     : $"The schedule PDF could not be generated.\n{error}");
@@ -52,7 +59,9 @@ internal static class BoardPrinter
             try { ArchiveCurrentBoardsToServerFiles(date); }
             catch (Exception archiveEx) { AppLogger.Warn($"[BoardPrinter] Schedule PDF archive skipped: {archiveEx.Message}"); }
             AppLogger.Info($"[BoardPrinter] Exported schedule PDF: {pdfPath}");
-            SheetOperations.ShowStatusConfirmation($"Schedule PDF opened ({date:dd MMM yyyy}).");
+            SheetOperations.ShowStatusConfirmation(mode == SchedulePrintMode.Record
+                ? $"Full record schedule PDF opened ({date:dd MMM yyyy})."
+                : $"Planned schedule PDF opened ({date:dd MMM yyyy}).");
         }
         catch (Exception ex)
         {
@@ -86,11 +95,18 @@ internal static class BoardPrinter
         if (expectedDate.HasValue && date != expectedDate.Value) return;
 
         string tempDir = Path.Combine(Path.GetTempPath(), "SKSB_Print", "Archive_" + Guid.NewGuid().ToString("N"));
-        string fileName = $"Schedule_{date:yyyy-MM-dd}.pdf";
-        string localPdfPath = Path.Combine(tempDir, fileName);
         Directory.CreateDirectory(tempDir);
 
-        if (!TryExportCombinedSchedulePdf((object)wb, (object?)projectBoard, (object?)dutyBoard, localPdfPath))
+        var filesToUpload = new List<(string Path, string FileName)>();
+        string plannedName = $"Schedule_Planned_{date:yyyy-MM-dd}.pdf";
+        string recordName = $"Schedule_Record_{date:yyyy-MM-dd}.pdf";
+        string plannedPath = Path.Combine(tempDir, plannedName);
+        string recordPath = Path.Combine(tempDir, recordName);
+        if (TryExportCombinedSchedulePdf((object)wb, (object?)projectBoard, (object?)dutyBoard, plannedPath))
+            filesToUpload.Add((plannedPath, plannedName));
+        if (TryExportFullRecordSchedulePdf((object)wb, (object?)projectBoard, (object?)dutyBoard, recordPath))
+            filesToUpload.Add((recordPath, recordName));
+        if (filesToUpload.Count == 0)
         {
             try { Directory.Delete(tempDir, true); } catch { }
             return;
@@ -101,9 +117,9 @@ internal static class BoardPrinter
             try
             {
                 string targetFolder = $"ScheduleSheets/{date:yyyy}/{date:yyyy-MM}/{date:yyyy-MM-dd}";
-                await FileTreeClient.UploadFilesAsync("schedule", new[] { (localPdfPath, fileName) },
+                await FileTreeClient.UploadFilesAsync("schedule", filesToUpload,
                     targetFolder: targetFolder, autoEvaluate: false, replaceExisting: true).ConfigureAwait(false);
-                AppLogger.Info($"[BoardPrinter] Archived {fileName} to {targetFolder}.");
+                AppLogger.Info($"[BoardPrinter] Archived {string.Join(", ", filesToUpload.Select(f => f.FileName))} to {targetFolder}.");
                 ExcelAsyncUtil.QueueAsMacro(() => { try { FileTreeTaskPaneManager.RefreshActiveIfVisible(); } catch { } });
             }
             catch (Exception ex)
@@ -183,19 +199,14 @@ internal static class BoardPrinter
             int nextRow = 1;
             if (includeProject)
             {
-                bool dayData = projSlots.Any(s => s.Shift == Shifts.Morning);
-                bool nightData = projSlots.Any(s => s.Shift == Shifts.Night);
-                int lastRow = nightData ? 34 : 18;
+                const int lastRow = 18;
                 CopyRangeValuesAndFormats(xlApp, projectBoardObj!, 1, lastRow, copyLastCol, tempWs, 1);
-                if (!dayData && nightData) try { tempWs.Rows["4:19"].Hidden = true; } catch { }
                 nextRow = lastRow + 1;
             }
 
             if (includeDuty)
             {
-                bool dayData = dutySlots.Any(s => s.Shift == Shifts.Morning);
-                bool nightData = dutySlots.Any(s => s.Shift == Shifts.Night);
-                int lastRow = nightData ? 34 : 18;
+                const int lastRow = 18;
                 if (includeProject)
                 {
                     try { tempWs.Rows[nextRow].RowHeight = 8; } catch { }
@@ -216,13 +227,11 @@ internal static class BoardPrinter
                     catch (Exception ex) { AppLogger.Warn($"[BoardPrinter] Duty banner failed: {ex.Message}"); }
                     int dutyDestStart = bannerRow + 1;
                     CopyRangeValuesAndFormats(xlApp, dutyBoardObj!, 4, lastRow, copyLastCol, tempWs, dutyDestStart);
-                    if (!dayData && nightData) try { tempWs.Rows[$"{dutyDestStart}:{dutyDestStart + 15}"].Hidden = true; } catch { }
                     nextRow = dutyDestStart + (lastRow - 4) + 1;
                 }
                 else
                 {
                     CopyRangeValuesAndFormats(xlApp, dutyBoardObj!, 1, lastRow, copyLastCol, tempWs, 1);
-                    if (!dayData && nightData) try { tempWs.Rows["4:19"].Hidden = true; } catch { }
                     nextRow = lastRow + 1;
                 }
             }
@@ -275,6 +284,135 @@ internal static class BoardPrinter
         {
             if (originalActiveSheet != null) try { ((dynamic)originalActiveSheet).Activate(); } catch { }
             if (tempWs != null) try { tempWs.Delete(); } catch { }
+            state?.Restore();
+            state?.Dispose();
+        }
+        return File.Exists(outputPdfPath);
+    }
+
+    /// <summary>
+    /// Full Record: one temp sheet per printable board (Project, then Duty), each with Day + Night Work rows 1..34 and no
+    /// Staff Leaves table, exported together as one multi-page A4 landscape PDF. Silent; failures are logged.
+    /// </summary>
+    internal static bool TryExportFullRecordSchedulePdf(object wbObj, object? projectBoardObj, object? dutyBoardObj, string outputPdfPath, bool includeEmptyPrimary = false)
+        => TryExportFullRecordSchedulePdf(wbObj, projectBoardObj, dutyBoardObj, outputPdfPath, includeEmptyPrimary, out _);
+
+    internal static bool TryExportFullRecordSchedulePdf(object wbObj, object? projectBoardObj, object? dutyBoardObj, string outputPdfPath, bool includeEmptyPrimary, out string? error)
+    {
+        error = null;
+        dynamic xlApp = ExcelDnaUtil.Application;
+        dynamic wb = wbObj;
+        object? originalActiveSheet = null;
+        var tempSheets = new List<dynamic>();
+        ExcelPrintState? state = null;
+        try
+        {
+            DateOnly? projDate = projectBoardObj != null ? ScheduleBoardMapper.ReadDate(projectBoardObj) : null;
+            DateOnly? dutyDate = dutyBoardObj != null ? ScheduleBoardMapper.ReadDate(dutyBoardObj) : null;
+            DateOnly date = projDate ?? dutyDate ?? DateOnly.FromDateTime(DateTime.Today);
+
+            var projSlots = projectBoardObj != null
+                ? ScheduleBoardMapper.Read(projectBoardObj, projDate ?? date) : new List<DailyProjectSchedule>();
+            var dutySlots = dutyBoardObj != null
+                ? ScheduleBoardMapper.Read(dutyBoardObj, dutyDate ?? date) : new List<DailyProjectSchedule>();
+
+            bool includeProject = projectBoardObj != null && projSlots.Any(HasPrintableProjectContent);
+            bool includeDuty = dutyBoardObj != null && dutySlots.Any(HasPrintableDutyContent);
+            if (includeEmptyPrimary && !includeProject && !includeDuty)
+            {
+                if (projectBoardObj != null) includeProject = true;
+                else if (dutyBoardObj != null) includeDuty = true;
+            }
+            if (!includeProject && !includeDuty) return false;
+
+            string? dir = Path.GetDirectoryName(outputPdfPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            try { if (File.Exists(outputPdfPath)) File.Delete(outputPdfPath); } catch { }
+
+            Arrow.HideAll();
+            try { originalActiveSheet = wb.ActiveSheet; } catch { }
+            state = new ExcelPrintState(xlApp, wb);
+            state.Freeze();
+
+            var boards = new List<(object Board, int SlotCount)>();
+            if (includeProject)
+                boards.Add((projectBoardObj!, Math.Max(1, projSlots.Count > 0 ? projSlots.Max(s => s.SlotIndex) + 1 : 1)));
+            if (includeDuty)
+                boards.Add((dutyBoardObj!, Math.Max(1, dutySlots.Count > 0 ? dutySlots.Max(s => s.SlotIndex) + 1 : 1)));
+
+            foreach (var (board, slotCount) in boards)
+            {
+                int copyLastCol = ScheduleBoardMapper.SlotColumn(slotCount - 1) + 3;
+                int printLastCol = ScheduleBoardMapper.SlotColumn(slotCount - 1) + 1;
+
+                dynamic ws = wb.Worksheets.Add(Type.Missing, wb.Worksheets[wb.Worksheets.Count]);
+                tempSheets.Add(ws);
+                try { ws.Name = "__SKSB_Print_" + Guid.NewGuid().ToString("N")[..8]; } catch { }
+
+                for (int c = 1; c <= copyLastCol; c++)
+                {
+                    try
+                    {
+                        double w = (double)((dynamic)board).Columns[c].ColumnWidth;
+                        if (w > 0) ws.Columns[c].ColumnWidth = w;
+                    }
+                    catch { }
+                }
+
+                CopyRangeValuesAndFormats(xlApp, board, 1, 34, copyLastCol, ws, 1);
+
+                for (int slot = 0; slot < slotCount; slot++)
+                {
+                    try { ws.Columns[ScheduleBoardMapper.SlotColumn(slot) + 2].Hidden = true; } catch { }
+                    try { ws.Columns[ScheduleBoardMapper.SlotColumn(slot) + 3].Hidden = true; } catch { }
+                }
+
+                try { xlApp.PrintCommunication = false; } catch { }
+                try
+                {
+                    dynamic ps = ws.PageSetup;
+                    ps.PrintArea = $"$A$1:${ScheduleBoardMapper.ColumnLetter(printLastCol)}34";
+                    ps.Orientation = 2;
+                    ps.PaperSize = 9;
+                    ps.Zoom = false;
+                    ps.FitToPagesWide = 1;
+                    ps.FitToPagesTall = 1;
+                    ps.CenterHorizontally = true;
+                    ps.CenterVertically = false;
+                    ps.PrintComments = -4142;
+                    ps.LeftMargin = xlApp.InchesToPoints(0.3);
+                    ps.RightMargin = xlApp.InchesToPoints(0.3);
+                    ps.TopMargin = xlApp.InchesToPoints(0.35);
+                    ps.BottomMargin = xlApp.InchesToPoints(0.35);
+                    ps.HeaderMargin = xlApp.InchesToPoints(0.2);
+                    ps.FooterMargin = xlApp.InchesToPoints(0.2);
+                }
+                finally
+                {
+                    try { xlApp.PrintCommunication = true; } catch { }
+                }
+            }
+
+            // Group-select the temp sheets so one export yields a multi-page PDF.
+            tempSheets[0].Select(true);
+            for (int i = 1; i < tempSheets.Count; i++)
+                try { tempSheets[i].Select(false); } catch { }
+
+            dynamic active = xlApp.ActiveSheet;
+            active.ExportAsFixedFormat(0, outputPdfPath, 0, true, false, Type.Missing, Type.Missing, false);
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            AppLogger.Warn($"[BoardPrinter] Full record schedule PDF export failed: {ex}");
+        }
+        finally
+        {
+            // Ungroup/restore the original sheet before deleting temp sheets.
+            if (originalActiveSheet != null) try { ((dynamic)originalActiveSheet).Select(true); } catch { }
+            foreach (var ws in tempSheets)
+                try { ws.Delete(); } catch { }
+            if (originalActiveSheet != null) try { ((dynamic)originalActiveSheet).Activate(); } catch { }
             state?.Restore();
             state?.Dispose();
         }

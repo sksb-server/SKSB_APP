@@ -416,6 +416,8 @@ public static class LocalizationTextMatcher
             Ctl("ribbon.support.dictionary"), Ctl("language"))),
         new("grpThumbprintTerminal", null, Flat(
             "ribbon.custom.grpThumbprintTerminal.label", Ctl("ribbon.custom.btnPushStaffToTerminal"))),
+        new("grpStaffTelegram", null, Flat(
+            "ribbon.custom.grpStaffTelegram.label", Ctl("ribbon.custom.btnSendTelegramInvite"))),
         new("grpFuelImport", null, Flat(
             "ribbon.custom.grpFuelImport.label", Ctl("ribbon.custom.btnToggleFileTree"),
             Ctl("ribbon.custom.btnSortAndHealOdometers"))),

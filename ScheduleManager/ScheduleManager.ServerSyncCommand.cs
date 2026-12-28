@@ -193,7 +193,6 @@ internal static class ServerSyncCommands
         NormList(p.BlacklistedSkills),
         p.PreferredVehicleType.ToString(),
         RowDelta.NormUpperKey(p.DedicatedVehiclePlate),
-        p.PreferredShift.ToString(),
         Math.Max(0, p.MaxDaysPerWeek).ToString(CultureInfo.InvariantCulture),
         p.RestDayPreference.ToString(),
         StoreStaging.NormalizeHomeStore(p.HomeStore));
@@ -636,6 +635,11 @@ internal static class ServerSyncCommands
         foreach (var e in record.AttendanceEntries) e.StaffName = Roster.NameOf(e.StaffID, e.StaffName);
         foreach (var a in record.WorkerAttendance) a.StaffName = Roster.NameOf(a.StaffID, a.StaffName);
         foreach (var p in record.Preferences) p.StaffName = Roster.NameOf(p.StaffID, p.StaffName);
+        foreach (var w in record.WorkConfirmations)
+        {
+            w.StaffName = Roster.NameOf(w.StaffID, w.StaffName);
+            if (w.ReplacedByStaffID is > 0) w.ReplacedByStaffName = Roster.NameOf(w.ReplacedByStaffID.Value, w.ReplacedByStaffName);
+        }
         foreach (var t in record.Teams)
         {
             if (t.TeamLeaderStaffID > 0) t.TeamLeader = Roster.NameOf(t.TeamLeaderStaffID, t.TeamLeader);
@@ -807,6 +811,27 @@ internal static class ServerSyncCommands
             }
         }
         catch (Exception ex) { AppLogger.Warn($"[{Module}] daily_dispatch_templates load skipped: {ex.Message}"); }
+
+        // Daily work confirmations for this date (read-only; optional "WorkConfirmationsTable").
+        try
+        {
+            foreach (var r in db.Query<dynamic>("SELECT * FROM public.daily_work_confirmations WHERE schedule_date = @D ORDER BY staff_id;", new { D = d }))
+            {
+                DateOnly? cd = Date(r.schedule_date);
+                if (!cd.HasValue) continue;
+                record.WorkConfirmations.Add(new DailyWorkConfirmation
+                {
+                    ScheduleDate = cd.Value,
+                    StaffID = (long)r.staff_id,
+                    Status = Enum.TryParse<WorkConfirmStatus>((string)Text(r.status).Trim(), true, out WorkConfirmStatus st) ? st : WorkConfirmStatus.Pending,
+                    PromptedAt = r.prompted_at is DateTime pa ? pa : null,
+                    RespondedAt = r.responded_at is DateTime ra ? ra : null,
+                    ReplacedByStaffID = r.replaced_by_staff_id is long rb ? rb : null,
+                    EditorNotifiedAt = r.editor_notified_at is DateTime en ? en : null
+                });
+            }
+        }
+        catch (Exception ex) { AppLogger.Warn($"[{Module}] daily_work_confirmations load skipped: {ex.Message}"); }
 
         // Public holidays (optional "Public Holidays" sheet).
         try
@@ -1172,7 +1197,6 @@ internal static class ServerSyncCommands
         BlacklistedSkills = Arr(r.blacklisted_skills),
         PreferredVehicleType = Parse(r.preferred_vehicle_type, VehicleType.None),
         DedicatedVehiclePlate = Text(r.dedicated_vehicle_plate),
-        PreferredShift = Parse(r.preferred_shift, Shifts.None),
         MaxDaysPerWeek = Convert.ToInt32(r.max_days_per_week),
         RestDayPreference = Parse(r.rest_day_preference, Days.None),
         HomeStore = ReadHomeStore(r),

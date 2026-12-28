@@ -760,11 +760,10 @@ public static class AuthRepository
 
         try
         {
-            var pref = conn.QueryFirstOrDefault<(string, string)>(@"
-                SELECT COALESCE(preferred_shift, 'None'), COALESCE(rest_day_preference, 'None')
+            var restPref = conn.QueryFirstOrDefault<string>(@"
+                SELECT COALESCE(rest_day_preference, 'None')
                 FROM worker_preferences WHERE staff_id = @sid", new { sid });
-            if (!string.IsNullOrWhiteSpace(pref.Item1)) snap.PreferredShift = pref.Item1;
-            if (!string.IsNullOrWhiteSpace(pref.Item2)) snap.RestDayPreference = pref.Item2;
+            if (!string.IsNullOrWhiteSpace(restPref)) snap.RestDayPreference = restPref;
         }
         catch (PostgresException) { }
 
@@ -838,7 +837,6 @@ public static class AuthRepository
         string nickname = (req.Nickname ?? string.Empty).Trim();
         string phone = (req.Phone ?? string.Empty).Trim();
         string email = (req.Email ?? string.Empty).Trim();
-        string shift = (req.PreferredShift ?? string.Empty).Trim();
         string restDay = (req.RestDayPreference ?? string.Empty).Trim();
         string nonStaffName = (req.NonStaffDisplayName ?? string.Empty).Trim();
 
@@ -848,9 +846,6 @@ public static class AuthRepository
             throw new ArgumentException(Loc.T("profile.err.phone"));
         if (email.Length > 200 || (email.Length > 0 && !ProfileEmailRx.IsMatch(email)))
             throw new ArgumentException(Loc.T("profile.err.email"));
-        if (shift.Length == 0) shift = "None";
-        if (!Enum.TryParse<SKSB_App.Core.Types.Shifts>(shift, ignoreCase: true, out var shiftEnum) || !Enum.IsDefined(shiftEnum))
-            throw new ArgumentException(Loc.T("profile.err.shift"));
         if (restDay.Length == 0) restDay = "None";
         if (!Enum.TryParse<SKSB_App.Core.Types.Days>(restDay, ignoreCase: true, out var dayEnum) || !Enum.IsDefined(dayEnum))
             throw new ArgumentException(Loc.T("profile.err.restDay"));
@@ -875,11 +870,11 @@ public static class AuthRepository
                 new { nickname, phone, email, sid }, tx);
             if (hasPrefs)
                 conn.Execute(@"
-                    INSERT INTO worker_preferences (staff_id, preferred_shift, rest_day_preference)
-                    VALUES (@sid, @shift, @restDay)
-                    ON CONFLICT (staff_id) DO UPDATE SET preferred_shift = EXCLUDED.preferred_shift,
+                    INSERT INTO worker_preferences (staff_id, rest_day_preference)
+                    VALUES (@sid, @restDay)
+                    ON CONFLICT (staff_id) DO UPDATE SET
                         rest_day_preference = EXCLUDED.rest_day_preference, updated_at = CURRENT_TIMESTAMP",
-                    new { sid, shift = shiftEnum.ToString(), restDay = dayEnum.ToString() }, tx);
+                    new { sid, restDay = dayEnum.ToString() }, tx);
 
             bool langLocked = false;
             if (hasLinks)

@@ -277,6 +277,10 @@ internal static class Roster
     public static string NameOf(long id, string fallback = "") =>
         FindAttendanceStaff(id)?.ShortName is { Length: > 0 } n ? n : fallback;
 
+    /// <summary>Department for a Staff ID; resolves former workers, Office and Admin staff too so past dates keep their department.</summary>
+    public static string DepartmentOf(long id, string fallback = "") =>
+        FindAttendanceStaff(id)?.Department is { Length: > 0 } d ? d : fallback;
+
     public static VehicleInfo? FindVehicle(string? plate)
     {
         EnsureLoaded();

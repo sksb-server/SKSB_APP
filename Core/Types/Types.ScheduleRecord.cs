@@ -185,9 +185,50 @@ public record ScheduleRecord
     /// <summary>Company public holidays (optional "Public Holidays" sheet; <c>public_holidays</c>).</summary>
     public List<PublicHolidayRecord> PublicHolidays { get; set; } = new();
 
+    /// <summary>Daily 8–9 AM Telegram work confirmations for <see cref="DailyScheduleDate"/> (<c>daily_work_confirmations</c>; read-only).</summary>
+    public List<DailyWorkConfirmation> WorkConfirmations { get; set; } = new();
+
     /// <summary>True when the workbook contains the optional "Public Holidays" sheet (prevents older templates from wiping <c>public_holidays</c> on save).</summary>
     [JsonIgnore]
     public bool HasPublicHolidaysSheet { get; set; }
+}
+
+public enum WorkConfirmStatus { Pending, Confirmed, Declined, Missed }
+
+/// <summary>Read-only daily work confirmation (optional "WorkConfirmationsTable"; server-owned by the Telegram bot).</summary>
+[TablePolicy(PrimaryKeyHeader = "Staff ID")]
+[ExcelTable("WorkConfirmationsTable")]
+public record DailyWorkConfirmation
+{
+    [ExcelColumn("Date")]
+    [ColumnFormat(ColumnFormatKind.Date, ZeroBehavior.Blank)]
+    public DateOnly ScheduleDate { get; set; }
+
+    [ExcelColumn("Staff ID")]
+    public long StaffID { get; set; }
+
+    [JsonIgnore]
+    [ExcelColumn("Staff Name")]
+    public string StaffName { get; set; } = string.Empty;
+
+    [ExcelColumn("Status")]
+    public WorkConfirmStatus Status { get; set; } = WorkConfirmStatus.Pending;
+
+    [ExcelColumn("Prompted At")]
+    public DateTime? PromptedAt { get; set; }
+
+    [ExcelColumn("Responded At")]
+    public DateTime? RespondedAt { get; set; }
+
+    [ExcelColumn("Replaced By Staff ID")]
+    public long? ReplacedByStaffID { get; set; }
+
+    [JsonIgnore]
+    [ExcelColumn("Replaced By")]
+    public string ReplacedByStaffName { get; set; } = string.Empty;
+
+    [ExcelColumn("Editor Notified At")]
+    public DateTime? EditorNotifiedAt { get; set; }
 }
 
 [TablePolicy(PrimaryKeyHeader = "Holiday Date")]
@@ -452,6 +493,11 @@ public record DailyWorkerAttendance
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
     public string StaffName { get; set; } = string.Empty;
 
+    [JsonIgnore]
+    [ExcelColumn("Department")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string Department { get; set; } = string.Empty;
+
     [ExcelColumn("Status")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
     public AttendanceStatus AttendanceStatus { get; set; } = AttendanceStatus.Absence;
@@ -692,9 +738,6 @@ public record WorkerPreference
     [ColumnRule("VehiclePlateList", IsRequired = false, IsWarningOnly = true)]
     public string DedicatedVehiclePlate { get; set; } = string.Empty;
 
-    [ExcelColumn("Preferred Shift")]
-    [ColumnRule("ShiftsList", IsRequired = false)]
-    public Shifts PreferredShift { get; set; } = Shifts.None;
 
     [ExcelColumn("Max days a week")]
     [ColumnRule(IsRequired = false, AllowNonNegativeZero = true)]

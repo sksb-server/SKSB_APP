@@ -46,7 +46,7 @@ public static class AiCommandRegistry
         ("schedule.check_in_sites", "Check In Sites", "schedule", AiCommandTier.Safe, ManagerAccessLevel.ReadOnly, false, "Check in the scheduled sites."),
         ("schedule.push_telegram", "Push Schedule to Telegram", "schedule", AiCommandTier.HighImpact, ManagerAccessLevel.Edit, true, "Send the schedule to workers via Telegram."),
         ("project.portal_sync", "Project Portal Sync", "project", AiCommandTier.HighImpact, ManagerAccessLevel.Edit, true, "Sync projects to the client portal."),
-        ("staff.push_terminal", "Push to Terminal", "staff", AiCommandTier.HighImpact, ManagerAccessLevel.Edit, true, "Push staff data to the attendance terminal."),
+        ("staff.push_terminal", "Push to Terminal", "staff", AiCommandTier.HighImpact, ManagerAccessLevel.Edit, true, "Map active staff to thumbprint terminal UIDs and push updated IDs and names."),
         ("staff.send_telegram_invite", "Send Telegram Invite", "staff", AiCommandTier.HighImpact, ManagerAccessLevel.Edit, true, "Send Telegram bot invites to staff."),
         ("vehicle.sort_heal_odometers", "Sort & Heal Odometers", "vehicle", AiCommandTier.Confirm, ManagerAccessLevel.Edit, false, "Sort vehicle log rows and repair odometer readings."),
         ("claim.split_claim", "Split Claim", "claim", AiCommandTier.Confirm, ManagerAccessLevel.Edit, false, "Split the selected claim."),

@@ -365,6 +365,12 @@ internal static class ScheduleFilesCoordinator
         {
             if (AuthContext.IsCurrentWorkbookReadOnly) return;
             if (!TryReadRowAt((object)entriesSheet, sheetRow, out AttendanceEntry entry, out int _, out int _)) return;
+            if (HasProof(entry))
+            {
+                SheetOperations.UnfreezeForModal();
+                MessageBox.Show(ExcelOwnerWindow.TryCreate(), "This entry already has a proof photo attached. Replacing existing proof photos is disabled — add a new attendance entry row to attach a new photo.", "Attendance Proof", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
             SheetOperations.UnfreezeForModal();
             string path;
             using (var dlg = new OpenFileDialog { Title = "Select proof photo / PDF", Filter = ProofFileFilter, CheckFileExists = true })
@@ -518,6 +524,7 @@ internal static class ScheduleFilesCoordinator
         bool readOnly = AuthContext.IsCurrentWorkbookReadOnly;
         ReviewStatus review = ReviewStatus.Approved;
         bool auto = false;
+        bool hasProof = false;
         try
         {
             if (TryResolveProofCell(cell, out int row))
@@ -527,6 +534,7 @@ internal static class ScheduleFilesCoordinator
                 {
                     review = e.ReviewStatus;
                     auto = ReviewPolicy.IsAutoApprovedSource(e.Source);
+                    hasProof = HasProof(e);
                 }
             }
         }
@@ -538,7 +546,8 @@ internal static class ScheduleFilesCoordinator
         };
         if (!readOnly)
         {
-            options.Add(new() { Raw = ActionUpload, Display = "↑ Upload / Attach Proof Photo...", Section = 1, IsValid = true });
+            if (!hasProof)
+                options.Add(new() { Raw = ActionUpload, Display = "↑ Upload / Attach Proof Photo...", Section = 1, IsValid = true });
             if (!auto)
             {
                 if (review != ReviewStatus.Approved)
@@ -576,7 +585,7 @@ internal static class ScheduleFilesCoordinator
     // =========================================================================
     // 8. PROOF HELPERS + CELL GUIDE SOURCE-TAB PROVIDER (DailyAttendanceTable -> Attendance Entries)
     // =========================================================================
-    private static bool HasProof(AttendanceEntry e) => NormalizeProofRelativePath(e.WhatsAppPicture).Length > 0;
+    internal static bool HasProof(AttendanceEntry e) => NormalizeProofRelativePath(e.WhatsAppPicture).Length > 0;
 
     internal static void RegisterSourceTabProvider() =>
         SKSB_App.Core.RuntimeUI.Guide.CellContextInspector.RegisterSourceTabProvider(SheetMapper.MasterTableName, ProvideDailyAttendanceSources);

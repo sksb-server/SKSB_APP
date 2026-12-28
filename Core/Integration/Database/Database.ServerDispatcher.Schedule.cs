@@ -45,6 +45,18 @@ public static partial class ServerDispatcher
         ALTER TABLE daily_schedule_settings ADD COLUMN IF NOT EXISTS dismissed_projects TEXT[] NOT NULL DEFAULT '{}';
         ALTER TABLE daily_attendances ADD COLUMN IF NOT EXISTS planned_projects TEXT NOT NULL DEFAULT '';
 
+        CREATE TABLE IF NOT EXISTS public.daily_work_confirmations (
+            schedule_date        DATE        NOT NULL,
+            staff_id             BIGINT      NOT NULL,
+            status               VARCHAR(20) NOT NULL DEFAULT 'Pending',
+            prompted_at          TIMESTAMPTZ,
+            responded_at         TIMESTAMPTZ,
+            replaced_by_staff_id BIGINT,
+            editor_notified_at   TIMESTAMPTZ,
+            updated_at           TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (schedule_date, staff_id)
+        );
+
         CREATE TABLE IF NOT EXISTS public_holidays (
             holiday_date DATE PRIMARY KEY,
             description  TEXT DEFAULT '',
@@ -331,7 +343,6 @@ public static partial class ServerDispatcher
         BlacklistedSkills = CleanList(p.BlacklistedSkills),
         PreferredVehicleType = p.PreferredVehicleType.ToString(),
         DedicatedVehiclePlate = (p.DedicatedVehiclePlate ?? string.Empty).Trim().ToUpperInvariant(),
-        PreferredShift = p.PreferredShift.ToString(),
         MaxDaysPerWeek = Math.Max(0, p.MaxDaysPerWeek),
         RestDayPreference = p.RestDayPreference.ToString(),
         HomeStore = NormalizeHomeStore(p.HomeStore),
@@ -411,10 +422,10 @@ public static partial class ServerDispatcher
     private const string SqlPrefInsert = @"
         INSERT INTO worker_preferences (
             staff_id, team, primary_skill, other_skills, blacklisted_skills, preferred_vehicle_type,
-            dedicated_vehicle_plate, preferred_shift, max_days_per_week, rest_day_preference, home_store, updated_at)
+            dedicated_vehicle_plate, max_days_per_week, rest_day_preference, home_store, updated_at)
         VALUES (
             @StaffId, @Team, @PrimarySkill, @OtherSkills, @BlacklistedSkills, @PreferredVehicleType,
-            @DedicatedVehiclePlate, @PreferredShift, @MaxDaysPerWeek, @RestDayPreference, @HomeStore, clock_timestamp())";
+            @DedicatedVehiclePlate, @MaxDaysPerWeek, @RestDayPreference, @HomeStore, clock_timestamp())";
 
     private const string SqlPrefUpsert = SqlPrefInsert + @"
         ON CONFLICT (staff_id) DO UPDATE SET
@@ -424,7 +435,6 @@ public static partial class ServerDispatcher
             blacklisted_skills      = EXCLUDED.blacklisted_skills,
             preferred_vehicle_type  = EXCLUDED.preferred_vehicle_type,
             dedicated_vehicle_plate = EXCLUDED.dedicated_vehicle_plate,
-            preferred_shift         = EXCLUDED.preferred_shift,
             max_days_per_week       = EXCLUDED.max_days_per_week,
             rest_day_preference     = EXCLUDED.rest_day_preference,
             home_store              = EXCLUDED.home_store,
@@ -441,7 +451,6 @@ public static partial class ServerDispatcher
             blacklisted_skills      = @BlacklistedSkills,
             preferred_vehicle_type  = @PreferredVehicleType,
             dedicated_vehicle_plate = @DedicatedVehiclePlate,
-            preferred_shift         = @PreferredShift,
             max_days_per_week       = @MaxDaysPerWeek,
             rest_day_preference     = @RestDayPreference,
             home_store              = @HomeStore,
@@ -1303,7 +1312,6 @@ public static partial class ServerDispatcher
             AddParsedEnum(diffs, "Preferred Vehicle Type", Text(row, "preferred_vehicle_type"), local.PreferredVehicleType);
             AddText(diffs, "Dedicated Vehicle Plate", Text(row, "dedicated_vehicle_plate").ToUpperInvariant(),
                 (local.DedicatedVehiclePlate ?? string.Empty).Trim().ToUpperInvariant());
-            AddParsedEnum(diffs, "Preferred Shift", Text(row, "preferred_shift"), local.PreferredShift);
 
             int serverMax = int.TryParse(Text(row, "max_days_per_week"), NumberStyles.Integer, CultureInfo.InvariantCulture, out int m) ? m : 0;
             Add(diffs, "Max days a week", serverMax.ToString(CultureInfo.InvariantCulture),

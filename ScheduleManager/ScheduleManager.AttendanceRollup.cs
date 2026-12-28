@@ -712,7 +712,8 @@ internal static class AttendanceRollupService
         TimeOnly otStartTime,
         TimeOnly? nextDayStartTime = null,
         IReadOnlyDictionary<long, StaffLeaveEntry>? leavesByStaffId = null,
-        IReadOnlySet<(long StaffId, string ProjectId)>? autoAdded = null)
+        IReadOnlySet<(long StaffId, string ProjectId)>? autoAdded = null,
+        IReadOnlyDictionary<long, WorkConfirmStatus>? workConfirmations = null)
     {
         var approved = ApprovedFor(entries, date, dayStartTime, nextDayStartTime);
         TimeSpan lateCutOffOffset = ShiftOffset(lateCutOff, dayStartTime);
@@ -918,11 +919,24 @@ internal static class AttendanceRollupService
                 : isLate ? AttendanceStatus.Late
                 : AttendanceStatus.Presence;
 
+            // 8–9 AM work confirmation: Missed/Declined workers are only paid if punched in by the late cut-off. Leave staff are exempt.
+            if (workConfirmations != null
+                && workConfirmations.TryGetValue(id, out var confirm)
+                && confirm is WorkConfirmStatus.Missed or WorkConfirmStatus.Declined
+                && !(leavesByStaffId != null && leavesByStaffId.TryGetValue(id, out var lv) && PayrollLeaveMapper.IsLeave(lv.MappedStatus))
+                && (!present || isLate))
+            {
+                status = AttendanceStatus.Absence;
+                regular = 0m; additionalShifts = 0m; ot = 0m; additionalOt = 0m;
+                inNote += $"\nWork confirmation {confirm.ToString().ToLowerInvariant()} (8–9 AM Telegram) and no check-in by {Hm(lateCutOff)} cut-off — marked Absence.";
+            }
+
             result.Add(new DailyWorkerAttendance
             {
                 DailyScheduleDate = date,
                 StaffID = id,
                 StaffName = Roster.NameOf(id, prior?.StaffName ?? string.Empty),
+                Department = Roster.DepartmentOf(id, prior?.Department ?? string.Empty),
                 AttendanceStatus = status,
                 ClockInTime = shownIn,
                 ClockOutTime = shownOut,

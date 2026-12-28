@@ -81,7 +81,6 @@ CREATE TABLE IF NOT EXISTS worker_preferences (
     blacklisted_skills      TEXT[]       NOT NULL DEFAULT '{}',
     preferred_vehicle_type  VARCHAR(50)  NOT NULL DEFAULT 'None',
     dedicated_vehicle_plate VARCHAR(50)  NOT NULL DEFAULT '',
-    preferred_shift         VARCHAR(20)  NOT NULL DEFAULT 'None',
     max_days_per_week       INTEGER      NOT NULL DEFAULT 0,
     rest_day_preference     VARCHAR(20)  NOT NULL DEFAULT 'None',
     created_at              TIMESTAMPTZ  NOT NULL DEFAULT CURRENT_TIMESTAMP,

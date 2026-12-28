@@ -1,6 +1,17 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.6.15",
+        "date":  "2026-12-28",
+        "notes":  [
+                      "Added Daily Work Confirmations tracking and optional Work Confirmations sheet",
+                      "Added Telegram Push preview dialog before sending schedules to staff",
+                      "Added Department column in Daily Attendance and updated Schedule board printing",
+                      "Removed deprecated Preferred Shift preference from profiles and schedules",
+                      "Updated Thumbprint Terminal sync and synced all 5 UI/tooltip languages"
+                  ]
+    },
+    {
         "version":  "1.6.14",
         "date":  "2026-12-24",
         "notes":  [
