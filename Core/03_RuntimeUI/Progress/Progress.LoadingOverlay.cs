@@ -75,13 +75,14 @@ public static class LoadingOverlay
     // 2. PUBLIC API
     // =========================================================================
     public static IDisposable BeginScope(string title, string? initialStep = null, string? detail = null, string? operationKey = null,
-        IntPtr? ownerHwnd = null, bool recordTiming = true, string? startupManagerKey = null)
+        IntPtr? ownerHwnd = null, bool recordTiming = true, string? startupManagerKey = null, IntPtr? excelHwnd = null)
     {
         bool initialStepWasNull = initialStep == null;
         initialStep ??= Loc.T("loading.processing");
 
         IntPtr hwnd = IntPtr.Zero;
         if (ownerHwnd.HasValue) hwnd = ownerHwnd.Value;
+        else if (excelHwnd.HasValue) hwnd = excelHwnd.Value; // pre-resolved on the STA thread by the caller
         else
         {
             try { hwnd = Arrow.GetExcelHwnd(ExcelDnaUtil.Application); } catch { }

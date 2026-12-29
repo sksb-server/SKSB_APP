@@ -160,10 +160,41 @@ public static class SheetMapper
 
     /// <summary>Appends draft rows to the Check Out table (not saved to the database). Returns rows appended.</summary>
     internal static int AppendCheckOuts(List<InventoryCheckOutRecord> newRows)
+        => AppendCheckOuts(newRows, null, out _);
+
+    /// <summary>
+    /// Appends to the workbook whose FullName/Name matches <paramref name="targetWorkbookFullName"/> (captured before an async scan).
+    /// Returns -1 with <paramref name="error"/> set when that workbook is no longer open; never falls back to ActiveWorkbook in that case.
+    /// </summary>
+    internal static int AppendCheckOuts(List<InventoryCheckOutRecord> newRows, string? targetWorkbookFullName, out string? error)
     {
+        error = null;
         if (newRows == null || newRows.Count == 0) return 0;
         dynamic xlApp = ExcelDnaUtil.Application;
-        dynamic? wb = xlApp.ActiveWorkbook;
+        dynamic? wb = null;
+        if (string.IsNullOrWhiteSpace(targetWorkbookFullName))
+        {
+            wb = xlApp.ActiveWorkbook;
+        }
+        else
+        {
+            foreach (dynamic candidate in xlApp.Workbooks)
+            {
+                string full = string.Empty, name = string.Empty;
+                try { full = (string?)candidate.FullName ?? string.Empty; name = (string?)candidate.Name ?? string.Empty; } catch { }
+                if (string.Equals(full, targetWorkbookFullName, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(name, targetWorkbookFullName, StringComparison.OrdinalIgnoreCase))
+                {
+                    wb = candidate;
+                    break;
+                }
+            }
+            if (wb == null)
+            {
+                error = $"The Inventory workbook '{Path.GetFileName(targetWorkbookFullName)}' used for the scan is no longer open.";
+                return -1;
+            }
+        }
         if (wb == null) return 0;
 
         var combined = ReadTable<InventoryCheckOutRecord>((object)wb, CheckOutAliases, CheckOutsTableName);

@@ -499,20 +499,38 @@ public static class PortalRouter
             if (xlAppObj != null)
             {
                 dynamic xlApp = xlAppObj;
-                foreach (dynamic wb in xlApp.Workbooks)
+                object? workbooks = null;
+                try
                 {
-                    string wbName = wb.Name?.ToString() ?? string.Empty;
-                    if (Matches(wbName))
+                    workbooks = xlApp.Workbooks;
+                    foreach (dynamic wb in (System.Collections.IEnumerable)workbooks!)
                     {
-                        wb.Activate();
-                        xlApp.Visible = true;
-                        IntPtr hwnd = new IntPtr((int)xlApp.Hwnd);
-                        if (hwnd != IntPtr.Zero)
+                        try
                         {
-                            FocusWindow(hwnd);
-                            return true;
+                            string wbName = wb.Name?.ToString() ?? string.Empty;
+                            if (Matches(wbName))
+                            {
+                                wb.Activate();
+                                xlApp.Visible = true;
+                                IntPtr hwnd = new IntPtr((int)xlApp.Hwnd);
+                                if (hwnd != IntPtr.Zero)
+                                {
+                                    FocusWindow(hwnd);
+                                    return true;
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            object? wbObj = wb;
+                            if (wbObj != null && Marshal.IsComObject(wbObj)) Marshal.ReleaseComObject(wbObj);
                         }
                     }
+                }
+                finally
+                {
+                    if (workbooks != null && Marshal.IsComObject(workbooks)) Marshal.ReleaseComObject(workbooks);
+                    if (Marshal.IsComObject(xlAppObj)) Marshal.ReleaseComObject(xlAppObj);
                 }
             }
         }

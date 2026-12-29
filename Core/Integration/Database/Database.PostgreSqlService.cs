@@ -146,7 +146,7 @@ public class PostgreSqlService
             }
             catch (PostgresException pgEx)
             {
-                trans.Rollback();
+                try { trans.Rollback(); } catch { }
                 if (WillHeal(pgEx)) throw; // rolled back; the retry wrapper heals and retries without the error banner
 
                 var errSb = new StringBuilder();

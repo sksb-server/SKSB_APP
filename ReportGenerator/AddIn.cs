@@ -249,11 +249,27 @@ public class AddIn : IExcelAddIn
             try { if (RibbonController.IsDropPanelVisible) RibbonController.NotifySelectionChanged(PhotoManager.DescribeCurrentSelection()); } catch { }
     }
 
-    private static void OnDropSweeperTick(object? sender, EventArgs e) => SweepSheetState();
+    private static bool _sweepQueued;
+    private static long _lastAutoFitTick;
+    private const long IdleAutoFitIntervalMs = 3000;
+
+    /// <summary>Coalesces sweep requests and runs them as a macro (never inside the event/timer callback itself).</summary>
+    private static void QueueSweep()
+    {
+        if (_sweepQueued) return;
+        _sweepQueued = true;
+        ExcelAsyncUtil.QueueAsMacro(() =>
+        {
+            _sweepQueued = false;
+            SweepSheetState();
+        });
+    }
+
+    private static void OnDropSweeperTick(object? sender, EventArgs e) => QueueSweep();
 
     private static void OnSheetSelectionChange(object sh, object target)
     {
-        SweepSheetState();
+        QueueSweep();
             try { if (RibbonController.IsDropPanelVisible) RibbonController.NotifySelectionChanged(PhotoManager.DescribeCurrentSelection()); } catch { }
     }
 
@@ -348,7 +364,12 @@ public class AddIn : IExcelAddIn
 
             // Keep add-in photos fitted/centered after rows or columns are resized. Skipped while the mouse
             // button is held so we never fight the user mid-drag (resizing a row, moving a photo).
-            if ((GetAsyncKeyState(0x01) & 0x8000) == 0 && PhotoManager.AutoFitPhotosOnSheet(sheet) > 0
+            // When nothing changed (same shape count) the full shape sweep is throttled to avoid a per-second COM walk.
+            bool shapesChanged = currentShapeCount != _lastShapeCount || dropEntry != null;
+            long nowTick = Environment.TickCount64;
+            bool runAutoFit = shapesChanged || nowTick - _lastAutoFitTick >= IdleAutoFitIntervalMs;
+            if (runAutoFit) _lastAutoFitTick = nowTick;
+            if (runAutoFit && (GetAsyncKeyState(0x01) & 0x8000) == 0 && PhotoManager.AutoFitPhotosOnSheet(sheet) > 0
                 && RibbonController.IsAnnotationMode)
             {
                 AnnotationManager.EnableAnnotationOverlays(sheet);

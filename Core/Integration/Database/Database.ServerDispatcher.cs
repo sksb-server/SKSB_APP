@@ -2974,12 +2974,17 @@ WHERE {idCol} = @Id;", new { FileId = fileId, Id = rowId }, trans);
         // --- Server row access ---
         private static IDictionary<string, object>? QueryRow(System.Data.IDbConnection conn, System.Data.IDbTransaction trans, string sql, object param)
         {
+            bool useSp = trans != null;
             try
             {
-                return (object?)conn.QueryFirstOrDefault(sql, param, trans) as IDictionary<string, object>;
+                if (useSp) conn.Execute("SAVEPOINT sp_conflict_diff_row;", transaction: trans);
+                var row = (object?)conn.QueryFirstOrDefault(sql, param, trans) as IDictionary<string, object>;
+                if (useSp) conn.Execute("RELEASE SAVEPOINT sp_conflict_diff_row;", transaction: trans);
+                return row;
             }
             catch (Exception ex)
             {
+                if (useSp) { try { conn.Execute("ROLLBACK TO SAVEPOINT sp_conflict_diff_row;", transaction: trans); } catch { } }
                 AppLogger.Warn($"[ServerDispatcher] Conflict diff query failed: {ex.Message}");
                 return null;
             }

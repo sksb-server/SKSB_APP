@@ -73,6 +73,7 @@ internal static class ServerSyncCommands
             map[$"{SheetMapper.MasterTableName}|{U(x.ItemCode)}"] = RowDelta.JoinFields(
                 RowDelta.Norm(x.ItemName), RowDelta.Norm(x.Category), RowDelta.Norm(x.ItemType), RowDelta.Norm(x.TaxCode), RowDelta.Norm(x.Uom), RowDelta.Norm(x.StandardCost),
                 RowDelta.Norm(x.ReorderLevel), U(x.DefaultLocationCode), RowDelta.Norm(x.SqlItemCode),
+                RowDelta.Norm(x.StorageRoom), RowDelta.Norm(x.ShelfCode), RowDelta.Norm(x.ShelfRow), RowDelta.Norm(x.ShelfCol),
                 RowDelta.Norm(x.IsActive), RowDelta.Norm(x.Remarks));
 
         foreach (var x in d.Tools.Where(x => !string.IsNullOrWhiteSpace(x.AssetCode)))
@@ -80,7 +81,9 @@ internal static class ServerSyncCommands
                 RowDelta.Norm(x.ToolName), RowDelta.Norm(x.Category), RowDelta.Norm(x.Brand), RowDelta.Norm(x.Model),
                 RowDelta.Norm(x.SerialNo), RowDelta.Norm(x.PurchaseDate), RowDelta.Norm(x.PurchasePrice),
                 RowDelta.Norm((long?)x.ExpectedUses), RowDelta.Norm(x.CostPerUse), RowDelta.Norm(x.OwnerCompanyId),
-                U(x.CurrentLocationCode), RowDelta.Norm(x.AssignedStaffId), RowDelta.Norm(x.Status), RowDelta.Norm(x.Remarks));
+                U(x.CurrentLocationCode), RowDelta.Norm(x.AssignedStaffId), RowDelta.Norm(x.Status),
+                RowDelta.Norm(x.StorageRoom), RowDelta.Norm(x.ShelfCode), RowDelta.Norm(x.ShelfRow), RowDelta.Norm(x.ShelfCol),
+                RowDelta.Norm(x.Remarks));
 
         foreach (var x in d.CheckIns.Where(x => x.CheckInId > 0))
             map[$"{SheetMapper.CheckInsTableName}|{x.CheckInId}"] = RowDelta.JoinFields(

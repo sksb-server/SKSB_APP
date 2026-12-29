@@ -167,6 +167,7 @@ public static class ServerEnvironment
     // =========================================================================
     private static bool _debugSchemaBootstrapped;
     private static readonly object _mirrorLock = new();
+    private const long DebugSchemaAdvisoryLockKey = 0x534B53425F444247L; // "SKSB_DBG"
 
     public static void EnsureDebugSchemaBootstrapped()
     {
@@ -236,6 +237,15 @@ public static class ServerEnvironment
             affected = cmd.ExecuteNonQuery();
         }
 
+        // Serialize concurrent drop/recreate across clients (released automatically at commit/rollback).
+        using (var lockCmd = new NpgsqlCommand("SELECT pg_advisory_xact_lock(@k);", conn, trans))
+        {
+            lockCmd.Parameters.AddWithValue("k", DebugSchemaAdvisoryLockKey);
+            lockCmd.ExecuteNonQuery();
+        }
+
+        static string Q(string ident) => ident.Replace("\"", "\"\"");
+
         Exec("DROP SCHEMA IF EXISTS debug CASCADE; CREATE SCHEMA debug;", out _);
 
         var tables = new System.Collections.Generic.List<string>();
@@ -257,20 +267,23 @@ WHERE c.relkind = 'S'
             while (r.Read()) seqs.Add((r.GetString(0), r.GetString(1), r.GetString(2)));
 
         foreach (var (seqName, _, _) in seqs)
-            Exec($"CREATE SEQUENCE debug.\"{seqName}\";", out _);
+            Exec($"CREATE SEQUENCE debug.\"{Q(seqName)}\";", out _);
 
         foreach (var tbl in tables)
         {
-            Exec($"CREATE TABLE debug.\"{tbl}\" (LIKE public.\"{tbl}\" INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING INDEXES);", out _);
-            Exec($"INSERT INTO debug.\"{tbl}\" SELECT * FROM public.\"{tbl}\";", out int n);
+            string qt = Q(tbl);
+            Exec($"CREATE TABLE debug.\"{qt}\" (LIKE public.\"{qt}\" INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING INDEXES);", out _);
+            Exec($"INSERT INTO debug.\"{qt}\" SELECT * FROM public.\"{qt}\";", out int n);
             totalRows += n;
         }
 
         foreach (var (seqName, tblName, colName) in seqs)
         {
-            Exec($"ALTER TABLE debug.\"{tblName}\" ALTER COLUMN \"{colName}\" SET DEFAULT nextval('debug.\"{seqName}\"'::regclass);", out _);
-            Exec($"ALTER SEQUENCE debug.\"{seqName}\" OWNED BY debug.\"{tblName}\".\"{colName}\";", out _);
-            using var cmd = new NpgsqlCommand($"SELECT setval('debug.\"{seqName}\"', COALESCE((SELECT MAX(\"{colName}\") FROM debug.\"{tblName}\"), 0) + 1, false);", conn, trans);
+            string qs = Q(seqName), qt = Q(tblName), qc = Q(colName);
+            string seqLiteral = $"debug.\"{qs}\"".Replace("'", "''"); // regclass string literal
+            Exec($"ALTER TABLE debug.\"{qt}\" ALTER COLUMN \"{qc}\" SET DEFAULT nextval('{seqLiteral}'::regclass);", out _);
+            Exec($"ALTER SEQUENCE debug.\"{qs}\" OWNED BY debug.\"{qt}\".\"{qc}\";", out _);
+            using var cmd = new NpgsqlCommand($"SELECT setval('{seqLiteral}', COALESCE((SELECT MAX(\"{qc}\") FROM debug.\"{qt}\"), 0) + 1, false);", conn, trans);
             cmd.ExecuteScalar();
         }
 

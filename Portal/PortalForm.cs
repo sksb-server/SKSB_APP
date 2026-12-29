@@ -2866,7 +2866,7 @@ public class PortalForm : Form
         using var dlg = new AuthLoginDialog(isSwitchUser: true, defaultUsername: _defaultBoundUsername, canRememberOnThisPc: false,
             initialUsername: _defaultBoundUsername ?? AuthSessionStore.LoadLastUsername());
         if (dlg.ShowDialog(this) != DialogResult.OK || dlg.AuthenticatedSession == null) return;
-        if (dlg.MustChangePassword) ShowChangePassword(dlg.AuthenticatedSession.UserId, forced: true);
+        if (dlg.MustChangePassword && !ShowForcedPasswordChange(dlg.AuthenticatedSession.UserId)) return;
         ApplySession(dlg.AuthenticatedSession, isOnline: true);
     }
 
@@ -2878,7 +2878,7 @@ public class PortalForm : Form
             var session = AuthRepository.TryAutoLoginForCurrentMachine();
             if (session != null)
             {
-                if (AuthRepository.NeedsPasswordChange(session.UserId)) ShowChangePassword(session.UserId, forced: true);
+                if (AuthRepository.NeedsPasswordChange(session.UserId) && !ShowForcedPasswordChange(session.UserId)) return;
                 ApplySession(session, isOnline: true);
                 return;
             }

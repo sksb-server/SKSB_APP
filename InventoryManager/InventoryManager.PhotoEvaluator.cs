@@ -8,6 +8,7 @@ using System.Windows.Forms;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Ai;
+using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Files;
 
 // =========================================================================
@@ -17,7 +18,7 @@ internal static class InventoryPhotoEvaluator
 {
     private const string Title = "AI Photo Evaluation";
     private static readonly string[] ImageExts = { ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp" };
-    private static readonly string[] LocationHeaders = { "Storage Room", "Shelf Code", "Shelf Row", "Shelf Col" };
+    private static readonly string[] LocationHeaders = { "Storage Room", "Shelf", "Row", "Col" };
 
     private const string SystemInstruction =
         "You evaluate photos of warehouse inventory (parts, tools, storage shelves) for a water-utility contractor. " +
@@ -27,6 +28,7 @@ internal static class InventoryPhotoEvaluator
 
     public static void AnalyzeFile(string entityType, string entityId, string sheetName, int row, InventoryFileRecord file, Func<string, object?> readRowField)
     {
+        if (AuthContext.IsCurrentWorkbookReadOnly) return;
         string name = file.ResolveName($"File_{file.FileId}");
         string ext = Path.GetExtension(file.OriginalName);
         if (string.IsNullOrEmpty(ext)) ext = Path.GetExtension(name);
@@ -148,8 +150,8 @@ internal static class InventoryPhotoEvaluator
     {
         string[] fields = entityType switch
         {
-            InventoryFileEntityType.Item => new[] { "Item Code", "Item Name", "Brand / Model", "Storage Room", "Shelf Code", "Shelf Row", "Shelf Col" },
-            InventoryFileEntityType.Tool => new[] { "Asset Code", "Tool Name", "Storage Room", "Shelf Code", "Shelf Row", "Shelf Col" },
+            InventoryFileEntityType.Item => new[] { "Item Code", "Item Name", "Brand / Model", "Storage Room", "Shelf", "Row", "Col" },
+            InventoryFileEntityType.Tool => new[] { "Asset Code", "Tool Name", "Storage Room", "Shelf", "Row", "Col" },
             _ => new[] { "Item Code", "Tool Asset Code", "Qty", "Location", "Unit Cost" }
         };
         var sb = new StringBuilder($"RECORD ({entityType} {entityId}):\n");
@@ -216,6 +218,7 @@ internal static class InventoryPhotoEvaluator
     // Draft-only: events stay enabled so dirty tracking flags the row; nothing is saved to DB.
     private static void FillLocation(string sheetName, int row, string[] values)
     {
+        if (AuthContext.IsCurrentWorkbookReadOnly) return;
         dynamic xlApp = ExcelDnaUtil.Application;
         try
         {

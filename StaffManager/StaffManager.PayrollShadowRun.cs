@@ -17,6 +17,12 @@ internal static class PayrollShadowRun
 
     public static void Run()
     {
+        if (!AuthContext.CanViewSensitive(ManagerKeys.Staff))
+        {
+            MessageBox.Show("You do not have access to sensitive staff data required for shadow payroll.", Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
         if (ServerEnvironment.IsOffline)
         {
             MessageBox.Show("You are offline. Shadow payroll runs require a server connection.", Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -70,74 +76,104 @@ internal static class PayrollShadowRun
             FormBorderStyle = FormBorderStyle.FixedDialog,
             MaximizeBox = false,
             MinimizeBox = false,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            AutoScaleMode = AutoScaleMode.Font,
-            Padding = new Padding(12),
+            AutoSize = false,
+            AutoScaleMode = AutoScaleMode.None,
             Font = new Font("Segoe UI", 9F)
         };
-
-        var layout = new TableLayoutPanel
-        {
-            ColumnCount = 2,
-            RowCount = 5,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Dock = DockStyle.Fill
-        };
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
 
         var note = new Label
         {
             Text = "Saves a DRAFT shadow run (is_shadow_run = true, Pending / No Source) to public.payroll_runs. Re-running the same company & month replaces the previous shadow run.",
-            AutoSize = true,
-            MaximumSize = new Size(440, 0),
-            Margin = new Padding(0, 0, 0, 12)
+            AutoSize = false,
+            TextAlign = ContentAlignment.TopLeft
         };
-        layout.Controls.Add(note, 0, 0);
-        layout.SetColumnSpan(note, 2);
 
-        var lblCompany = new Label { Text = "Company", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 12, 8) };
-        var cboCompany = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Anchor = AnchorStyles.Left | AnchorStyles.Right, MinimumSize = new Size(280, 0), Margin = new Padding(0, 0, 0, 8) };
+        var lblCompany = new Label { Text = "Company", AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
+        var cboCompany = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
         cboCompany.Items.AddRange(companies);
         int defaultIdx = Array.IndexOf(companies, DefaultCompany);
         cboCompany.SelectedIndex = defaultIdx >= 0 ? defaultIdx : 0;
-        layout.Controls.Add(lblCompany, 0, 1);
-        layout.Controls.Add(cboCompany, 1, 1);
 
-        var lblYear = new Label { Text = "Year", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 12, 8) };
-        var numYear = new NumericUpDown { Minimum = 2020, Maximum = 2035, Value = 2026, Width = 96, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 0, 8) };
-        layout.Controls.Add(lblYear, 0, 2);
-        layout.Controls.Add(numYear, 1, 2);
+        var lblYear = new Label { Text = "Year", AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
+        var numYear = new NumericUpDown { Minimum = 2020, Maximum = 2035 };
+        numYear.Value = Math.Clamp(DateTime.Today.Year, (int)numYear.Minimum, (int)numYear.Maximum);
 
-        var lblMonth = new Label { Text = "Month", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 12, 12) };
-        var cboMonth = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 140, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 0, 12) };
+        var lblMonth = new Label { Text = "Month", AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
+        var cboMonth = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
         for (int m = 1; m <= 12; m++)
             cboMonth.Items.Add($"{m:00} - {new DateTime(2000, m, 1):MMM}");
-        cboMonth.SelectedIndex = 10;
-        layout.Controls.Add(lblMonth, 0, 3);
-        layout.Controls.Add(cboMonth, 1, 3);
+        cboMonth.SelectedIndex = DateTime.Today.Month - 1;
 
-        var buttons = new FlowLayoutPanel
-        {
-            FlowDirection = FlowDirection.RightToLeft,
-            AutoSize = true,
-            AutoSizeMode = AutoSizeMode.GrowAndShrink,
-            Anchor = AnchorStyles.Right,
-            WrapContents = false,
-            Margin = new Padding(0, 4, 0, 0)
-        };
-        var btnCancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(12, 3, 12, 3), Margin = new Padding(6, 0, 0, 0) };
-        var btnOk = new Button { Text = "Run Shadow", DialogResult = DialogResult.OK, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(12, 3, 12, 3), Margin = new Padding(0) };
-        buttons.Controls.Add(btnCancel);
-        buttons.Controls.Add(btnOk);
-        layout.Controls.Add(buttons, 0, 4);
-        layout.SetColumnSpan(buttons, 2);
+        var btnCancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = false };
+        var btnOk = new Button { Text = "Run Shadow", DialogResult = DialogResult.OK, AutoSize = false };
 
-        form.Controls.Add(layout);
+        form.Controls.AddRange(new Control[] { note, lblCompany, cboCompany, lblYear, numYear, lblMonth, cboMonth, btnCancel, btnOk });
         form.AcceptButton = btnOk;
         form.CancelButton = btnCancel;
+
+        // Manual, DPI-aware layout: all sizes are scaled from the form's current DeviceDpi.
+        float scale = 1f;
+        int S(int px) => (int)Math.Round(px * scale);
+
+        Size SizeButton(Button b)
+        {
+            var t = TextRenderer.MeasureText(b.Text, form.Font);
+            return new Size(Math.Max(S(88), t.Width + S(28)), Math.Max(S(30), t.Height + S(12)));
+        }
+
+        void LayoutControls()
+        {
+            scale = form.DeviceDpi / 96f;
+            int pad = S(16), gapX = S(12), gapY = S(10), minRowH = S(24);
+
+            int labelColW = new[] { lblCompany, lblYear, lblMonth }
+                .Max(l => TextRenderer.MeasureText(l.Text, form.Font).Width) + S(4);
+            int contentW = Math.Max(S(440), labelColW + gapX + S(280));
+            int inputX = pad + labelColW + gapX;
+            int inputW = contentW - labelColW - gapX;
+
+            int y = pad;
+            int noteH = TextRenderer.MeasureText(note.Text, form.Font, new Size(contentW, int.MaxValue), TextFormatFlags.WordBreak).Height + S(6);
+            note.Location = new Point(pad, y);
+            note.Size = new Size(contentW, noteH);
+            y += noteH + gapY;
+
+            void PlaceRow(Label lbl, Control input, int inputWidth)
+            {
+                int inputH = input switch
+                {
+                    ComboBox c => c.PreferredHeight,
+                    NumericUpDown u => u.PreferredHeight,
+                    _ => input.Height
+                };
+                int rowH = Math.Max(Math.Max(inputH, minRowH), TextRenderer.MeasureText(lbl.Text, form.Font).Height);
+                lbl.Location = new Point(pad, y);
+                lbl.Size = new Size(labelColW, rowH);
+                input.Size = new Size(inputWidth, inputH);
+                input.Location = new Point(inputX, y + (rowH - input.Height) / 2);
+                y += rowH + gapY;
+            }
+
+            PlaceRow(lblCompany, cboCompany, Math.Max(inputW, S(280)));
+            PlaceRow(lblYear, numYear, S(100));
+            PlaceRow(lblMonth, cboMonth, S(150));
+
+            var okSize = SizeButton(btnOk);
+            var cancelSize = SizeButton(btnCancel);
+            int btnH = Math.Max(okSize.Height, cancelSize.Height);
+            int right = pad + contentW;
+            btnOk.Size = new Size(okSize.Width, btnH);
+            btnOk.Location = new Point(right - btnOk.Width, y);
+            btnCancel.Size = new Size(cancelSize.Width, btnH);
+            btnCancel.Location = new Point(btnOk.Left - S(8) - btnCancel.Width, y);
+            y += btnH;
+
+            form.ClientSize = new Size(pad * 2 + contentW, y + pad);
+        }
+
+        LayoutControls();
+        form.Load += (_, _) => LayoutControls();
+        form.DpiChanged += (_, _) => LayoutControls();
 
         if (form.ShowDialog() != DialogResult.OK) return false;
 
@@ -168,6 +204,7 @@ internal static class PayrollShadowRun
         sb.AppendLine($"EPF (EE / ER): {Rm(s.TotalEpfEmp)} / {Rm(s.TotalEpfEmpr)}");
         sb.AppendLine($"SOCSO (EE / ER): {Rm(s.TotalSocsoEmp)} / {Rm(s.TotalSocsoEmpr)}");
         sb.AppendLine($"EIS (EE / ER): {Rm(s.TotalEisEmp)} / {Rm(s.TotalEisEmpr)}");
+        sb.AppendLine($"HRDF (ER): {Rm(s.TotalHrdf)}");
         sb.AppendLine($"PCB: {Rm(s.TotalPcb)}");
         sb.AppendLine();
         sb.AppendLine($"Warnings: {warnings.Count}");

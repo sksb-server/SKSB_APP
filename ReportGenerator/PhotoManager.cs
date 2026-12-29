@@ -690,6 +690,8 @@ public static class PhotoManager
     public static int AutoFitPhotosOnSheet(dynamic ws)
     {
         int adjusted = 0;
+        dynamic? app = null;
+        bool prevScreen = true, prevEvents = true, frozen = false;
         try
         {
             int count = (int)ws.Shapes.Count;
@@ -702,6 +704,18 @@ public static class PhotoManager
                     dynamic area = ResolveOwnerArea(ws, s);
                     // DetailPhoto slots (1 photo + button, or 2 stacked photos) have their own layout: never re-fit.
                     if (IsDetailPhotoStyledCell(area.Cells.Item(1, 1))) continue;
+                    if (!frozen)
+                    {
+                        // Freeze lazily: idle sweeps that fit nothing never touch app state.
+                        try
+                        {
+                            app = ws.Application;
+                            prevScreen = (bool)app.ScreenUpdating; prevEvents = (bool)app.EnableEvents;
+                            app.ScreenUpdating = false; app.EnableEvents = false;
+                            frozen = true;
+                        }
+                        catch { }
+                    }
                     if (FitShapeToArea(s, area)) adjusted++;
                 }
                 catch (System.Runtime.InteropServices.COMException) { }
@@ -709,6 +723,14 @@ public static class PhotoManager
         }
         catch (System.Runtime.InteropServices.COMException) { }
         catch (Exception ex) { Logger.LogException("AutoFitPhotosOnSheet", ex); }
+        finally
+        {
+            if (frozen && app != null)
+            {
+                try { app.EnableEvents = prevEvents; } catch { }
+                try { app.ScreenUpdating = prevScreen; } catch { }
+            }
+        }
         return adjusted;
     }
 

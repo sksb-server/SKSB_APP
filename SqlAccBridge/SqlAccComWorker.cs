@@ -53,6 +53,7 @@ public sealed class SqlAccComWorker : IDisposable
             {
                 if (ct.IsCancellationRequested) { tcs.TrySetCanceled(ct); return; }
                 try { tcs.TrySetResult(CreatePv(req)); }
+                catch (OperationCanceledException) { tcs.TrySetCanceled(ct); }
                 catch (Exception ex) { tcs.TrySetException(ex); }
             }, ct);
         }
@@ -77,6 +78,8 @@ public sealed class SqlAccComWorker : IDisposable
         dynamic? pv = null;
         dynamic? main = null;
         dynamic? detail = null;
+        dynamic? bizObjects = null;
+        dynamic? dataSets = null;
         try
         {
             var progType = Type.GetTypeFromProgID("SQLACC.BizApp")
@@ -84,9 +87,11 @@ public sealed class SqlAccComWorker : IDisposable
             biz = Activator.CreateInstance(progType)!;
             biz.Login(_cfg.Username, _cfg.Password, dcfPath, dbName);
 
-            pv = biz.BizObjects.Find("GL_PV");
+            bizObjects = biz.BizObjects;
+            pv = bizObjects.Find("GL_PV");
             pv.New();
-            main = pv.DataSets.Find("MainDataSet");
+            dataSets = pv.DataSets;
+            main = dataSets.Find("MainDataSet");
 
             SetField(main, "DOCNO", string.IsNullOrWhiteSpace(req.DocNo) ? "<<New>>" : req.DocNo.Trim());
             SetField(main, "DOCDATE", docDate.ToDateTime(TimeOnly.MinValue));
@@ -96,7 +101,7 @@ public sealed class SqlAccComWorker : IDisposable
             SetField(main, "AGENT", "----");
             SetField(main, "PROJECT", "----");
 
-            detail = pv.DataSets.Find("cdsDocDetail");
+            detail = dataSets.Find("cdsDocDetail");
             decimal total = 0m;
             foreach (var line in req.Lines)
             {
@@ -134,8 +139,22 @@ public sealed class SqlAccComWorker : IDisposable
                 throw new InvalidOperationException("SQL Accounting save failed: " + ex.Message, ex);
             }
 
-            string docNo = Convert.ToString(main.FindField("DOCNO")?.AsString ?? main.FindField("DOCNO")?.Value ?? "")!.Trim();
-            long docKey = Convert.ToInt64(main.FindField("DOCKEY")?.Value ?? 0L);
+            string docNo;
+            dynamic? docNoField = null;
+            try
+            {
+                docNoField = main.FindField("DOCNO");
+                docNo = Convert.ToString(docNoField?.AsString ?? docNoField?.Value ?? "")!.Trim();
+            }
+            finally { ReleaseCom(docNoField); }
+            long docKey;
+            dynamic? docKeyField = null;
+            try
+            {
+                docKeyField = main.FindField("DOCKEY");
+                docKey = Convert.ToInt64(docKeyField?.Value ?? 0L);
+            }
+            finally { ReleaseCom(docKeyField); }
 
             // DTLKEY per detail line (posting order) so callers can soft-link rows to GL_CBDTL.
             // A COM quirk here must never fail an already-saved PV.
@@ -146,7 +165,14 @@ public sealed class SqlAccComWorker : IDisposable
                 while (!(bool)detail.Eof)
                 {
                     long k = 0;
-                    try { k = Convert.ToInt64(detail.FindField("DTLKEY")?.Value ?? 0L); } catch { }
+                    dynamic? dtlField = null;
+                    try
+                    {
+                        dtlField = detail.FindField("DTLKEY");
+                        k = Convert.ToInt64(dtlField?.Value ?? 0L);
+                    }
+                    catch { }
+                    finally { ReleaseCom(dtlField); }
                     dtlKeys.Add(k);
                     detail.Next();
                 }
@@ -162,7 +188,7 @@ public sealed class SqlAccComWorker : IDisposable
             {
                 try { if ((bool)biz.IsLogin) biz.Logout(); } catch { }
             }
-            foreach (object? o in new object?[] { detail, main, pv, biz })
+            foreach (object? o in new object?[] { detail, main, dataSets, pv, bizObjects, biz })
             {
                 try { if (o != null && Marshal.IsComObject(o)) Marshal.FinalReleaseComObject(o); } catch { }
             }
@@ -177,8 +203,18 @@ public sealed class SqlAccComWorker : IDisposable
 
     private static void SetField(dynamic ds, string name, object value)
     {
-        dynamic? f = ds.FindField(name);
-        if (f != null) f.Value = value;
+        dynamic? f = null;
+        try
+        {
+            f = ds.FindField(name);
+            if (f != null) f.Value = value;
+        }
+        finally { ReleaseCom(f); }
+    }
+
+    private static void ReleaseCom(object? o)
+    {
+        try { if (o != null && Marshal.IsComObject(o)) Marshal.ReleaseComObject(o); } catch { }
     }
 
     public void Dispose()

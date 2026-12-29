@@ -71,6 +71,9 @@ public static class StackedEntryGuard
 
     // Snapshots / approvals live in AppDomain data (BCL types only) so every .xll - each loaded in its own
     // AssemblyLoadContext with its own copy of Core.dll - shares one state.
+    // AppDomain.CurrentDomain is intentionally used as the lock object: a static lock field is per-AssemblyLoadContext,
+    // so it would not synchronize initialization across .xll add-ins. The AppDomain instance is process-wide.
+
     private static Dictionary<string, TableSnapshot> SharedSnapshots()
     {
         lock (AppDomain.CurrentDomain)

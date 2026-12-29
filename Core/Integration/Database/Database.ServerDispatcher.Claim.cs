@@ -1701,15 +1701,23 @@ WHERE claims_master.receipt_date     IS DISTINCT FROM EXCLUDED.receipt_date
         foreach (string table in new[] { "vehicle_road_taxes", "vehicle_inspections", "vehicle_insurances", "vehicle_permits",
                      "vehicle_maintenance", "vehicle_services", "vehicle_insurance_claims" })
         {
+            bool useSp = trans != null;
             try
             {
+                if (useSp) conn.Execute("SAVEPOINT sp_claim_linked_codes;", transaction: trans);
                 bool exists = conn.ExecuteScalar<bool>("SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = @T AND column_name = 'project_code');", new { T = table }, trans);
-                if (!exists) continue;
+                if (!exists)
+                {
+                    if (useSp) conn.Execute("RELEASE SAVEPOINT sp_claim_linked_codes;", transaction: trans);
+                    continue;
+                }
                 foreach (string code in conn.Query<string>($"SELECT DISTINCT TRIM(project_code) FROM {table} WHERE COALESCE(TRIM(project_code), '') <> '';", transaction: trans))
                     linked.Add(code.ToUpperInvariant());
+                if (useSp) conn.Execute("RELEASE SAVEPOINT sp_claim_linked_codes;", transaction: trans);
             }
             catch (Exception ex)
             {
+                if (useSp) { try { conn.Execute("ROLLBACK TO SAVEPOINT sp_claim_linked_codes;", transaction: trans); } catch { } }
                 AppLogger.Info($"[ServerDispatcher] Claim project matcher: skipped {table} linked codes ({ex.Message}).");
             }
         }

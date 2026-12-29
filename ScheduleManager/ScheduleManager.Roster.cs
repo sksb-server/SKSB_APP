@@ -393,12 +393,19 @@ internal static class Roster
             .ThenByDescending(p => p.Id, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-    public static void Invalidate() => _loadedAt = DateTime.MinValue;
+    private static readonly object _cacheLock = new();
+
+    public static void Invalidate() { lock (_cacheLock) _loadedAt = DateTime.MinValue; }
 
     // =========================================================================
     // 3. LOADING
     // =========================================================================
     private static void EnsureLoaded()
+    {
+        lock (_cacheLock) EnsureLoadedCore();
+    }
+
+    private static void EnsureLoadedCore()
     {
         if (DateTime.UtcNow - _loadedAt < CacheLifetime) return;
 

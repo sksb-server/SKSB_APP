@@ -34,6 +34,11 @@ public static class BrktExtractor
     // ===== Entry point (Excel thread) =========================================
     internal static void RunInteractiveScan()
     {
+        if (SKSB_App.Core.Integration.Auth.AuthContext.IsCurrentWorkbookReadOnly)
+        {
+            MessageBox.Show("This workbook is read-only; BRKT scanning is disabled.", Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
         try
         {
             var snap = SheetMapper.ReadCurrentWorkbookSnapshot();
@@ -100,6 +105,8 @@ public static class BrktExtractor
 
             string catalog = BuildCatalog(snap);
             dynamic xlApp = ExcelDnaUtil.Application;
+            string targetWorkbook = string.Empty;
+            try { targetWorkbook = (string?)xlApp.ActiveWorkbook?.FullName ?? string.Empty; } catch { }
             xlApp.StatusBar = $"BRKT scan: 0/{files.Count}...";
 
             // 5. Background extraction (never block the COM thread)
@@ -129,7 +136,7 @@ public static class BrktExtractor
                 stats.DraftRowsAdded = drafts.Count;
 
                 // 6. Back on the Excel thread: append drafts + summary
-                ExcelAsyncUtil.QueueAsMacro(() => Finish(drafts, stats));
+                ExcelAsyncUtil.QueueAsMacro(() => Finish(drafts, stats, targetWorkbook));
             });
         }
         catch (Exception ex)
@@ -140,12 +147,17 @@ public static class BrktExtractor
     }
 
     // ===== Excel-thread completion ===========================================
-    private static void Finish(List<InventoryCheckOutRecord> drafts, ScanStats s)
+    private static void Finish(List<InventoryCheckOutRecord> drafts, ScanStats s, string targetWorkbook)
     {
         try { ((dynamic)ExcelDnaUtil.Application).StatusBar = false; } catch { }
         try
         {
-            SheetMapper.AppendCheckOuts(drafts);
+            if (SheetMapper.AppendCheckOuts(drafts, targetWorkbook, out string? appendError) < 0)
+            {
+                MessageBox.Show($"{appendError}\n\n{drafts.Count} extracted draft row(s) were NOT written. Re-open the Inventory workbook and run the scan again.",
+                    Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
             var sb = new StringBuilder();
             sb.AppendLine($"PDFs scanned: {s.PdfsScanned}");
             sb.AppendLine($"Draft rows appended: {s.DraftRowsAdded}");

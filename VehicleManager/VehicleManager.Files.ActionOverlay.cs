@@ -2,6 +2,7 @@ namespace SKSB_App.VehicleManager;
 
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Integration.Files;
 using SKSB_App.Core.RuntimeUI.FileButton;
@@ -15,7 +16,10 @@ using SKSB_App.Core.WorkbookSave.SheetMapper;
 // =========================================================================
 internal static class OdometerFileActionOverlay
 {
-    private static readonly FileActionOverlayHost OverlayHost = new("OdometerFiles", TryMatchDoubleClick, OnSelectionChange);
+    private static readonly FileActionOverlayHost OverlayHost = new("OdometerFiles", TryMatchDoubleClick, OnSelectionChange)
+    {
+        WorkbookGuard = sh => SheetOperations.IsModuleWorkbook((object)sh.Parent, Events.VehicleSyncDescriptor)
+    };
 
     public static void Register() => OverlayHost.Register();
 
@@ -107,6 +111,7 @@ internal static class OdometerFileActionOverlay
 
     private static void AttachFile(CellContext c)
     {
+        if (AuthContext.IsCurrentWorkbookReadOnly) return;
         bool master = IsMaster(c);
         bool saved = master ? ComplianceFilesCoordinator.IsSavedMaster(c.Plate)
             : c.Compliance == null ? OdometerFilesCoordinator.IsSavedOdometer(c.RowId)

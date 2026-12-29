@@ -78,7 +78,7 @@ public static class AiCommandRegistry
     public static bool IsPermitted(AiCommandSpec spec, string? activeManagerKey)
     {
         if (spec.RequireOnline && ServerEnvironment.IsOffline) return false;
-        if (spec.AdminOnly && !(AuthContext.CurrentSession?.IsAdmin ?? false)) return false;
+        if (spec.AdminOnly && !AuthContext.IsAdmin) return false;
         if (string.Equals(spec.ManagerKey, PortalKey, StringComparison.OrdinalIgnoreCase)) return true;
 
         string effectiveKey = string.Equals(spec.ManagerKey, CurrentKey, StringComparison.OrdinalIgnoreCase)

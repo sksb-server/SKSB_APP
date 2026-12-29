@@ -1305,6 +1305,7 @@ public static class ServerSyncCommands
     /// <summary>Resolves the salary effective on each row's date: hourly Salary Rate and Flatten Hours x rate.</summary>
     private static List<StaffSummaryRow> ApplySalaryRates(StaffRecord staff, List<StaffSummaryRow> rows)
     {
+        if (!AuthContext.CanViewSensitive(ManagerKeys.Staff)) return rows;
         foreach (var row in rows)
         {
             var salary = staff.GetEffectiveSalary(row.Date);

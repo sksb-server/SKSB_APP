@@ -311,6 +311,8 @@ public static class RowDelta
         Func<TRecord, DateTime?> updatedAtSelector,
         Func<TRecord, string>? coreFingerprintSelector = null)
     {
+        SqlIdentifier.Require(tableName, nameof(tableName));
+        SqlIdentifier.Require(idColumn, nameof(idColumn));
         long[] ids = ConflictIdsFor(conflicts, tableName);
         if (ids.Length == 0) return 0;
 
@@ -439,4 +441,22 @@ public sealed class ScheduleDeltaPayload
     public TableDelta<TeamRecord> Teams { get; init; } = new();
     public TableDelta<ScheduleSkillRecord> Skills { get; init; } = new();
     public TableDelta<ProjectSkillRequirement> ProjectSkillRequirements { get; init; } = new();
+}
+
+// =========================================================================
+// SQL IDENTIFIER VALIDATION
+// =========================================================================
+
+/// <summary>Strict guard for table/column identifiers interpolated into dynamic SQL.</summary>
+public static class SqlIdentifier
+{
+    private static readonly System.Text.RegularExpressions.Regex Pattern =
+        new(@"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$", System.Text.RegularExpressions.RegexOptions.Compiled | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    public static string Require(string? name, string paramName)
+    {
+        if (string.IsNullOrEmpty(name) || !Pattern.IsMatch(name))
+            throw new ArgumentException($"Invalid SQL identifier: '{name}'.", paramName);
+        return name;
+    }
 }

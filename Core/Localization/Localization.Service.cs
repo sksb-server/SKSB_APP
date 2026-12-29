@@ -178,7 +178,10 @@ public static class Loc
                 }
                 catch
                 {
+                    try { _prefsWatcher?.Dispose(); } catch { }
                     _prefsWatcher = null;
+                    try { _prefsDebounce?.Dispose(); } catch { }
+                    _prefsDebounce = null;
                 }
             }
 
@@ -204,7 +207,10 @@ public static class Loc
                 }
                 catch
                 {
+                    try { _dictWatcher?.Dispose(); } catch { }
                     _dictWatcher = null;
+                    try { _dictDebounce?.Dispose(); } catch { }
+                    _dictDebounce = null;
                 }
             }
         }

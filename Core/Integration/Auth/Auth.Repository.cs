@@ -217,6 +217,40 @@ public static class AuthRepository
         return true;
     }
 
+    public static bool DeleteUser(int userId, out string error)
+    {
+        error = string.Empty;
+        if (userId <= 0) { error = "Invalid user."; return false; }
+        if (AuthContext.CurrentSession?.UserId == userId) { error = "You cannot delete your own account."; return false; }
+        using var conn = OpenEnsured();
+        var target = conn.QueryFirstOrDefault<(string username, bool is_admin, bool is_active)?>(
+            "SELECT username, is_admin, is_active FROM app.users WHERE user_id = @userId", new { userId });
+        if (target == null) { error = "User not found."; return false; }
+        string uname = target.Value.username;
+        if (target.Value.is_admin && target.Value.is_active)
+        {
+            long others = conn.ExecuteScalar<long>("SELECT COUNT(*) FROM app.users WHERE is_admin AND is_active AND user_id <> @userId", new { userId });
+            if (others == 0) { error = "Cannot delete the last active admin account."; return false; }
+        }
+        if (conn.ExecuteScalar<bool>("SELECT EXISTS (SELECT 1 FROM app.manager_comments WHERE author_user_id = @userId)", new { userId }))
+        {
+            error = "Cannot delete this user because they have authored manager comments. Uncheck 'Active' to deactivate instead.";
+            return false;
+        }
+        try
+        {
+            conn.Execute("DELETE FROM app.users WHERE user_id = @userId", new { userId });
+        }
+        catch (Npgsql.PostgresException ex) when (ex.SqlState == "23503")
+        {
+            error = "Cannot delete this user because existing records still reference them. Uncheck 'Active' to deactivate instead.";
+            return false;
+        }
+        LogAuditEvent("user_deleted", uname, true, null);
+        error = string.Empty;
+        return true;
+    }
+
     /// <summary>Creates/updates non-sensitive fields for a staff member; never touches password, admin flag or permissions.</summary>
     public static void SyncStaffProfileFromStaffManager(long staffId, string staffName, string? username, string? email, string? fallbackManagers)
     {
@@ -555,14 +589,19 @@ public static class AuthRepository
     {
         try
         {
+            if (tx != null) conn.Execute("SAVEPOINT sp_backfill_user_staff;", transaction: tx);
             conn.Execute(@"
                 UPDATE app.users
                 SET staff_id = @staffId, updated_at = CURRENT_TIMESTAMP
                 WHERE user_id = @userId
                   AND staff_id IS NULL
                   AND NOT EXISTS (SELECT 1 FROM app.users WHERE staff_id = @staffId)", new { userId, staffId }, tx);
+            if (tx != null) conn.Execute("RELEASE SAVEPOINT sp_backfill_user_staff;", transaction: tx);
         }
-        catch (PostgresException) { }
+        catch (PostgresException)
+        {
+            if (tx != null) { try { conn.Execute("ROLLBACK TO SAVEPOINT sp_backfill_user_staff;", transaction: tx); } catch { } }
+        }
     }
 
     private static long? ResolveAndBackfillStaffId(NpgsqlConnection conn, int userId, long? currentStaffId, NpgsqlTransaction? tx = null)

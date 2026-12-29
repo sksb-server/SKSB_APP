@@ -62,7 +62,7 @@ public class RibbonController : ManagerRibbonBase
                 </group>
                 <group id='grpStaffPayroll' getLabel='GetCustomLabel'>
                   <button id='btnRunShadowPayroll'
-                          getEnabled='GetEditActionEnabled'
+                          getEnabled='GetShadowPayrollEnabled'
                           getLabel='GetCustomLabel'
                           size='large'
                           imageMso='Calculator'
@@ -102,19 +102,23 @@ public class RibbonController : ManagerRibbonBase
 
     public void OnPushStaffToTerminalClicked(IRibbonControl control)
     {
-        if (AuthContext.IsCurrentWorkbookReadOnly) return;
+        if (AuthContext.IsCurrentWorkbookReadOnly || !AuthContext.CanEdit(ManagerKeys.Staff)) return;
         TerminalSync.Run();
     }
 
     public void OnSendTelegramInviteClicked(IRibbonControl control)
     {
-        if (AuthContext.IsCurrentWorkbookReadOnly) return;
+        if (AuthContext.IsCurrentWorkbookReadOnly || !AuthContext.CanEdit(ManagerKeys.Staff)) return;
         TelegramInvite.RunForSelectedStaff();
     }
+
+    public bool GetShadowPayrollEnabled(IRibbonControl control) =>
+        !AuthContext.IsCurrentWorkbookReadOnly && AuthContext.CanEdit(ManagerKeys.Staff) && AuthContext.CanViewSensitive(ManagerKeys.Staff);
 
     public void OnRunShadowPayrollClicked(IRibbonControl control)
     {
         if (AuthContext.IsCurrentWorkbookReadOnly) return;
+        if (!AuthContext.CanEdit(ManagerKeys.Staff) || !AuthContext.CanViewSensitive(ManagerKeys.Staff)) return;
         PayrollShadowRun.Run();
     }
 }

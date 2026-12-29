@@ -524,11 +524,12 @@ public sealed class PortalSearchWindow : Form
                 try
                 {
                     var (ok, msg) = await AiServiceClient.PostCommentWithFallbackAsync(_userId, captured);
+                    if (IsDisposed || Disposing) return;
                     lp.Text = ok ? "✓ Posted — " + msg : msg;
                     if (ok) bc.Text = "✓ Posted";
                     else bc.Enabled = bx.Enabled = true;
                 }
-                catch (Exception ex) { lp.Text = ex.Message; bc.Enabled = bx.Enabled = true; }
+                catch (Exception ex) { if (IsDisposed || Disposing) return; lp.Text = ex.Message; bc.Enabled = bx.Enabled = true; }
             };
             bx.Click += (s, e) => { bc.Enabled = bx.Enabled = false; lp.Text = "Cancelled"; };
             root.Controls.Add(lblPending);
@@ -557,6 +558,7 @@ public sealed class PortalSearchWindow : Form
                 try
                 {
                     var (ok, msg) = await AiServiceClient.ReevaluateFilesAsync(_userId, captured);
+                    if (IsDisposed || Disposing) return;
                     lp.Text = ok ? "✓ " + msg : msg;
                     if (ok) bc.Text = "✓ Queued";
                     else bc.Enabled = bx.Enabled = true;

@@ -1870,6 +1870,9 @@ public abstract class ManagerRibbonBase : ExcelRibbon
 
         if (Interlocked.CompareExchange(ref _mirrorInProgress, 1, 0) != 0) return;
 
+        IntPtr mirrorExcelHwnd = IntPtr.Zero;
+        try { mirrorExcelHwnd = Arrow.GetExcelHwnd(ExcelDnaUtil.Application); } catch { }
+
         Task.Run(async () =>
         {
             try
@@ -1880,7 +1883,7 @@ public abstract class ManagerRibbonBase : ExcelRibbon
                 string fileNote;
                 string? fileWarning = null;
 
-                using (LoadingOverlay.BeginScope("Mirror Data from Release", "Step 1/2 — Mirroring database (public → debug)..."))
+                using (LoadingOverlay.BeginScope("Mirror Data from Release", "Step 1/2 — Mirroring database (public → debug)...", excelHwnd: mirrorExcelHwnd))
                 {
                     ok = ServerEnvironment.MirrorReleaseToDebug(out tables, out rows, out err);
                     if (ok)

@@ -254,8 +254,9 @@ public class HistoryTaskPaneControl : UserControl, IHistoryTaskPaneControl
         _sourceCard = null;
         _loadOlder = null;
         _list.SuspendLayout();
-        foreach (Control c in _list.Controls) c.Dispose();
+        var snapshot = _list.Controls.Cast<Control>().ToArray();
         _list.Controls.Clear();
+        foreach (var c in snapshot) c.Dispose();
         _list.ResumeLayout();
         _lastItemWidth = 0;
     }
@@ -263,6 +264,7 @@ public class HistoryTaskPaneControl : UserControl, IHistoryTaskPaneControl
     private void CancelPending()
     {
         try { _cts.Cancel(); } catch { }
+        try { _cts.Dispose(); } catch { }
         _cts = new CancellationTokenSource();
         _generation++;
         _loading = false;

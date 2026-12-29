@@ -74,7 +74,7 @@ public static class AuthContext
 
     public static bool IsAuthenticated => CurrentSession is { IsSoftLogin: false };
     public static bool IsSoftLogin => CurrentSession?.IsSoftLogin ?? false;
-    public static bool IsAdmin => CurrentSession?.IsAdmin ?? false;
+    public static bool IsAdmin => CurrentSession is { IsSoftLogin: false, IsAdmin: true };
     public static bool IsSwitchedUser => CurrentSession?.IsSwitchedUser ?? false;
     public static bool IsOfflineSession => CurrentSession?.IsOfflineSession ?? false;
     public static ProjectFocusConfig? EffectiveProjectFocus => CurrentSession?.EffectiveProjectFocus;

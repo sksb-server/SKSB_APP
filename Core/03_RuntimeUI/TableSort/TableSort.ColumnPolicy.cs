@@ -15,6 +15,7 @@ public static class TableColumnPolicy
     {
         ["AllStaffsTable"] = new[] { "Current Salary", "IC Number", "Passport Number", "Bank Name", "Bank Account", "EPF No", "SOCSO No", "Tax No" },
         ["StaffSalaryTable"] = new[] { "Salary Before", "New Salary Basis", "Salary Rate", "Hourly Rate" },
+        ["StaffSummaryTable"] = new[] { "Salary Rate", "Total Salary" },
         ["WorkPermitsTable"] = new[] { "Permit Number" },
         ["ProjectsTable"] = ProjectSensitive(),
         ["InternalProjectsTable"] = ProjectSensitive(),
@@ -32,6 +33,7 @@ public static class TableColumnPolicy
     {
         ["AllStaffsTable"] = "staff",
         ["StaffSalaryTable"] = "staff",
+        ["StaffSummaryTable"] = "staff",
         ["WorkPermitsTable"] = "staff",
         ["StaffLeavesTable"] = "staff",
         ["ProjectsTable"] = "project",

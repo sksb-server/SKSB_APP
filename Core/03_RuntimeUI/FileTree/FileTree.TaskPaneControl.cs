@@ -1692,7 +1692,7 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
     }
 
     private bool CanSeeDuplicates() =>
-        AuthContext.CurrentSession?.IsAdmin == true || AuthContext.GetAccess(_managerKey) >= ManagerAccessLevel.EditFull;
+        AuthContext.IsAdmin || AuthContext.GetAccess(_managerKey) >= ManagerAccessLevel.EditFull;
 
     private async Task RestoreDuplicateAsync(FileTreeNodeDto dto)
     {

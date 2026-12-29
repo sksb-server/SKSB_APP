@@ -109,15 +109,13 @@ public static class Program
 
         public List<Punch> FetchAttendance()
         {
-            ConnectAndAuth();
-            try { return Decode(ReadDataBlock(CMD_ATTLOG_RRQ, Array.Empty<byte>())); }
+            try { ConnectAndAuth(); return Decode(ReadDataBlock(CMD_ATTLOG_RRQ, Array.Empty<byte>())); }
             finally { Disconnect(); }
         }
 
         public List<ZkUser> FetchUsers()
         {
-            ConnectAndAuth();
-            try { return DecodeUsers(ReadUserBlock(), out _); }
+            try { ConnectAndAuth(); return DecodeUsers(ReadUserBlock(), out _); }
             finally { Disconnect(); }
         }
 
@@ -162,9 +160,9 @@ public static class Program
 
         public int ApplyUsers(List<UserUpdate> updates)
         {
-            ConnectAndAuth();
             try
             {
+                ConnectAndAuth();
                 var users = DecodeUsers(ReadUserBlock(), out int recSize);
                 if (updates.Select(u => u.Uid).Distinct().Count() != updates.Count) throw new IOException("Duplicate Uid in updates.");
                 var final = users.ToDictionary(u => u.Uid, u => u.EnrollNumber);

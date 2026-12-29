@@ -498,9 +498,16 @@ public static class AiManagerDisplayDispatcher
                 else
                 {
                     AppLogger.Warn($"[AiDisplay] OneDrive link unavailable for '{relPath}'.");
-                    System.Windows.Forms.MessageBox.Show(
-                        "This item is not available in OneDrive yet (offline or waiting for the next sync).",
-                        "SKSB Assistant", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Information);
+                    ExcelAsyncUtil.QueueAsMacro(() =>
+                    {
+                        try
+                        {
+                            System.Windows.Forms.MessageBox.Show(
+                                "This item is not available in OneDrive yet (offline or waiting for the next sync).",
+                                "SKSB Assistant", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Information);
+                        }
+                        catch (Exception ex2) { AppLogger.Warn($"[AiDisplay] OneDrive notice failed ({ex2.Message})"); }
+                    });
                 }
             }
             catch (Exception ex)

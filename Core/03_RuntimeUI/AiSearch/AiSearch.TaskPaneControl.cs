@@ -1570,8 +1570,10 @@ public class AiSearchTaskPaneControl : UserControl, IAiSearchTaskPaneControl
             _tip.Dispose();
             _debounce.Stop();
             _debounce.Dispose();
-            _searchCts?.Cancel();
-            _askCts?.Cancel();
+            try { _searchCts?.Cancel(); } catch { }
+            try { _searchCts?.Dispose(); } catch { }
+            try { _askCts?.Cancel(); } catch { }
+            try { _askCts?.Dispose(); } catch { }
             try { if (!_shellPanel.IsDisposed) _shellPanel.Dispose(); } catch { }
             _fBody.Dispose();
             _fMeta.Dispose();

@@ -443,13 +443,17 @@ public static partial class TableRowManager
             int totalBodyRows = (int)dataBody.Rows.Count;
 
             var rowIndicesToDelete = new HashSet<int>();
-            foreach (dynamic cell in selection.Cells)
+            foreach (dynamic area in selection.Areas)
             {
-                int r = (int)cell.Row;
-                int listRowIdx = r - bodyStartRow + 1;
-                if (listRowIdx >= 1 && listRowIdx <= totalBodyRows)
+                int areaFirst = (int)area.Row;
+                int areaLast = areaFirst + (int)area.Rows.Count - 1;
+                for (int r = areaFirst; r <= areaLast; r++)
                 {
-                    rowIndicesToDelete.Add(listRowIdx);
+                    int listRowIdx = r - bodyStartRow + 1;
+                    if (listRowIdx >= 1 && listRowIdx <= totalBodyRows)
+                    {
+                        rowIndicesToDelete.Add(listRowIdx);
+                    }
                 }
             }
 
@@ -643,18 +647,42 @@ public static partial class TableRowManager
 
         try
         {
-            foreach (dynamic cell in target.Cells)
+            const long MaxScanCells = 2000;
+            foreach (dynamic area in target.Areas)
             {
-                if (string.IsNullOrEmpty(cell.Value2?.ToString()?.Trim()))
+                long areaCells = Convert.ToInt64((object)area.Cells.CountLarge);
+                if (areaCells > MaxScanCells) continue; // huge paste: skip in-memory emptiness scan
+                object? v = area.Value2;
+                if (v is object[,] arr)
+                {
+                    foreach (object? item in arr)
+                    {
+                        if (string.IsNullOrEmpty(item?.ToString()?.Trim())) { hasEmptiedCells = true; break; }
+                    }
+                }
+                else if (string.IsNullOrEmpty(v?.ToString()?.Trim()))
                 {
                     hasEmptiedCells = true;
-                    break;
                 }
+                if (hasEmptiedCells) break;
             }
         }
         catch { }
 
         if (!touchesBottom && !touchesTop && !hasEmptiedCells) return;
+
+        // Capture names only; never hold a live ListObject RCW inside the queued closure.
+        string tableName = string.Empty, sheetName = string.Empty, bookName = string.Empty;
+        try
+        {
+            tableName = table.Name?.ToString() ?? string.Empty;
+            dynamic ws0 = table.Parent;
+            sheetName = ws0.Name?.ToString() ?? string.Empty;
+            bookName = ws0.Parent.Name?.ToString() ?? string.Empty;
+        }
+        catch { return; }
+        table = null;
+        dataBody = null;
 
         ExcelAsyncUtil.QueueAsMacro(() =>
         {
@@ -666,17 +694,20 @@ public static partial class TableRowManager
 
             try
             {
+                dynamic tbl;
+                try { tbl = xlApp.Workbooks[bookName].Worksheets[sheetName].ListObjects[tableName]; }
+                catch { return; } // workbook/sheet/table gone
                 using var freeze = SheetOperations.Freeze((object)xlApp, freezeCalculation: false);
-                dynamic worksheet = table.Parent;
+                dynamic worksheet = tbl.Parent;
 
-                dynamic currentBody = table.DataBodyRange;
-                int startCol = (int)table.HeaderRowRange.Column;
-                int colCount = (int)table.ListColumns.Count;
-                int headerRow = (int)table.HeaderRowRange.Row;
+                dynamic currentBody = tbl.DataBodyRange;
+                int startCol = (int)tbl.HeaderRowRange.Column;
+                int colCount = (int)tbl.ListColumns.Count;
+                int headerRow = (int)tbl.HeaderRowRange.Row;
 
                 if (currentBody == null)
                 {
-                    SpawnRowSafely(worksheet, table, startCol, colCount, headerRow, false, auditTrail);
+                    SpawnRowSafely(worksheet, tbl, startCol, colCount, headerRow, false, auditTrail);
                     return;
                 }
 
@@ -686,24 +717,24 @@ public static partial class TableRowManager
                 if (insertMode == TableInsertMode.InsertAtBottom)
                 {
                     int lastRowIdx = curBodyStartRow + curRowCount - 1;
-                    bool lastRowHasInput = CheckRowHasUserInput(worksheet, table, lastRowIdx, startCol, colCount, headerRow);
+                    bool lastRowHasInput = CheckRowHasUserInput(worksheet, tbl, lastRowIdx, startCol, colCount, headerRow);
                     if (lastRowHasInput && touchesBottom)
                     {
-                        SpawnRowSafely(worksheet, table, startCol, colCount, headerRow, false, auditTrail);
+                        SpawnRowSafely(worksheet, tbl,startCol, colCount, headerRow, false, auditTrail);
                     }
                 }
                 else if (insertMode == TableInsertMode.InsertAtTop)
                 {
                     int topRowIdx = curBodyStartRow;
-                    bool topRowHasInput = CheckRowHasUserInput(worksheet, table, topRowIdx, startCol, colCount, headerRow);
+                    bool topRowHasInput = CheckRowHasUserInput(worksheet, tbl, topRowIdx, startCol, colCount, headerRow);
                     if (topRowHasInput && touchesTop)
                     {
-                        SpawnRowSafely(worksheet, table, startCol, colCount, headerRow, true, auditTrail);
+                        SpawnRowSafely(worksheet, tbl, startCol, colCount, headerRow, true, auditTrail);
                     }
                 }
 
                 // Auto-delete / compact empty buffer rows
-                CleanTableEmptyRows(table, insertMode, auditTrail);
+                CleanTableEmptyRows(tbl,insertMode, auditTrail);
             }
             catch (Exception ex)
             {
@@ -770,10 +801,27 @@ public static partial class TableRowManager
 
         var emptyRowIndices = new List<int>();
 
+        // Bulk-read body values, archetype formulas and headers once (no per-cell COM reads).
+        object?[,]? bodyVals = null;
+        object?[,]? archFormulas = null;
+        object?[,]? headerVals = null;
+        try
+        {
+            bodyVals = To2D(currentBody.Value2, curRowCount, colCount);
+            dynamic archRange = worksheet.Range[worksheet.Cells[headerRow + 1, startCol], worksheet.Cells[headerRow + 1, startCol + colCount - 1]];
+            archFormulas = To2D(archRange.Formula, 1, colCount);
+            headerVals = To2D(table.HeaderRowRange.Value2, 1, colCount);
+        }
+        catch { bodyVals = null; }
+
+        string bulkTableName = table.Name?.ToString() ?? string.Empty;
+
         for (int r = 1; r <= curRowCount; r++)
         {
             int absRow = curBodyStartRow + r - 1;
-            bool hasInput = CheckRowHasUserInput(worksheet, table, absRow, startCol, colCount, headerRow);
+            bool hasInput = bodyVals != null && archFormulas != null && headerVals != null
+                ? RowHasUserInputInMemory(bulkTableName, bodyVals, archFormulas, headerVals, r, colCount)
+                : CheckRowHasUserInput(worksheet, table, absRow, startCol, colCount, headerRow);
             if (!hasInput)
             {
                 emptyRowIndices.Add(r);
@@ -814,6 +862,48 @@ public static partial class TableRowManager
             SpawnRowSafely(worksheet, table, startCol, colCount, headerRow, insertMode == TableInsertMode.InsertAtTop, auditLog);
         }
         });
+    }
+
+    /// <summary>Normalizes a Range.Value2/Formula result (scalar or 1-based object[,]) into a 1-based object[,].</summary>
+    private static object?[,] To2D(object? raw, int rows, int cols)
+    {
+        if (raw is object?[,] arr) return arr;
+        var one = (object?[,])Array.CreateInstance(typeof(object), new[] { rows, cols }, new[] { 1, 1 });
+        one[1, 1] = raw;
+        return one;
+    }
+
+    /// <summary>In-memory mirror of <see cref="CheckRowHasUserInput"/> operating on bulk-read arrays (row index is 1-based within the body).</summary>
+    private static bool RowHasUserInputInMemory(string tableName, object?[,] body, object?[,] archFormulas, object?[,] headers, int r, int colCount)
+    {
+        string driverVal = body[r, 1]?.ToString()?.Trim() ?? string.Empty;
+        if (!string.IsNullOrEmpty(driverVal)) return true;
+
+        int nonDefaultCount = 0;
+        for (int c = 2; c <= colCount; c++)
+        {
+            string archFormula = archFormulas[1, c]?.ToString() ?? string.Empty;
+            if (archFormula.StartsWith("=")) continue;
+
+            object? raw = body[r, c];
+            string cellVal = raw?.ToString()?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(cellVal)) continue;
+
+            string headerText = headers[1, c]?.ToString()?.Trim() ?? string.Empty;
+            var rule = RuleRegistry.GetRule(tableName, headerText);
+            if (rule?.IsLocked == true) continue;
+            if (RuleRegistry.IsZeroOrEmptyValue(raw, rule)) continue;
+
+            if (rule?.DefaultRule?.Kind == DefaultKind.Literal &&
+                string.Equals(cellVal, rule!.DefaultRule!.LiteralValue, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            nonDefaultCount++;
+        }
+
+        return nonDefaultCount != 0;
     }
 
     public static bool CheckRowHasUserInput(dynamic worksheet, dynamic table, int rowIndex, int startCol, int colCount, int headerRow)

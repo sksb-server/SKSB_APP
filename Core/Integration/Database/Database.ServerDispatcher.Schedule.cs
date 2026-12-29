@@ -1172,8 +1172,17 @@ public static partial class ServerDispatcher
         {
             string key = spec.RawKey(r);
             DateTime? serverTs = null;
-            try { serverTs = conn.ExecuteScalar<DateTime?>(spec.ServerUpdatedAtSql, spec.KeyParam(r), trans); }
-            catch (Exception ex) { AppLogger.Warn($"[ServerDispatcher] {spec.DbTable} updated_at lookup failed: {ex.Message}"); }
+            bool useSp = trans != null;
+            try
+            {
+                if (useSp) conn.Execute("SAVEPOINT sp_sched_ref_ts;", transaction: trans);
+                serverTs = conn.ExecuteScalar<DateTime?>(spec.ServerUpdatedAtSql, spec.KeyParam(r), trans);
+                if (useSp) conn.Execute("RELEASE SAVEPOINT sp_sched_ref_ts;", transaction: trans);
+            }
+            catch (Exception ex)
+            {
+                if (useSp) { try { conn.Execute("ROLLBACK TO SAVEPOINT sp_sched_ref_ts;", transaction: trans); } catch { } }
+                AppLogger.Warn($"[ServerDispatcher] {spec.DbTable} updated_at lookup failed: {ex.Message}"); }
 
             conflicts.Add(new ConcurrencyConflict(spec.DbTable, $"{spec.Label} {key}",
                 $"{spec.Label} '{key}' {what}",

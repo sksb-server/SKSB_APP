@@ -32,6 +32,7 @@ public class RibbonController : ManagerRibbonBase
     protected override string GetCustomGroupsXml() => @"
                 <group id='grpInventoryBrkt' label='BRKT Extraction'>
                   <button id='btnScanBrkt' label='Scan BRKT PDFs' size='large' imageMso='FileDocumentInspect'
+                          getEnabled='GetEditActionEnabled'
                           onAction='OnScanBrktPdfs'
                           screentip='Scan BRKT PDFs'
                           supertip='Uses AI vision to extract parts (Section 7.0) and tools (Section 4.0) from scanned BRKT PDFs into reviewable draft Check Out rows. Defaults to projects starting 2026-11-01 or later.' />

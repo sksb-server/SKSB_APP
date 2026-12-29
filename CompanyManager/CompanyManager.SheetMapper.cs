@@ -336,9 +336,13 @@ public static partial class SheetMapper
                     if (idCol == 0) continue;
 
                     int rows = body.Rows.Count;
+                    // Bulk-read the Company ID column once (scalar when the table has a single row).
+                    object? idRaw = body.Columns[idCol].Value2;
+                    object?[,]? idVals = idRaw as object?[,];
                     for (int r = 1; r <= rows; r++)
                     {
-                        string idText = Convert.ToString(body.Cells[r, idCol].Value2, CultureInfo.InvariantCulture) ?? string.Empty;
+                        object? idCell = idVals != null ? idVals[r, 1] : (r == 1 ? idRaw : null);
+                        string idText = Convert.ToString(idCell, CultureInfo.InvariantCulture) ?? string.Empty;
                         if (!long.TryParse(idText.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long id) || id != companyId) continue;
                         foreach (var (name, ci) in colIdx) body.Cells[r, ci].Value2 = values[name];
                     }

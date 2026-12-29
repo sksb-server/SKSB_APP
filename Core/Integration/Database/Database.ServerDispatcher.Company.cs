@@ -21,6 +21,7 @@ public static partial class ServerDispatcher
 
     private static List<CompanyRecord> LoadCompanies(string where, string orderBy)
     {
+        SqlIdentifier.Require(orderBy, nameof(orderBy));
         EnsureCompanySchema();
         var rows = Db.Query<dynamic>($"{SqlCompanySelect} {where} ORDER BY {orderBy};");
         return rows.Select(r => ToCompanyRecord((IDictionary<string, object>)r)).ToList();

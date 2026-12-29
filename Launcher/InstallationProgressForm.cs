@@ -314,9 +314,32 @@ public class InstallationProgressForm : Form
         ClientSize = new Size(contentWidth + Padding.Horizontal, pref.Height + Padding.Vertical);
     }
 
+    private readonly List<Action> _pendingUi = new();
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        Action[] pending;
+        lock (_pendingUi) { pending = _pendingUi.ToArray(); _pendingUi.Clear(); }
+        if (pending.Length == 0) return;
+        try
+        {
+            BeginInvoke(() =>
+            {
+                foreach (var a in pending) { try { a(); } catch { } }
+            });
+        }
+        catch (InvalidOperationException) { }
+    }
+
     private bool TryMarshal(Action action)
     {
-        if (IsDisposed || !IsHandleCreated) return true; // swallow: nothing to update
+        if (IsDisposed) return true; // swallow: nothing to update
+        if (!IsHandleCreated)
+        {
+            lock (_pendingUi) _pendingUi.Add(action); // replay in OnHandleCreated so early updates aren't dropped
+            return true;
+        }
         if (InvokeRequired)
         {
             try { BeginInvoke(action); } catch (InvalidOperationException) { }

@@ -3,8 +3,10 @@ namespace SKSB_App.InventoryManager;
 using System.Globalization;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Files;
 using SKSB_App.Core.RuntimeUI.FileButton;
+using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
 
 // =========================================================================
@@ -15,7 +17,10 @@ internal static class InventoryFileActionOverlay
     private const string PhotoHeader = "Photo";
     private const string Caption = "Inventory Files";
 
-    private static readonly FileActionOverlayHost OverlayHost = new("InventoryFiles", TryMatchDoubleClick);
+    private static readonly FileActionOverlayHost OverlayHost = new("InventoryFiles", TryMatchDoubleClick)
+    {
+        WorkbookGuard = sh => SheetOperations.IsModuleWorkbook((object)sh.Parent, Events.InventorySyncDescriptor)
+    };
 
     public static void Register() => OverlayHost.Register();
 
@@ -72,6 +77,8 @@ internal static class InventoryFileActionOverlay
 
             if (files.Count == 0)
             {
+                WriteLabel(c, Summarize(files));
+                if (AuthContext.IsCurrentWorkbookReadOnly) return;
                 if (!AttachNew(c)) return;
                 continue; // refresh -> picker
             }
@@ -100,6 +107,11 @@ internal static class InventoryFileActionOverlay
 
     private static bool AttachNew(CellContext c)
     {
+        if (AuthContext.IsCurrentWorkbookReadOnly)
+        {
+            MessageBox.Show("This workbook is read-only; files cannot be attached.", Caption, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return false;
+        }
         using var dlg = new OpenFileDialog
         {
             Title = $"Attach file - {c.EntityId}",
@@ -120,6 +132,11 @@ internal static class InventoryFileActionOverlay
 
     private static void DeleteFile(InventoryFileRecord f)
     {
+        if (AuthContext.IsCurrentWorkbookReadOnly)
+        {
+            MessageBox.Show("This workbook is read-only; files cannot be deleted.", Caption, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
         string name = f.ResolveName($"File_{f.FileId}");
         if (MessageBox.Show($"Delete '{name}' from the server?", Caption, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
         try { Task.Run(() => InventoryFileClient.DeleteFileAsync(f.FileId)).GetAwaiter().GetResult(); }

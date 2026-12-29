@@ -185,10 +185,17 @@ internal static class ServerSyncCommands
                 LoadingOverlay.Report($"Relocating files for {relocateTargets.Count} project(s)...", "Updating server folders...");
             foreach (var t in relocateTargets)
             {
-                var reloc = Task.Run(() => ProjectFileClient.RelocateProjectFilesAsync(
-                    t.NewCode, t.OldCode, t.OldCategory.ToString(), t.OldStartDate, t.OldProjectName)).GetAwaiter().GetResult();
-                if (reloc != null && (reloc.MovedCount > 0 || reloc.FolderMoved))
-                    AppLogger.Info($"[ProjectFiles] Relocated '{t.OldCode}' -> '{reloc.ProjectId}': {reloc.MovedCount} file(s), folderMoved={reloc.FolderMoved} -> {reloc.NewCloudPath}");
+                try
+                {
+                    var reloc = Task.Run(() => ProjectFileClient.RelocateProjectFilesAsync(
+                        t.NewCode, t.OldCode, t.OldCategory.ToString(), t.OldStartDate, t.OldProjectName)).GetAwaiter().GetResult();
+                    if (reloc != null && (reloc.MovedCount > 0 || reloc.FolderMoved))
+                        AppLogger.Info($"[ProjectFiles] Relocated '{t.OldCode}' -> '{reloc.ProjectId}': {reloc.MovedCount} file(s), folderMoved={reloc.FolderMoved} -> {reloc.NewCloudPath}");
+                }
+                catch (Exception ex)
+                {
+                    AppLogger.Warn($"[ProjectFiles] Relocation failed for '{t.OldCode}' (DB save already committed): {ex.Message}");
+                }
             }
 
             // 2-eval. Server-side status evaluation (best-effort; never breaks Save). RefreshAfterSave fetches the result.

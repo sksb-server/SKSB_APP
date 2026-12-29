@@ -220,6 +220,7 @@ public static class OfflineSnapshot
 
     public static DateTime? GetServerLatestTimestamp(string tableName)
     {
+        SqlIdentifier.Require(tableName, nameof(tableName));
         try
         {
             var db = new PostgreSqlService();
