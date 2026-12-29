@@ -97,6 +97,7 @@ public sealed class BugReportInboxDialog : Form
     private Button _btnViewDiff = null!;
     private Button _btnMergeFix = null!;
     private Button _btnRejectFix = null!;
+    private Button _btnEvaluate = null!;
     private BugReportSummary? _autoFixSource;
     private Button _btnRefresh = null!;
     private Label _lblSummary = null!;
@@ -426,7 +427,9 @@ public sealed class BugReportInboxDialog : Form
         _btnViewDiff.Click += async (s, e) => await ViewDiffAsync();
         _btnMergeFix.Click += async (s, e) => await MergeFixAsync();
         _btnRejectFix.Click += async (s, e) => await RejectFixAsync();
-        row3.Controls.AddRange(new Control[] { _btnViewDiff, _btnMergeFix, _btnRejectFix });
+        _btnEvaluate = CreateButton("Evaluate Now", primary: false);
+        _btnEvaluate.Click += async (s, e) => await OnEvaluateClickAsync();
+        row3.Controls.AddRange(new Control[] { _btnEvaluate, _btnViewDiff, _btnMergeFix, _btnRejectFix });
 
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -828,6 +831,51 @@ public sealed class BugReportInboxDialog : Form
         }
         _btnViewDiff.ForeColor = _btnViewDiff.Enabled ? Slate800 : Slate500;
         _btnRejectFix.ForeColor = _btnRejectFix.Enabled ? RedRejected : Slate500;
+
+        var evalSrc = EvaluateTarget();
+        _btnEvaluate.Enabled = !_busy && evalSrc != null
+            && evalSrc.Status != BugReportStatus.Resolved && evalSrc.Status != BugReportStatus.Closed
+            && (string.IsNullOrEmpty(evalSrc.AutoFixStatus) || evalSrc.AutoFixStatus == BugReportAutoFixStatus.Skipped);
+        _btnEvaluate.ForeColor = _btnEvaluate.Enabled ? Indigo600 : Slate500;
+    }
+
+    // Pending bugs have no auto-fix state yet (_autoFixSource is null), so fall back to the selected row.
+    private BugReportSummary? EvaluateTarget() => _autoFixSource ?? _current;
+
+    private async Task OnEvaluateClickAsync()
+    {
+        var src = EvaluateTarget();
+        if (src == null || _busy) return;
+        var answer = MessageBox.Show(this,
+            $"Run auto-debugger on #{src.BugId} on sksb-server?\n\nThis may take 1-2 minutes if Claude drafts a fix branch.",
+            "Evaluate Now", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1);
+        if (answer != DialogResult.Yes) return;
+
+        long reselect = src.BugId;
+        bool ok;
+        string message;
+        SetBusy(true, "Evaluating bug on sksb-server...");
+        _btnEvaluate.Text = "Evaluating...";
+        try
+        {
+            (ok, message) = await Task.Run(() => BugReportGitFixHelper.EvaluateBugAsync(reselect));
+        }
+        catch (Exception ex)
+        {
+            (ok, message) = (false, ex.Message);
+        }
+        finally
+        {
+            _btnEvaluate.Text = "Evaluate Now";
+            SetBusy(false, null);
+            UpdateAutoFixButtons();
+        }
+
+        MessageBox.Show(this, message, "Evaluate Now", MessageBoxButtons.OK,
+            ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
+        _current = null;
+        _currentGroup = null;
+        await ReloadAsync(reselect);
     }
 
     private async Task UpdatePreviewAsync()

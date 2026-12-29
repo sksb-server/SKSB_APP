@@ -160,6 +160,68 @@ internal static class BugReportGitFixHelper
         return (true, $"Merged {branch} into main ({sha}), pushed main and deleted the remote branch.", sha);
     }
 
+    private static readonly TimeSpan EvaluateTimeout = TimeSpan.FromMinutes(5);
+
+    /// <summary>Runs the server-side auto-debugger for a single bug over ssh (args via ArgumentList, no shell interpolation).</summary>
+    public static async Task<(bool Ok, string Message)> EvaluateBugAsync(long bugId)
+    {
+        if (bugId <= 0) return (false, "Invalid bug id.");
+
+        var psi = new ProcessStartInfo("ssh")
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
+        };
+        psi.ArgumentList.Add("-o");
+        psi.ArgumentList.Add("BatchMode=yes");
+        psi.ArgumentList.Add("-o");
+        psi.ArgumentList.Add("ConnectTimeout=10");
+        psi.ArgumentList.Add("sksb-server");
+        psi.ArgumentList.Add($"python3 /opt/sksb-bug-watcher/watcher.py --bug-id {bugId}");
+
+        try
+        {
+            using var proc = new Process { StartInfo = psi };
+            try
+            {
+                proc.Start();
+            }
+            catch (Exception ex)
+            {
+                return (false, $"Could not launch ssh (is the OpenSSH client installed?): {ex.Message}");
+            }
+
+            var outTask = proc.StandardOutput.ReadToEndAsync();
+            var errTask = proc.StandardError.ReadToEndAsync();
+            using var cts = new CancellationTokenSource(EvaluateTimeout);
+            try
+            {
+                await proc.WaitForExitAsync(cts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                return (false, $"Evaluation timed out after {EvaluateTimeout.TotalMinutes:0} minutes.");
+            }
+
+            string stdout = (await outTask.ConfigureAwait(false)).Trim();
+            string stderr = (await errTask.ConfigureAwait(false)).Trim();
+            string combined = string.IsNullOrEmpty(stderr) ? stdout : (string.IsNullOrEmpty(stdout) ? stderr : stdout + "\n" + stderr);
+            const int max = 1500;
+            if (combined.Length > max) combined = "..." + combined[^max..];
+            if (combined.Length == 0) combined = proc.ExitCode == 0 ? "Evaluation finished." : $"ssh exited with code {proc.ExitCode}.";
+            return (proc.ExitCode == 0, combined);
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Evaluation failed: {ex.Message}");
+        }
+    }
+
     public static async Task<(bool Ok, string Message)> RejectFixBranchAsync(string repoRoot, string branch)
     {
         if (!IsValidBranch(branch)) return (false, $"Refusing invalid branch name '{branch}'.");
