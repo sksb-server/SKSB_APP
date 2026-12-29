@@ -46,6 +46,18 @@ public static class BugReportPriority
     };
 }
 
+/// <summary>Server auto-debugger states stored in <c>public.bug_reports.auto_fix_status</c> (empty = none).</summary>
+public static class BugReportAutoFixStatus
+{
+    public const string None = "";
+    public const string Drafted = "Drafted";
+    public const string Skipped = "Skipped";
+    public const string Merged = "Merged";
+    public const string Rejected = "Rejected";
+
+    public static readonly string[] AllStatuses = { None, Drafted, Skipped, Merged, Rejected };
+}
+
 /// <summary>Environment captured at the moment the user opened the Report Bug dialog.</summary>
 public sealed class BugReportContext
 {
@@ -99,6 +111,9 @@ public sealed class BugReportSummary
     public string Priority { get; set; } = BugReportPriority.Normal;
     public long? DuplicateOf { get; set; }
     public DateTime? TriagedAt { get; set; }
+    public string FixBranch { get; set; } = string.Empty;
+    public string AutoFixStatus { get; set; } = string.Empty;
+    public string AutoFixNote { get; set; } = string.Empty;
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
     public int AttachmentCount { get; set; }

@@ -5,8 +5,8 @@ using System.Diagnostics;
 using SKSB_App.Core.Diagnostics;
 
 /// <summary>
-/// DEBUG-only triage window for <c>public.bug_reports</c>: browse, preview attachments,
-/// read the runtime log tail, update status / dev notes and delete reports.
+/// DEBUG-only Auto-Fix review window for <c>public.bug_reports</c>: review drafted fixes (diff / merge / reject),
+/// browse attachments and the runtime log tail, resolve or delete reports.
 /// </summary>
 public sealed class BugReportInboxDialog : Form
 {
@@ -21,12 +21,26 @@ public sealed class BugReportInboxDialog : Form
     private static readonly Color Slate50 = Color.FromArgb(248, 250, 252);
     private static readonly Color Indigo600 = Color.FromArgb(79, 70, 229);
 
-    private const string UnsortedLabel = "(Unsorted)";
+    private const string ViewActive = "Active";
+    private const string ViewDrafted = "Needs Review (Drafted)";
+    private const string ViewSkipped = "Skipped";
+    private const string ViewMerged = "Merged / Resolved";
+    private const string ViewAll = "All";
 
-    private static readonly string[] FilterOptions =
+    private static readonly string[] ViewOptions = { ViewActive, ViewDrafted, ViewSkipped, ViewMerged, ViewAll };
+
+    private static readonly Color AmberSkipped = Color.FromArgb(180, 83, 9);
+    private static readonly Color GreenMerged = Color.FromArgb(22, 163, 74);
+    private static readonly Color RedRejected = Color.FromArgb(185, 28, 28);
+
+    /// <summary>Priority used to pick a group's representative auto-fix state (higher = more important).</summary>
+    private static int AutoFixRank(string? s) => s switch
     {
-        "Active (Open & In Progress)", "All",
-        BugReportStatus.Open, BugReportStatus.InProgress, BugReportStatus.Resolved, BugReportStatus.Closed
+        BugReportAutoFixStatus.Drafted => 4,
+        BugReportAutoFixStatus.Merged => 3,
+        BugReportAutoFixStatus.Rejected => 2,
+        BugReportAutoFixStatus.Skipped => 1,
+        _ => 0
     };
 
     private sealed class BugReportGroup
@@ -36,20 +50,14 @@ public sealed class BugReportInboxDialog : Form
         public BugReportGroup(string key) => Key = key;
 
         public BugReportSummary Latest => Reports[0];
-        public BugReportSummary Primary => Reports.OrderBy(r => BugReportPriority.Rank(r.Priority)).First();
-        public string DisplayCategory => Primary.Category ?? string.Empty;
-        public string DisplayPriority => Primary.Priority ?? string.Empty;
         public int Count => Reports.Count;
-        public int TotalAttachments => Reports.Sum(r => r.AttachmentCount);
 
-        public string DisplayStatus
-        {
-            get
-            {
-                string first = Reports[0].Status;
-                return Reports.All(r => r.Status == first) ? first : "Mixed";
-            }
-        }
+        /// <summary>Report carrying the highest-priority auto-fix state (null when none has one).</summary>
+        public BugReportSummary? AutoFixSource => Reports
+            .Where(r => AutoFixRank(r.AutoFixStatus) > 0 || !string.IsNullOrWhiteSpace(r.FixBranch))
+            .OrderByDescending(r => AutoFixRank(r.AutoFixStatus))
+            .FirstOrDefault();
+        public string DisplayAutoFix => AutoFixSource?.AutoFixStatus ?? string.Empty;
 
         public string StatusBreakdown
         {
@@ -61,37 +69,16 @@ public sealed class BugReportInboxDialog : Form
                 return string.Join(", ", parts);
             }
         }
-
-        public string ReporterSummary
-        {
-            get
-            {
-                var names = Reports.Select(r => r.ReportedBy ?? string.Empty)
-                    .Where(n => n.Length > 0)
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .ToList();
-                if (names.Count == 0) return string.Empty;
-                return names.Count == 1 ? names[0] : $"{names[0]} (+{names.Count - 1})";
-            }
-        }
     }
 
     private sealed record GridRowTag(BugReportSummary Report, BugReportGroup? Group, bool IsGroupHeader);
 
     private readonly HashSet<string> _expandedGroupKeys = new(StringComparer.Ordinal);
-    private readonly HashSet<long> _checkedBugIds = new();
     private List<BugReportGroup> _groups = new();
     private BugReportGroup? _currentGroup;
     private bool _suppressSelection;
-    private Font? _groupFont;
 
     private CheckBox _chkGroupErrors = null!;
-    private Button _btnSelectAll = null!;
-    private Button _btnSelectNone = null!;
-    private Label _lblSelectedCount = null!;
-    private ComboBox _cmbBatchStatus = null!;
-    private Button _btnBatchApply = null!;
-    private Button _btnSaveGroup = null!;
 
     private readonly Dictionary<long, byte[]> _dataCache = new();
     private readonly Dictionary<long, Image> _imageCache = new();
@@ -102,10 +89,15 @@ public sealed class BugReportInboxDialog : Form
     private Font? _statusFont;
 
     private ComboBox _cmbFilter = null!;
-    private ComboBox _cmbCategoryFilter = null!;
-    private ComboBox _cmbPriorityFilter = null!;
-    private ComboBox _cmbCategory = null!;
-    private ComboBox _cmbPriority = null!;
+    private Panel _autoFixPanel = null!;
+    private Label _lblAutoFixStatus = null!;
+    private Label _lblBranchCaption = null!;
+    private TextBox _txtFixBranch = null!;
+    private TextBox _txtAutoFixNote = null!;
+    private Button _btnViewDiff = null!;
+    private Button _btnMergeFix = null!;
+    private Button _btnRejectFix = null!;
+    private BugReportSummary? _autoFixSource;
     private Button _btnRefresh = null!;
     private Label _lblSummary = null!;
     private SplitContainer _split = null!;
@@ -119,16 +111,14 @@ public sealed class BugReportInboxDialog : Form
     private PictureBox _picPreview = null!;
     private Label _lblPreviewInfo = null!;
     private TextBox _txtLog = null!;
-    private ComboBox _cmbStatus = null!;
-    private TextBox _txtDevNotes = null!;
-    private Button _btnSaveTriage = null!;
+    private Button _btnResolve = null!;
     private Button _btnDelete = null!;
     private TableLayoutPanel _detailRoot = null!;
 
     public BugReportInboxDialog()
     {
         SuspendLayout();
-        Text = "SKSB Bug Reports Inbox (Debug)";
+        Text = "SKSB Bug Reports — Auto-Fix Review (Debug)";
         StartPosition = FormStartPosition.CenterParent;
         FormBorderStyle = FormBorderStyle.Sizable;
         MinimizeBox = true;
@@ -153,52 +143,57 @@ public sealed class BugReportInboxDialog : Form
     // =========================================================================
     private void InitializeLayout()
     {
-        // --- Top bar ---
-        var topBar = new FlowLayoutPanel
+        // --- Top bar (table layout: summary lives in the stretch column so it is never clipped) ---
+        var topBar = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
             AutoSize = true,
-            WrapContents = false,
-            FlowDirection = FlowDirection.LeftToRight,
+            ColumnCount = 6,
+            RowCount = 1,
             Padding = new Padding(0, 0, 0, 8)
         };
+        for (int i = 0; i < 5; i++) topBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        topBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        topBar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
         var lblInbox = new Label
         {
             Text = "Bug Reports",
             Font = new Font("Segoe UI", 13f, FontStyle.Bold),
             ForeColor = Slate900,
             AutoSize = true,
+            Anchor = AnchorStyles.Left,
             Margin = new Padding(0, 0, 16, 0)
         };
-        var lblFilter = new Label { Text = "Status:", AutoSize = true, ForeColor = Slate800, Margin = new Padding(0, 6, 4, 0) };
-        _cmbFilter = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 170, Margin = new Padding(0, 2, 8, 0) };
-        _cmbFilter.Items.AddRange(FilterOptions);
+        var lblView = new Label { Text = "View:", AutoSize = true, ForeColor = Slate800, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 4, 0) };
+        _cmbFilter = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 175, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 12, 0) };
+        _cmbFilter.Items.AddRange(ViewOptions);
         _cmbFilter.SelectedIndex = 0;
         _cmbFilter.SelectedIndexChanged += async (s, e) => await ReloadAsync(_current?.BugId);
-        var lblCatFilter = new Label { Text = "Category:", AutoSize = true, ForeColor = Slate800, Margin = new Padding(0, 6, 4, 0) };
-        _cmbCategoryFilter = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 110, Margin = new Padding(0, 2, 8, 0) };
-        _cmbCategoryFilter.Items.Add("All");
-        _cmbCategoryFilter.Items.Add(UnsortedLabel);
-        _cmbCategoryFilter.Items.AddRange(BugReportCategory.AllCategories.Where(c => c.Length > 0).Cast<object>().ToArray());
-        _cmbCategoryFilter.SelectedIndex = 0;
-        _cmbCategoryFilter.SelectedIndexChanged += async (s, e) => await ReloadAsync(_current?.BugId);
-        var lblPrioFilter = new Label { Text = "Priority:", AutoSize = true, ForeColor = Slate800, Margin = new Padding(0, 6, 4, 0) };
-        _cmbPriorityFilter = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 80, Margin = new Padding(0, 2, 8, 0) };
-        _cmbPriorityFilter.Items.Add("All");
-        _cmbPriorityFilter.Items.AddRange(BugReportPriority.AllPriorities);
-        _cmbPriorityFilter.SelectedIndex = 0;
-        _cmbPriorityFilter.SelectedIndexChanged += async (s, e) => await ReloadAsync(_current?.BugId);
-        _chkGroupErrors = new CheckBox { Text = "Group same errors", Checked = true, AutoSize = true, ForeColor = Slate800, Margin = new Padding(4, 5, 10, 0) };
+        _chkGroupErrors = new CheckBox { Text = "Group same errors", Checked = true, AutoSize = true, ForeColor = Slate800, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 12, 0) };
         _chkGroupErrors.CheckedChanged += (s, e) =>
         {
             RebuildGridRows(_current?.BugId);
             UpdateSummaryLabel();
         };
         _btnRefresh = CreateButton("Refresh", primary: false);
-        _btnRefresh.Margin = new Padding(0, 1, 12, 0);
+        _btnRefresh.Anchor = AnchorStyles.Left;
+        _btnRefresh.Margin = new Padding(0, 0, 12, 0);
         _btnRefresh.Click += async (s, e) => await ReloadAsync(_current?.BugId);
-        _lblSummary = new Label { AutoSize = true, ForeColor = Slate500, Margin = new Padding(0, 6, 0, 0) };
-        topBar.Controls.AddRange(new Control[] { lblInbox, lblFilter, _cmbFilter, lblCatFilter, _cmbCategoryFilter, lblPrioFilter, _cmbPriorityFilter, _chkGroupErrors, _btnRefresh, _lblSummary });
+        _lblSummary = new Label
+        {
+            AutoSize = true,
+            ForeColor = Slate500,
+            Anchor = AnchorStyles.Right,
+            TextAlign = ContentAlignment.MiddleRight,
+            Margin = new Padding(8, 0, 8, 0)
+        };
+        topBar.Controls.Add(lblInbox, 0, 0);
+        topBar.Controls.Add(lblView, 1, 0);
+        topBar.Controls.Add(_cmbFilter, 2, 0);
+        topBar.Controls.Add(_chkGroupErrors, 3, 0);
+        topBar.Controls.Add(_btnRefresh, 4, 0);
+        topBar.Controls.Add(_lblSummary, 5, 0);
 
         // --- Split ---
         _split = new SplitContainer
@@ -213,7 +208,6 @@ public sealed class BugReportInboxDialog : Form
 
         _grid = BuildGrid();
         _split.Panel1.Controls.Add(_grid);
-        _split.Panel1.Controls.Add(BuildBatchBar());
         _split.Panel2.Padding = new Padding(10, 0, 0, 0);
         _split.Panel2.Controls.Add(BuildDetailPane());
 
@@ -247,29 +241,17 @@ public sealed class BugReportInboxDialog : Form
         grid.ColumnHeadersDefaultCellStyle.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
         grid.DefaultCellStyle.SelectionBackColor = Color.FromArgb(224, 231, 255);
         grid.DefaultCellStyle.SelectionForeColor = Slate900;
+        grid.DefaultCellStyle.Padding = new Padding(2, 3, 6, 3);
 
-        DataGridViewTextBoxColumn Col(string name, string header, int weight, DataGridViewAutoSizeColumnMode mode = DataGridViewAutoSizeColumnMode.Fill)
-            => new() { Name = name, HeaderText = header, FillWeight = weight, AutoSizeMode = mode, SortMode = DataGridViewColumnSortMode.NotSortable };
+        DataGridViewTextBoxColumn Col(string name, string header, DataGridViewAutoSizeColumnMode mode)
+            => new() { Name = name, HeaderText = header, AutoSizeMode = mode, SortMode = DataGridViewColumnSortMode.NotSortable };
 
-        grid.Columns.Add(new DataGridViewCheckBoxColumn
-        {
-            Name = "colSelect",
-            HeaderText = "",
-            Width = 28,
-            AutoSizeMode = DataGridViewAutoSizeColumnMode.None,
-            SortMode = DataGridViewColumnSortMode.NotSortable,
-            ReadOnly = true
-        });
-        grid.Columns.Add(Col("colId", "#", 10, DataGridViewAutoSizeColumnMode.AllCells));
-        grid.Columns.Add(Col("colCount", "×", 6, DataGridViewAutoSizeColumnMode.AllCells));
-        grid.Columns.Add(Col("colStatus", "Status", 18, DataGridViewAutoSizeColumnMode.AllCells));
-        grid.Columns.Add(Col("colCategory", "Category", 16, DataGridViewAutoSizeColumnMode.AllCells));
-        grid.Columns.Add(Col("colPriority", "Priority", 12, DataGridViewAutoSizeColumnMode.AllCells));
-        grid.Columns.Add(Col("colTitle", "Title", 60));
-        grid.Columns.Add(Col("colModule", "Module", 22));
-        grid.Columns.Add(Col("colBy", "By", 18));
-        grid.Columns.Add(Col("colFiles", "Files", 8, DataGridViewAutoSizeColumnMode.AllCells));
-        grid.Columns.Add(Col("colCreated", "Created", 24, DataGridViewAutoSizeColumnMode.AllCells));
+        grid.Columns.Add(Col("colId", "#", DataGridViewAutoSizeColumnMode.AllCells));
+        grid.Columns.Add(Col("colAutoFix", "Auto-Fix", DataGridViewAutoSizeColumnMode.AllCells));
+        var title = Col("colTitle", "Title", DataGridViewAutoSizeColumnMode.Fill);
+        title.MinimumWidth = 180;
+        grid.Columns.Add(title);
+        grid.Columns.Add(Col("colCreated", "Date", DataGridViewAutoSizeColumnMode.AllCells));
 
         grid.CellFormatting += OnGridCellFormatting;
         grid.SelectionChanged += async (s, e) => await OnGridSelectionChangedAsync();
@@ -278,55 +260,11 @@ public sealed class BugReportInboxDialog : Form
         return grid;
     }
 
-    private Control BuildBatchBar()
-    {
-        var bar = new FlowLayoutPanel
-        {
-            Dock = DockStyle.Bottom,
-            AutoSize = true,
-            WrapContents = false,
-            FlowDirection = FlowDirection.LeftToRight,
-            BackColor = Slate50,
-            Padding = new Padding(6, 6, 6, 6)
-        };
-        bar.Paint += (s, e) =>
-        {
-            using var pen = new Pen(Slate200, 1f);
-            e.Graphics.DrawLine(pen, 0, 0, bar.Width, 0);
-        };
-
-        _btnSelectAll = CreateButton("All", primary: false);
-        _btnSelectAll.MinimumSize = new Size(0, 26);
-        _btnSelectAll.Click += (s, e) =>
-        {
-            foreach (var r in _reports) _checkedBugIds.Add(r.BugId);
-            SyncCheckboxes();
-        };
-        _btnSelectNone = CreateButton("None", primary: false);
-        _btnSelectNone.MinimumSize = new Size(0, 26);
-        _btnSelectNone.Click += (s, e) =>
-        {
-            _checkedBugIds.Clear();
-            SyncCheckboxes();
-        };
-        _lblSelectedCount = new Label { Text = "0 selected", AutoSize = true, ForeColor = Slate800, Margin = new Padding(6, 6, 10, 0) };
-        _cmbBatchStatus = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 115, Margin = new Padding(0, 3, 8, 0) };
-        _cmbBatchStatus.Items.AddRange(BugReportStatus.AllStatuses);
-        int resolvedIdx = Array.IndexOf(BugReportStatus.AllStatuses, BugReportStatus.Resolved);
-        _cmbBatchStatus.SelectedIndex = resolvedIdx >= 0 ? resolvedIdx : 0;
-        _btnBatchApply = CreateButton("Apply Status", primary: true);
-        _btnBatchApply.MinimumSize = new Size(0, 26);
-        _btnBatchApply.Enabled = false;
-        _btnBatchApply.Click += async (s, e) => await ApplyBatchStatusAsync();
-
-        bar.Controls.AddRange(new Control[] { _btnSelectAll, _btnSelectNone, _lblSelectedCount, _cmbBatchStatus, _btnBatchApply });
-        return bar;
-    }
-
     private Control BuildDetailPane()
     {
-        _detailRoot = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Margin = new Padding(0) };
+        _detailRoot = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Margin = new Padding(0) };
         _detailRoot.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        _detailRoot.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         _detailRoot.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         _detailRoot.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
         _detailRoot.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -387,6 +325,8 @@ public sealed class BugReportInboxDialog : Form
         var attachButtons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = true, Margin = new Padding(0, 6, 0, 0) };
         _btnOpen = CreateButton("Open in Default App", primary: false);
         _btnSaveAs = CreateButton("Save As...", primary: false);
+        _btnOpen.Margin = new Padding(0, 0, 6, 4);
+        _btnSaveAs.Margin = new Padding(0, 0, 6, 4);
         _btnOpen.Click += async (s, e) => await OpenSelectedAttachmentAsync();
         _btnSaveAs.Click += async (s, e) => await SaveSelectedAttachmentAsync();
         attachButtons.Controls.Add(_btnOpen);
@@ -425,51 +365,75 @@ public sealed class BugReportInboxDialog : Form
         tabs.TabPages.Add(tabDetails);
         tabs.TabPages.Add(tabLog);
 
-        // --- Triage bar (row 0: Status / Category / Priority, row 1: notes + actions) ---
-        var triage = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 5, RowCount = 2, Margin = new Padding(0) };
-        triage.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        triage.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-        triage.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        triage.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-        triage.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-
-        var triageSel = new FlowLayoutPanel { AutoSize = true, WrapContents = false, FlowDirection = FlowDirection.LeftToRight, Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 4) };
-        _cmbStatus = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 110, Margin = new Padding(0, 0, 10, 0) };
-        _cmbStatus.Items.AddRange(BugReportStatus.AllStatuses);
-        _cmbCategory = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 110, Margin = new Padding(0, 0, 10, 0) };
-        _cmbCategory.Items.Add(UnsortedLabel);
-        _cmbCategory.Items.AddRange(BugReportCategory.AllCategories.Where(c => c.Length > 0).Cast<object>().ToArray());
-        _cmbPriority = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 80, Margin = new Padding(0) };
-        _cmbPriority.Items.AddRange(BugReportPriority.AllPriorities);
-        Label SelLabel(string t) => new() { Text = t, AutoSize = true, ForeColor = Slate800, Margin = new Padding(0, 4, 4, 0) };
-        triageSel.Controls.AddRange(new Control[]
-        {
-            SelLabel("Status:"), _cmbStatus, SelLabel("Category:"), _cmbCategory, SelLabel("Priority:"), _cmbPriority
-        });
-        _txtDevNotes = new TextBox { Dock = DockStyle.Fill, PlaceholderText = "Developer notes (root cause, fix commit, etc.)", Margin = new Padding(0, 3, 8, 0) };
-        _btnSaveTriage = CreateButton("Save Triage", primary: true);
-        _btnSaveTriage.Click += async (s, e) => await SaveTriageAsync();
-        _btnSaveGroup = CreateButton("Save Group", primary: true);
-        _btnSaveGroup.Visible = false;
-        _btnSaveGroup.Click += async (s, e) => await SaveGroupTriageAsync();
+        // --- Footer (minimal) ---
+        var footer = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, WrapContents = false, FlowDirection = FlowDirection.LeftToRight, Margin = new Padding(0) };
+        _btnResolve = CreateButton("Mark Resolved", primary: true);
+        _btnResolve.Click += async (s, e) => await ToggleResolvedAsync();
         _btnDelete = CreateButton("Delete", primary: false);
-        _btnDelete.ForeColor = Color.FromArgb(185, 28, 28);
-        _btnDelete.Margin = new Padding(6, 0, 0, 0);
+        _btnDelete.ForeColor = RedRejected;
         _btnDelete.Click += async (s, e) => await DeleteCurrentAsync();
-
-        triage.Controls.Add(triageSel, 0, 0);
-        triage.SetColumnSpan(triageSel, 5);
-        triage.Controls.Add(new Label { Text = "Dev Notes:", AutoSize = true, ForeColor = Slate800, Margin = new Padding(0, 7, 4, 0) }, 0, 1);
-        triage.Controls.Add(_txtDevNotes, 1, 1);
-        triage.Controls.Add(_btnSaveTriage, 2, 1);
-        triage.Controls.Add(_btnSaveGroup, 3, 1);
-        triage.Controls.Add(_btnDelete, 4, 1);
+        footer.Controls.Add(_btnResolve);
+        footer.Controls.Add(_btnDelete);
 
         _detailRoot.Controls.Add(header, 0, 0);
-        _detailRoot.Controls.Add(tabs, 0, 1);
-        _detailRoot.Controls.Add(triage, 0, 2);
+        _detailRoot.Controls.Add(BuildAutoFixPanel(), 0, 1);
+        _detailRoot.Controls.Add(tabs, 0, 2);
+        _detailRoot.Controls.Add(footer, 0, 3);
         _detailRoot.Enabled = false;
         return _detailRoot;
+    }
+
+    private Control BuildAutoFixPanel()
+    {
+        _autoFixPanel = new Panel
+        {
+            Dock = DockStyle.Fill,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            BackColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle,
+            Padding = new Padding(8, 6, 8, 6),
+            Margin = new Padding(0, 0, 0, 6)
+        };
+        var layout = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1, RowCount = 3, Margin = new Padding(0) };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+
+        var row1 = new FlowLayoutPanel { AutoSize = true, WrapContents = false, FlowDirection = FlowDirection.LeftToRight, Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 4) };
+        var lblTitle = new Label { Text = "Auto-Fix:", Font = new Font("Segoe UI", 9f, FontStyle.Bold), ForeColor = Slate800, AutoSize = true, Margin = new Padding(0, 3, 4, 0) };
+        _lblAutoFixStatus = new Label { AutoSize = true, Font = new Font("Segoe UI", 9f, FontStyle.Bold), ForeColor = Slate500, Margin = new Padding(0, 3, 12, 0) };
+        _lblBranchCaption = new Label { Text = "Branch:", ForeColor = Slate800, AutoSize = true, Margin = new Padding(0, 3, 4, 0) };
+        _txtFixBranch = new TextBox { ReadOnly = true, Width = 260, BackColor = Slate50, BorderStyle = BorderStyle.FixedSingle, Margin = new Padding(0) };
+        row1.Controls.AddRange(new Control[] { lblTitle, _lblAutoFixStatus, _lblBranchCaption, _txtFixBranch });
+
+        _txtAutoFixNote = new TextBox
+        {
+            ReadOnly = true,
+            Multiline = true,
+            ScrollBars = ScrollBars.Vertical,
+            Dock = DockStyle.Fill,
+            Height = 52,
+            BackColor = Slate50,
+            Margin = new Padding(0, 0, 0, 4)
+        };
+
+        var row3 = new FlowLayoutPanel { AutoSize = true, WrapContents = false, FlowDirection = FlowDirection.LeftToRight, Dock = DockStyle.Fill, Margin = new Padding(0) };
+        _btnViewDiff = CreateButton("View Diff", primary: false);
+        _btnMergeFix = CreateButton("Merge to main", primary: true);
+        _btnRejectFix = CreateButton("Reject Fix", primary: false);
+        _btnRejectFix.ForeColor = RedRejected;
+        _btnViewDiff.Click += async (s, e) => await ViewDiffAsync();
+        _btnMergeFix.Click += async (s, e) => await MergeFixAsync();
+        _btnRejectFix.Click += async (s, e) => await RejectFixAsync();
+        row3.Controls.AddRange(new Control[] { _btnViewDiff, _btnMergeFix, _btnRejectFix });
+
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.Controls.Add(row1, 0, 0);
+        layout.Controls.Add(_txtAutoFixNote, 0, 1);
+        layout.Controls.Add(row3, 0, 2);
+        _autoFixPanel.Controls.Add(layout);
+        return _autoFixPanel;
     }
 
     private static Label CreateSectionLabel(string text) => new()
@@ -502,43 +466,39 @@ public sealed class BugReportInboxDialog : Form
     protected override async void OnShown(EventArgs e)
     {
         base.OnShown(e);
-        try { _split.SplitterDistance = (int)(_split.ClientSize.Width * 0.46); } catch { }
+        try { _split.SplitterDistance = (int)(_split.ClientSize.Width * 0.43); } catch { }
         await ReloadAsync(null);
     }
 
     // =========================================================================
     // 3. LIST LOADING & GRID
     // =========================================================================
-    private string CurrentFilterKey()
+    private static bool MatchesView(BugReportSummary r, string view)
     {
-        return _cmbFilter.SelectedIndex switch
+        static bool Is(string? a, string b) => string.Equals(a ?? string.Empty, b, StringComparison.OrdinalIgnoreCase);
+        return view switch
         {
-            0 => "Active",
-            1 => "All",
-            _ => _cmbFilter.SelectedItem?.ToString() ?? "All"
+            ViewDrafted => Is(r.AutoFixStatus, BugReportAutoFixStatus.Drafted),
+            ViewSkipped => Is(r.AutoFixStatus, BugReportAutoFixStatus.Skipped),
+            ViewMerged => Is(r.Status, BugReportStatus.Resolved) || Is(r.AutoFixStatus, BugReportAutoFixStatus.Merged),
+            _ => true
         };
     }
 
     private async Task ReloadAsync(long? reselectBugId)
     {
         if (_busy) return;
-        string filter = CurrentFilterKey();
-        int catIdx = _cmbCategoryFilter.SelectedIndex;
-        string? catFilter = catIdx <= 0 ? null : (catIdx == 1 ? string.Empty : _cmbCategoryFilter.SelectedItem?.ToString());
-        string? prioFilter = _cmbPriorityFilter.SelectedIndex <= 0 ? null : _cmbPriorityFilter.SelectedItem?.ToString();
+        string view = _cmbFilter.SelectedItem?.ToString() ?? ViewActive;
+        string repoFilter = view == ViewActive ? "Active" : "All";
         SetBusy(true, "Loading...");
         try
         {
-            var loaded = await Task.Run(() => BugReportRepository.ListBugReports(filter));
+            var loaded = await Task.Run(() => BugReportRepository.ListBugReports(repoFilter));
             _reports = loaded
-                .Where(r => catFilter == null || string.Equals(r.Category ?? string.Empty, catFilter, StringComparison.OrdinalIgnoreCase))
-                .Where(r => prioFilter == null || string.Equals(r.Priority, prioFilter, StringComparison.OrdinalIgnoreCase))
-                .OrderBy(r => BugReportPriority.Rank(r.Priority))
-                .ThenByDescending(r => r.BugId)
+                .Where(r => MatchesView(r, view))
+                .OrderByDescending(r => r.BugId)
                 .ToList();
-            _checkedBugIds.IntersectWith(_reports.Select(r => r.BugId));
             PopulateGrid(reselectBugId);
-            UpdateBatchBar();
             UpdateSummaryLabel();
         }
         catch (Exception ex)
@@ -576,9 +536,7 @@ public sealed class BugReportInboxDialog : Form
             g.Reports.Add(r);
         }
         _groups = list
-            .OrderBy(g => BugReportPriority.Rank(g.Primary.Priority))
-            .ThenByDescending(g => g.Count)
-            .ThenByDescending(g => g.Latest.BugId)
+            .OrderByDescending(g => g.Latest.BugId)
             .ToList();
         _expandedGroupKeys.IntersectWith(map.Keys);
     }
@@ -591,20 +549,10 @@ public sealed class BugReportInboxDialog : Form
 
     private int AddReportRow(BugReportSummary r, string idText, GridRowTag tag, Color? back = null)
     {
-        int idx = _grid.Rows.Add(
-            _checkedBugIds.Contains(r.BugId),
-            idText,
-            string.Empty,
-            r.Status,
-            r.Category,
-            r.Priority,
-            r.Title,
-            r.SourceModule,
-            r.ReportedBy,
-            r.AttachmentCount,
-            ToLocal(r.CreatedAt).ToString("yyyy-MM-dd HH:mm"));
+        int idx = _grid.Rows.Add(idText, r.AutoFixStatus, r.Title, ToLocal(r.CreatedAt).ToString("MM-dd"));
         var row = _grid.Rows[idx];
         row.Tag = tag;
+        row.Cells["colCreated"].ToolTipText = ToLocal(r.CreatedAt).ToString("yyyy-MM-dd HH:mm");
         if (back.HasValue) row.DefaultCellStyle.BackColor = back.Value;
         return idx;
     }
@@ -612,7 +560,6 @@ public sealed class BugReportInboxDialog : Form
     private void RebuildGridRows(long? reselectBugId)
     {
         bool grouped = _chkGroupErrors.Checked;
-        _grid.Columns["colCount"]!.Visible = grouped;
 
         _suppressSelection = true;
         int reselectIndex = -1;
@@ -638,24 +585,16 @@ public sealed class BugReportInboxDialog : Form
                     }
 
                     bool expanded = _expandedGroupKeys.Contains(g.Key);
-                    bool allChecked = g.Reports.All(x => _checkedBugIds.Contains(x.BugId));
                     var latest = g.Latest;
+                    string arrow = expanded ? "▾" : "▸";
                     int h = _grid.Rows.Add(
-                        allChecked,
-                        $"{(expanded ? "▾" : "▸")} #{latest.BugId}",
-                        $"×{g.Count}",
-                        g.DisplayStatus,
-                        g.DisplayCategory,
-                        g.DisplayPriority,
+                        $"{arrow} #{latest.BugId} ×{g.Count}",
+                        g.DisplayAutoFix,
                         latest.Title,
-                        latest.SourceModule,
-                        g.ReporterSummary,
-                        g.TotalAttachments,
-                        ToLocal(latest.CreatedAt).ToString("yyyy-MM-dd HH:mm"));
+                        ToLocal(latest.CreatedAt).ToString("MM-dd"));
                     var hr = _grid.Rows[h];
                     hr.Tag = new GridRowTag(latest, g, true);
-                    hr.Cells["colStatus"].ToolTipText = g.StatusBreakdown;
-                    hr.Cells["colId"].ToolTipText = "Click to expand/collapse group";
+                    hr.Cells["colId"].ToolTipText = $"{g.StatusBreakdown} — click to expand/collapse group";
                     Track(h, latest);
 
                     if (!expanded) continue;
@@ -697,33 +636,6 @@ public sealed class BugReportInboxDialog : Form
 
     private void OnGridCellClick(object? sender, DataGridViewCellEventArgs e)
     {
-        int selectCol = _grid.Columns["colSelect"]!.Index;
-        if (e.ColumnIndex == selectCol)
-        {
-            if (e.RowIndex == -1)
-            {
-                bool allChecked = _reports.Count > 0 && _reports.All(r => _checkedBugIds.Contains(r.BugId));
-                if (allChecked) _checkedBugIds.Clear();
-                else foreach (var r in _reports) _checkedBugIds.Add(r.BugId);
-                SyncCheckboxes();
-            }
-            else if (e.RowIndex >= 0 && _grid.Rows[e.RowIndex].Tag is GridRowTag tag)
-            {
-                if (tag.IsGroupHeader && tag.Group != null)
-                {
-                    var ids = tag.Group.Reports.Select(x => x.BugId).ToList();
-                    if (ids.All(_checkedBugIds.Contains)) foreach (var id in ids) _checkedBugIds.Remove(id);
-                    else foreach (var id in ids) _checkedBugIds.Add(id);
-                }
-                else if (!_checkedBugIds.Remove(tag.Report.BugId))
-                {
-                    _checkedBugIds.Add(tag.Report.BugId);
-                }
-                SyncCheckboxes();
-            }
-            return;
-        }
-
         if (e.RowIndex >= 0 && e.ColumnIndex == _grid.Columns["colId"]!.Index
             && _grid.Rows[e.RowIndex].Tag is GridRowTag t && IsMultiHeader(t))
             ToggleGroupExpanded(t);
@@ -731,84 +643,54 @@ public sealed class BugReportInboxDialog : Form
 
     private void OnGridCellDoubleClick(object? sender, DataGridViewCellEventArgs e)
     {
-        if (e.RowIndex < 0 || e.ColumnIndex == _grid.Columns["colSelect"]!.Index) return;
+        if (e.RowIndex < 0 || e.ColumnIndex == _grid.Columns["colId"]!.Index) return;
         if (_grid.Rows[e.RowIndex].Tag is GridRowTag t && IsMultiHeader(t)) ToggleGroupExpanded(t);
-    }
-
-    /// <summary>Refreshes checkbox cell values from <see cref="_checkedBugIds"/> without rebuilding rows.</summary>
-    private void SyncCheckboxes()
-    {
-        foreach (DataGridViewRow row in _grid.Rows)
-        {
-            if (row.Tag is not GridRowTag tag) continue;
-            row.Cells["colSelect"].Value = tag.IsGroupHeader && tag.Group != null
-                ? tag.Group.Reports.All(x => _checkedBugIds.Contains(x.BugId))
-                : _checkedBugIds.Contains(tag.Report.BugId);
-        }
-        _grid.InvalidateColumn(_grid.Columns["colSelect"]!.Index);
-        UpdateBatchBar();
-    }
-
-    private void UpdateBatchBar()
-    {
-        _lblSelectedCount.Text = $"{_checkedBugIds.Count} selected";
-        _btnBatchApply.Enabled = !_busy && _checkedBugIds.Count > 0;
     }
 
     private void UpdateSummaryLabel()
     {
-        int open = _reports.Count(r => r.Status == BugReportStatus.Open);
-        int inProgress = _reports.Count(r => r.Status == BugReportStatus.InProgress);
-        _lblSummary.Text = _chkGroupErrors.Checked
-            ? $"{_reports.Count} report(s) in {_groups.Count} group(s)  •  {open} open  •  {inProgress} in progress"
-            : $"{_reports.Count} report(s) shown  •  {open} open  •  {inProgress} in progress";
+        int n = _reports.Count;
+        _lblSummary.Text = _chkGroupErrors.Checked && _groups.Count != n
+            ? $"{n} reports · {_groups.Count} groups"
+            : $"{n} report{(n == 1 ? string.Empty : "s")}";
     }
 
     private void OnGridCellFormatting(object? sender, DataGridViewCellFormattingEventArgs e)
     {
         if (e.RowIndex < 0 || e.CellStyle == null) return;
         string colName = _grid.Columns[e.ColumnIndex].Name;
-        if (colName == "colCount")
+        _statusFont ??= new Font(_grid.Font, FontStyle.Bold);
+
+        if (colName == "colId")
         {
-            if (!string.IsNullOrEmpty(e.Value?.ToString()))
+            if (_grid.Rows[e.RowIndex].Tag is GridRowTag t && IsMultiHeader(t))
             {
-                _groupFont ??= new Font(_grid.Font, FontStyle.Bold);
-                e.CellStyle.Font = _groupFont;
+                e.CellStyle.Font = _statusFont;
                 e.CellStyle.ForeColor = Indigo600;
                 e.CellStyle.SelectionForeColor = Indigo600;
             }
             return;
         }
-        if (colName == "colPriority")
+        if (colName != "colAutoFix") return;
+
+        string af = e.Value?.ToString() ?? string.Empty;
+        if (af.Length == 0)
         {
-            Color pf = (e.Value?.ToString() ?? string.Empty) switch
-            {
-                BugReportPriority.Critical => Color.FromArgb(185, 28, 28),
-                BugReportPriority.High => Color.FromArgb(194, 100, 12),
-                BugReportPriority.Low => Slate400,
-                _ => Slate500
-            };
-            e.CellStyle.ForeColor = pf;
-            e.CellStyle.SelectionForeColor = pf;
-            return;
+            e.Value = "Pending";
+            e.FormattingApplied = true;
         }
-        if (colName != "colStatus") return;
-        string status = e.Value?.ToString() ?? string.Empty;
-        (Color back, Color fore) = status switch
+        Color fc = af switch
         {
-            "Mixed" => (Color.FromArgb(238, 242, 255), Color.FromArgb(67, 56, 202)),
-            BugReportStatus.Open => (Color.FromArgb(254, 226, 226), Color.FromArgb(153, 27, 27)),
-            BugReportStatus.InProgress => (Color.FromArgb(254, 243, 199), Color.FromArgb(146, 64, 14)),
-            BugReportStatus.Resolved => (Color.FromArgb(220, 252, 231), Color.FromArgb(22, 101, 52)),
-            BugReportStatus.Closed => (Color.FromArgb(241, 245, 249), Color.FromArgb(71, 85, 105)),
-            _ => (Color.White, Slate800)
+            BugReportAutoFixStatus.Drafted => Indigo600,
+            BugReportAutoFixStatus.Skipped => AmberSkipped,
+            BugReportAutoFixStatus.Merged => GreenMerged,
+            BugReportAutoFixStatus.Rejected => RedRejected,
+            _ => Slate400
         };
-        e.CellStyle.BackColor = back;
-        e.CellStyle.ForeColor = fore;
-        e.CellStyle.SelectionBackColor = back;
-        e.CellStyle.SelectionForeColor = fore;
-        _statusFont ??= new Font(_grid.Font, FontStyle.Bold);
-        e.CellStyle.Font = _statusFont;
+        e.CellStyle.ForeColor = fc;
+        e.CellStyle.SelectionForeColor = fc;
+        if (af == BugReportAutoFixStatus.Drafted || af == BugReportAutoFixStatus.Merged)
+            e.CellStyle.Font = _statusFont;
     }
 
     private async Task OnGridSelectionChangedAsync()
@@ -851,10 +733,10 @@ public sealed class BugReportInboxDialog : Form
     {
         _current = r;
         _currentGroup = r != null && group is { Count: > 1 } ? group : null;
-        _btnSaveGroup.Visible = _currentGroup != null;
-        if (_currentGroup != null) _btnSaveGroup.Text = $"Save Group ({_currentGroup.Count})";
         _lstAttachments.Items.Clear();
         _picPreview.Image = null; // cached images are disposed on close, not here
+        _autoFixSource = r == null ? null : (_currentGroup?.AutoFixSource ?? (HasAutoFix(r) ? r : null));
+        UpdateAutoFixPanel();
 
         if (r == null)
         {
@@ -863,44 +745,74 @@ public sealed class BugReportInboxDialog : Form
             _lblBugMeta.Text = string.Empty;
             _txtDescription.Text = string.Empty;
             _txtLog.Text = string.Empty;
-            _txtDevNotes.Text = string.Empty;
-            _cmbStatus.SelectedIndex = -1;
-            _cmbCategory.SelectedIndex = -1;
-            _cmbPriority.SelectedIndex = -1;
             ShowPreviewMessage("No attachment selected");
             return;
         }
 
         _detailRoot.Enabled = true;
         _lblBugTitle.Text = $"#{r.BugId} — {r.Title}";
-        var meta = new List<string>();
-        if (_currentGroup != null)
-            meta.Add($"Group of {_currentGroup.Count} reports ({_currentGroup.StatusBreakdown})  •  Showing latest #{r.BugId}");
-        meta.Add(string.IsNullOrWhiteSpace(r.SourceModule) ? "Unknown module" : r.SourceModule);
-        if (!string.IsNullOrWhiteSpace(r.ActiveSheet)) meta.Add(r.ActiveSheet);
+        var meta = new List<string> { string.IsNullOrWhiteSpace(r.SourceModule) ? "Unknown module" : r.SourceModule };
         meta.Add($"v{r.AppVersion}");
-        meta.Add(r.BuildMode + (r.IsOffline ? " (Offline)" : string.Empty));
-        meta.Add($"{r.ReportedBy}@{r.MachineName}");
+        if (!string.IsNullOrWhiteSpace(r.ReportedBy)) meta.Add(r.ReportedBy);
         meta.Add(ToLocal(r.CreatedAt).ToString("yyyy-MM-dd HH:mm"));
-        if (r.DuplicateOf.HasValue) meta.Add($"Dup of #{r.DuplicateOf.Value}");
-        if (r.TriagedAt.HasValue) meta.Add($"Triaged: {ToLocal(r.TriagedAt.Value):yyyy-MM-dd HH:mm}");
-        _lblBugMeta.Text = string.Join("  •  ", meta);
+        if (_currentGroup != null) meta.Add($"×{_currentGroup.Count}");
+        _lblBugMeta.Text = string.Join(" · ", meta);
 
         _txtDescription.Text = string.IsNullOrWhiteSpace(r.Description) ? "(No description)" : NormalizeNewLines(r.Description);
         _txtLog.Text = string.IsNullOrWhiteSpace(r.RuntimeLogTail) ? "(No runtime log attached)" : NormalizeNewLines(r.RuntimeLogTail);
-        _txtDevNotes.Text = r.DevNotes;
-        int statusIdx = Array.IndexOf(BugReportStatus.AllStatuses, r.Status);
-        _cmbStatus.SelectedIndex = statusIdx >= 0 ? statusIdx : 0;
-        int catIdx = string.IsNullOrEmpty(r.Category) ? 0 : _cmbCategory.Items.IndexOf(r.Category);
-        _cmbCategory.SelectedIndex = catIdx >= 0 ? catIdx : 0;
-        int prioIdx = Array.IndexOf(BugReportPriority.AllPriorities, r.Priority);
-        _cmbPriority.SelectedIndex = prioIdx >= 0 ? prioIdx : Array.IndexOf(BugReportPriority.AllPriorities, BugReportPriority.Normal);
+
+        bool allResolved = TargetReports().All(x => x.Status == BugReportStatus.Resolved);
+        string suffix = _currentGroup != null ? $" ({_currentGroup.Count})" : string.Empty;
+        _btnResolve.Text = (allResolved ? "Reopen" : "Mark Resolved") + suffix;
+        _btnDelete.Text = "Delete" + suffix;
     }
 
-    private string SelectedCategory() =>
-        _cmbCategory.SelectedIndex <= 0 ? BugReportCategory.Unsorted : _cmbCategory.SelectedItem?.ToString() ?? BugReportCategory.Unsorted;
+    private static bool HasAutoFix(BugReportSummary r) =>
+        !string.IsNullOrEmpty(r.AutoFixStatus) || !string.IsNullOrWhiteSpace(r.FixBranch);
 
-    private string SelectedPriority() => _cmbPriority.SelectedItem?.ToString() ?? BugReportPriority.Normal;
+    private void UpdateAutoFixPanel()
+    {
+        var src = _autoFixSource;
+        _autoFixPanel.Visible = _current != null;
+        if (src == null)
+        {
+            _lblAutoFixStatus.Text = "Pending auto-evaluation";
+            _lblAutoFixStatus.ForeColor = Slate400;
+            _lblBranchCaption.Visible = false;
+            _txtFixBranch.Visible = false;
+            _txtAutoFixNote.Visible = false;
+        }
+        else
+        {
+            _lblAutoFixStatus.Text = string.IsNullOrEmpty(src.AutoFixStatus) ? "Pending" : src.AutoFixStatus;
+            _lblAutoFixStatus.ForeColor = src.AutoFixStatus switch
+            {
+                BugReportAutoFixStatus.Drafted => Indigo600,
+                BugReportAutoFixStatus.Skipped => AmberSkipped,
+                BugReportAutoFixStatus.Merged => GreenMerged,
+                BugReportAutoFixStatus.Rejected => RedRejected,
+                _ => Slate500
+            };
+            bool hasBranch = !string.IsNullOrWhiteSpace(src.FixBranch);
+            _lblBranchCaption.Visible = hasBranch;
+            _txtFixBranch.Visible = hasBranch;
+            _txtFixBranch.Text = src.FixBranch ?? string.Empty;
+            bool hasNote = !string.IsNullOrWhiteSpace(src.AutoFixNote);
+            _txtAutoFixNote.Visible = hasNote;
+            _txtAutoFixNote.Text = hasNote ? NormalizeNewLines(src.AutoFixNote!) : string.Empty;
+        }
+        UpdateAutoFixButtons();
+    }
+
+    private void UpdateAutoFixButtons()
+    {
+        var src = _autoFixSource;
+        bool validBranch = src != null && BugReportGitFixHelper.IsValidBranch(src.FixBranch);
+        bool drafted = src?.AutoFixStatus == BugReportAutoFixStatus.Drafted;
+        _btnViewDiff.Enabled = !_busy && validBranch;
+        _btnMergeFix.Enabled = !_busy && validBranch && drafted;
+        _btnRejectFix.Enabled = !_busy && validBranch && drafted;
+    }
 
     private async Task UpdatePreviewAsync()
     {
@@ -1036,67 +948,20 @@ public sealed class BugReportInboxDialog : Form
     }
 
     // =========================================================================
-    // 6. TRIAGE
+    // 6. RESOLVE & DELETE
     // =========================================================================
-    private async Task SaveTriageAsync()
+    private IReadOnlyList<BugReportSummary> TargetReports() =>
+        _currentGroup?.Reports ?? (_current != null ? new List<BugReportSummary> { _current } : new List<BugReportSummary>());
+
+    private async Task ToggleResolvedAsync()
     {
         if (_current == null || _busy) return;
-        long bugId = _current.BugId;
-        string status = _cmbStatus.SelectedItem?.ToString() ?? BugReportStatus.Open;
-        string notes = _txtDevNotes.Text;
-        string category = SelectedCategory();
-        string priority = SelectedPriority();
+        var targets = TargetReports();
+        var ids = targets.Select(x => x.BugId).ToList();
+        string status = targets.All(x => x.Status == BugReportStatus.Resolved) ? BugReportStatus.Open : BugReportStatus.Resolved;
+        long reselect = _current.BugId;
 
-        SetBusy(true, "Saving triage...");
-        try
-        {
-            await Task.Run(() => BugReportRepository.UpdateBugTriage(bugId, status, notes, category, priority));
-        }
-        catch (Exception ex)
-        {
-            SetBusy(false, null);
-            MessageBox.Show(this, $"Failed to save triage:\n\n{ex.Message}", "Save Triage", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            return;
-        }
-        SetBusy(false, null);
-        _current = null; // force detail refresh on reselect
-        await ReloadAsync(bugId);
-    }
-
-    private async Task SaveGroupTriageAsync()
-    {
-        if (_currentGroup == null || _busy) return;
-        var ids = _currentGroup.Reports.Select(x => x.BugId).ToList();
-        long latestBugId = _currentGroup.Latest.BugId;
-        string status = _cmbStatus.SelectedItem?.ToString() ?? BugReportStatus.Open;
-        string notes = _txtDevNotes.Text;
-        string category = SelectedCategory();
-        string priority = SelectedPriority();
-
-        SetBusy(true, "Saving group triage...");
-        try
-        {
-            await Task.Run(() => BugReportRepository.BatchUpdateBugTriage(ids, status, notes, category, priority));
-        }
-        catch (Exception ex)
-        {
-            SetBusy(false, null);
-            MessageBox.Show(this, $"Failed to save group triage:\n\n{ex.Message}", "Save Group", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            return;
-        }
-        SetBusy(false, null);
-        _current = null;
-        _currentGroup = null;
-        await ReloadAsync(latestBugId);
-    }
-
-    private async Task ApplyBatchStatusAsync()
-    {
-        if (_checkedBugIds.Count == 0 || _busy) return;
-        var ids = _checkedBugIds.ToList();
-        string status = _cmbBatchStatus.SelectedItem?.ToString() ?? BugReportStatus.Resolved;
-
-        SetBusy(true, "Applying status...");
+        SetBusy(true, "Updating status...");
         try
         {
             await Task.Run(() => BugReportRepository.BatchUpdateBugStatus(ids, status));
@@ -1104,29 +969,34 @@ public sealed class BugReportInboxDialog : Form
         catch (Exception ex)
         {
             SetBusy(false, null);
-            MessageBox.Show(this, $"Failed to update status:\n\n{ex.Message}", "Batch Status", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(this, $"Failed to update status:\n\n{ex.Message}", "Bug Report", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return;
         }
         SetBusy(false, null);
-        _checkedBugIds.Clear();
         _current = null;
         _currentGroup = null;
-        await ReloadAsync(_current?.BugId);
+        await ReloadAsync(reselect);
     }
 
     private async Task DeleteCurrentAsync()
     {
         if (_current == null || _busy) return;
-        long bugId = _current.BugId;
+        var targets = TargetReports().ToList();
+        string what = targets.Count > 1
+            ? $"all {targets.Count} reports in this group (latest #{_current.BugId} — \"{_current.Title}\")"
+            : $"Bug Report #{_current.BugId} — \"{_current.Title}\"";
         var answer = MessageBox.Show(this,
-            $"Permanently delete Bug Report #{bugId} — \"{_current.Title}\" and all of its attachments?\n\nThis cannot be undone.",
+            $"Permanently delete {what} and all attachments?\n\nThis cannot be undone.",
             "Delete Bug Report", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
         if (answer != DialogResult.Yes) return;
 
         SetBusy(true, "Deleting...");
         try
         {
-            await Task.Run(() => BugReportRepository.DeleteBugReport(bugId));
+            await Task.Run(() =>
+            {
+                foreach (var t in targets) BugReportRepository.DeleteBugReport(t.BugId);
+            });
         }
         catch (Exception ex)
         {
@@ -1136,7 +1006,174 @@ public sealed class BugReportInboxDialog : Form
         }
         SetBusy(false, null);
         _current = null;
+        _currentGroup = null;
         await ReloadAsync(null);
+    }
+
+    // =========================================================================
+    // 6b. AUTO-FIX (git review / merge / reject)
+    // =========================================================================
+    private bool TryGetFixContext(out BugReportSummary src, out string branch, out string repoRoot)
+    {
+        src = _autoFixSource!;
+        branch = src?.FixBranch ?? string.Empty;
+        repoRoot = string.Empty;
+        if (src == null || _busy) return false;
+        if (!BugReportGitFixHelper.IsValidBranch(branch))
+        {
+            MessageBox.Show(this, $"Branch '{branch}' is not a valid auto-fix branch (expected fix/bug-<id>-<slug>).",
+                "Auto-Fix", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
+        string? root = BugReportGitFixHelper.FindRepoRoot();
+        if (root == null)
+        {
+            MessageBox.Show(this, "The local git repository was not found (no .git folder above the app or working directory).\n\nRun the Debug build from inside the SKSB_App checkout.",
+                "Auto-Fix", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
+        repoRoot = root;
+        return true;
+    }
+
+    private async Task ViewDiffAsync()
+    {
+        if (!TryGetFixContext(out var src, out string branch, out string repoRoot)) return;
+        bool ok;
+        string output;
+        SetBusy(true, "Fetching diff...");
+        try
+        {
+            (ok, output) = await Task.Run(() => BugReportGitFixHelper.FetchAndGetDiffAsync(repoRoot, branch));
+        }
+        catch (Exception ex)
+        {
+            (ok, output) = (false, ex.Message);
+        }
+        finally
+        {
+            SetBusy(false, null);
+            UpdateSummaryLabel();
+        }
+
+        if (!ok)
+        {
+            MessageBox.Show(this, $"Could not get the diff:\n\n{output}", "View Diff", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+        ShowTextDialog($"Diff — {branch}", string.IsNullOrWhiteSpace(output) ? "(No differences)" : output);
+    }
+
+    private async Task MergeFixAsync()
+    {
+        if (!TryGetFixContext(out var src, out string branch, out string repoRoot)) return;
+        var answer = MessageBox.Show(this,
+            $"Merge '{branch}' into main?\n\nThis will:\n • merge it with --no-ff into the local main branch\n • push main to origin\n • delete the remote branch\n • mark the linked bug report(s) Resolved",
+            "Merge to main", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+        if (answer != DialogResult.Yes) return;
+
+        long reselect = src.BugId;
+        bool ok;
+        string message;
+        string? sha;
+        SetBusy(true, "Merging fix branch...");
+        try
+        {
+            (ok, message, sha) = await Task.Run(() => BugReportGitFixHelper.MergeFixBranchAsync(repoRoot, branch));
+            // Main was pushed even if only the remote-branch delete failed — record that in the DB.
+            if (sha != null)
+            {
+                string note = $"Merged into main as {sha}.";
+                await Task.Run(() => BugReportRepository.UpdateAutoFixStateByBranch(
+                    branch, BugReportAutoFixStatus.Merged, note, BugReportStatus.Resolved, $"Auto-fix {branch} merged ({sha})."));
+            }
+        }
+        catch (Exception ex)
+        {
+            (ok, message, sha) = (false, ex.Message, null);
+        }
+        finally
+        {
+            SetBusy(false, null);
+        }
+
+        if (!ok)
+            MessageBox.Show(this, $"Merge did not complete:\n\n{message}", "Merge to main",
+                MessageBoxButtons.OK, sha != null ? MessageBoxIcon.Warning : MessageBoxIcon.Error);
+        else
+            MessageBox.Show(this, message, "Merge to main", MessageBoxButtons.OK, MessageBoxIcon.Information);
+
+        _current = null;
+        _currentGroup = null;
+        await ReloadAsync(reselect);
+    }
+
+    private async Task RejectFixAsync()
+    {
+        if (!TryGetFixContext(out var src, out string branch, out string repoRoot)) return;
+        var answer = MessageBox.Show(this,
+            $"Reject auto-fix '{branch}'?\n\nThe remote branch will be deleted and the auto-fix marked Rejected. The bug report(s) stay Open for manual work.",
+            "Reject Fix", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+        if (answer != DialogResult.Yes) return;
+
+        long reselect = src.BugId;
+        bool ok;
+        string message;
+        SetBusy(true, "Rejecting fix branch...");
+        try
+        {
+            (ok, message) = await Task.Run(() => BugReportGitFixHelper.RejectFixBranchAsync(repoRoot, branch));
+            if (ok)
+                await Task.Run(() => BugReportRepository.UpdateAutoFixStateByBranch(
+                    branch, BugReportAutoFixStatus.Rejected, "Rejected by developer; remote branch deleted.",
+                    BugReportStatus.Open, $"Auto-fix {branch} rejected."));
+        }
+        catch (Exception ex)
+        {
+            (ok, message) = (false, ex.Message);
+        }
+        finally
+        {
+            SetBusy(false, null);
+        }
+
+        if (!ok)
+        {
+            MessageBox.Show(this, $"Could not reject the fix:\n\n{message}", "Reject Fix", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+        _current = null;
+        _currentGroup = null;
+        await ReloadAsync(reselect);
+    }
+
+    private void ShowTextDialog(string title, string text)
+    {
+        using var dlg = new Form
+        {
+            Text = title,
+            StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.Sizable,
+            ShowInTaskbar = false,
+            MinimizeBox = false,
+            ClientSize = new Size(960, 640),
+            BackColor = Slate50,
+            Font = Font
+        };
+        var box = new TextBox
+        {
+            Dock = DockStyle.Fill,
+            Multiline = true,
+            ReadOnly = true,
+            WordWrap = false,
+            ScrollBars = ScrollBars.Both,
+            Font = new Font("Consolas", 9f, FontStyle.Regular),
+            BackColor = Color.White,
+            Text = NormalizeNewLines(text)
+        };
+        dlg.Controls.Add(box);
+        dlg.Shown += (s, e) => box.Select(0, 0);
+        dlg.ShowDialog(this);
     }
 
     // =========================================================================
@@ -1147,17 +1184,11 @@ public sealed class BugReportInboxDialog : Form
         _busy = busy;
         UseWaitCursor = busy;
         _cmbFilter.Enabled = !busy;
-        _cmbCategoryFilter.Enabled = !busy;
-        _cmbPriorityFilter.Enabled = !busy;
         _btnRefresh.Enabled = !busy;
-        _btnSaveTriage.Enabled = !busy;
+        _btnResolve.Enabled = !busy;
         _btnDelete.Enabled = !busy;
         _chkGroupErrors.Enabled = !busy;
-        _btnSelectAll.Enabled = !busy;
-        _btnSelectNone.Enabled = !busy;
-        _cmbBatchStatus.Enabled = !busy;
-        _btnSaveGroup.Enabled = !busy;
-        _btnBatchApply.Enabled = !busy && _checkedBugIds.Count > 0;
+        UpdateAutoFixButtons();
         if (busy && status != null) _lblSummary.Text = status;
     }
 
@@ -1185,8 +1216,6 @@ public sealed class BugReportInboxDialog : Form
         _dataCache.Clear();
         _statusFont?.Dispose();
         _statusFont = null;
-        _groupFont?.Dispose();
-        _groupFont = null;
         base.OnFormClosed(e);
     }
 }

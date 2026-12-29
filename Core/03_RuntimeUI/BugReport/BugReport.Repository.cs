@@ -218,6 +218,7 @@ VALUES (@BugId, @FileName, @ContentType, @FileSize, @FileData);";
 SELECT b.bug_id, b.title, b.description, b.source_module, b.active_sheet, b.app_version, b.build_mode,
        b.is_offline, b.reported_by, b.machine_name, b.status, b.dev_notes, b.runtime_log_tail,
        b.category, b.priority, b.duplicate_of, b.triaged_at,
+       b.fix_branch, b.auto_fix_status, b.auto_fix_note,
        b.created_at, b.updated_at,
        (SELECT COUNT(*)::int FROM public.bug_report_attachments a WHERE a.bug_id = b.bug_id) AS attachment_count
 FROM public.bug_reports b
@@ -296,6 +297,49 @@ WHERE bug_id = ANY(@BugIds);", new
             DevNotes = devNotes ?? string.Empty,
             Category = Truncate(category, 40),
             Priority = Truncate(priority, 20)
+        });
+    }
+
+    private static string BuildAutoFixSet(string? newStatus, string? appendDevNote)
+    {
+        var sb = new StringBuilder("auto_fix_status = @AutoFixStatus, auto_fix_note = @AutoFixNote, updated_at = CURRENT_TIMESTAMP");
+        if (newStatus != null) sb.Append(", status = @NewStatus");
+        if (!string.IsNullOrWhiteSpace(appendDevNote))
+            sb.Append(", dev_notes = CASE WHEN dev_notes = '' THEN @DevNote ELSE dev_notes || E'\\n' || @DevNote END");
+        return sb.ToString();
+    }
+
+    public static int UpdateAutoFixState(long bugId, string autoFixStatus, string autoFixNote, string? newStatus = null, string? appendDevNote = null)
+    {
+        using var conn = OpenConnection();
+        return conn.Execute($@"
+UPDATE public.bug_reports
+SET {BuildAutoFixSet(newStatus, appendDevNote)}
+WHERE bug_id = @BugId;", new
+        {
+            BugId = bugId,
+            AutoFixStatus = Truncate(autoFixStatus, 30),
+            AutoFixNote = autoFixNote ?? string.Empty,
+            NewStatus = Truncate(newStatus, 30),
+            DevNote = appendDevNote ?? string.Empty
+        });
+    }
+
+    /// <summary>Updates every report pointing at <paramref name="fixBranch"/> (grouped reports share one fix branch).</summary>
+    public static int UpdateAutoFixStateByBranch(string fixBranch, string autoFixStatus, string autoFixNote, string? newStatus = null, string? appendDevNote = null)
+    {
+        if (string.IsNullOrWhiteSpace(fixBranch)) return 0;
+        using var conn = OpenConnection();
+        return conn.Execute($@"
+UPDATE public.bug_reports
+SET {BuildAutoFixSet(newStatus, appendDevNote)}
+WHERE fix_branch = @FixBranch;", new
+        {
+            FixBranch = fixBranch,
+            AutoFixStatus = Truncate(autoFixStatus, 30),
+            AutoFixNote = autoFixNote ?? string.Empty,
+            NewStatus = Truncate(newStatus, 30),
+            DevNote = appendDevNote ?? string.Empty
         });
     }
 
