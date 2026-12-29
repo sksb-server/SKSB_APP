@@ -18,11 +18,11 @@ Automates the end-to-end SKSB_App release flow: generating user-facing update no
 ## Steps
 
 ### 1. Inspect Repository State & Changes
-Run read-only git checks in one command:
+Run read-only git checks in one command (covering both AI-managed commits since the last release and any uncommitted edits):
 ```powershell
-git rev-parse --abbrev-ref HEAD; git status --short; git log -n 5 --oneline; git diff --stat
+$lastRel = git log -n 1 --format=%H -- version.json; git rev-parse --abbrev-ref HEAD; git status --short; git log "$lastRel..HEAD" --oneline; git diff --stat "$lastRel..HEAD"; git diff --stat
 ```
-- Also inspect `git diff` (and any new untracked source files) to accurately summarize every user-visible and technical change since the last commit/release.
+- Also inspect `git diff "$lastRel..HEAD"` (and any remaining uncommitted `git diff` / untracked source files) to accurately summarize every user-visible and technical change since the last release commit. If `$lastRel` is empty, fall back to `git log -n 10 --oneline` and `git diff --stat`.
 - Read `version.json` to get the current version (`X.Y.Z`).
 - Determine the target version:
   - If the user specified a version (e.g. `1.3.0`), use it.
@@ -34,7 +34,7 @@ git rev-parse --abbrev-ref HEAD; git status --short; git log -n 5 --oneline; git
 - **Check Sibling `DMZ_Bots` Repo (read-only):** Run `git -C C:\Users\sksb-\Documents\Codes\DMZ_Bots status --short; git -C C:\Users\sksb-\Documents\Codes\DMZ_Bots log -n 3 --oneline` so you can report in Step 3 whether `DMZ_Bots` (`dmz_bot`, `db_gatekeeper`, `ai_service`) should also be deployed live during this release.
 
 ### 2. Draft Update Details & Git Commit Description
-Prepare two clear outputs based on the actual diff:
+Prepare two clear outputs based on all commits since the last release commit (plus any uncommitted diff):
 1. **Update Details (`release_notes.json` for Portal hover tooltip):**
    - 2 to 6 short, plain-English bullet points describing what changed from a **user / staff** perspective (avoid internal filenames or code jargon).
    - Keep each bullet concise (~60–100 characters) so the WinForms hover tooltip stays clean and readable.
