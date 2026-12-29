@@ -82,7 +82,7 @@ public class RibbonController : ManagerRibbonBase
                           getEnabled='GetPayrollExportEnabled'
                           getLabel='GetCustomLabel'
                           size='large'
-                          imageMso='ReportOutput'
+                          imageMso='FilePrintPreview'
                           getScreentip='GetCustomScreentip'
                           getSupertip='GetCustomSupertip'
                           onAction='OnPayrollReportsClicked' />
