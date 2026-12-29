@@ -72,23 +72,24 @@ internal static class StatutoryReview
         {
             Text = Title, ClientSize = new Size(1060, 680), StartPosition = FormStartPosition.CenterScreen,
             MinimizeBox = false, MinimumSize = new Size(900, 560), Font = SystemFonts.MessageBoxFont,
+            AutoScaleMode = AutoScaleMode.Font, Padding = new Padding(8),
         };
 
         // ---- Top bar ----
-        var top = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 40, Padding = new Padding(8, 6, 8, 0) };
-        var cmbStatus = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 120 };
+        var top = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, Padding = new Padding(0, 0, 0, 6) };
+        var cmbStatus = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 120, Margin = new Padding(4, 2, 8, 2) };
         cmbStatus.Items.AddRange(new object[] { "PENDING", "APPLIED", "REJECTED", "ALL" });
         cmbStatus.SelectedIndex = 0;
-        var btnRefresh = new Button { Text = "Refresh", AutoSize = true };
-        var lblPending = new Label { AutoSize = true, Padding = new Padding(12, 6, 0, 0) };
-        top.Controls.AddRange(new Control[] { new Label { Text = "Status:", AutoSize = true, Padding = new Padding(0, 6, 0, 0) }, cmbStatus, btnRefresh, lblPending });
+        var btnRefresh = new Button { Text = "Refresh", AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(8, 1, 8, 1), Margin = new Padding(0, 1, 8, 1) };
+        var lblPending = new Label { AutoSize = true, Padding = new Padding(4, 5, 0, 0) };
+        top.Controls.AddRange(new Control[] { new Label { Text = "Status:", AutoSize = true, Padding = new Padding(0, 5, 0, 0) }, cmbStatus, btnRefresh, lblPending });
 
         // ---- Bottom buttons ----
-        var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 44, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(8, 6, 8, 0) };
-        var btnClose = new Button { Text = "Close", Width = 90, DialogResult = DialogResult.Cancel };
-        var btnCopy = new Button { Text = "Copy Issue Brief", Width = 130 };
-        var btnReject = new Button { Text = "Reject", Width = 90, Enabled = false };
-        var btnApprove = new Button { Text = "Approve & Schedule", Width = 150, Enabled = false };
+        var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Padding = new Padding(0, 8, 0, 0) };
+        var btnClose = new Button { Text = "Close", AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(90, 32), Padding = new Padding(10, 0, 10, 0), Margin = new Padding(8, 0, 0, 0), DialogResult = DialogResult.Cancel };
+        var btnCopy = new Button { Text = "Copy Issue Brief", AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(120, 32), Padding = new Padding(10, 0, 10, 0), Margin = new Padding(8, 0, 0, 0) };
+        var btnReject = new Button { Text = "Reject", AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(90, 32), Padding = new Padding(10, 0, 10, 0), Margin = new Padding(8, 0, 0, 0), Enabled = false };
+        var btnApprove = new Button { Text = "Approve && Schedule", AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, MinimumSize = new Size(140, 32), Padding = new Padding(10, 0, 10, 0), Margin = new Padding(8, 0, 0, 0), Enabled = false };
         bottom.Controls.AddRange(new Control[] { btnClose, btnCopy, btnReject, btnApprove });
         form.CancelButton = btnClose;
 
@@ -97,17 +98,21 @@ internal static class StatutoryReview
         var gridList = NewGrid("ID", "Status", "Scheme", "Residency", "Effective", "Type", "Diff Summary", "Created");
         split.Panel1.Controls.Add(gridList);
 
-        var lblMeta = new Label { Dock = DockStyle.Top, Height = 48, Padding = new Padding(4) };
-        var lnkSource = new LinkLabel { Dock = DockStyle.Top, Height = 22, Padding = new Padding(4, 2, 0, 0), AutoEllipsis = true };
+        var lblMeta = new Label { Dock = DockStyle.Top, Height = 38, Padding = new Padding(2, 4, 2, 0), ForeColor = SystemColors.ControlText };
+        var lnkSource = new LinkLabel { Dock = DockStyle.Top, Height = 20, Padding = new Padding(2, 0, 0, 0), AutoEllipsis = true };
         var gridDiff = NewGrid("Key", "Current", "Proposed");
+        var lblDiffHeader = new Label { Text = "Config Diff", Dock = DockStyle.Top, Height = 36, Padding = new Padding(2, 4, 2, 4), TextAlign = ContentAlignment.BottomLeft };
         var gridParity = NewGrid("Wage", "Cur EE", "Prop EE", "Delta EE", "Cur ER", "Prop ER", "Delta ER");
-        var lblParity = new Label { Dock = DockStyle.Top, Height = 36, Padding = new Padding(4) };
+        var lblParity = new Label { Dock = DockStyle.Top, Height = 36, Padding = new Padding(2, 4, 2, 4), TextAlign = ContentAlignment.BottomLeft };
         var txtRemarks = new TextBox { Dock = DockStyle.Fill, Multiline = true, ScrollBars = ScrollBars.Vertical };
-        var grpRemarks = new GroupBox { Text = "Remarks", Dock = DockStyle.Bottom, Height = 70 };
+        var grpRemarks = new GroupBox { Text = "Remarks", Dock = DockStyle.Bottom, Height = 70, Padding = new Padding(6, 4, 6, 6) };
         grpRemarks.Controls.Add(txtRemarks);
 
         var inner = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Vertical };
-        inner.Panel1.Controls.Add(gridDiff);
+        var diffHost = new Panel { Dock = DockStyle.Fill };
+        diffHost.Controls.Add(gridDiff);
+        diffHost.Controls.Add(lblDiffHeader);
+        inner.Panel1.Controls.Add(diffHost);
         var parityHost = new Panel { Dock = DockStyle.Fill };
         parityHost.Controls.Add(gridParity);
         parityHost.Controls.Add(lblParity);
@@ -130,7 +135,8 @@ internal static class StatutoryReview
         void ClearDetail()
         {
             selected = null;
-            lblMeta.Text = ""; lnkSource.Text = ""; lnkSource.Links.Clear(); lblParity.Text = "";
+            lblMeta.Text = "Select a proposal above to inspect its details.";
+            lnkSource.Text = ""; lnkSource.Links.Clear(); lblParity.Text = "RM Impact Parity";
             gridDiff.Rows.Clear(); gridParity.Rows.Clear(); txtRemarks.Text = ""; txtRemarks.ReadOnly = true;
             btnApprove.Enabled = btnReject.Enabled = false;
         }
