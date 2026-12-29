@@ -29,9 +29,9 @@ CREATE TABLE IF NOT EXISTS public.staff_employment_history (
     CONSTRAINT ck_staff_employment_history_range CHECK (effective_to IS NULL OR effective_to >= effective_from)
 );
 
--- At most one open (current) employer per staff.
+-- At most one open (current) employment row per staff per company (dual employment across companies is allowed).
 CREATE UNIQUE INDEX IF NOT EXISTS uq_staff_employment_history_open
-    ON public.staff_employment_history (staff_id)
+    ON public.staff_employment_history (staff_id, company)
     WHERE effective_to IS NULL;
 
 CREATE INDEX IF NOT EXISTS ix_staff_employment_history_company
@@ -111,12 +111,25 @@ CREATE TABLE IF NOT EXISTS public.payroll_statutory_configs (
     params          jsonb       NOT NULL DEFAULT '{}'::jsonb,
     remarks         text        NOT NULL DEFAULT '',
     updated_at      timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT ck_payroll_statutory_configs_scheme CHECK (scheme IN ('EPF','SOCSO','EIS','PCB')),
+    CONSTRAINT ck_payroll_statutory_configs_scheme CHECK (scheme IN ('EPF','SOCSO','EIS','PCB','HRDF')),
     CONSTRAINT ck_payroll_statutory_configs_range  CHECK (effective_to IS NULL OR effective_to >= effective_from)
 );
 
+-- Existing DBs: widen the scheme CHECK to include HRDF.
+ALTER TABLE public.payroll_statutory_configs DROP CONSTRAINT IF EXISTS ck_payroll_statutory_configs_scheme;
+ALTER TABLE public.payroll_statutory_configs
+    ADD CONSTRAINT ck_payroll_statutory_configs_scheme CHECK (scheme IN ('EPF','SOCSO','EIS','PCB','HRDF'));
+
 CREATE UNIQUE INDEX IF NOT EXISTS uq_payroll_statutory_configs_version
     ON public.payroll_statutory_configs (scheme, residency_group, effective_from);
+
+-- HRD Corp levy (employer-only): 1.0% for Malaysian citizens/PR; foreign workers exempt.
+INSERT INTO public.payroll_statutory_configs (scheme, residency_group, effective_from, params, remarks)
+VALUES
+    ('HRDF', 'LOCAL_UNDER_60', DATE '2020-01-01', '{"ee_rate": 0.0, "er_rate": 0.01}'::jsonb, 'HRD Corp levy 1.0% employer-only'),
+    ('HRDF', 'LOCAL_60_PLUS',  DATE '2020-01-01', '{"ee_rate": 0.0, "er_rate": 0.01}'::jsonb, 'HRD Corp levy 1.0% employer-only'),
+    ('HRDF', 'FOREIGN',        DATE '2020-01-01', '{"exempt": true, "ee_rate": 0.0, "er_rate": 0.0}'::jsonb, 'Foreign workers exempt')
+ON CONFLICT (scheme, residency_group, effective_from) DO NOTHING;
 
 -- =========================================================================
 -- 4. payroll_runs (one run per legal entity + period)
@@ -141,6 +154,7 @@ CREATE TABLE IF NOT EXISTS public.payroll_runs (
     total_socso_empr numeric(14,2) NOT NULL DEFAULT 0,
     total_eis_emp    numeric(14,2) NOT NULL DEFAULT 0,
     total_eis_empr   numeric(14,2) NOT NULL DEFAULT 0,
+    total_hrdf       numeric(14,2) NOT NULL DEFAULT 0.00,
     total_pcb        numeric(14,2) NOT NULL DEFAULT 0,
     remarks          text          NOT NULL DEFAULT '',
     finalized_by     text          NULL,
@@ -152,6 +166,8 @@ CREATE TABLE IF NOT EXISTS public.payroll_runs (
     CONSTRAINT ck_payroll_runs_status CHECK (status IN ('Draft','Verified','Finalized','Void')),
     CONSTRAINT ck_payroll_runs_period CHECK (period_end >= period_start)
 );
+
+ALTER TABLE public.payroll_runs ADD COLUMN IF NOT EXISTS total_hrdf numeric(14,2) NOT NULL DEFAULT 0.00;
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_payroll_runs_period
     ON public.payroll_runs (company, pay_year, pay_month, run_type, is_shadow_run);
@@ -178,6 +194,7 @@ CREATE TABLE IF NOT EXISTS public.payroll_items (
     socso_empr        numeric(12,2) NOT NULL DEFAULT 0,
     eis_emp           numeric(12,2) NOT NULL DEFAULT 0,
     eis_empr          numeric(12,2) NOT NULL DEFAULT 0,
+    hrdf_empr         numeric(14,2) NOT NULL DEFAULT 0.00,
     pcb               numeric(12,2) NOT NULL DEFAULT 0,
     bank_name         varchar(80)   NOT NULL DEFAULT '',
     bank_account      varchar(60)   NOT NULL DEFAULT '',
@@ -189,6 +206,8 @@ CREATE TABLE IF NOT EXISTS public.payroll_items (
     calc_notes        jsonb         NOT NULL DEFAULT '{}'::jsonb,
     updated_at        timestamptz   NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+ALTER TABLE public.payroll_items ADD COLUMN IF NOT EXISTS hrdf_empr numeric(14,2) NOT NULL DEFAULT 0.00;
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_payroll_items_run_staff
     ON public.payroll_items (run_id, staff_id);
@@ -214,3 +233,6 @@ CREATE INDEX IF NOT EXISTS ix_payroll_item_lines_item
 
 CREATE INDEX IF NOT EXISTS ix_payroll_item_lines_pay_code
     ON public.payroll_item_lines (pay_code);
+
+-- Per-company HRDF exemption (e.g. <10 employees)
+ALTER TABLE public.company_master ADD COLUMN IF NOT EXISTS hrdf_exempt boolean NOT NULL DEFAULT FALSE;

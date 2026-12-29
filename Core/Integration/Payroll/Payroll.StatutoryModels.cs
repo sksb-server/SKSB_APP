@@ -17,6 +17,8 @@ public sealed record SocsoRuleConfig(int Category, decimal EeRate, decimal ErRat
 
 public sealed record EisRuleConfig(decimal EeRate, decimal ErRate, decimal WageCeiling = 6000m, decimal MaxAssumedWage = 5950m, decimal MaxContribution = 11.90m, bool Exempt = false);
 
+public sealed record HrdfRuleConfig(decimal ErRate = 0.01m, bool Exempt = false);
+
 public sealed record PcbBracket(decimal UpperLimit, decimal MarginalRate);
 
 public sealed record PcbRuleConfig(decimal PersonalRelief, decimal EpfReliefCap, decimal SpouseRelief, decimal ChildRelief, decimal RebateThreshold, decimal RebateAmount, IReadOnlyList<PcbBracket> Brackets);
@@ -29,4 +31,5 @@ public sealed record PayrollCalculationResult(
     decimal EisWage, decimal EisEmployee, decimal EisEmployer,
     decimal PcbTaxableWage, decimal PcbMonthly,
     decimal TotalDeductions, decimal NetPay,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings,
+    decimal HrdfWage = 0m, decimal HrdfEmployer = 0m);

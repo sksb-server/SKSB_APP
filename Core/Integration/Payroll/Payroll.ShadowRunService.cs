@@ -11,7 +11,7 @@ public sealed record PayrollShadowRunRequest(string Company, int PayYear, int Pa
 public sealed record PayrollShadowRunSummary(long RunId, string Company, int PayYear, int PayMonth, int Headcount,
     decimal TotalGross, decimal TotalDeductions, decimal TotalNet,
     decimal TotalEpfEmp, decimal TotalEpfEmpr, decimal TotalSocsoEmp, decimal TotalSocsoEmpr,
-    decimal TotalEisEmp, decimal TotalEisEmpr, decimal TotalPcb, IReadOnlyList<string> Warnings);
+    decimal TotalEisEmp, decimal TotalEisEmpr, decimal TotalPcb, IReadOnlyList<string> Warnings, decimal TotalHrdf = 0m);
 
 /// <summary>Phase 3: generates non-authoritative shadow payroll runs from live attendance/leave/salary data.</summary>
 public sealed class PayrollShadowRunService(PostgreSqlService db)
@@ -50,6 +50,11 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
         var configs = db.Query<ConfigRow>(@"SELECT scheme, residency_group, params::text AS params FROM public.payroll_statutory_configs
             WHERE effective_from <= @PeriodEnd AND (effective_to IS NULL OR effective_to >= @PeriodEnd) ORDER BY effective_from DESC", p).ToList();
 
+        bool companyHrdfExempt = HasColumn("company_master", "hrdf_exempt")
+            && db.Query<bool>("SELECT COALESCE(hrdf_exempt, FALSE) FROM public.company_master WHERE legal_company_name = @Company LIMIT 1",
+                new { request.Company }).FirstOrDefault();
+        if (companyHrdfExempt) warnings.Add("HRDF exempt for this company (company_master.hrdf_exempt = true).");
+
         // ---- Optional Phase 3 schema feature detection (safe pre- and post-migration) ----
         bool hasEpfOverrideCol = HasColumn("staff_employment_history", "epf_ee_rate_override");
         bool hasSalaryEmpCol = HasColumn("staff_salaries", "employment_id");
@@ -87,18 +92,20 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
             WHERE leave_type = 'Unpaid_Leave'
               AND leave_date <= @PeriodEnd AND COALESCE(leave_end_date, leave_date) >= @PeriodStart
               AND COALESCE(LOWER(status), '') NOT IN ('rejected', 'cancelled')", p)
-            .GroupBy(r => r.StaffId)
-            .ToDictionary(g => g.Key, g => g.Sum(lv =>
-            {
-                var start = lv.LeaveDate.Date;
-                var end = (lv.LeaveEndDate ?? lv.LeaveDate).Date;
-                if (end < start) end = start;
-                int spanDays = (end - start).Days + 1;
-                var ovStart = start > periodStart ? start : periodStart;
-                var ovEnd = end < periodEnd ? end : periodEnd;
-                int ovDays = ovEnd >= ovStart ? (ovEnd - ovStart).Days + 1 : 0;
-                return spanDays <= 1 || ovDays == spanDays ? lv.LeaveDay : Math.Round(lv.LeaveDay * ovDays / spanDays, 2, MidpointRounding.AwayFromZero);
-            }));
+            .ToLookup(r => r.StaffId);
+
+        decimal SumLeaveOverlap(IEnumerable<LeaveSpanRow> rows, DateTime winStart, DateTime winEnd) => rows.Sum(lv =>
+        {
+            var start = lv.LeaveDate.Date;
+            var end = (lv.LeaveEndDate ?? lv.LeaveDate).Date;
+            if (end < start) end = start;
+            int spanDays = (end - start).Days + 1;
+            var ovStart = start > winStart ? start : winStart;
+            var ovEnd = end < winEnd ? end : winEnd;
+            int ovDays = ovEnd >= ovStart ? (ovEnd - ovStart).Days + 1 : 0;
+            if (ovDays == 0) return 0m;
+            return ovDays == spanDays ? lv.LeaveDay : Math.Round(lv.LeaveDay * ovDays / spanDays, 2, MidpointRounding.AwayFromZero);
+        });
 
         // ---- Phase 4 variable pay inputs (guarded; safe pre-migration) ----
         var adjustments = new List<AdjustmentRow>();
@@ -143,7 +150,6 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
             var sal = PickSalary(s.StaffId, s.EmploymentId);
             if (sal == null) { warnings.Add($"{name}: no salary record; skipped."); continue; }
             attendance.TryGetValue(s.StaffId, out var att);
-            leaves.TryGetValue(s.StaffId, out decimal ul);
             int days = att?.DaysWorked ?? 0; decimal ot = att?.OtHours ?? 0m;
             bool monthly = !string.Equals(sal.SalaryBasis, "Daily", StringComparison.OrdinalIgnoreCase);
             var rate = sal.SalaryRate;
@@ -151,14 +157,23 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
             var itemNotes = new List<string>();
             if (dualCompanyMap.TryGetValue(s.StaffId, out var multiCos))
             {
-                var dupNote = $"ERROR: Concurrent active employment in multiple companies ({multiCos}) — review and fix duplicate spell";
+                var dupNote = $"Note: Concurrent active employment in multiple companies ({multiCos}).";
                 itemNotes.Add(dupNote);
-                warnings.Add($"{name}: {dupNote}.");
+                warnings.Add($"{name}: {dupNote}");
             }
             DateTime activeStart = s.EffectiveFrom > periodStart ? s.EffectiveFrom : periodStart;
             if (s.JoinDate.HasValue && s.JoinDate.Value > activeStart) activeStart = s.JoinDate.Value;
             DateTime activeEnd = s.EffectiveTo.HasValue && s.EffectiveTo.Value < periodEnd ? s.EffectiveTo.Value : periodEnd;
             if (s.ResignDate.HasValue && s.ResignDate.Value < activeEnd) activeEnd = s.ResignDate.Value;
+            var staffLeaves = leaves[s.StaffId];
+            decimal ul = SumLeaveOverlap(staffLeaves, activeStart, activeEnd);
+            decimal periodUl = SumLeaveOverlap(staffLeaves, periodStart, periodEnd);
+            if (periodUl > ul)
+            {
+                var ulNote = $"Ignored {periodUl - ul:0.##} unpaid leave day(s) outside active period ({activeStart:yyyy-MM-dd} to {activeEnd:yyyy-MM-dd})";
+                itemNotes.Add(ulNote);
+                warnings.Add($"{name}: {ulNote}.");
+            }
             int totalCalDays = (periodEnd - periodStart).Days + 1;
             int activeCalDays = activeEnd >= activeStart ? (activeEnd - activeStart).Days + 1 : 0;
             bool proRated = monthly && activeCalDays < totalCalDays;
@@ -185,7 +200,15 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
             if (monthly && ul > 0)
             {
                 var daily = rate / request.WorkingDaysPerMonth;
-                lines.Add(new("UL", "Unpaid leave", ul, Math.Round(daily, 4), Math.Round(daily * ul, 2, MidpointRounding.AwayFromZero)));
+                var ulRaw = Math.Round(daily * ul, 2, MidpointRounding.AwayFromZero);
+                var ulAmt = Math.Min(ulRaw, basicAmt);
+                if (ulAmt < ulRaw)
+                {
+                    var capNote = $"Unpaid leave deduction capped at basic ({ulRaw:0.00} -> {ulAmt:0.00})";
+                    itemNotes.Add(capNote);
+                    warnings.Add($"{name}: {capNote}.");
+                }
+                lines.Add(new("UL", "Unpaid leave", ul, Math.Round(daily, 4), ulAmt));
             }
 
             foreach (var adj in adjustments.Where(a => a.StaffId == s.StaffId && (!a.EmploymentId.HasValue || a.EmploymentId.Value == s.EmploymentId)))
@@ -199,7 +222,8 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
             var emp = new PayrollEmployeeInput(s.StaffId, name, foreign, age ?? 30, EpfEmployeeRateOverride: s.EpfEeRateOverride);
             var group = PayrollStatutoryEngine.ResolveResidencyGroup(foreign, emp.AgeYears);
             var calc = PayrollStatutoryEngine.Calculate(emp, lines.Select(l => new PayrollLineInput(l.PayCode, l.Amount, l.Description)).ToList(), rules,
-                BuildEpf(configs, group), BuildSocso(configs, group), BuildEis(configs, group), BuildPcb(configs, group));
+                BuildEpf(configs, group), BuildSocso(configs, group), BuildEis(configs, group), BuildPcb(configs, group),
+                companyHrdfExempt ? new HrdfRuleConfig(0m, Exempt: true) : BuildHrdf(configs, group));
             foreach (var w in calc.Warnings) { warnings.Add($"{name}: {w}"); itemNotes.Add(w); }
             items.Add(new ItemOut(s, sal, days, ot, ul, calc, lines, JsonSerializer.Serialize(itemNotes)));
         }
@@ -208,6 +232,9 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
         decimal gross = Sum(c => c.GrossEarnings), ded = Sum(c => c.TotalDeductions), net = Sum(c => c.NetPay);
         decimal epfEe = Sum(c => c.EpfEmployee), epfEr = Sum(c => c.EpfEmployer), socEe = Sum(c => c.SocsoEmployee), socEr = Sum(c => c.SocsoEmployer);
         decimal eisEe = Sum(c => c.EisEmployee), eisEr = Sum(c => c.EisEmployer), pcb = Sum(c => c.PcbMonthly);
+        decimal hrdf = Sum(c => c.HrdfEmployer);
+        bool hasRunHrdf = HasColumn("payroll_runs", "total_hrdf");
+        bool hasItemHrdf = HasColumn("payroll_items", "hrdf_empr");
         long runId = 0;
 
         // ---- Persist (single transaction) ----
@@ -223,25 +250,25 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
             conn.Execute($"DELETE FROM public.payroll_items WHERE run_id IN ({shadowIds})", key, trx);
             conn.Execute($"DELETE FROM public.payroll_runs WHERE {where} AND is_shadow_run = TRUE", key, trx);
 
-            runId = conn.ExecuteScalar<long>(@"INSERT INTO public.payroll_runs
+            runId = conn.ExecuteScalar<long>($@"INSERT INTO public.payroll_runs
                 (company, pay_year, pay_month, run_type, period_start, period_end, status, is_shadow_run, headcount, total_gross, total_deductions, total_net,
-                 total_epf_emp, total_epf_empr, total_socso_emp, total_socso_empr, total_eis_emp, total_eis_empr, total_pcb, remarks, created_by, updated_at)
+                 total_epf_emp, total_epf_empr, total_socso_emp, total_socso_empr, total_eis_emp, total_eis_empr, {(hasRunHrdf ? "total_hrdf, " : "")}total_pcb, remarks, created_by, updated_at)
                 VALUES (@Company, @PayYear, @PayMonth, @RunType, @PeriodStart, @PeriodEnd, 'Draft', TRUE, @Headcount, @Gross, @Ded, @Net,
-                 @EpfEe, @EpfEr, @SocEe, @SocEr, @EisEe, @EisEr, @Pcb, 'Shadow run (generated)', @CreatedBy, CURRENT_TIMESTAMP) RETURNING run_id",
+                 @EpfEe, @EpfEr, @SocEe, @SocEr, @EisEe, @EisEr, {(hasRunHrdf ? "@Hrdf, " : "")}@Pcb, 'Shadow run (generated)', @CreatedBy, CURRENT_TIMESTAMP) RETURNING run_id",
                 new { request.Company, request.PayYear, request.PayMonth, request.RunType, PeriodStart = periodStart, PeriodEnd = periodEnd, Headcount = items.Count,
-                      Gross = gross, Ded = ded, Net = net, EpfEe = epfEe, EpfEr = epfEr, SocEe = socEe, SocEr = socEr, EisEe = eisEe, EisEr = eisEr, Pcb = pcb, request.CreatedBy }, trx);
+                      Gross = gross, Ded = ded, Net = net, EpfEe = epfEe, EpfEr = epfEr, SocEe = socEe, SocEr = socEr, EisEe = eisEe, EisEr = eisEr, Hrdf = hrdf, Pcb = pcb, request.CreatedBy }, trx);
 
             foreach (var it in items)
             {
                 var c = it.Calc;
-                var itemId = conn.ExecuteScalar<long>(@"INSERT INTO public.payroll_items
+                var itemId = conn.ExecuteScalar<long>($@"INSERT INTO public.payroll_items
                     (run_id, staff_id, employment_id, salary_basis, salary_rate, days_worked, ot_hours, unpaid_leave_days, gross_pay, total_deductions, net_pay,
-                     epf_emp, epf_empr, socso_emp, socso_empr, eis_emp, eis_empr, pcb, bank_name, bank_account, source_file_id, review_status, review_reason, calc_notes, updated_at)
+                     epf_emp, epf_empr, socso_emp, socso_empr, eis_emp, eis_empr, {(hasItemHrdf ? "hrdf_empr, " : "")}pcb, bank_name, bank_account, source_file_id, review_status, review_reason, calc_notes, updated_at)
                     VALUES (@RunId, @StaffId, @EmploymentId, @Basis, @Rate, @Days, @Ot, @Ul, @Gross, @Ded, @Net,
-                     @EpfEe, @EpfEr, @SocEe, @SocEr, @EisEe, @EisEr, @Pcb, @BankName, @BankAccount, NULL, 'Pending', 'No Source', @Notes::jsonb, CURRENT_TIMESTAMP) RETURNING item_id",
+                     @EpfEe, @EpfEr, @SocEe, @SocEr, @EisEe, @EisEr, {(hasItemHrdf ? "@Hrdf, " : "")}@Pcb, @BankName, @BankAccount, NULL, 'Pending', 'No Source', @Notes::jsonb, CURRENT_TIMESTAMP) RETURNING item_id",
                     new { RunId = runId, it.Staff.StaffId, it.Staff.EmploymentId, Basis = it.Salary.SalaryBasis ?? "", Rate = it.Salary.SalaryRate, Days = it.DaysWorked, Ot = it.OtHours, Ul = it.UnpaidDays,
                           Gross = c.GrossEarnings, Ded = c.TotalDeductions, Net = c.NetPay, EpfEe = c.EpfEmployee, EpfEr = c.EpfEmployer, SocEe = c.SocsoEmployee, SocEr = c.SocsoEmployer,
-                          EisEe = c.EisEmployee, EisEr = c.EisEmployer, Pcb = c.PcbMonthly, BankName = it.Staff.BankName ?? "", BankAccount = it.Staff.BankAccount ?? "", Notes = string.IsNullOrWhiteSpace(it.Notes) ? "[]" : it.Notes }, trx);
+                          EisEe = c.EisEmployee, EisEr = c.EisEmployer, Hrdf = c.HrdfEmployer, Pcb = c.PcbMonthly, BankName = it.Staff.BankName ?? "", BankAccount = it.Staff.BankAccount ?? "", Notes = string.IsNullOrWhiteSpace(it.Notes) ? "[]" : it.Notes }, trx);
 
                 conn.Execute(@"INSERT INTO public.payroll_item_lines (item_id, pay_code, description, units, rate, amount, source_ref, source_file_id, created_at)
                     VALUES (@ItemId, @PayCode, @Description, @Units, @Rate, @Amount, @SourceRef, @SourceFileId, CURRENT_TIMESTAMP)",
@@ -250,7 +277,7 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
         });
 
         return new PayrollShadowRunSummary(runId, request.Company, request.PayYear, request.PayMonth, items.Count, gross, ded, net,
-            epfEe, epfEr, socEe, socEr, eisEe, eisEr, pcb, warnings);
+            epfEe, epfEr, socEe, socEr, eisEe, eisEr, pcb, warnings, hrdf);
     }
 
     /// <summary>Derives age from a Malaysian NRIC (YYMMDD prefix); returns null when not parseable.</summary>
@@ -327,6 +354,13 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
         var d = PayrollStatutoryEngine.GetDefaultEisConfig(g);
         return new(Dec(e, "ee_rate", d.EeRate), Dec(e, "er_rate", d.ErRate), Dec(e, "wage_ceiling", d.WageCeiling), Dec(e, "max_assumed_wage", d.MaxAssumedWage),
             Dec(e, "max_contribution", d.MaxContribution), Bool(e, "exempt", d.Exempt));
+    }
+
+    private static HrdfRuleConfig? BuildHrdf(List<ConfigRow> cfg, PayrollResidencyGroup g)
+    {
+        if (FindParams(cfg, "HRDF", g) is not { } e) return null;
+        var d = PayrollStatutoryEngine.GetDefaultHrdfConfig(g);
+        return new(Dec(e, "er_rate", d.ErRate), Bool(e, "exempt", d.Exempt));
     }
 
     private static PcbRuleConfig? BuildPcb(List<ConfigRow> cfg, PayrollResidencyGroup g)

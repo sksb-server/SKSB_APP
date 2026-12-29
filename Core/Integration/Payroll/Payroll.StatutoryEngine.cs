@@ -53,6 +53,11 @@ public static class PayrollStatutoryEngine
         ? new EisRuleConfig(0.002m, 0.002m)
         : new EisRuleConfig(0m, 0m, Exempt: true);
 
+    /// <summary>Default HRD Corp config (employer-only 1.0% for locals; foreign workers exempt).</summary>
+    public static HrdfRuleConfig GetDefaultHrdfConfig(PayrollResidencyGroup group) => group == PayrollResidencyGroup.Foreign
+        ? new HrdfRuleConfig(0m, Exempt: true)
+        : new HrdfRuleConfig(0.01m, Exempt: false);
+
     /// <summary>Default resident PCB config.</summary>
     public static PcbRuleConfig GetDefaultPcbConfig() => new(9000m, 4000m, 4000m, 2000m, 35000m, 400m, new PcbBracket[]
     {
@@ -112,6 +117,13 @@ public static class PayrollStatutoryEngine
                 Math.Min(config.MaxContribution, RoundNearest5Sen(aw * config.ErRate)));
     }
 
+    /// <summary>HRD Corp levy (employer-only), rounded to the sen.</summary>
+    public static decimal CalculateHrdf(decimal hrdfWage, HrdfRuleConfig config)
+    {
+        if (config.Exempt || hrdfWage <= 0m || config.ErRate <= 0m) return 0m;
+        return Math.Round(hrdfWage * config.ErRate, 2, MidpointRounding.AwayFromZero);
+    }
+
     /// <summary>Simplified annualized monthly PCB, rounded down to RM 0.05.</summary>
     public static decimal CalculateMonthlyPcb(decimal monthlyTaxableWage, decimal monthlyEpfEmployee, PayrollEmployeeInput employee, PcbRuleConfig config)
     {
@@ -142,7 +154,8 @@ public static class PayrollStatutoryEngine
         EpfRuleConfig? epfConfig = null,
         SocsoRuleConfig? socsoConfig = null,
         EisRuleConfig? eisConfig = null,
-        PcbRuleConfig? pcbConfig = null)
+        PcbRuleConfig? pcbConfig = null,
+        HrdfRuleConfig? hrdfConfig = null)
     {
         var rules = payCodeRules ?? DefaultPayCodeRules;
         var group = ResolveResidencyGroup(employee.IsForeign, employee.AgeYears);
@@ -150,6 +163,7 @@ public static class PayrollStatutoryEngine
         var socsoCfg = socsoConfig ?? GetDefaultSocsoConfig(group);
         var eisCfg = eisConfig ?? GetDefaultEisConfig(group);
         var pcbCfg = pcbConfig ?? GetDefaultPcbConfig();
+        var hrdfCfg = hrdfConfig ?? GetDefaultHrdfConfig(group);
 
         var warnings = new List<string>();
         decimal gross = 0m, nonStat = 0m, epfW = 0m, socsoW = 0m, eisW = 0m, pcbW = 0m;
@@ -178,11 +192,13 @@ public static class PayrollStatutoryEngine
         var (socEe, socEr) = CalculateSocso(socsoW, socsoCfg);
         var (eisEe, eisEr) = CalculateEis(eisW, eisCfg);
         var pcb = CalculateMonthlyPcb(pcbW, epfEe, employee, pcbCfg);
+        var hrdfW = Math.Max(0m, epfW);
+        var hrdfEr = CalculateHrdf(hrdfW, hrdfCfg);
 
         var totalDed = nonStat + epfEe + socEe + eisEe + pcb;
         return new PayrollCalculationResult(employee.StaffId, group, gross, nonStat,
             epfW, epfEe, epfEr, socsoW, socEe, socEr, eisW, eisEe, eisEr,
-            pcbW, pcb, totalDed, gross - totalDed, warnings);
+            pcbW, pcb, totalDed, gross - totalDed, warnings, hrdfW, hrdfEr);
     }
 
     private static decimal RoundNearest5Sen(decimal value) => Math.Round(value * 20m, 0, MidpointRounding.AwayFromZero) / 20m;
