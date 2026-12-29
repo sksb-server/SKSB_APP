@@ -144,7 +144,7 @@ internal static partial class SheetMapper
         catch { return false; }
     }
 
-    private enum ClaimDropdownKind { None, ClaimType, Project, Files, PvNo }
+    private enum ClaimDropdownKind { None, ClaimType, Project, Files, PvNo, ItemCode }
 
     private static ClaimDropdownKind ClaimDropdownKindOf(string header)
     {
@@ -154,6 +154,7 @@ internal static partial class SheetMapper
             string.Equals(header, HdrProjectName, StringComparison.OrdinalIgnoreCase)) return ClaimDropdownKind.Project;
         if (ClaimFilesCoordinator.IsFileColumnHeader(header)) return ClaimDropdownKind.Files;
         if (string.Equals(header, HdrPvNo, StringComparison.OrdinalIgnoreCase)) return ClaimDropdownKind.PvNo;
+        if (string.Equals(header, HdrItemCode, StringComparison.OrdinalIgnoreCase)) return ClaimDropdownKind.ItemCode;
         return ClaimDropdownKind.None;
     }
 
@@ -173,6 +174,7 @@ internal static partial class SheetMapper
                 return BuildProjectDropdown(string.Equals(header, HdrProjectName, StringComparison.OrdinalIgnoreCase));
             if (kind == ClaimDropdownKind.Files) return BuildFilesDropdown();
             if (kind == ClaimDropdownKind.PvNo) return BuildPvNoDropdown(singleCell);
+            if (kind == ClaimDropdownKind.ItemCode) return BuildItemCodeDropdown(singleCell);
 
             ServerSyncCommands.EnsureLookupCaches();
             var types = ServerSyncCommands.CurrentClaimTypes;
@@ -251,6 +253,66 @@ internal static partial class SheetMapper
         catch (Exception ex)
         {
             AppLogger.Error("[ClaimManager] Claim dropdown commit failed", ex);
+        }
+    }
+
+    // =========================================================================
+    // 2a'. ITEM CODE DROPDOWN (inventory items + tools)
+    // =========================================================================
+    private static CustomDropdownResult? BuildItemCodeDropdown(dynamic singleCell)
+    {
+        ServerSyncCommands.EnsureLookupCaches();
+        var options = ServerSyncCommands.CurrentInventoryChoices
+            .Where(e => !string.IsNullOrWhiteSpace(e.Code))
+            .Select(e =>
+            {
+                string label = string.IsNullOrWhiteSpace(e.Name) ? e.Code : $"{e.Code} - {e.Name}";
+                return new DropdownOption
+                {
+                    Display = e.IsTool ? $"{label} [Tool]" : label,
+                    Raw = e.Code,
+                    Section = e.IsTool ? 1 : 0,
+                    IsValid = true
+                };
+            })
+            .ToList();
+        if (options.Count == 0) return null;
+        return new CustomDropdownResult(options, (cell, opt) => CommitItemCodeDropdown(cell, opt.Raw));
+    }
+
+    private static void CommitItemCodeDropdown(dynamic cell, string code)
+    {
+        try
+        {
+            dynamic table = cell.ListObject;
+            dynamic body = table.DataBodyRange;
+            int rowIdx = (int)cell.Row - (int)body.Row + 1;
+
+            string ReadText(string header)
+            {
+                try { return (Convert.ToString(table.ListColumns[header].DataBodyRange.Cells[rowIdx, 1].Text) ?? string.Empty).Trim(); }
+                catch { return string.Empty; }
+            }
+
+            long.TryParse(ReadText(HdrClaimId), NumberStyles.Any, CultureInfo.InvariantCulture, out long claimId);
+            string pvNo = ReadText(HdrPvNo), source = ReadText(HdrSource);
+            ClaimRecord? baseline = claimId > 0 ? ServerSyncCommands.TryGetBaselineClaim(claimId) : null;
+            bool synced = (baseline != null && ServerSyncCommands.IsClaimSyncedToErp(baseline))
+                || string.Equals(source, ClaimSources.SqlAccounting, StringComparison.OrdinalIgnoreCase)
+                || ServerSyncCommands.IsPvSyncedInErp(pvNo);
+            bool openAp = baseline != null && baseline.IsOpenErpInvoice && !ServerSyncCommands.IsPvSyncedInErp(baseline.PvNo);
+            if (synced && !openAp)
+            {
+                AppLogger.Warn("[ClaimManager] Item Code pick ignored: row is already synced to SQL Accounting.");
+                SheetOperations.ShowStatusConfirmation("This record is already synced to SQL Accounting; edit it in SQL Accounting instead.");
+                return;
+            }
+
+            cell.Value2 = code;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Error("[ClaimManager] Item Code dropdown commit failed", ex);
         }
     }
 

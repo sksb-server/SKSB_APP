@@ -29,6 +29,7 @@ internal static class ServerSyncCommands
 
     private static readonly object _cacheSync = new();
     private static List<ClaimTypeRecord> _claimTypes = new();
+    private static List<ServerDispatcher.InventoryLookupEntry> _inventoryChoices = new();
     private static List<VehicleGlAccountRecord> _vehicleGlAccounts = new();
     private static Dictionary<string, string> _projectSqlMap = new(StringComparer.OrdinalIgnoreCase);
     private static Dictionary<string, string> _projectStatusMap = new(StringComparer.OrdinalIgnoreCase);
@@ -373,6 +374,7 @@ internal static class ServerSyncCommands
     private static SaveOutcome? _lastSaveOutcome;
 
     internal static IReadOnlyList<ClaimTypeRecord> CurrentClaimTypes { get { lock (_cacheSync) return _claimTypes; } }
+    internal static IReadOnlyList<ServerDispatcher.InventoryLookupEntry> CurrentInventoryChoices { get { lock (_cacheSync) return _inventoryChoices; } }
     internal static IReadOnlyList<VehicleGlAccountRecord> CurrentVehicleGlAccounts { get { lock (_cacheSync) return _vehicleGlAccounts; } }
 
     /// <summary>project_id (upper) -> sql_account_project_code.</summary>
@@ -1221,6 +1223,13 @@ _lastSaveOutcome = new SaveOutcome(null, touched, false);
         var (types, vehicles) = LoadClaimAccountsFromServerOrSnapshot();
         var paymentAccounts = LoadPaymentAccounts(refreshFromSqlAccounting);
 
+        List<ServerDispatcher.InventoryLookupEntry>? inventoryChoices = null;
+        if (!ServerEnvironment.SimulateOffline)
+        {
+            try { inventoryChoices = ServerDispatcher.FetchInventoryDropdownEntries(); }
+            catch (Exception ex) { AppLogger.Warn($"[{Module}] Inventory lookup failed: {ex.Message}"); }
+        }
+
         var sortedCodes = projectMap.Keys.Where(k => k.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderByDescending(k => k.Length).ThenBy(k => k, StringComparer.Ordinal).ToList();
         lock (_cacheSync)
@@ -1237,6 +1246,7 @@ _lastSaveOutcome = new SaveOutcome(null, touched, false);
             _projectStatusMap = statusMap;
             _projectVehiclePlateMap = projectPlateMap;
             _claimTypes = types;
+            if (inventoryChoices != null) _inventoryChoices = inventoryChoices;
             _vehicleGlAccounts = vehicles;
             _cachesLoaded = true;
         }

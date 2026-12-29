@@ -278,17 +278,17 @@ public record ClaimRecord : IReviewableRow
     [ExcelColumn("Description")]
     public string Description { get; set; } = string.Empty;
 
-    /// <summary>Optional inventory tagging (Out claims): item / tool / qty / location used for auto Check In on approval.</summary>
+    /// <summary>Optional inventory tagging (Out claims): accepts either an inventory item code or a tool asset code; used for auto Check In on approval.</summary>
     [ExcelColumn("Item Code", isRequired: false)]
     public string ItemCode { get; set; } = string.Empty;
 
-    [ExcelColumn("Tool Asset Code", isRequired: false)]
+    /// <summary>Not a sheet column; retained for legacy DB rows and resolved automatically from <see cref="ItemCode"/> when creating inventory check-ins.</summary>
     public string ToolAssetCode { get; set; } = string.Empty;
 
     [ExcelColumn("Qty", isRequired: false)]
     public decimal? Qty { get; set; }
 
-    [ExcelColumn("Location Code", isRequired: false)]
+    /// <summary>Not a sheet column; retained for legacy DB rows. Location is set inside Inventory Manager (defaults to UNASSIGNED).</summary>
     public string LocationCode { get; set; } = string.Empty;
 
     [ExcelColumn("Vendor / Merchant")]

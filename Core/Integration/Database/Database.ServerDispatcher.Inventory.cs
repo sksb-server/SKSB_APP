@@ -18,6 +18,14 @@ public sealed class BrktProjectFileRow
 
 public static partial class ServerDispatcher
 {
+    /// <summary>One selectable inventory item or tool for claim tagging.</summary>
+    public sealed class InventoryLookupEntry
+    {
+        public string Code { get; init; } = "";
+        public string Name { get; init; } = "";
+        public bool IsTool { get; init; }
+    }
+
     // =========================================================================
     // 1. INVENTORY SCHEMA (idempotent; mirrors Schema/inventory_schema.sql)
     // =========================================================================
@@ -595,6 +603,23 @@ ORDER BY pm.start_date ASC, pf.file_id ASC;", new { SinceDate = since }, transac
         return $"[Auto from Claim #{c.ClaimId}] {string.Join(" - ", parts)}".Trim();
     }
 
+    /// <summary>Active inventory items and tools for the Claim Manager "Item Code" dropdown (empty when tables are missing).</summary>
+    public static List<InventoryLookupEntry> FetchInventoryDropdownEntries()
+    {
+        var result = new List<InventoryLookupEntry>();
+        Db.ExecuteInTransaction((conn, trans) =>
+        {
+            if (conn.ExecuteScalar<bool>("SELECT to_regclass('public.inventory_items') IS NOT NULL;", transaction: trans))
+                foreach (var r in conn.Query<(string Code, string Name)>("SELECT item_code AS Code, COALESCE(item_name, '') AS Name FROM inventory_items WHERE COALESCE(is_active, TRUE) = TRUE ORDER BY item_code;", transaction: trans))
+                    result.Add(new InventoryLookupEntry { Code = r.Code, Name = r.Name, IsTool = false });
+
+            if (conn.ExecuteScalar<bool>("SELECT to_regclass('public.inventory_tools') IS NOT NULL;", transaction: trans))
+                foreach (var r in conn.Query<(string Code, string Name)>("SELECT asset_code AS Code, COALESCE(tool_name, '') AS Name FROM inventory_tools WHERE COALESCE(status, '') NOT IN ('Disposed', 'Retired', 'Lost') ORDER BY asset_code;", transaction: trans))
+                    result.Add(new InventoryLookupEntry { Code = r.Code, Name = r.Name, IsTool = true });
+        });
+        return result;
+    }
+
     /// <summary>Inserts one untagged Check In stub per qualifying saved claim (never throws; never overwrites).</summary>
     internal static int EnsureClaimInventoryStubsBestEffort(IEnumerable<ClaimRecord> savedClaims, IReadOnlyList<VehicleGlAccountRecord>? vehicleGl)
     {
@@ -632,7 +657,21 @@ ORDER BY pm.start_date ASC, pf.file_id ASC;", new { SinceDate = since }, transac
 
                     if (itemCode != null || toolCode != null)
                     {
-                        if (itemCode != null && !conn.ExecuteScalar<bool>("SELECT EXISTS (SELECT 1 FROM inventory_items WHERE item_code = @Code);", new { Code = itemCode }, trans))
+                        if (itemCode != null && toolCode == null
+                            && !conn.ExecuteScalar<bool>("SELECT EXISTS (SELECT 1 FROM inventory_items WHERE item_code = @Code);", new { Code = itemCode }, trans))
+                        {
+                            if (conn.ExecuteScalar<bool>("SELECT EXISTS (SELECT 1 FROM inventory_tools WHERE asset_code = @Code);", new { Code = itemCode }, trans))
+                            {
+                                toolCode = itemCode;
+                                itemCode = null;
+                            }
+                            else
+                            {
+                                notes.Add($"Item/Tool '{itemCode}' not found");
+                                itemCode = null;
+                            }
+                        }
+                        else if (itemCode != null && !conn.ExecuteScalar<bool>("SELECT EXISTS (SELECT 1 FROM inventory_items WHERE item_code = @Code);", new { Code = itemCode }, trans))
                         {
                             notes.Add($"Item '{itemCode}' not found");
                             itemCode = null;

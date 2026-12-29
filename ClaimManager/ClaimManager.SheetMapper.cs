@@ -105,6 +105,7 @@ internal static partial class SheetMapper
     private const string HdrFlowType = "Flow Type";
     private const string HdrDueDate = "Due Date";
     private const string HdrCompany = "Company";
+    private const string HdrItemCode = "Item Code";
 
     internal const string Sst8TaxCode = "PSV 8%";
     internal const decimal Sst8Rate = 0.08m;
