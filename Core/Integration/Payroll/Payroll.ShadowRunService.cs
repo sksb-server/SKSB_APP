@@ -6,12 +6,12 @@ using System.Globalization;
 using System.Text.Json;
 
 public sealed record PayrollShadowRunRequest(string Company, int PayYear, int PayMonth, string RunType = "Regular", string CreatedBy = "SYSTEM",
-    decimal WorkingDaysPerMonth = 26m, decimal HoursPerDay = 8m, decimal OtMultiplier = 1.5m);
+    decimal WorkingDaysPerMonth = 26m, decimal HoursPerDay = 8m, decimal OtMultiplier = 1.5m, bool IsShadowRun = true);
 
 public sealed record PayrollShadowRunSummary(long RunId, string Company, int PayYear, int PayMonth, int Headcount,
     decimal TotalGross, decimal TotalDeductions, decimal TotalNet,
     decimal TotalEpfEmp, decimal TotalEpfEmpr, decimal TotalSocsoEmp, decimal TotalSocsoEmpr,
-    decimal TotalEisEmp, decimal TotalEisEmpr, decimal TotalPcb, IReadOnlyList<string> Warnings, decimal TotalHrdf = 0m);
+    decimal TotalEisEmp, decimal TotalEisEmpr, decimal TotalPcb, IReadOnlyList<string> Warnings, decimal TotalHrdf = 0m, string RunStatus = "Shadow");
 
 /// <summary>Phase 3: generates non-authoritative shadow payroll runs from live attendance/leave/salary data.</summary>
 public sealed class PayrollShadowRunService(PostgreSqlService db)
@@ -244,21 +244,63 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
         {
             var key = new { request.Company, request.PayYear, request.PayMonth, request.RunType };
             const string where = "company = @Company AND pay_year = @PayYear AND pay_month = @PayMonth AND run_type = @RunType";
-            if (conn.ExecuteScalar<long>($"SELECT COUNT(*) FROM public.payroll_runs WHERE {where} AND COALESCE(is_shadow_run, FALSE) = FALSE", key, trx) > 0)
+
+            bool ColExists(string col) => conn.ExecuteScalar<int>(@"SELECT COUNT(*)::int FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'payroll_runs' AND column_name = @Col", new { Col = col }, trx) > 0;
+            bool hasLifecycleCols = ColExists("run_status") && ColExists("is_locked") && ColExists("replaces_run_id");
+            bool hasAuditTable = conn.ExecuteScalar<int>(@"SELECT COUNT(*)::int FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'payroll_run_audit_log'", transaction: trx) > 0;
+            bool hasLegacyUniqueIdx = conn.ExecuteScalar<long>("SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'payroll_runs' AND indexname = 'uq_payroll_runs_period'", transaction: trx) > 0;
+
+            // Immutability guardrail: never generate over a Finalized period.
+            if (hasLifecycleCols)
+            {
+                var finalizedId = conn.Query<long?>(@"SELECT run_id FROM public.payroll_runs WHERE company = @Company AND pay_year = @PayYear AND pay_month = @PayMonth
+                    AND (run_status = 'Finalized' OR status = 'Finalized') ORDER BY run_id DESC LIMIT 1", key, trx).FirstOrDefault();
+                if (finalizedId.HasValue)
+                    throw new InvalidOperationException($"A Finalized payroll run (#{finalizedId.Value}) already exists for {request.Company} {request.PayYear:0000}-{request.PayMonth:00}. Void the finalized run before generating a new run.");
+            }
+            else if (conn.ExecuteScalar<long>($"SELECT COUNT(*) FROM public.payroll_runs WHERE {where} AND COALESCE(is_shadow_run, FALSE) = FALSE", key, trx) > 0)
                 throw new InvalidOperationException($"A live (non-shadow) {request.RunType} payroll run already exists for {request.Company} {request.PayYear}-{request.PayMonth:00}; shadow run not saved.");
 
-            var shadowIds = $"SELECT run_id FROM public.payroll_runs WHERE {where} AND is_shadow_run = TRUE";
-            conn.Execute($"DELETE FROM public.payroll_item_lines WHERE item_id IN (SELECT item_id FROM public.payroll_items WHERE run_id IN ({shadowIds}))", key, trx);
-            conn.Execute($"DELETE FROM public.payroll_items WHERE run_id IN ({shadowIds})", key, trx);
-            conn.Execute($"DELETE FROM public.payroll_runs WHERE {where} AND is_shadow_run = TRUE", key, trx);
+            long? replacesRunId = hasLifecycleCols
+                ? conn.Query<long?>($"SELECT run_id FROM public.payroll_runs WHERE {where} ORDER BY run_id DESC LIMIT 1", key, trx).FirstOrDefault()
+                : null;
 
+            // Only when the legacy unique index is still present (unmigrated DB) do we replace prior mutable, unlocked, un-audited shadow/draft rows.
+            if (!hasLifecycleCols || hasLegacyUniqueIdx)
+            {
+                var mutable = $"{where} AND is_shadow_run = TRUE AND COALESCE(status, 'Draft') NOT IN ('Finalized', 'Void', 'Verified')"
+                    + (hasLifecycleCols ? " AND run_status IN ('Shadow', 'Draft') AND COALESCE(is_locked, FALSE) = FALSE" : "")
+                    + (hasAuditTable ? " AND NOT EXISTS (SELECT 1 FROM public.payroll_run_audit_log a WHERE a.run_id = public.payroll_runs.run_id)" : "");
+                var shadowIds = $"SELECT run_id FROM public.payroll_runs WHERE {mutable}";
+                conn.Execute($"DELETE FROM public.payroll_item_lines WHERE item_id IN (SELECT item_id FROM public.payroll_items WHERE run_id IN ({shadowIds}))", key, trx);
+                conn.Execute($"DELETE FROM public.payroll_items WHERE run_id IN ({shadowIds})", key, trx);
+                conn.Execute($"DELETE FROM public.payroll_runs WHERE {mutable}", key, trx);
+            }
+
+            string runStatus = request.IsShadowRun ? PayrollRunStatuses.Shadow : PayrollRunStatuses.Draft;
             runId = conn.ExecuteScalar<long>($@"INSERT INTO public.payroll_runs
-                (company, pay_year, pay_month, run_type, period_start, period_end, status, is_shadow_run, headcount, total_gross, total_deductions, total_net,
+                (company, pay_year, pay_month, run_type, period_start, period_end, status, is_shadow_run, {(hasLifecycleCols ? "run_status, is_locked, replaces_run_id, " : "")}headcount, total_gross, total_deductions, total_net,
                  total_epf_emp, total_epf_empr, total_socso_emp, total_socso_empr, total_eis_emp, total_eis_empr, {(hasRunHrdf ? "total_hrdf, " : "")}total_pcb, remarks, created_by, updated_at)
-                VALUES (@Company, @PayYear, @PayMonth, @RunType, @PeriodStart, @PeriodEnd, 'Draft', TRUE, @Headcount, @Gross, @Ded, @Net,
-                 @EpfEe, @EpfEr, @SocEe, @SocEr, @EisEe, @EisEr, {(hasRunHrdf ? "@Hrdf, " : "")}@Pcb, 'Shadow run (generated)', @CreatedBy, CURRENT_TIMESTAMP) RETURNING run_id",
+                VALUES (@Company, @PayYear, @PayMonth, @RunType, @PeriodStart, @PeriodEnd, 'Draft', @IsShadow, {(hasLifecycleCols ? "@RunStatus, FALSE, @ReplacesRunId, " : "")}@Headcount, @Gross, @Ded, @Net,
+                 @EpfEe, @EpfEr, @SocEe, @SocEr, @EisEe, @EisEr, {(hasRunHrdf ? "@Hrdf, " : "")}@Pcb, @Remarks, @CreatedBy, CURRENT_TIMESTAMP) RETURNING run_id",
                 new { request.Company, request.PayYear, request.PayMonth, request.RunType, PeriodStart = periodStart, PeriodEnd = periodEnd, Headcount = items.Count,
-                      Gross = gross, Ded = ded, Net = net, EpfEe = epfEe, EpfEr = epfEr, SocEe = socEe, SocEr = socEr, EisEe = eisEe, EisEr = eisEr, Hrdf = hrdf, Pcb = pcb, request.CreatedBy }, trx);
+                      Gross = gross, Ded = ded, Net = net, EpfEe = epfEe, EpfEr = epfEr, SocEe = socEe, SocEr = socEr, EisEe = eisEe, EisEr = eisEr, Hrdf = hrdf, Pcb = pcb, request.CreatedBy,
+                      IsShadow = request.IsShadowRun, RunStatus = runStatus, ReplacesRunId = replacesRunId,
+                      Remarks = request.IsShadowRun ? "Shadow run (generated)" : "Draft run (generated)" }, trx);
+
+            if (hasAuditTable)
+            {
+                var snapshot = JsonSerializer.Serialize(new Dictionary<string, object?>
+                {
+                    ["run_status"] = runStatus, ["run_type"] = request.RunType, ["company"] = request.Company, ["pay_year"] = request.PayYear, ["pay_month"] = request.PayMonth,
+                    ["headcount"] = items.Count, ["total_gross"] = gross, ["total_deductions"] = ded, ["total_net"] = net,
+                    ["total_epf_emp"] = epfEe, ["total_epf_empr"] = epfEr, ["total_socso_emp"] = socEe, ["total_socso_empr"] = socEr,
+                    ["total_eis_emp"] = eisEe, ["total_eis_empr"] = eisEr, ["total_hrdf"] = hrdf, ["total_pcb"] = pcb
+                });
+                conn.Execute(@"INSERT INTO public.payroll_run_audit_log (run_id, action, actor, reason, snapshot_totals) VALUES (@RunId, 'CREATE', @Actor, @Reason, @Snapshot::jsonb)",
+                    new { RunId = runId, Actor = string.IsNullOrWhiteSpace(request.CreatedBy) ? "SYSTEM" : request.CreatedBy,
+                          Reason = request.IsShadowRun ? "Shadow run generated" : "Draft run generated", Snapshot = snapshot }, trx);
+            }
 
             foreach (var it in items)
             {
@@ -279,7 +321,7 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
         });
 
         return new PayrollShadowRunSummary(runId, request.Company, request.PayYear, request.PayMonth, items.Count, gross, ded, net,
-            epfEe, epfEr, socEe, socEr, eisEe, eisEr, pcb, warnings, hrdf);
+            epfEe, epfEr, socEe, socEr, eisEe, eisEr, pcb, warnings, hrdf, request.IsShadowRun ? PayrollRunStatuses.Shadow : PayrollRunStatuses.Draft);
     }
 
     /// <summary>Derives age from a Malaysian NRIC (YYMMDD prefix); returns null when not parseable.</summary>

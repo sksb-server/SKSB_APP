@@ -5,6 +5,7 @@ using ExcelDna.Integration;
 using ExcelDna.Integration.CustomUI;
 using SKSB_App.Core.Integration.Ai;
 using SKSB_App.Core.Integration.Auth;
+using SKSB_App.Core.Localization;
 using SKSB_App.Core.RuntimeUI.Guide;
 using SKSB_App.Core.RuntimeUI.Ribbon;
 using SKSB_App.Core.WorkbookSave.Entry;
@@ -69,6 +70,30 @@ public class RibbonController : ManagerRibbonBase
                           getScreentip='GetCustomScreentip'
                           getSupertip='GetCustomSupertip'
                           onAction='OnRunShadowPayrollClicked' />
+                  <button id='btnManagePayrollRuns'
+                          getEnabled='GetShadowPayrollEnabled'
+                          getLabel='GetCustomLabel'
+                          size='large'
+                          imageMso='Lock'
+                          getScreentip='GetCustomScreentip'
+                          getSupertip='GetCustomSupertip'
+                          onAction='OnManagePayrollRunsClicked' />
+                  <button id='btnExportPayrollFiles'
+                          getEnabled='GetPayrollExportEnabled'
+                          getLabel='GetCustomLabel'
+                          size='large'
+                          imageMso='ExportTextFile'
+                          getScreentip='GetCustomScreentip'
+                          getSupertip='GetCustomSupertip'
+                          onAction='OnExportPayrollFilesClicked' />
+                  <button id='btnPayrollReports'
+                          getEnabled='GetPayrollExportEnabled'
+                          getLabel='GetCustomLabel'
+                          size='large'
+                          imageMso='ReportOutput'
+                          getScreentip='GetCustomScreentip'
+                          getSupertip='GetCustomSupertip'
+                          onAction='OnPayrollReportsClicked' />
                 </group>";
 
     protected override string FileTreeManagerKey => "staff";
@@ -98,7 +123,49 @@ public class RibbonController : ManagerRibbonBase
             () => ExcelAsyncUtil.QueueAsMacro(() => OnSendTelegramInviteClicked(null!)), requireOnline: true),
         AiCommand("staff.run_shadow_payroll", "Run Shadow Payroll", "staff", AiCommandTier.HighImpact, "Generate a non-authoritative shadow payroll run for a company and month.", ManagerAccessLevel.Edit,
             () => ExcelAsyncUtil.QueueAsMacro(() => OnRunShadowPayrollClicked(null!)), requireOnline: true),
+        AiCommand("staff.manage_payroll_lifecycle", "Manage Payroll Lifecycle", "staff", AiCommandTier.HighImpact, "Review, approve, finalize/lock, or void payroll runs with full audit trail.", ManagerAccessLevel.Edit,
+            () => ExcelAsyncUtil.QueueAsMacro(() => OnManagePayrollRunsClicked(null!)), requireOnline: true),
+        AiCommand("staff.export_payroll_files", "Export Payroll Files", "staff", AiCommandTier.Confirm, "Export KWSP, PERKESO, EIS, HRDF, LHDN and bank IBG files for a selected payroll run (read-only).", ManagerAccessLevel.ReadOnly,
+            () => ExcelAsyncUtil.QueueAsMacro(() => OnExportPayrollFilesClicked(null!)), requireOnline: true),
+        AiCommand("staff.payroll_reports", "Payroll Reports & GL Export", "staff", AiCommandTier.Confirm, "Generate payslips, Borang EA/CP8D/Borang E exports and a SQL Accounting GL journal (read-only).", ManagerAccessLevel.ReadOnly,
+            () => ExcelAsyncUtil.QueueAsMacro(() => OnPayrollReportsClicked(null!)), requireOnline: true),
     });
+
+    public bool GetPayrollExportEnabled(IRibbonControl control) => AuthContext.CanViewSensitive(ManagerKeys.Staff);
+
+    public void OnExportPayrollFilesClicked(IRibbonControl control)
+    {
+        if (!AuthContext.CanViewSensitive(ManagerKeys.Staff)) return;
+        PayrollExports.Run();
+    }
+
+    public void OnPayrollReportsClicked(IRibbonControl control)
+    {
+        if (!AuthContext.CanViewSensitive(ManagerKeys.Staff)) return;
+        PayrollReports.Run();
+    }
+
+    protected override string ResolveCustomControlText(IRibbonControl control, string kind) => (control?.Id, kind) switch
+    {
+        ("btnManagePayrollRuns", "label") => "Payroll\nLifecycle",
+        ("btnManagePayrollRuns", "screentip") => "Manage Payroll Lifecycle",
+        ("btnManagePayrollRuns", "supertip") => "Review, approve, finalize/lock, or void payroll runs with full audit trail.",
+        ("btnExportPayrollFiles", _) when !Loc.TryT($"ribbon.custom.btnExportPayrollFiles.{kind}", out _) => kind switch
+        {
+            "label" => "Export Payroll\nFiles",
+            "screentip" => "Export Statutory & Bank Files",
+            "supertip" => "Exports KWSP Form A, PERKESO Form 8A & EIS, HRD Corp Levy, LHDN CP39/e-PCB, and Bank IBG files for a selected payroll run.",
+            _ => string.Empty
+        },
+        ("btnPayrollReports", _) when !Loc.TryT($"ribbon.custom.btnPayrollReports.{kind}", out _) => kind switch
+        {
+            "label" => "Payslips, EA &\nGL Reports",
+            "screentip" => "Export Payslips, Borang EA/CP8D & SQL Accounting GL Journal",
+            "supertip" => "Generates printable HTML/PDF monthly payslips, annual LHDN Borang EA (CP8A) / CP8D / Borang E exports, and balanced SQL Accounting GL journal CSV/JSON.",
+            _ => string.Empty
+        },
+        _ => base.ResolveCustomControlText(control!, kind)
+    };
 
     public void OnPushStaffToTerminalClicked(IRibbonControl control)
     {
@@ -120,5 +187,12 @@ public class RibbonController : ManagerRibbonBase
         if (AuthContext.IsCurrentWorkbookReadOnly) return;
         if (!AuthContext.CanEdit(ManagerKeys.Staff) || !AuthContext.CanViewSensitive(ManagerKeys.Staff)) return;
         PayrollShadowRun.Run();
+    }
+
+    public void OnManagePayrollRunsClicked(IRibbonControl control)
+    {
+        if (AuthContext.IsCurrentWorkbookReadOnly) return;
+        if (!AuthContext.CanEdit(ManagerKeys.Staff) || !AuthContext.CanViewSensitive(ManagerKeys.Staff)) return;
+        PayrollLifecycle.ManageRuns();
     }
 }

@@ -169,8 +169,10 @@ CREATE TABLE IF NOT EXISTS public.payroll_runs (
 
 ALTER TABLE public.payroll_runs ADD COLUMN IF NOT EXISTS total_hrdf numeric(14,2) NOT NULL DEFAULT 0.00;
 
-CREATE UNIQUE INDEX IF NOT EXISTS uq_payroll_runs_period
-    ON public.payroll_runs (company, pay_year, pay_month, run_type, is_shadow_run);
+-- Legacy unconditional unique index is superseded by Section 7 (partial unique index on Finalized runs);
+-- intentionally NOT recreated so voided/historical runs never block replacement runs.
+-- CREATE UNIQUE INDEX IF NOT EXISTS uq_payroll_runs_period
+--     ON public.payroll_runs (company, pay_year, pay_month, run_type, is_shadow_run);
 
 -- =========================================================================
 -- 5. payroll_items (one payslip per employee per run)
@@ -242,3 +244,78 @@ ALTER TABLE public.payroll_pay_codes ADD COLUMN IF NOT EXISTS is_hrdf_applicable
 UPDATE public.payroll_pay_codes SET is_hrdf_applicable = TRUE WHERE pay_code IN ('BASIC', 'UL');
 UPDATE public.payroll_pay_codes SET is_hrdf_applicable = FALSE WHERE pay_code NOT IN ('BASIC', 'UL');
 UPDATE public.payroll_pay_codes SET is_epf_applicable = FALSE WHERE pay_code = 'PAID_LEAVE';
+
+-- =========================================================================
+-- 7. Payroll Run Lifecycle & Audit Log
+--    Shadow/Draft -> Approved -> Finalized -> Voided
+-- =========================================================================
+ALTER TABLE public.payroll_runs ADD COLUMN IF NOT EXISTS run_status varchar(20) NOT NULL DEFAULT 'Shadow';
+ALTER TABLE public.payroll_runs ADD COLUMN IF NOT EXISTS is_locked boolean NOT NULL DEFAULT false;
+ALTER TABLE public.payroll_runs ADD COLUMN IF NOT EXISTS finalized_by text NULL;
+ALTER TABLE public.payroll_runs ADD COLUMN IF NOT EXISTS finalized_at timestamptz NULL;
+ALTER TABLE public.payroll_runs ADD COLUMN IF NOT EXISTS voided_by text NULL;
+ALTER TABLE public.payroll_runs ADD COLUMN IF NOT EXISTS voided_at timestamptz NULL;
+ALTER TABLE public.payroll_runs ADD COLUMN IF NOT EXISTS void_reason text NULL;
+ALTER TABLE public.payroll_runs ADD COLUMN IF NOT EXISTS replaces_run_id bigint NULL REFERENCES public.payroll_runs(run_id) ON DELETE SET NULL;
+ALTER TABLE public.payroll_runs ADD COLUMN IF NOT EXISTS statutory_export_locked boolean NOT NULL DEFAULT false;
+
+-- Idempotent backfill from legacy status / is_shadow_run
+UPDATE public.payroll_runs SET run_status = 'Finalized', is_locked = true
+ WHERE status = 'Finalized' AND (run_status <> 'Finalized' OR is_locked = false);
+UPDATE public.payroll_runs SET run_status = 'Voided', is_locked = true
+ WHERE status = 'Void' AND (run_status <> 'Voided' OR is_locked = false);
+UPDATE public.payroll_runs SET run_status = 'Approved'
+ WHERE status = 'Verified' AND run_status IN ('Shadow', 'Draft');
+UPDATE public.payroll_runs SET run_status = 'Draft'
+ WHERE status = 'Draft' AND COALESCE(is_shadow_run, false) = false AND run_status = 'Shadow';
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_payroll_runs_run_status') THEN
+        ALTER TABLE public.payroll_runs
+            ADD CONSTRAINT ck_payroll_runs_run_status
+            CHECK (run_status IN ('Shadow', 'Draft', 'Approved', 'Finalized', 'Voided'));
+    END IF;
+END $$;
+
+-- Voided/historical runs must never block replacement runs
+DROP INDEX IF EXISTS public.uq_payroll_runs_period;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_payroll_runs_one_finalized_per_period
+    ON public.payroll_runs (company, pay_year, pay_month)
+    WHERE run_status = 'Finalized';
+
+CREATE INDEX IF NOT EXISTS ix_payroll_runs_company_period_status
+    ON public.payroll_runs (company, pay_year, pay_month, run_status);
+
+-- Append-only audit log
+CREATE TABLE IF NOT EXISTS public.payroll_run_audit_log (
+    audit_id        bigserial   PRIMARY KEY,
+    run_id          bigint      NOT NULL REFERENCES public.payroll_runs(run_id) ON DELETE RESTRICT,
+    action          varchar(40) NOT NULL,
+    actor           text        NOT NULL,
+    reason          text        NOT NULL DEFAULT '',
+    snapshot_totals jsonb       NOT NULL DEFAULT '{}'::jsonb,
+    created_at      timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS ix_payroll_run_audit_log_run_id
+    ON public.payroll_run_audit_log (run_id, created_at DESC);
+ALTER TABLE public.payroll_run_audit_log OWNER TO sksb_server;
+
+CREATE OR REPLACE FUNCTION public.fn_payroll_run_audit_log_immutable()
+RETURNS trigger AS $fn$
+BEGIN
+    RAISE EXCEPTION 'payroll_run_audit_log is append-only';
+END;
+$fn$ LANGUAGE plpgsql;
+ALTER FUNCTION public.fn_payroll_run_audit_log_immutable() OWNER TO sksb_server;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'trg_payroll_run_audit_log_immutable'
+                   AND tgrelid = 'public.payroll_run_audit_log'::regclass) THEN
+        CREATE TRIGGER trg_payroll_run_audit_log_immutable
+            BEFORE UPDATE OR DELETE ON public.payroll_run_audit_log
+            FOR EACH ROW EXECUTE FUNCTION public.fn_payroll_run_audit_log_immutable();
+    END IF;
+END $$;
