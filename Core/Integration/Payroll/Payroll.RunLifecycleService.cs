@@ -263,6 +263,7 @@ public sealed class PayrollRunLifecycleService(PostgreSqlService db)
             conn.Execute(@"UPDATE public.payroll_runs SET run_status = 'Finalized', status = 'Finalized', is_shadow_run = FALSE, is_locked = TRUE,
                 finalized_by = @Actor, finalized_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE run_id = @RunId", new { RunId = runId, Actor = actor }, trx);
             InsertAudit(conn, trx, runId, "FINALIZE", actor, reason?.Trim() ?? "", BuildSnapshotTotalsJson(run, PayrollRunStatuses.Finalized));
+            GenerateCashOutObligations(conn, trx, run, actor);
             result = new PayrollLifecycleResult(runId, run.RunStatus, PayrollRunStatuses.Finalized, true, actor, DateTime.UtcNow);
         });
         return result!;
@@ -284,12 +285,163 @@ public sealed class PayrollRunLifecycleService(PostgreSqlService db)
             if (exportLocked && !adminOverride)
                 throw new InvalidOperationException($"Cannot void run #{runId}: downstream statutory export is locked. An administrator override is required.");
 
+            if (HasTable(conn, trx, "claims_master") && HasColumn(conn, trx, "claims_master", "payroll_run_id"))
+            {
+                int paidCount = conn.ExecuteScalar<int>(@"SELECT COUNT(*)::int FROM public.claims_master
+                    WHERE payroll_run_id = @RunId AND (status = 'Paid' OR erp_dtlkey IS NOT NULL)", new { RunId = runId }, trx);
+                if (paidCount > 0 && !adminOverride)
+                    throw new InvalidOperationException($"Cannot void run #{runId}: {paidCount} payout row(s) in Claim Manager (Cash Out) are already marked Paid. Revert/adjust them or use an administrator override.");
+                conn.Execute(@"UPDATE public.claims_master
+                    SET status = 'Rejected', review_status = 'Rejected', is_approved = FALSE,
+                        review_reason = @VoidNote, updated_at = CURRENT_TIMESTAMP
+                    WHERE payroll_run_id = @RunId AND status <> 'Paid'",
+                    new { RunId = runId, VoidNote = $"Voided Payroll Run #{runId}: {reason.Trim()}" }, trx);
+            }
+
             conn.Execute(@"UPDATE public.payroll_runs SET run_status = 'Voided', status = 'Void', is_locked = TRUE, voided_by = @Actor, voided_at = CURRENT_TIMESTAMP,
                 void_reason = @Reason, updated_at = CURRENT_TIMESTAMP WHERE run_id = @RunId", new { RunId = runId, Actor = actor, Reason = reason.Trim() }, trx);
             InsertAudit(conn, trx, runId, exportLocked && adminOverride ? "VOID_ADMIN_OVERRIDE" : "VOID", actor, reason.Trim(), BuildSnapshotTotalsJson(run, PayrollRunStatuses.Voided));
             result = new PayrollLifecycleResult(runId, run.RunStatus, PayrollRunStatuses.Voided, true, actor, DateTime.UtcNow);
         });
         return result!;
+    }
+
+    // =========================================================================
+    // Cash-out obligations (Claim Manager "Cash Out")
+    // =========================================================================
+    private sealed class PayoutItemRow
+    {
+        public long StaffId { get; set; }
+        public decimal NetPay { get; set; }
+        public string StaffName { get; set; } = "";
+        public string? BankName { get; set; }
+        public string? BankAccount { get; set; }
+    }
+
+    private const string SqlUpsertPayout = @"
+INSERT INTO public.claims_master (receipt_date, due_date, project_id, staff_id, claim_type_code, resolved_gl_code, vendor_name, description, receipt_no,
+    amount, tax_code, tax_amount, status, review_status, is_approved, reviewed_by, reviewed_at, approved_by, approved_date, submitted_via,
+    direction, flow_type, paying_company, payroll_run_id, payroll_payout_key, payroll_pay_code, remarks)
+VALUES (@ReceiptDate, @DueDate, '', @StaffId, @Gl, @Gl, @Vendor, @Description, @ReceiptNo,
+    @Amount, '', 0, 'Unpaid', 'Approved', TRUE, @Actor, CURRENT_TIMESTAMP, @Actor, CURRENT_DATE, 'SKSB App',
+    'Out', @FlowType, @Company, @RunId, @Key, NULL, @Remarks)
+ON CONFLICT (payroll_payout_key) WHERE payroll_payout_key IS NOT NULL DO UPDATE SET
+    amount = EXCLUDED.amount, description = EXCLUDED.description, vendor_name = EXCLUDED.vendor_name, due_date = EXCLUDED.due_date,
+    paying_company = EXCLUDED.paying_company, status = 'Unpaid', review_status = 'Approved', is_approved = TRUE,
+    remarks = EXCLUDED.remarks, updated_at = CURRENT_TIMESTAMP
+WHERE public.claims_master.status <> 'Paid'";
+
+    private static void GenerateCashOutObligations(IDbConnection conn, IDbTransaction trx, PayrollRunRecord run, string actor)
+    {
+        if (!HasTable(conn, trx, "claims_master"))
+            throw new InvalidOperationException("Cannot finalize: Claim Manager table 'claims_master' does not exist. Open Claim Manager once (or run claim_manager_migration.sql) first.");
+        string[] needed = { "paying_company", "payroll_run_id", "payroll_payout_key" };
+        if (needed.Any(c => !HasColumn(conn, trx, "claims_master", c)))
+        {
+            try
+            {
+                conn.Execute(@"ALTER TABLE public.claims_master ADD COLUMN IF NOT EXISTS paying_company VARCHAR(120) NOT NULL DEFAULT '';
+                    ALTER TABLE public.claims_master ADD COLUMN IF NOT EXISTS payroll_run_id BIGINT NULL;
+                    ALTER TABLE public.claims_master ADD COLUMN IF NOT EXISTS payroll_payout_key VARCHAR(64) NULL;
+                    CREATE UNIQUE INDEX IF NOT EXISTS uq_claims_master_payroll_payout_key ON public.claims_master (payroll_payout_key) WHERE payroll_payout_key IS NOT NULL;
+                    CREATE INDEX IF NOT EXISTS ix_claims_master_payroll_run_id ON public.claims_master (payroll_run_id) WHERE payroll_run_id IS NOT NULL;", transaction: trx);
+            }
+            catch (Exception ex)
+            {
+                throw new InvalidOperationException("Cannot finalize: claims_master is missing payroll columns (paying_company / payroll_run_id / payroll_payout_key) and they could not be added automatically. " +
+                    "Run Core/Integration/Database/Schema/claim_manager_migration.sql as sksb_server. " + ex.Message, ex);
+            }
+            if (needed.Any(c => !HasColumn(conn, trx, "claims_master", c)))
+                throw new InvalidOperationException("Cannot finalize: claims_master is missing payroll columns. Run claim_manager_migration.sql as sksb_server.");
+        }
+
+        long runId = run.RunId;
+        string shortCompany = conn.Query<string?>(@"SELECT NULLIF(TRIM(short_company_name), '') FROM public.company_master
+            WHERE is_internal = TRUE AND (LOWER(TRIM(legal_company_name)) = LOWER(TRIM(@Co)) OR LOWER(TRIM(short_company_name)) = LOWER(TRIM(@Co)))
+            ORDER BY company_id LIMIT 1", new { Co = run.Company }, trx).FirstOrDefault() ?? run.Company;
+        if (string.IsNullOrWhiteSpace(shortCompany)) shortCompany = run.Company;
+
+        var nextMonth = new DateTime(run.PayYear, run.PayMonth, 1).AddMonths(1);
+        var periodEnd = run.PeriodEnd.Date;
+        var salaryDueDate = new DateTime(nextMonth.Year, nextMonth.Month, 7);
+        var statDueDate = new DateTime(nextMonth.Year, nextMonth.Month, 15);
+
+        // Best-effort GL lookup; never fails the finalize.
+        var glCodes = new List<string>();
+        try
+        {
+            if (HasTable(conn, trx, "lookup_sql_claim_types"))
+                glCodes = conn.Query<string>("SELECT gl_code FROM public.lookup_sql_claim_types WHERE is_active = TRUE", transaction: trx).ToList();
+        }
+        catch { glCodes = new List<string>(); }
+        string FindGl(string exact, string? like = null) =>
+            glCodes.FirstOrDefault(g => string.Equals(g, exact, StringComparison.OrdinalIgnoreCase)) ??
+            (like == null ? "" : glCodes.FirstOrDefault(g => g.Contains(like, StringComparison.OrdinalIgnoreCase)) ?? "");
+        string salaryGl = FindGl("904-000", "SALAR");
+        string epfGl = FindGl("908-000");
+        string socsoGl = FindGl("909-000");
+
+        string ym = $"{run.PayYear:0000}-{run.PayMonth:00}";
+        string Trunc(string s, int n) => s.Length <= n ? s : s[..n];
+
+        var items = conn.Query<PayoutItemRow>(@"SELECT pi.staff_id, COALESCE(pi.net_pay, 0) AS net_pay,
+                COALESCE(NULLIF(TRIM(sm.staff_name), ''), NULLIF(TRIM(sm.short_name), ''), 'Staff #' || pi.staff_id) AS staff_name,
+                sm.bank_name, sm.bank_account
+            FROM public.payroll_items pi LEFT JOIN public.staff_master sm ON sm.staff_id = pi.staff_id
+            WHERE pi.run_id = @RunId AND COALESCE(pi.net_pay, 0) > 0 ORDER BY pi.staff_id", new { RunId = runId }, trx).ToList();
+
+        foreach (var item in items)
+        {
+            string bankRemarks = string.IsNullOrWhiteSpace(item.BankName) && string.IsNullOrWhiteSpace(item.BankAccount)
+                ? "" : $"Bank: {item.BankName} {item.BankAccount}".Trim();
+            conn.Execute(SqlUpsertPayout, new
+            {
+                ReceiptDate = periodEnd, DueDate = salaryDueDate, item.StaffId, Gl = salaryGl,
+                Vendor = Trunc(item.StaffName, 256),
+                Description = $"{ym} Net Salary ({shortCompany} Run #{runId})",
+                ReceiptNo = $"PAY-{run.PayYear:0000}{run.PayMonth:00}-R{runId}-S{item.StaffId:0000}",
+                Amount = Math.Round(item.NetPay, 2), Actor = actor, FlowType = ClaimFlowPayroll, Company = shortCompany,
+                RunId = runId, Key = $"RUN:{runId}:STAFF:{item.StaffId}", Remarks = bankRemarks
+            }, trx);
+        }
+
+        var stats = new (string Key, string Vendor, decimal Amount, string Desc, string Gl)[]
+        {
+            ("EPF", "KWSP (EPF)", run.TotalEpfEmp + run.TotalEpfEmpr,
+                $"{ym} EPF (Employer RM {run.TotalEpfEmpr:N2} + Employee RM {run.TotalEpfEmp:N2}) — Run #{runId}", epfGl),
+            ("SOCSO_EIS", "PERKESO (SOCSO & EIS)", run.TotalSocsoEmp + run.TotalSocsoEmpr + run.TotalEisEmp + run.TotalEisEmpr,
+                $"{ym} SOCSO & EIS (Employer RM {(run.TotalSocsoEmpr + run.TotalEisEmpr):N2} + Employee RM {(run.TotalSocsoEmp + run.TotalEisEmp):N2}) — Run #{runId}", socsoGl),
+            ("PCB", "LHDN (PCB / MTD)", run.TotalPcb, $"{ym} Monthly Tax Deduction (PCB) — Run #{runId}", ""),
+            ("HRDF", "HRD Corp (HRDF)", run.TotalHrdf, $"{ym} HRDF Levy — Run #{runId}", "")
+        };
+        foreach (var s in stats)
+        {
+            if (s.Amount <= 0m) continue;
+            conn.Execute(SqlUpsertPayout, new
+            {
+                ReceiptDate = periodEnd, DueDate = statDueDate, StaffId = 0L, Gl = s.Gl, Vendor = s.Vendor, Description = s.Desc,
+                ReceiptNo = $"STAT-{run.PayYear:0000}{run.PayMonth:00}-R{runId}-{s.Key}",
+                Amount = Math.Round(s.Amount, 2), Actor = actor, FlowType = ClaimFlowStatutory, Company = shortCompany,
+                RunId = runId, Key = $"RUN:{runId}:STAT:{s.Key}", Remarks = ""
+            }, trx);
+        }
+    }
+
+    private const string ClaimFlowPayroll = "Payroll Payout";
+    private const string ClaimFlowStatutory = "Statutory Payout";
+
+    /// <summary>Paid / still-owed totals (amount + tax) of generated payout rows per payroll run; empty until claims_master is migrated.</summary>
+    public Dictionary<long, (decimal Paid, decimal Unpaid)> GetRunPayoutTotals(IEnumerable<long> runIds)
+    {
+        var result = new Dictionary<long, (decimal Paid, decimal Unpaid)>();
+        var ids = runIds.Distinct().ToArray();
+        if (ids.Length == 0 || !HasTable("claims_master") || !HasColumn("claims_master", "payroll_run_id")) return result;
+        var rows = db.Query<(long RunId, decimal Paid, decimal Unpaid)>(@"SELECT payroll_run_id AS run_id,
+                COALESCE(SUM(CASE WHEN status = 'Paid' THEN COALESCE(amount, 0) + COALESCE(tax_amount, 0) ELSE 0 END), 0) AS paid,
+                COALESCE(SUM(CASE WHEN status <> 'Paid' THEN COALESCE(amount, 0) + COALESCE(tax_amount, 0) ELSE 0 END), 0) AS unpaid
+            FROM public.claims_master WHERE payroll_run_id = ANY(@Ids) AND status <> 'Rejected' GROUP BY payroll_run_id", new { Ids = ids });
+        foreach (var r in rows) result[r.RunId] = (r.Paid, r.Unpaid);
+        return result;
     }
 
     public bool CheckStatutoryExportLocked(long runId)

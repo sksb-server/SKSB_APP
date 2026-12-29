@@ -19,7 +19,7 @@ public class Events : ManagerEventsBase<List<ClaimRecord>>
     {
         ModuleName = "Claim Manager",
         ServerTableName = "claims_master",
-        ProvenanceTableKeys = new[] { "ClaimsTable", "ClaimTypesTable" },
+        ProvenanceTableKeys = new[] { "ClaimsTable", "StaffClaimsTable", "ClaimTypesTable" },
         WindowCaption = "Claim_Manager",
         MasterSheetAliases = SheetMapper.MasterSheetAliases,
         MasterTableName = SheetMapper.MasterTableName,
@@ -56,6 +56,7 @@ public class Events : ManagerEventsBase<List<ClaimRecord>>
                         if (byId.TryGetValue(full[i].ClaimId, out var f)) full[i] = f;
                 }
                 SheetMapper.PopulateWorksheet(full ?? ServerSyncCommands.FetchClaimRecords());
+                SheetMapper.FinishPayrollSave();
                 ServerSyncCommands.ShowPendingErpSyncWarningIfAny();
                 PromptPvSyncAfterSave();
                 SKSB_App.Core.RuntimeUI.FileTree.FileTreeTaskPaneManager.RefreshActiveIfVisible();
@@ -70,6 +71,7 @@ public class Events : ManagerEventsBase<List<ClaimRecord>>
             ServerSyncCommands.EnrichClaims(mergedTouched);
             if (!SheetMapper.PatchSavedClaimsInSheet(mergedTouched))
                 SheetMapper.PopulateWorksheet(ServerSyncCommands.FetchClaimRecords());
+            SheetMapper.FinishPayrollSave();
             ServerSyncCommands.ShowPendingErpSyncWarningIfAny();
             PromptPvSyncAfterSave();
             SKSB_App.Core.RuntimeUI.FileTree.FileTreeTaskPaneManager.RefreshActiveIfVisible();
@@ -88,7 +90,7 @@ public class Events : ManagerEventsBase<List<ClaimRecord>>
                         c.ClaimId.ToString(System.Globalization.CultureInfo.InvariantCulture), ext);
             }
         },
-        ValidateOfflinePayload = list => list.Count > 0 && list.TrueForAll(c => c.IsFromSqlAccounting || c.IsSupplierPayment || string.Equals(c.Direction, ClaimDirections.In, StringComparison.OrdinalIgnoreCase) || (c.StaffId > 0 && !string.IsNullOrWhiteSpace(c.ProjectId))),
+        ValidateOfflinePayload = list => list.Count > 0 && list.TrueForAll(c => c.IsFromSqlAccounting || (c.IsStaffClaim ? c.StaffId > 0 && !string.IsNullOrWhiteSpace(c.ProjectId) : c.Amount != 0m)),
         FormatConflictSummary = (local, server) =>
             $"  Local Offline : {local.Count} claim(s)\n" +
             $"  Server Copy   : {server.Count} claim(s)"
@@ -141,6 +143,7 @@ public class Events : ManagerEventsBase<List<ClaimRecord>>
         ClaimFileActionOverlay.Register();
         SKSB_App.Core.RuntimeUI.Guide.CellContextInspector.RegisterWorkflowGuideProvider(SheetMapper.OutTableName, SheetMapper.BuildRowWorkflowGuide);
         SKSB_App.Core.RuntimeUI.Guide.CellContextInspector.RegisterWorkflowGuideProvider(SheetMapper.InTableName, SheetMapper.BuildRowWorkflowGuide);
+        SKSB_App.Core.RuntimeUI.Guide.CellContextInspector.RegisterWorkflowGuideProvider(SheetMapper.StaffClaimsTableName, SheetMapper.BuildRowWorkflowGuide);
     }
 
     public override void AutoClose()
@@ -148,6 +151,7 @@ public class Events : ManagerEventsBase<List<ClaimRecord>>
         ClaimFileActionOverlay.Unregister();
         SKSB_App.Core.RuntimeUI.Guide.CellContextInspector.UnregisterWorkflowGuideProvider(SheetMapper.OutTableName);
         SKSB_App.Core.RuntimeUI.Guide.CellContextInspector.UnregisterWorkflowGuideProvider(SheetMapper.InTableName);
+        SKSB_App.Core.RuntimeUI.Guide.CellContextInspector.UnregisterWorkflowGuideProvider(SheetMapper.StaffClaimsTableName);
         SheetMapper.UnregisterSummaryHooks();
         SKSB_App.Core.RuntimeUI.DropDown.CustomDropdowns.Clear();
         ParameterCells.UnregisterChangeObserver(SheetObserver);

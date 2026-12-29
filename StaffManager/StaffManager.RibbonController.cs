@@ -70,14 +70,6 @@ public class RibbonController : ManagerRibbonBase
                           getScreentip='GetCustomScreentip'
                           getSupertip='GetCustomSupertip'
                           onAction='OnRunShadowPayrollClicked' />
-                  <button id='btnManagePayrollRuns'
-                          getEnabled='GetShadowPayrollEnabled'
-                          getLabel='GetCustomLabel'
-                          size='large'
-                          imageMso='Lock'
-                          getScreentip='GetCustomScreentip'
-                          getSupertip='GetCustomSupertip'
-                          onAction='OnManagePayrollRunsClicked' />
                   <button id='btnExportPayrollFiles'
                           getEnabled='GetPayrollExportEnabled'
                           getLabel='GetCustomLabel'
@@ -123,8 +115,6 @@ public class RibbonController : ManagerRibbonBase
             () => ExcelAsyncUtil.QueueAsMacro(() => OnSendTelegramInviteClicked(null!)), requireOnline: true),
         AiCommand("staff.run_shadow_payroll", "Run Shadow Payroll", "staff", AiCommandTier.HighImpact, "Generate a non-authoritative shadow payroll run for a company and month.", ManagerAccessLevel.Edit,
             () => ExcelAsyncUtil.QueueAsMacro(() => OnRunShadowPayrollClicked(null!)), requireOnline: true),
-        AiCommand("staff.manage_payroll_lifecycle", "Manage Payroll Lifecycle", "staff", AiCommandTier.HighImpact, "Review, approve, finalize/lock, or void payroll runs with full audit trail.", ManagerAccessLevel.Edit,
-            () => ExcelAsyncUtil.QueueAsMacro(() => OnManagePayrollRunsClicked(null!)), requireOnline: true),
         AiCommand("staff.export_payroll_files", "Export Payroll Files", "staff", AiCommandTier.Confirm, "Export KWSP, PERKESO, EIS, HRDF, LHDN and bank IBG files for a selected payroll run (read-only).", ManagerAccessLevel.ReadOnly,
             () => ExcelAsyncUtil.QueueAsMacro(() => OnExportPayrollFilesClicked(null!)), requireOnline: true),
         AiCommand("staff.payroll_reports", "Payroll Reports & GL Export", "staff", AiCommandTier.Confirm, "Generate payslips, Borang EA/CP8D/Borang E exports and a SQL Accounting GL journal (read-only).", ManagerAccessLevel.ReadOnly,
@@ -167,12 +157,5 @@ public class RibbonController : ManagerRibbonBase
         if (AuthContext.IsCurrentWorkbookReadOnly) return;
         if (!AuthContext.CanEdit(ManagerKeys.Staff) || !AuthContext.CanViewSensitive(ManagerKeys.Staff)) return;
         PayrollShadowRun.Run();
-    }
-
-    public void OnManagePayrollRunsClicked(IRibbonControl control)
-    {
-        if (AuthContext.IsCurrentWorkbookReadOnly) return;
-        if (!AuthContext.CanEdit(ManagerKeys.Staff) || !AuthContext.CanViewSensitive(ManagerKeys.Staff)) return;
-        PayrollLifecycle.ManageRuns();
     }
 }

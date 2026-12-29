@@ -37,11 +37,17 @@ public static class ClaimFlowTypes
     public const string CustomerInvoice = "Customer Invoice";
     public const string CustomerReceipt = "Customer Receipt";
     public const string OtherInflow = "Other Inflow";
+    public const string StaffClaim = "Staff Claim";
+    public const string PayrollPayout = "Payroll Payout";
+    public const string StatutoryPayout = "Statutory Payout";
 
-    public static readonly string[] All = [PettyCash, SupplierPayment, DirectExpense, CustomerInvoice, CustomerReceipt, OtherInflow];
+    public static readonly string[] All = [PettyCash, SupplierPayment, DirectExpense, CustomerInvoice, CustomerReceipt, OtherInflow, StaffClaim, PayrollPayout, StatutoryPayout];
 
-    /// <summary>Flow types valid on the "Claims Out" sheet (ClaimsOutTable).</summary>
-    public static readonly string[] OutTypes = [PettyCash, SupplierPayment, DirectExpense];
+    /// <summary>Flow types valid on the "Cash Out" sheet (ClaimsOutTable).</summary>
+    public static readonly string[] OutTypes = [PettyCash, SupplierPayment, DirectExpense, PayrollPayout, StatutoryPayout];
+
+    /// <summary>Flow types valid on the "Staff Claims" sheet (StaffClaimsTable).</summary>
+    public static readonly string[] StaffClaimTypes = [StaffClaim];
 
     /// <summary>Flow types valid on the "Claims In" sheet (ClaimsInTable).</summary>
     public static readonly string[] InTypes = [CustomerInvoice, CustomerReceipt, OtherInflow];
@@ -191,11 +197,12 @@ public record VehicleGlAccountRecord
 [TablePolicy(IsAdditive = true, PrimaryKeyHeader = "Claim ID", CanonicalTableKey = "ClaimsTable", RequiredFileHeader = "Source", FileRole = FileAttachmentRole.DataSource, ReviewMode = ReviewMode.WorkflowStatus)]
 [ExcelTable("ClaimsOutTable")]
 [ExcelTable("ClaimsInTable")]
+[ExcelTable("StaffClaimsTable")]
 public record ClaimRecord : IReviewableRow
 {
     [ExcelColumn("Claim ID")]
     [ColumnDefault(DefaultKind.AutoIncrement)]
-    [ColumnRule(IsRequired = false, IsUnique = true, UniqueAcrossTables = new[] { "ClaimsOutTable", "ClaimsInTable" })]
+    [ColumnRule(IsRequired = false, IsUnique = true, UniqueAcrossTables = new[] { "ClaimsOutTable", "ClaimsInTable", "StaffClaimsTable" })]
     public long ClaimId { get; set; }
 
     /// <summary>Not a sheet column: implied by the sheet ("Claims Out" / "Claims In"); kept for JSON / DB.</summary>
@@ -204,9 +211,11 @@ public record ClaimRecord : IReviewableRow
     [ExcelColumn("Flow Type", isRequired: true)]
     [ColumnRule("ClaimOutFlowTypeList", IsRequired = true, TableName = "ClaimsOutTable")]
     [ColumnRule("ClaimInFlowTypeList", IsRequired = true, TableName = "ClaimsInTable")]
+    [ColumnRule("StaffClaimFlowTypeList", IsRequired = true, TableName = "StaffClaimsTable")]
     [ColumnRule("ClaimFlowTypeList", IsRequired = true)]
     [ColumnDefault(DefaultKind.Literal, literalValue: "Petty Cash", TableName = "ClaimsOutTable")]
     [ColumnDefault(DefaultKind.Literal, literalValue: "Customer Invoice", TableName = "ClaimsInTable")]
+    [ColumnDefault(DefaultKind.Literal, literalValue: "Staff Claim", TableName = "StaffClaimsTable")]
     public string FlowType { get; set; } = ClaimFlowTypes.PettyCash;
 
     [ExcelColumn("Receipt Date", isRequired: false)]
@@ -217,7 +226,10 @@ public record ClaimRecord : IReviewableRow
     public DateOnly? DueDate { get; set; }
 
     [ExcelColumn("Project Code")]
-    [ColumnRule("ProjectIDList", IsRequired = false,Transform = TransformKind.UpperCase)]
+    [ColumnRule("ProjectIDList", IsRequired = true, Transform = TransformKind.UpperCase, TableName = "StaffClaimsTable")]
+    [ColumnRule("ProjectIDList", IsRequired = false, Transform = TransformKind.UpperCase, TableName = "ClaimsOutTable")]
+    [ColumnRule("ProjectIDList", IsRequired = false, Transform = TransformKind.UpperCase, TableName = "ClaimsInTable")]
+    [ColumnRule("ProjectIDList", IsRequired = false, Transform = TransformKind.UpperCase)]
     [ColumnSync("Project Name", "ProjectIDList", "ProjectNameList")]
     public string ProjectId { get; set; } = string.Empty;
 
@@ -232,6 +244,9 @@ public record ClaimRecord : IReviewableRow
     public string SqlAccountProject { get; set; } = string.Empty;
 
     [ExcelColumn("Staff ID")]
+    [ColumnRule("StaffIDList", IsRequired = true, TableName = "StaffClaimsTable")]
+    [ColumnRule("StaffIDList", IsRequired = false, TableName = "ClaimsOutTable")]
+    [ColumnRule("StaffIDList", IsRequired = false, TableName = "ClaimsInTable")]
     [ColumnRule("StaffIDList", IsRequired = false)]
     [ColumnSync("Staff Name", "StaffIDList", "StaffShortNameList")]
     public long StaffId { get; set; }
@@ -251,8 +266,9 @@ public record ClaimRecord : IReviewableRow
 
     /// <summary>Clean claim type description only ("REPAIR OF MOTOR VEHICLE"), no GL prefix. Legacy "code - desc" / bare codes are still accepted on input.</summary>
     [ExcelColumn("Claim Type", isRequired: false)]
-    [ColumnRule("ClaimTypeList", IsRequired = true, TableName = "ClaimsOutTable")]
+    [ColumnRule("ClaimTypeList", IsRequired = false, TableName = "ClaimsOutTable")]
     [ColumnRule("ClaimTypeList", IsRequired = false, TableName = "ClaimsInTable")]
+    [ColumnRule("ClaimTypeList", IsRequired = true, TableName = "StaffClaimsTable")]
     [ColumnRule("ClaimTypeList", IsRequired = false)]
     public string ClaimType { get; set; } = string.Empty;
 
@@ -298,6 +314,7 @@ public record ClaimRecord : IReviewableRow
     [ExcelColumn("Status", isRequired: true)]
     [ColumnRule("ClaimOutStatusList", IsRequired = true, TableName = "ClaimsOutTable")]
     [ColumnRule("ClaimInStatusList", IsRequired = true, TableName = "ClaimsInTable")]
+    [ColumnRule("ClaimOutStatusList", IsRequired = true, TableName = "StaffClaimsTable")]
     [ColumnRule("ClaimStatusList", IsRequired = true)]
     [ColumnDefault(DefaultKind.Literal, literalValue: "Pending_Approval")]
     public ClaimStatus Status { get; set; } = ClaimStatus.Pending_Approval;
@@ -314,8 +331,32 @@ public record ClaimRecord : IReviewableRow
 
     /// <summary>When set (e.g. CLAIM, ADV_PAID, ALLOW), excludes this claim from Petty Cash PV sync and auto-picks it in PayrollShadowRunService. Blank = actual cash flow.</summary>
     [ExcelColumn("Payroll Pay Code", isRequired: false)]
+    [ColumnRule("PayrollPayCodeList", IsRequired = true, IsWarningOnly = false, TableName = "StaffClaimsTable")]
     [ColumnRule("PayrollPayCodeList", IsRequired = false, IsWarningOnly = true, TableName = "ClaimsOutTable")]
+    [ColumnDefault(DefaultKind.Literal, literalValue: "CLAIM", TableName = "StaffClaimsTable")]
     public string PayrollPayCode { get; set; } = string.Empty;
+
+    /// <summary>Internal SKSB company entity paying or receiving this cash flow (e.g. SKSB, CHK, HD).</summary>
+    [ExcelColumn("Company", isRequired: false)]
+    [ColumnRule("InternalCompanyList", IsRequired = false)]
+    public string PayingCompany { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    public long? PayrollRunId { get; set; }
+
+    [JsonIgnore]
+    public string? PayrollPayoutKey { get; set; }
+
+    [JsonIgnore]
+    public bool IsPayrollObligation =>
+        PayrollRunId is > 0 ||
+        string.Equals(FlowType, ClaimFlowTypes.PayrollPayout, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(FlowType, ClaimFlowTypes.StatutoryPayout, StringComparison.OrdinalIgnoreCase);
+
+    [JsonIgnore]
+    public bool IsStaffClaim =>
+        string.Equals(FlowType, ClaimFlowTypes.StaffClaim, StringComparison.OrdinalIgnoreCase) ||
+        (!string.IsNullOrWhiteSpace(PayrollPayCode) && !IsPayrollObligation && !IsFromSqlAccounting);
 
     /// <summary>SQL Accounting bank/cash GL code (e.g. "310-002"). Stored in claims_master.payment_method_gl.</summary>
     public string PaymentMethodGl { get; set; } = string.Empty;
@@ -528,4 +569,107 @@ public static class ClaimIdLinkHelper
 
     /// <summary>Canonical "7, 9, 12" form (empty string when no ids).</summary>
     public static string NormalizeIds(string? raw) => string.Join(", ", ParseIds(raw));
+}
+
+// =========================================================================
+// 8. PAYROLL RUN SHEET ROW ("PayrollRunsTable" on "Payroll Runs"; lifecycle view, not persisted)
+// =========================================================================
+
+[TablePolicy(IsPersisted = false)]
+[ExcelTable("PayrollRunsTable")]
+public record PayrollRunSheetRow
+{
+    [ExcelColumn("Run ID")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public long RunId { get; set; }
+
+    [ExcelColumn("Company")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string Company { get; set; } = string.Empty;
+
+    [ExcelColumn("Year")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public int PayYear { get; set; }
+
+    [ExcelColumn("Month")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public int PayMonth { get; set; }
+
+    [ExcelColumn("Period Start")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public DateOnly PeriodStart { get; set; }
+
+    [ExcelColumn("Period End")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public DateOnly PeriodEnd { get; set; }
+
+    [ExcelColumn("Headcount")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public int Headcount { get; set; }
+
+    [ExcelColumn("Total Gross")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnFormat(ColumnFormatKind.Currency)]
+    public decimal TotalGross { get; set; }
+
+    [ExcelColumn("Employee Deductions")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnFormat(ColumnFormatKind.Currency)]
+    public decimal TotalDeductions { get; set; }
+
+    [ExcelColumn("Total Net Pay")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnFormat(ColumnFormatKind.Currency)]
+    public decimal TotalNet { get; set; }
+
+    [ExcelColumn("Employer EPF")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnFormat(ColumnFormatKind.Currency)]
+    public decimal TotalEpfEmpr { get; set; }
+
+    [ExcelColumn("Employer SOCSO+EIS")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnFormat(ColumnFormatKind.Currency)]
+    public decimal TotalSocsoEisEmpr { get; set; }
+
+    [ExcelColumn("Total PCB")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnFormat(ColumnFormatKind.Currency)]
+    public decimal TotalPcb { get; set; }
+
+    [ExcelColumn("Total HRDF")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnFormat(ColumnFormatKind.Currency)]
+    public decimal TotalHrdf { get; set; }
+
+    [ExcelColumn("Total Cash Out")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnFormat(ColumnFormatKind.Currency)]
+    public decimal TotalCompanyCashOut { get; set; }
+
+    [ExcelColumn("Paid So Far")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnFormat(ColumnFormatKind.Currency)]
+    public decimal PaidAmount { get; set; }
+
+    [ExcelColumn("Still Owed")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnFormat(ColumnFormatKind.Currency)]
+    public decimal UnpaidAmount { get; set; }
+
+    [ExcelColumn("Run Status")]
+    [ColumnRule("PayrollRunStatusList", IsRequired = true)]
+    public string RunStatus { get; set; } = "Shadow";
+
+    [ExcelColumn("Reason / Remarks")]
+    [ColumnRule(IsRequired = false)]
+    public string Remarks { get; set; } = string.Empty;
+
+    [ExcelColumn("Finalized By")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string FinalizedBy { get; set; } = string.Empty;
+
+    [ExcelColumn("Finalized At")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public DateTime? FinalizedAt { get; set; }
 }

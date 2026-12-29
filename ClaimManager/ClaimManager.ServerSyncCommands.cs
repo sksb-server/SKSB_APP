@@ -35,6 +35,9 @@ internal static class ServerSyncCommands
     private static Dictionary<string, string> _projectVehiclePlateMap = new(StringComparer.OrdinalIgnoreCase);
     private static Dictionary<string, string> _projectNameMap = new(StringComparer.OrdinalIgnoreCase);
     private static Dictionary<string, string> _projectTypeMap = new(StringComparer.OrdinalIgnoreCase);
+    private static Dictionary<string, string> _projectCompanyMap = new(StringComparer.OrdinalIgnoreCase);
+    private static List<string> _internalCompanies = new();
+    private static string? _payrollApplyError;
     private static Dictionary<string, DateOnly?> _projectStartDateMap = new(StringComparer.OrdinalIgnoreCase);
     private static List<string> _sortedProjectCodes = new();
     private static ServerDispatcher.ClaimProjectMatcher _projectMatcher = ServerDispatcher.ClaimProjectMatcher.Empty;
@@ -186,7 +189,8 @@ internal static class ServerSyncCommands
         RowDelta.Norm(c.TaxAmount), (c.Status == ClaimStatus.Rejected ? ClaimStatus.Pending_Approval : c.Status).ToString(),
         RowDelta.Norm(c.PvNo), RowDelta.Norm(c.PayoutDate), ServerDispatcher.NormalizeClaimSource(c.SubmittedVia),
         ServerDispatcher.NormalizeClaimDirection(c.Direction), ServerDispatcher.NormalizeClaimFlowType(c.FlowType),
-        RowDelta.Norm(c.DueDate), RowDelta.Norm(c.Remarks), (c.PayrollPayCode ?? string.Empty).Trim().ToUpperInvariant());
+        RowDelta.Norm(c.DueDate), RowDelta.Norm(c.Remarks), (c.PayrollPayCode ?? string.Empty).Trim().ToUpperInvariant(),
+        RowDelta.Norm(c.PayingCompany));
 
     private static void CaptureApprovalBaseline(IEnumerable<ClaimRecord> rows) =>
         ClaimApprovalBaseline.Capture(rows, c => c.ClaimId, ClaimApprovalState, ClaimDataFingerprint, c => c.ClaimId > 0 && !IsApprovalExempt(c));
@@ -262,7 +266,8 @@ internal static class ServerSyncCommands
         ServerDispatcher.NormalizeClaimDirection(c.Direction),
         ServerDispatcher.NormalizeClaimFlowType(c.FlowType),
         RowDelta.Norm(c.DueDate),
-        (c.PayrollPayCode ?? string.Empty).Trim().ToUpperInvariant());
+        (c.PayrollPayCode ?? string.Empty).Trim().ToUpperInvariant(),
+        RowDelta.Norm(c.PayingCompany));
 
     private static void AddDiff(List<BlockedSyncedFieldDiff> diffs, string header, string server, string sheet)
     {
@@ -305,6 +310,7 @@ internal static class ServerSyncCommands
         AddDiff(d, "Direction", ServerDispatcher.NormalizeClaimDirection(o.Direction), ServerDispatcher.NormalizeClaimDirection(c.Direction));
         AddDiff(d, "Flow Type", ServerDispatcher.NormalizeClaimFlowType(o.FlowType), ServerDispatcher.NormalizeClaimFlowType(c.FlowType));
         AddDiff(d, "Due Date", RowDelta.Norm(o.DueDate), RowDelta.Norm(c.DueDate));
+        AddDiff(d, "Company", RowDelta.Norm(o.PayingCompany), RowDelta.Norm(c.PayingCompany));
         return d;
     }
 
@@ -373,6 +379,23 @@ internal static class ServerSyncCommands
 
     /// <summary>project_id (upper) -> sql_account_project_code.</summary>
     internal static IReadOnlyDictionary<string, string> ProjectSqlMap { get { lock (_cacheSync) return _projectSqlMap; } }
+
+    /// <summary>Active internal company short names (company_master.is_internal), ordered by company_id.</summary>
+    internal static IReadOnlyList<string> InternalCompanyNames { get { lock (_cacheSync) return _internalCompanies; } }
+
+    /// <summary>Internal company short name owning <paramref name="projectId"/> (project_master.company_id -> company_master), or empty.</summary>
+    internal static string CompanyOfProject(string? projectId)
+    {
+        string key = RowDelta.NormUpperKey(projectId ?? string.Empty);
+        if (key.Length == 0) return string.Empty;
+        lock (_cacheSync) return _projectCompanyMap.TryGetValue(key, out var co) ? co : string.Empty;
+    }
+
+    /// <summary>Takes (and clears) the error from the last payroll lifecycle apply so the macro thread can show it.</summary>
+    internal static string? TakePayrollApplyError()
+    {
+        lock (_cacheSync) { var e = _payrollApplyError; _payrollApplyError = null; return e; }
+    }
 
     /// <summary>Normalized vehicle plate of <paramref name="projectId"/> (project_master.vehicle_plate), or empty.</summary>
     internal static string VehiclePlateOf(string? projectId)
@@ -625,8 +648,19 @@ internal static class ServerSyncCommands
                     CurrentVehicleGlAccounts, lastMax, lastCount);
             }
 
+            // Payroll Runs status changes (approve / finalize / void) apply after the claims are committed. A failure is
+            // reported on the macro thread (claims stay saved; the user retries the run transition).
+            bool payrollChanged = false;
+            if (SheetMapper.HasPendingPayrollTransitions)
+            {
+                if (!SheetMapper.ApplyPendingPayrollTransitions(out payrollChanged, out string? payrollErr) && !string.IsNullOrWhiteSpace(payrollErr))
+                    lock (_cacheSync) _payrollApplyError = payrollErr;
+            }
+            // Finalize / void generate or reject Payroll Payout + Statutory Payout rows: always reload the full list.
+            var fullList = payrollChanged ? FetchClaimRecords() : res.FullList;
+
             List<ClaimRecord> snapshotCopy;
-            if (res.FullList == null)
+            if (fullList == null)
             {
                 // Surgical fast path: nobody else changed the server; merge only the touched rows.
                 var touched = res.TouchedServerRows;
@@ -639,7 +673,7 @@ _lastSaveOutcome = new SaveOutcome(null, touched, false);
             }
             else
             {
-                var fresh = res.FullList;
+                var fresh = fullList;
                 CaptureBaselineRecords(fresh);
                 ClaimFilesCoordinator.RememberServerRows(fresh);
                 EnrichClaims(fresh);
@@ -1083,6 +1117,10 @@ _lastSaveOutcome = new SaveOutcome(null, touched, false);
             // Per-sheet lists: "Claims Out" (ClaimsOutTable) / "Claims In" (ClaimsInTable).
             DataList.SyncValues("ClaimOutFlowTypeList", ClaimFlowTypes.OutTypes.ToList());
             DataList.SyncValues("ClaimInFlowTypeList", ClaimFlowTypes.InTypes.ToList());
+            DataList.SyncValues("StaffClaimFlowTypeList", ClaimFlowTypes.StaffClaimTypes.ToList());
+            DataList.SyncValues("PayrollRunStatusList", new List<string> { "Shadow", "Approved", "Finalized", "Voided" });
+            var companies = InternalCompanyNames.Where(n => n.Length > 0).ToList();
+            if (companies.Count > 0) DataList.SyncValues("InternalCompanyList", companies);
             DataList.SyncValues("ClaimOutStatusList", new List<string>
             {
                 nameof(ClaimStatus.Draft), nameof(ClaimStatus.Pending_Approval), nameof(ClaimStatus.Unpaid), nameof(ClaimStatus.Paid), nameof(ClaimStatus.Rejected)
@@ -1158,6 +1196,26 @@ _lastSaveOutcome = new SaveOutcome(null, touched, false);
         }
         catch (Exception ex) { AppLogger.Warn($"[{Module}] Project lookup failed: {ex.Message}"); }
 
+        // Internal companies + project -> company map (best effort; never blocks the claim lookups).
+        var projectCompanyMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var internalCompanies = new List<string>();
+        try
+        {
+            if (ServerEnvironment.IsOnline)
+            {
+                var db = new PostgreSqlService();
+                foreach (string name in db.Query<string>("SELECT short_company_name FROM company_master WHERE is_internal = TRUE AND is_active = TRUE AND COALESCE(TRIM(short_company_name), '') <> '' ORDER BY company_id;"))
+                    internalCompanies.Add(name.Trim());
+                foreach (var r in db.Query<dynamic>("SELECT pm.project_id, cm.short_company_name FROM project_master pm JOIN company_master cm ON cm.company_id = pm.company_id WHERE COALESCE(TRIM(cm.short_company_name), '') <> '';"))
+                {
+                    string pid = RowDelta.NormUpperKey(((object?)r.project_id)?.ToString() ?? string.Empty);
+                    string co = (((object?)r.short_company_name)?.ToString() ?? string.Empty).Trim();
+                    if (pid.Length > 0 && co.Length > 0) projectCompanyMap[pid] = co;
+                }
+            }
+        }
+        catch (Exception ex) { AppLogger.Warn($"[{Module}] Company lookup failed: {ex.Message}"); }
+
         if (refreshFromSqlAccounting) TryMirrorSqlClaimAccounts();
         var (types, vehicles) = LoadClaimAccountsFromServerOrSnapshot();
         var paymentAccounts = LoadPaymentAccounts(refreshFromSqlAccounting);
@@ -1174,6 +1232,7 @@ _lastSaveOutcome = new SaveOutcome(null, touched, false);
             _sortedProjectCodes = sortedCodes;
             _projectMatcher = new ServerDispatcher.ClaimProjectMatcher(matcherCandidates);
             _projectSqlMap = projectMap;
+            if (internalCompanies.Count > 0 || ServerEnvironment.IsOnline) { _internalCompanies = internalCompanies; _projectCompanyMap = projectCompanyMap; }
             _projectStatusMap = statusMap;
             _projectVehiclePlateMap = projectPlateMap;
             _claimTypes = types;

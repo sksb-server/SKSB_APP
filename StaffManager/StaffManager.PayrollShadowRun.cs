@@ -223,10 +223,9 @@ internal static class PayrollShadowRun
 
         bool hasError = warnings.Any(w => w.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase));
         sb.AppendLine();
-        sb.AppendLine("Open Payroll Lifecycle Manager to Approve / Finalize / Void this run?");
+        sb.AppendLine("Open Claim Manager -> Payroll Runs sheet to review, approve, finalize, or void this run.");
 
-        var result = MessageBox.Show(sb.ToString(), Loc.T("staff.payrollShadow.completeTitle"), MessageBoxButtons.YesNo,
-            hasError ? MessageBoxIcon.Warning : MessageBoxIcon.Information, MessageBoxDefaultButton.Button2);
-        if (result == DialogResult.Yes) PayrollLifecycle.ManageRuns(s.RunId);
+        MessageBox.Show(sb.ToString(), Loc.T("staff.payrollShadow.completeTitle"), MessageBoxButtons.OK,
+            hasError ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
     }
 }

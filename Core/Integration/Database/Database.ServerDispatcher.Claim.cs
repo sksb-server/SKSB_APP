@@ -85,6 +85,13 @@ ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS due_date         DATE        
 ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS erp_source_table VARCHAR(16) NOT NULL DEFAULT '';
 ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS company_code     VARCHAR(40) NOT NULL DEFAULT '';
 ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS payment_method_gl VARCHAR(40) NOT NULL DEFAULT '';
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS paying_company VARCHAR(120) NOT NULL DEFAULT '';
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS payroll_run_id BIGINT NULL;
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS payroll_payout_key VARCHAR(64) NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_claims_master_payroll_payout_key
+    ON claims_master (payroll_payout_key) WHERE payroll_payout_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_claims_master_payroll_run_id
+    ON claims_master (payroll_run_id) WHERE payroll_run_id IS NOT NULL;
 ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS item_code VARCHAR(60) NULL;
 ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS tool_asset_code VARCHAR(60) NULL;
 ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS qty NUMERIC(14,4) NULL;
@@ -617,8 +624,31 @@ ORDER BY c.receipt_date DESC, c.claim_id DESC;", transaction: trans)
             ErpSourceTable = ServerSyncHelper.ColumnText(row, "erp_source_table").Trim(),
             CompanyCode = ServerSyncHelper.ColumnText(row, "company_code").Trim(),
             PaymentMethodGl = ServerSyncHelper.ColumnText(row, "payment_method_gl").Trim(),
-            PayrollPayCode = ServerSyncHelper.ColumnText(row, "payroll_pay_code").Trim().ToUpperInvariant()
+            PayrollPayCode = ServerSyncHelper.ColumnText(row, "payroll_pay_code").Trim().ToUpperInvariant(),
+            PayingCompany = ServerSyncHelper.ColumnText(row, "paying_company").Trim(),
+            PayrollRunId = ReadReceiptFileId(ServerSyncHelper.Col(row, "payroll_run_id")),
+            PayrollPayoutKey = ServerSyncHelper.ColumnText(row, "payroll_payout_key").Trim() is { Length: > 0 } pk ? pk : null
         };
+        // Telegram / AI receipt uploads of staff expenses land on "Staff Claims" for month-end payroll.
+        string rawSubmittedVia = ServerSyncHelper.ColumnText(row, "submitted_via").Trim();
+        string rawFlow = ServerSyncHelper.ColumnText(row, "flow_type").Trim();
+        bool explicitNonStaffFlow = rawFlow.Equals(ClaimFlowTypes.PayrollPayout, StringComparison.OrdinalIgnoreCase)
+            || rawFlow.Equals(ClaimFlowTypes.StatutoryPayout, StringComparison.OrdinalIgnoreCase)
+            || rawFlow.Equals(ClaimFlowTypes.SupplierPayment, StringComparison.OrdinalIgnoreCase)
+            || rawFlow.Equals(ClaimFlowTypes.DirectExpense, StringComparison.OrdinalIgnoreCase);
+        if (!explicitNonStaffFlow
+            && claim.Direction == ClaimDirections.Out
+            && claim.PayrollRunId is not > 0
+            && string.IsNullOrWhiteSpace(claim.ErpSourceTable)
+            && !claim.IsFromSqlAccounting
+            && claim.StaffId > 0
+            && string.IsNullOrWhiteSpace(claim.PayrollPayCode)
+            && (string.Equals(rawSubmittedVia, ClaimSources.Telegram, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(rawSubmittedVia, "ReceiptImport", StringComparison.OrdinalIgnoreCase)))
+        {
+            claim.FlowType = ClaimFlowTypes.StaffClaim;
+            claim.PayrollPayCode = "CLAIM";
+        }
         string reviewText = ServerSyncHelper.ColumnText(row, "review_status").Trim();
         if (reviewText.Length > 0 && Enum.TryParse<ReviewStatus>(reviewText, ignoreCase: true, out var rs))
             claim.ReviewStatus = rs;
@@ -644,11 +674,11 @@ ORDER BY c.receipt_date DESC, c.claim_id DESC;", transaction: trans)
 INSERT INTO claims_master (claim_id, receipt_date, project_id, sql_account_project_code, staff_id, other_staffs, claim_type_code, vehicle_plate,
     resolved_gl_code, description, vendor_name, receipt_no, amount, tax_code, tax_amount, status, pv_no, payout_date,
     remarks, receipt_file_id, receipt_file_name, is_approved, approved_by, approved_date, review_status, review_reason, reviewed_by, reviewed_at, submitted_via,
-    direction, flow_type, due_date, erp_source_table, company_code, payment_method_gl, payroll_pay_code, item_code, tool_asset_code, qty, location_code, created_at, updated_at)
+    direction, flow_type, due_date, erp_source_table, company_code, payment_method_gl, payroll_pay_code, item_code, tool_asset_code, qty, location_code, paying_company, payroll_run_id, payroll_payout_key, created_at, updated_at)
 VALUES (@ClaimId, @ReceiptDate, @ProjectId, @SqlAccountProjectCode, @StaffId, @OtherStaffs, @ClaimTypeCode, @VehiclePlate,
     @ResolvedGlCode, @Description, @VendorName, @ReceiptNo, @Amount, @TaxCode, @TaxAmount, @Status, @PvNo, @PayoutDate,
     @Remarks, @ReceiptFileId, @ReceiptFileName, @IsApproved, @ApprovedBy, @ApprovedDate, @ReviewStatus, @ReviewReason, @ReviewedBy, @ReviewedAt, @SubmittedVia,
-    @Direction, @FlowType, @DueDate, @ErpSourceTable, @CompanyCode, @PaymentMethodGl, @PayrollPayCode, @ItemCode, @ToolAssetCode, @Qty, @LocationCode, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)";
+    @Direction, @FlowType, @DueDate, @ErpSourceTable, @CompanyCode, @PaymentMethodGl, @PayrollPayCode, @ItemCode, @ToolAssetCode, @Qty, @LocationCode, @PayingCompany, @PayrollRunId, @PayrollPayoutKey, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)";
 
     private const string SqlClaimSetColumns = @"
     receipt_date     = @ReceiptDate,
@@ -685,6 +715,8 @@ VALUES (@ClaimId, @ReceiptDate, @ProjectId, @SqlAccountProjectCode, @StaffId, @O
     direction        = @Direction,
     flow_type        = @FlowType,
     due_date         = @DueDate,
+    paying_company   = @PayingCompany,
+    -- payroll_run_id / payroll_payout_key are generated by payroll finalize and preserved on update.
     -- submitted_via / erp_source_table / company_code are creation-time facts (set on INSERT only; sheet rows do not carry them).
     -- Receipt file is attached via UpdateClaimReceiptFile; a row without one (sheet / offline snapshot) never clears it.
     receipt_file_id   = COALESCE(@ReceiptFileId, claims_master.receipt_file_id),
@@ -705,9 +737,9 @@ WHERE claim_id = @ClaimId
     private static bool IsValidClaim(ClaimRecord c) =>
         c.IsFromSqlAccounting
             ? ResolveClaimTypeCode(c).Length > 0 || c.Amount != 0m
-            : c.StaffId > 0 &&
-              !string.IsNullOrWhiteSpace(c.ProjectId) &&
-              ResolveClaimTypeCode(c).Length > 0;
+            : c.IsStaffClaim
+                ? c.StaffId > 0 && !string.IsNullOrWhiteSpace(c.ProjectId) && c.Amount != 0m
+                : c.Amount != 0m;
 
     private static string? NullIfBlankUpper(string? s, int max)
     {
@@ -762,6 +794,9 @@ WHERE claim_id = @ClaimId
             CompanyCode = Truncate(RowDelta.Norm(c.CompanyCode), 40),
             PaymentMethodGl = Truncate(RowDelta.Norm(c.PaymentMethodGl), 40),
             PayrollPayCode = string.IsNullOrWhiteSpace(c.PayrollPayCode) ? null : Truncate(c.PayrollPayCode.Trim().ToUpperInvariant(), 40),
+            PayingCompany = Truncate(RowDelta.Norm(c.PayingCompany), 120),
+            PayrollRunId = c.PayrollRunId is > 0 ? c.PayrollRunId : null,
+            PayrollPayoutKey = string.IsNullOrWhiteSpace(c.PayrollPayoutKey) ? null : Truncate(c.PayrollPayoutKey.Trim(), 64),
             ExpectedUpdatedAt = expectedUpdatedAt
         };
     }
@@ -840,7 +875,8 @@ WHERE claim_id = @ClaimId
         NormalizeClaimDirection(c.Direction),
         NormalizeClaimFlowType(c.FlowType),
         RowDelta.Norm(c.DueDate),
-        (c.PayrollPayCode ?? string.Empty).Trim().ToUpperInvariant());
+        (c.PayrollPayCode ?? string.Empty).Trim().ToUpperInvariant(),
+        RowDelta.Norm(c.PayingCompany));
 
     /// <summary>
     /// Saves new / changed claims in one transaction. New rows (<c>ClaimId &lt;= 0</c>) take

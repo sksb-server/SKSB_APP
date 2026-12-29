@@ -48,14 +48,38 @@ public class RibbonController : ManagerRibbonBase
                           screentip='Split Claim / Invoice'
                           supertip='Split the selected unsynced claim into multiple editable lines sharing the same attached file(s).'
                           onAction='OnSplitClaimClicked' />
+                </group>
+                <group id='grpClaimPayroll' label='Payroll'>
+                  <button id='btnCalculatePayroll'
+                          size='large'
+                          imageMso='Calculator'
+                          label='Calculate Payroll'
+                          screentip='Calculate Monthly Payroll'
+                          supertip='Calculates a new Shadow payroll run for a company and month and shows it on the Payroll Runs sheet.'
+                          onAction='OnCalculatePayrollClicked' />
+                  <button id='btnExportClaimPayroll'
+                          size='large'
+                          imageMso='ExportTextFile'
+                          label='Export Statutory / Bank'
+                          screentip='Export Payroll Files'
+                          supertip='Exports EPF, SOCSO, EIS, HRDF, LHDN and bank IBG files for a saved payroll run.'
+                          onAction='OnExportClaimPayrollClicked' />
                 </group>";
 
     public void OnSplitClaimClicked(IRibbonControl control) =>
         ExcelAsyncUtil.QueueAsMacro(() => SheetMapper.RunSplitActiveClaim());
 
+    public void OnCalculatePayrollClicked(IRibbonControl control) =>
+        ExcelAsyncUtil.QueueAsMacro(() => SheetMapper.RunCalculatePayroll());
+
+    public void OnExportClaimPayrollClicked(IRibbonControl control) =>
+        ExcelAsyncUtil.QueueAsMacro(() => SheetMapper.RunExportPayrollFiles());
+
     protected override void RegisterCustomAiCommands() => AiCommandRegistry.RegisterRange(new[]
     {
         AiCommand("claim.split_claim", "Split Claim", "claim", AiCommandTier.Confirm, "Split the selected claim.", ManagerAccessLevel.Edit, () => OnSplitClaimClicked(null!)),
+        AiCommand("claim.calculate_payroll", "Calculate Payroll", "claim", AiCommandTier.Confirm, "Calculate a new Shadow payroll run.", ManagerAccessLevel.Edit, () => OnCalculatePayrollClicked(null!)),
+        AiCommand("claim.export_payroll", "Export Payroll Files", "claim", AiCommandTier.Confirm, "Export statutory and bank payroll files for a run.", ManagerAccessLevel.Edit, () => OnExportClaimPayrollClicked(null!)),
     });
     protected override string FileTreeManagerKey => "claim";
 

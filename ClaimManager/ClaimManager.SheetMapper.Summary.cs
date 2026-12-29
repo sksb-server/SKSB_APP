@@ -27,6 +27,7 @@ internal static partial class SheetMapper
     private const string SummaryStatusCell = "D2";
     private const string SummaryProjectCell = "E2";
     private const string SummaryDirectionCell = "F2";
+    private const string SummaryCompanyCell = "G2";
 
     // KPI value cells (labels on row 4, values on row 5).
     private const string KpiTotalCountCell = "A5";
@@ -45,7 +46,11 @@ internal static partial class SheetMapper
     private static readonly string[] StatusOptions =
         { StatusAllActive, StatusUnpaid, nameof(ClaimStatus.Draft), nameof(ClaimStatus.Pending_Approval), nameof(ClaimStatus.Unpaid), nameof(ClaimStatus.Approved), nameof(ClaimStatus.Paid), nameof(ClaimStatus.Rejected), nameof(ClaimStatus.Receivable) };
 
-    private static readonly string[] DirectionOptions = { RangeAll, ClaimDirections.Out, ClaimDirections.In };
+    private const string ScopeAll = "All Cashflow (Out + In)";
+    private const string ScopeCashOut = "Cash Out";
+    private const string ScopeCashIn = "Cash In";
+    private const string ScopeStaffClaims = "Staff Claims (Payroll)";
+    private static readonly string[] DirectionOptions = { ScopeAll, ScopeCashOut, ScopeCashIn, ScopeStaffClaims };
 
     private static List<ClaimRecord> _summaryClaimCache = new();
 
@@ -53,7 +58,7 @@ internal static partial class SheetMapper
     private static readonly SummarySheetObserver SummaryObserver = new(
         () => Events.ClaimSyncDescriptor,
         SummarySheetAliases,
-        new[] { SummaryDateRangeCell, SummaryStartDateCell, SummaryEndDateCell, SummaryStatusCell, SummaryProjectCell, SummaryDirectionCell },
+        new[] { SummaryDateRangeCell, SummaryStartDateCell, SummaryEndDateCell, SummaryStatusCell, SummaryProjectCell, SummaryDirectionCell, SummaryCompanyCell },
         EnsureSummaryCache,
         ApplySummarySelection,
         "ClaimManager");
@@ -78,6 +83,12 @@ internal static partial class SheetMapper
         CustomDropdowns.Register(c => SummaryObserver.IsCell(c, SummaryDirectionCell), _ =>
             new CustomDropdownResult(
                 DirectionOptions.Select(o => new DropdownOption { Raw = o, Display = o, Section = 0 }).ToList(),
+                (cell, opt) => { cell.Value2 = opt.Raw; }));
+
+        CustomDropdowns.Register(c => SummaryObserver.IsCell(c, SummaryCompanyCell), _ =>
+            new CustomDropdownResult(
+                new[] { RangeAll }.Concat(ServerSyncCommands.InternalCompanyNames)
+                    .Select(o => new DropdownOption { Raw = o, Display = o, Section = 0 }).ToList(),
                 (cell, opt) => { cell.Value2 = opt.Raw; }));
 
         CustomDropdowns.Register(c => SummaryObserver.IsCell(c, SummaryProjectCell), _ =>
@@ -231,7 +242,7 @@ internal static partial class SheetMapper
                 {
                     var rows = new List<ClaimRecord>();
                     foreach (var sheet in ClaimSheets)
-                        if (ReadSheetTableGrid(wb, sheet) is { } g) rows.AddRange(g.ToClaims(sheet.Direction));
+                        if (ReadSheetTableGrid(wb, sheet) is { } g) rows.AddRange(g.ToClaims(sheet));
                     RefreshClaimSummary(wb, rows);
                 }
                 catch (Exception ex) { AppLogger.Warn($"[ClaimManager] Claim summary refresh after dropdown skipped: {ex.Message}"); }
@@ -562,7 +573,8 @@ internal static partial class SheetMapper
             if (ws == null) return;
             if (SummaryCellHelper.ReadText(ws, SummaryDateRangeCell).Length == 0) ws.Range[SummaryDateRangeCell].Value2 = RangeAll;
             if (SummaryCellHelper.ReadText(ws, SummaryStatusCell).Length == 0) ws.Range[SummaryStatusCell].Value2 = StatusAllActive;
-            if (SummaryCellHelper.ReadText(ws, SummaryDirectionCell).Length == 0) ws.Range[SummaryDirectionCell].Value2 = RangeAll;
+            if (SummaryCellHelper.ReadText(ws, SummaryDirectionCell).Length == 0) ws.Range[SummaryDirectionCell].Value2 = ScopeAll;
+            if (SummaryCellHelper.ReadText(ws, SummaryCompanyCell).Length == 0) ws.Range[SummaryCompanyCell].Value2 = RangeAll;
             WriteSummary(ws);
         }
         catch (Exception ex)
@@ -635,7 +647,7 @@ internal static partial class SheetMapper
             foreach (var sheet in ClaimSheets)
             {
                 SheetTableGrid? grid = ReadSheetTableGrid((object)wb, sheet);
-                if (grid != null) all.AddRange(grid.ToClaims(sheet.Direction));
+                if (grid != null) all.AddRange(grid.ToClaims(sheet));
             }
             _summaryClaimCache = all;
         }
@@ -679,14 +691,25 @@ internal static partial class SheetMapper
         string status = SummaryCellHelper.ReadText(ws, SummaryStatusCell);
         string project = RowDelta.NormUpperKey(SummaryCellHelper.ReadText(ws, SummaryProjectCell));
         string dir = SummaryCellHelper.ReadText(ws, SummaryDirectionCell);
-        bool byDirection = dir.Length > 0 && !string.Equals(dir, RangeAll, StringComparison.OrdinalIgnoreCase);
+        string company = SummaryCellHelper.ReadText(ws, SummaryCompanyCell);
+        bool byCompany = company.Length > 0 && !string.Equals(company, RangeAll, StringComparison.OrdinalIgnoreCase);
 
-        // Date + project scope (KPIs per status ignore the status filter).
+        // Scope: "All" excludes deferred Staff Claims so they are not double-counted against generated Payroll Payout rows.
+        bool InScope(ClaimRecord c) => dir switch
+        {
+            ScopeCashOut or ClaimDirections.Out => string.Equals(c.Direction, ClaimDirections.Out, StringComparison.OrdinalIgnoreCase) && !c.IsStaffClaim,
+            ScopeCashIn or ClaimDirections.In => string.Equals(c.Direction, ClaimDirections.In, StringComparison.OrdinalIgnoreCase),
+            ScopeStaffClaims => string.Equals(c.Direction, ClaimDirections.Out, StringComparison.OrdinalIgnoreCase) && c.IsStaffClaim,
+            _ => !c.IsStaffClaim
+        };
+
+        // Date + project + company scope (KPIs per status ignore the status filter).
         var scoped = _summaryClaimCache.Where(c =>
                 (!from.HasValue || c.ReceiptDate >= from.Value) &&
                 (!to.HasValue || c.ReceiptDate <= to.Value) &&
                 (project.Length == 0 || string.Equals(c.ProjectId, project, StringComparison.OrdinalIgnoreCase)) &&
-                (!byDirection || string.Equals(c.Direction, dir, StringComparison.OrdinalIgnoreCase)))
+                (!byCompany || string.Equals(c.PayingCompany, company, StringComparison.OrdinalIgnoreCase)) &&
+                InScope(c))
             .ToList();
         var filtered = scoped.Where(c => MatchesStatus(c, status)).ToList();
 
@@ -694,8 +717,14 @@ internal static partial class SheetMapper
         try { ws.Range[KpiTotalCountCell].Value2 = (double)filtered.Count; } catch { }
         try { ws.Range[KpiTotalClaimedCell].Value2 = (double)Sum(filtered); } catch { }
         try { ws.Range[KpiDraftTotalCell].Value2 = (double)Sum(scoped.Where(c => c.Status == ClaimStatus.Pending_Approval && c.ReviewStatus == ReviewStatus.Pending_Review)); } catch { }
-        try { ws.Range[KpiApprovedTotalCell].Value2 = (double)Sum(scoped.Where(c => c.ReviewStatus == ReviewStatus.Approved && c.Status != ClaimStatus.Paid && c.Status != ClaimStatus.Rejected)); } catch { }
-        try { ws.Range[KpiPaidTotalCell].Value2 = (double)Sum(scoped.Where(c => c.Status == ClaimStatus.Paid)); } catch { }
+        try
+        {
+            ws.Range[KpiApprovedTotalCell].Value2 = (double)Sum(scoped.Where(c =>
+                c.Status is ClaimStatus.Unpaid or ClaimStatus.Receivable
+                || (c.ReviewStatus == ReviewStatus.Approved && c.Status is not (ClaimStatus.Paid or ClaimStatus.Settled or ClaimStatus.Rejected))));
+        }
+        catch { }
+        try { ws.Range[KpiPaidTotalCell].Value2 = (double)Sum(scoped.Where(c => c.Status is ClaimStatus.Paid or ClaimStatus.Settled)); } catch { }
 
         var rows = BuildSummaryRows(filtered);
         TableMapper.PopulateTableSafe<ClaimSummaryRow>((object)ws, rows, SummaryTableName);

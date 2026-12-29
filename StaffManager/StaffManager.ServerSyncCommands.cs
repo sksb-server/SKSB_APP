@@ -1105,6 +1105,24 @@ public static class ServerSyncCommands
                     });
                 }
                 var salaried = ApplySalaryRates(staff, rows);
+                try
+                {
+                    var claimRows = db.Query<dynamic>(
+                        @"SELECT receipt_date, COALESCE(project_id, '') AS project_id, COALESCE(amount, 0) + COALESCE(tax_amount, 0) AS total_amount
+                          FROM public.claims_master
+                          WHERE staff_id = @StaffId
+                            AND direction = 'Out'
+                            AND status <> 'Rejected'
+                            AND COALESCE(review_status, '') <> 'Rejected'
+                            AND COALESCE(flow_type, '') NOT IN ('Payroll Payout', 'Statutory Payout')
+                            AND receipt_date IS NOT NULL
+                          ORDER BY receipt_date DESC;",
+                        new { StaffId = staff.StaffID })
+                        .Select(r => (Date: ToDateOnly((object?)r.receipt_date), Project: ((string?)(r.project_id ?? string.Empty) ?? string.Empty).Trim(), Total: Convert.ToDecimal((object?)r.total_amount ?? 0m)))
+                        .ToList();
+                    salaried = MergeClaimRows(salaried, claimRows);
+                }
+                catch (Exception ex) { AppLogger.Warn($"[StaffManager] Staff summary claims skipped: {ex.Message}"); }
                 AppendEmploymentSpellRows(db, staff.StaffID, salaried);
                 return salaried;
             }
@@ -1145,7 +1163,39 @@ public static class ServerSyncCommands
                 FlattenHours = w.TotalFlattenedHours
             });
         }
-        return ApplySalaryRates(staff, rows.OrderByDescending(r => r.Date).ToList());
+        var offlineRows = ApplySalaryRates(staff, rows.OrderByDescending(r => r.Date).ToList());
+        try
+        {
+            var claimRows = (OfflineSnapshot.Load<List<ClaimRecord>>() ?? new List<ClaimRecord>())
+                .Where(c => c.StaffId == staff.StaffID
+                            && string.Equals(c.Direction, ClaimDirections.Out, StringComparison.OrdinalIgnoreCase)
+                            && c.Status != ClaimStatus.Rejected && c.ReviewStatus != ReviewStatus.Rejected
+                            && !c.IsPayrollObligation && c.ReceiptDate.HasValue)
+                .Select(c => (Date: c.ReceiptDate!.Value, Project: (c.ProjectId ?? string.Empty).Trim(), Total: c.Amount + c.TaxAmount))
+                .ToList();
+            offlineRows = MergeClaimRows(offlineRows, claimRows);
+        }
+        catch (Exception ex) { AppLogger.Warn($"[StaffManager] Offline staff summary claims skipped: {ex.Message}"); }
+        return offlineRows;
+    }
+
+    /// <summary>Sets Claim Made on attendance dates with claims and adds a "Claim" row per claim-only date; re-sorted newest first.</summary>
+    private static List<StaffSummaryRow> MergeClaimRows(List<StaffSummaryRow> rows, IEnumerable<(DateOnly Date, string Project, decimal Total)> claims)
+    {
+        var byDate = claims.GroupBy(c => c.Date).ToDictionary(g => g.Key, g => (Total: g.Sum(x => x.Total),
+            Projects: g.Select(x => x.Project).Where(p => p.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList()));
+        if (byDate.Count == 0) return rows;
+        var used = new HashSet<DateOnly>();
+        foreach (var row in rows)
+        {
+            if (byDate.TryGetValue(row.Date, out var c) && used.Add(row.Date)) row.ClaimMade = c.Total;
+        }
+        foreach (var (date, c) in byDate)
+        {
+            if (used.Contains(date)) continue;
+            rows.Add(new StaffSummaryRow { Date = date, Time = "Claim", Status = null, Projects = string.Join(", ", c.Projects), ClaimMade = c.Total });
+        }
+        return rows.OrderByDescending(r => r.Date).ToList();
     }
 
     // =========================================================================

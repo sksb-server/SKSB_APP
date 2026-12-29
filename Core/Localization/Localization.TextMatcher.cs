@@ -932,7 +932,7 @@ public static class LocalizationTextMatcher
         if (string.Equals(s.ColumnHeader, "Actual Project Cost", StringComparison.OrdinalIgnoreCase)
             && (Is("GeneralProjectsTable") || Is("InternalProjectsTable")))
             return "guide.spotlight.ctx.dynamic_cost";
-        if ((Is("ClaimsOutTable") || Is("ClaimsInTable")) && (string.Equals(s.ColumnHeader, "Source", StringComparison.OrdinalIgnoreCase)
+        if ((Is("ClaimsOutTable") || Is("ClaimsInTable") || Is("StaffClaimsTable")) && (string.Equals(s.ColumnHeader, "Source", StringComparison.OrdinalIgnoreCase)
             || string.Equals(s.ColumnHeader, "Claim Files", StringComparison.OrdinalIgnoreCase)
             || string.Equals(s.ColumnHeader, "Receipt File", StringComparison.OrdinalIgnoreCase)))
             return "guide.spotlight.ctx.receipt_file";

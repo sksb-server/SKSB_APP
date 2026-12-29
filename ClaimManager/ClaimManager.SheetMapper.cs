@@ -21,41 +21,59 @@ internal static partial class SheetMapper
     // 1. SHEET / TABLE IDENTITY
     // =========================================================================
     // Declared before Mapping: static initialisers run in textual order within this file.
-    public const string OutSheetName = "Claims Out";
+    public const string OutSheetName = "Cash Out";
     public const string OutTableName = "ClaimsOutTable";
-    public const string InSheetName = "Claims In";
+    public const string InSheetName = "Cash In";
     public const string InTableName = "ClaimsInTable";
+    public const string StaffClaimsSheetName = "Staff Claims";
+    public const string StaffClaimsTableName = "StaffClaimsTable";
+    public const string PayrollRunsSheetName = "Payroll Runs";
+    public const string PayrollRunsTableName = "PayrollRunsTable";
 
-    // The "Claims Out" sheet is the module's primary (workbook-detection) master; "Claims In" is its sibling.
+    // The "Cash Out" sheet is the module's primary (workbook-detection) master; the other claim sheets are its siblings.
     public const string MasterSheetName = OutSheetName;
     public const string MasterTableName = OutTableName;
     public const string ClaimTypesTableName = "ClaimTypesTable";
     public const string SummaryTableName = "ClaimSummaryTable";
 
-    /// <summary>One claims sheet / table per money-flow direction (both map to claims_master).</summary>
+    /// <summary>One claims sheet / table per cashflow bucket (all map to claims_master). Staff Claims shares Direction "Out" with Cash Out.</summary>
     internal sealed record ClaimSheet(string Direction, string[] Aliases, string DefaultSheetName, string TableName);
 
-    internal static readonly ClaimSheet OutSheet = new(ClaimDirections.Out, new[] { "Claims Out", "ClaimsOut" }, OutSheetName, OutTableName);
-    internal static readonly ClaimSheet InSheet = new(ClaimDirections.In, new[] { "Claims In", "ClaimsIn" }, InSheetName, InTableName);
-    internal static readonly ClaimSheet[] ClaimSheets = { OutSheet, InSheet };
+    internal static readonly ClaimSheet OutSheet = new(ClaimDirections.Out, new[] { "Cash Out", "CashOut", "Claims Out", "ClaimsOut" }, OutSheetName, OutTableName);
+    internal static readonly ClaimSheet InSheet = new(ClaimDirections.In, new[] { "Cash In", "CashIn", "Claims In", "ClaimsIn" }, InSheetName, InTableName);
+    internal static readonly ClaimSheet StaffClaimsSheet = new(ClaimDirections.Out, new[] { "Staff Claims", "StaffClaims", "Payroll Claims" }, StaffClaimsSheetName, StaffClaimsTableName);
+    internal static readonly ClaimSheet[] ClaimSheets = { OutSheet, InSheet, StaffClaimsSheet };
 
     internal static readonly string[] MasterSheetAliases = OutSheet.Aliases;
     internal static readonly string[] ClaimTypesSheetAliases = { "Claim Types", "ClaimTypes" };
+    internal static readonly string[] PayrollRunsSheetAliases = { "Payroll Runs", "PayrollRuns" };
 
-    /// <summary>True for "ClaimsOutTable" / "ClaimsInTable".</summary>
+    /// <summary>True for "ClaimsOutTable" / "ClaimsInTable" / "StaffClaimsTable".</summary>
     internal static bool IsClaimTable(string? tableName) =>
         string.Equals(tableName, OutTableName, StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(tableName, InTableName, StringComparison.OrdinalIgnoreCase);
+        string.Equals(tableName, InTableName, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(tableName, StaffClaimsTableName, StringComparison.OrdinalIgnoreCase);
 
     private static ClaimSheet? SheetForTable(string? tableName) =>
         string.Equals(tableName, InTableName, StringComparison.OrdinalIgnoreCase) ? InSheet
         : string.Equals(tableName, OutTableName, StringComparison.OrdinalIgnoreCase) ? OutSheet
+        : string.Equals(tableName, StaffClaimsTableName, StringComparison.OrdinalIgnoreCase) ? StaffClaimsSheet
         : null;
 
     private static bool IsInDirection(string? direction) =>
         string.Equals(direction, ClaimDirections.In, StringComparison.OrdinalIgnoreCase);
 
     private static ClaimSheet SheetForDirection(string? direction) => IsInDirection(direction) ? InSheet : OutSheet;
+
+    /// <summary>Sheet a claim lives on: In -> Cash In; deferred staff claims -> Staff Claims; everything else Out -> Cash Out.</summary>
+    private static ClaimSheet SheetForClaim(ClaimRecord c)
+    {
+        if (IsInDirection(c.Direction)) return InSheet;
+        if (!c.IsFromSqlAccounting && !c.IsPayrollObligation
+            && (string.Equals(c.FlowType, ClaimFlowTypes.StaffClaim, StringComparison.OrdinalIgnoreCase) || !string.IsNullOrWhiteSpace(c.PayrollPayCode)))
+            return StaffClaimsSheet;
+        return OutSheet;
+    }
 
     // Column headers used by the sheet-change auto-fill.
     private const string HdrProjectId = "Project Code";
@@ -86,6 +104,7 @@ internal static partial class SheetMapper
     private const string HdrPayoutDate = "Payout Date";
     private const string HdrFlowType = "Flow Type";
     private const string HdrDueDate = "Due Date";
+    private const string HdrCompany = "Company";
 
     internal const string Sst8TaxCode = "PSV 8%";
     internal const decimal Sst8Rate = 0.08m;
@@ -123,17 +142,18 @@ internal static partial class SheetMapper
                 }
                 catch (Exception ex) { AppLogger.Warn($"[ClaimManager] Receipt button styling failed on '{sheet.DefaultSheetName}': {ex.Message}"); }
             }
+            PopulatePayrollRunsTable((object)wb);
         },
 
         RecalculateAfterPopulate = true,
         ExcludeValidationTables = new[] { ClaimTypesTableName, SummaryTableName },
         // Historical SQL Accounting rows legitimately break the app's dropdown rules (Staff ID 0, retired tax codes).
         SkipValidationRow = IsSqlAccountingValidationRow,
-        HealTableOrder = new[] { OutTableName, InTableName },
+        HealTableOrder = new[] { OutTableName, InTableName, StaffClaimsTableName },
 
         AuditTitle = "Claim Manager Populate Audit",
         MasterLabel = "Claims",
-        InspectTables = new[] { OutTableName, InTableName, ClaimTypesTableName, SummaryTableName }
+        InspectTables = new[] { OutTableName, InTableName, StaffClaimsTableName, PayrollRunsTableName, ClaimTypesTableName, SummaryTableName }
     };
 
     // =========================================================================
@@ -155,20 +175,20 @@ internal static partial class SheetMapper
                 foreach (var sheet in ClaimSheets)
                 {
                     var idRowMap = new Dictionary<long, int>();
-                    grids.TryGetValue(sheet.Direction, out var g);
+                    grids.TryGetValue(sheet.TableName, out var g);
                     int idCol = g?.Col(HdrClaimId) ?? 0;
                     if (g != null && idCol > 0)
                         for (int r = 1; r <= g.RowCount; r++)
                             if (long.TryParse(g.Text(r, idCol), NumberStyles.Integer, CultureInfo.InvariantCulture, out long id) && id > 0)
                                 idRowMap.TryAdd(id, g.FirstRow + r - 1);
-                    idRowMaps[sheet.Direction] = idRowMap;
+                    idRowMaps[sheet.TableName] = idRowMap;
                 }
                 foreach (var b in blockedSynced)
                 {
                     var c = b.Record;
-                    var sheet = SheetForDirection(c.Direction);
-                    grids.TryGetValue(sheet.Direction, out var grid);
-                    idRowMaps[sheet.Direction].TryGetValue(c.ClaimId, out int excelRow);
+                    var sheet = SheetForClaim(c);
+                    grids.TryGetValue(sheet.TableName, out var grid);
+                    idRowMaps[sheet.TableName].TryGetValue(c.ClaimId, out int excelRow);
                     int pvIdx = grid?.Col(HdrPvNo) ?? 0;
                     int pvCol = grid != null && pvIdx > 0 ? grid.FirstCol + pvIdx - 1 : 0;
                     string pv = ServerSyncCommands.FormatPvSuffix(c.PvNo);
@@ -186,6 +206,8 @@ internal static partial class SheetMapper
             ServerSyncCommands.EnforceApprovalPermission(data, msg =>
                 errors.Add(new ValidationIssue(ValidationSeverity.Error, OutSheetName, OutTableName, 0, 0, HdrReviewStatus, msg)));
             ValidateClaims(data, grids, errors, warnings);
+            // Surface invalid Payroll Runs status transitions before Save runs.
+            ExtractAndValidatePayrollRunChanges(errors, warnings);
         }
         return (data, errors, warnings);
     }
@@ -239,12 +261,20 @@ internal static partial class SheetMapper
     // 3a. MULTI-SHEET MASTER EXTRACTION / POPULATION (Claims Out + Claims In -> claims_master)
     // =========================================================================
     private static string DefaultFlowTypeFor(ClaimSheet sheet) =>
-        IsInDirection(sheet.Direction) ? ClaimFlowTypes.CustomerInvoice : ClaimFlowTypes.PettyCash;
+        IsInDirection(sheet.Direction) ? ClaimFlowTypes.CustomerInvoice
+        : ReferenceEquals(sheet, StaffClaimsSheet) ? ClaimFlowTypes.StaffClaim
+        : ClaimFlowTypes.PettyCash;
 
-    /// <summary>Stamps the sheet's Direction and defaults a blank Flow Type (Out: Petty Cash, In: Customer Invoice).</summary>
+    /// <summary>Stamps the sheet's Direction and defaults a blank Flow Type (Cash Out: Petty Cash, Cash In: Customer Invoice, Staff Claims: Staff Claim).</summary>
     private static void StampSheetDirection(ClaimRecord c, ClaimSheet sheet)
     {
         c.Direction = sheet.Direction;
+        if (ReferenceEquals(sheet, StaffClaimsSheet))
+        {
+            c.FlowType = ClaimFlowTypes.StaffClaim;
+            if (string.IsNullOrWhiteSpace(c.PayrollPayCode)) c.PayrollPayCode = "CLAIM";
+            return;
+        }
         if (string.IsNullOrWhiteSpace(c.FlowType)) c.FlowType = DefaultFlowTypeFor(sheet);
     }
 
@@ -290,7 +320,7 @@ internal static partial class SheetMapper
                 continue;
             }
 
-            var forSheet = claims.Where(c => SheetForDirection(c.Direction) == sheet).ToList();
+            var forSheet = claims.Where(c => ReferenceEquals(SheetForClaim(c), sheet)).ToList();
             try
             {
                 TableMapper.PopulateTableSafe<ClaimRecord>((object)ws, sheet.TableName, forSheet);
@@ -350,15 +380,26 @@ internal static partial class SheetMapper
             string tableName = string.Empty;
             try { tableName = Convert.ToString((object)table.Name) ?? string.Empty; } catch { }
             bool inSheet = string.Equals(tableName, InTableName, StringComparison.OrdinalIgnoreCase);
+            bool staffSheet = string.Equals(tableName, StaffClaimsTableName, StringComparison.OrdinalIgnoreCase);
 
             if (flow.Length == 0 && status.Length == 0 && id.Length == 0)
-                return inSheet
+                return staffSheet
+                    ? ("New staff claim (Staff Claims) — Upload First",
+                        "Staff Claims are deferred: upload the receipt in the 'New Entry & Files' pane. Project Code, Staff ID and Payroll Pay Code are required. Approved claims are picked up by the next payroll run (no cash leaves the company until then).")
+                    : inSheet
                     ? ("New claim (Claims In) — Upload First",
                         "Upload the customer invoice or receipt in the 'New Entry & Files' pane on the left so AI creates the entry. Rows typed manually without a file stay Draft (uncommitted). Customer invoices and receipts posted in SQL Accounting sync here automatically.")
                     : ("New claim (Claims Out) — Upload First",
                         "Upload the receipt or supplier invoice in the 'New Entry & Files' pane on the left (or drop onto a project folder) so AI creates the claim. Rows typed manually without a file stay Draft (uncommitted). Direct expenses and salaries sync from SQL Accounting.");
 
             bool Is(string s, string v) => string.Equals(s, v, StringComparison.OrdinalIgnoreCase);
+
+            if (Is(flow, ClaimFlowTypes.PayrollPayout) || Is(flow, ClaimFlowTypes.StatutoryPayout))
+                return (flow + (Is(status, nameof(ClaimStatus.Paid)) ? " — Paid" : " — Still Owed"),
+                    "Generated automatically when a Payroll Run was finalized. Set Status to 'Paid' with Payout Date and Payment Account once the money has left the company. Reverse it by voiding the run on the Payroll Runs sheet.");
+            if (staffSheet && !Is(status, nameof(ClaimStatus.Rejected)))
+                return ("Staff Claim (Deferred to Payroll)",
+                    "Approved staff claims are added to the staff's next payroll run (Payroll Pay Code). The cash outflow appears on Cash Out as the staff's net salary once that run is finalized.");
 
             if (Is(status, nameof(ClaimStatus.Rejected)))
                 return ("Rejected", "Excluded from totals and Project Cost (kept for audit history; never deleted).");
@@ -415,6 +456,10 @@ internal static partial class SheetMapper
         {
             c.ErpSourceTable = bl.ErpSourceTable;
             c.CompanyCode = bl.CompanyCode;
+            // Payroll link fields are not sheet columns: always carried from the server baseline.
+            c.PayrollRunId ??= bl.PayrollRunId;
+            c.PayrollPayoutKey ??= bl.PayrollPayoutKey;
+            if (string.IsNullOrWhiteSpace(c.PayingCompany)) c.PayingCompany = bl.PayingCompany;
             if (IsInDirection(c.Direction))
             {
                 if (c.StaffId <= 0) c.StaffId = bl.StaffId;
@@ -425,10 +470,13 @@ internal static partial class SheetMapper
         }
 
         c.ProjectId = RowDelta.NormUpperKey(c.ProjectId);
-        if (c.ProjectId.Length == 0 && !c.IsFromSqlAccounting)
+        if (c.ProjectId.Length == 0 && !c.IsFromSqlAccounting && !c.IsPayrollObligation)
             c.ProjectId = ServerSyncCommands.TryMatchClaimProject(c.Description, c.ReceiptNo, c.ErpProjectCode, c.VehiclePlate,
                 ServerSyncCommands.ResolveParentGlCode(c), c.ReceiptDate);
         c.ProjectName = ServerSyncCommands.ProjectNameOf(c.ProjectId);
+        c.PayingCompany = (c.PayingCompany ?? string.Empty).Trim();
+        if (c.PayingCompany.Length == 0 && c.ProjectId.Length > 0)
+            c.PayingCompany = ServerSyncCommands.CompanyOfProject(c.ProjectId);
         // Vehicle Plate is derived from project_master via Project ID; ERP-imported (GL sub-account) plates are preserved.
         string derivedPlate = ServerSyncCommands.VehiclePlateOf(c.ProjectId);
         if (c.ClaimId > 0 && ServerSyncCommands.TryGetBaselineClaim(c.ClaimId) is { } plateBl
@@ -545,7 +593,7 @@ internal static partial class SheetMapper
         }
     }
 
-    /// <summary>Both claims grids keyed by Direction ("Out" / "In"); a missing sheet maps to null.</summary>
+    /// <summary>All claims grids keyed by table name; a missing sheet maps to null.</summary>
     private static Dictionary<string, SheetTableGrid?> ReadSheetTableGrids()
     {
         var grids = new Dictionary<string, SheetTableGrid?>(StringComparer.OrdinalIgnoreCase);
@@ -555,7 +603,7 @@ internal static partial class SheetMapper
             dynamic? wb = xlApp.ActiveWorkbook;
             if (wb == null) return grids;
             using var _ = SheetOperations.Freeze((object)xlApp);
-            foreach (var sheet in ClaimSheets) grids[sheet.Direction] = ReadSheetTableGrid((object)wb, sheet);
+            foreach (var sheet in ClaimSheets) grids[sheet.TableName] = ReadSheetTableGrid((object)wb, sheet);
         }
         catch (Exception ex)
         {
@@ -568,8 +616,8 @@ internal static partial class SheetMapper
     {
         foreach (var sheet in ClaimSheets)
         {
-            grids.TryGetValue(sheet.Direction, out var grid);
-            var sheetClaims = claims.Where(c => SheetForDirection(c.Direction) == sheet).ToList();
+            grids.TryGetValue(sheet.TableName, out var grid);
+            var sheetClaims = claims.Where(c => ReferenceEquals(SheetForClaim(c), sheet)).ToList();
             if (sheetClaims.Count > 0) ValidateSheetClaims(sheet, sheetClaims, grid, errors, warnings);
         }
     }
@@ -585,7 +633,7 @@ internal static partial class SheetMapper
                 dynamic xlApp = ExcelDnaUtil.Application;
                 object? wb = xlApp.ActiveWorkbook;
                 if (wb == null) return;
-                foreach (var sheet in new[] { OutSheet, InSheet })
+                foreach (var sheet in ClaimSheets)
                 {
                     dynamic? ws = SheetMapperHelper.ResolveSheetSafely(wb, sheet.Aliases, sheet.DefaultSheetName);
                     if (ws == null) continue;
@@ -691,16 +739,27 @@ internal static partial class SheetMapper
                 else
                     AddIssue(ValidationSeverity.Error, HdrReceiptDate, "'Receipt Date' is required.");
             }
-            // Manual 'Paid' is never allowed (any flow type): it is set automatically from SQL Accounting.
+            // 'Paid' is managed from SQL Accounting for supplier invoices / ERP rows; payroll payouts, direct expenses and
+            // immediate petty cash may be marked Paid manually (track where the money left from and when).
             if (c.Status == ClaimStatus.Paid)
             {
                 var paidBaseline = c.ClaimId > 0 ? ServerSyncCommands.TryGetBaselineClaim(c.ClaimId) : null;
                 bool alreadyPaid = paidBaseline?.Status == ClaimStatus.Paid || ServerSyncCommands.IsClaimSyncedToErp(c);
-                if (!alreadyPaid)
+                bool erpManagedPaid = c.IsSupplierPayment || ServerSyncCommands.IsOpenApInvoice(c);
+                bool manualPaidOk = !erpManagedPaid
+                    && (c.IsPayrollObligation
+                        || string.Equals(c.FlowType, ClaimFlowTypes.DirectExpense, StringComparison.OrdinalIgnoreCase)
+                        || (c.IsPettyCash && !ServerSyncCommands.IsClaimSyncedToErp(c)));
+                if (!alreadyPaid && !manualPaidOk)
                     AddIssue(ValidationSeverity.Error, HdrStatus,
                         "Status 'Paid' is managed automatically from SQL Accounting once settled. Tick 'Approved' here and sync / settle in SQL Accounting.");
+                else if (!alreadyPaid && (c.IsPayrollObligation || string.Equals(c.FlowType, ClaimFlowTypes.DirectExpense, StringComparison.OrdinalIgnoreCase))
+                         && (c.PayoutDate == null || string.IsNullOrWhiteSpace(c.PaymentAccount)))
+                    AddIssue(ValidationSeverity.Warning, c.PayoutDate == null ? HdrPayoutDate : HdrPaymentAccount,
+                        "Status is 'Paid': fill in 'Payout Date' and 'Payment Account' so the cash trail shows when and where the money left.");
             }
-            if (c.IsApproved && c.IsPettyCash && !ServerSyncCommands.IsClaimSyncedToErp(c)
+            if (c.IsApproved && c.IsPettyCash && !c.IsPayrollObligation && !ServerSyncCommands.IsClaimSyncedToErp(c)
+                && !string.IsNullOrWhiteSpace(c.ProjectId)
                 && ServerSyncCommands.SqlProjectOf(c.ProjectId).Length == 0 && !Flagged(HdrProjectId))
                 AddIssue(ValidationSeverity.Error, HdrProjectId,
                     $"Project '{c.ProjectId}' has no SQL Account Project mapped in Project Manager (required before approving for SQL Accounting sync).");
@@ -724,7 +783,7 @@ internal static partial class SheetMapper
                     $"PV No '{c.PvNo.Trim()}' already exists in SQL Accounting. Choose from the dropdown instead.");
 
             // Strict Approved-until-file: unsynced non-ERP claims need an uploaded or pending file before approval.
-            if (!ServerEnvironment.IsOffline && !c.IsFromSqlAccounting && !syncedRow && c.IsApproved)
+            if (!ServerEnvironment.IsOffline && !c.IsFromSqlAccounting && !c.IsPayrollObligation && !syncedRow && c.IsApproved)
             {
                 bool hasFile = c.ReceiptFileId is > 0 || (c.AttachedFiles is { Count: > 0 })
                     || (c.ClaimId > 0 && ClaimFilesCoordinator.GetServerFiles(c.ClaimId).Count > 0)
@@ -767,14 +826,23 @@ internal static partial class SheetMapper
                 continue;
             }
 
-            if (string.IsNullOrWhiteSpace(c.ProjectId) && !Flagged(HdrProjectId))
-                AddIssue(ValidationSeverity.Error, HdrProjectId, "'Project Code' is required.");
-            else if (!string.IsNullOrWhiteSpace(c.ProjectId)
-                     && string.Equals(ServerSyncCommands.ProjectStatusOf(c.ProjectId), "Pending_Approval", StringComparison.OrdinalIgnoreCase))
+            // Generated payroll / statutory payouts: GL code may be empty (PCB / HRDF); nothing else to validate here.
+            if (c.IsPayrollObligation) continue;
+
+            bool isStaffSheet = ReferenceEquals(sheet, StaffClaimsSheet);
+            if (isStaffSheet)
+            {
+                if (string.IsNullOrWhiteSpace(c.ProjectId) && !Flagged(HdrProjectId))
+                    AddIssue(ValidationSeverity.Error, HdrProjectId, "'Project Code' is required on Staff Claims so every claim has a recorded project/purpose.");
+                if (c.StaffId <= 0 && !Flagged(HdrStaffId))
+                    AddIssue(ValidationSeverity.Error, HdrStaffId, "'Staff ID' is required.");
+                if (string.IsNullOrWhiteSpace(c.PayrollPayCode) && !Flagged("Payroll Pay Code"))
+                    AddIssue(ValidationSeverity.Error, "Payroll Pay Code", "'Payroll Pay Code' is required on Staff Claims.");
+            }
+            if (!string.IsNullOrWhiteSpace(c.ProjectId)
+                && string.Equals(ServerSyncCommands.ProjectStatusOf(c.ProjectId), "Pending_Approval", StringComparison.OrdinalIgnoreCase))
                 AddIssue(ValidationSeverity.Warning, HdrProjectId,
                     $"Project '{c.ProjectId}' is still Pending Approval. Saving will notify admins to approve it.");
-            if (c.StaffId <= 0 && !Flagged(HdrStaffId))
-                AddIssue(ValidationSeverity.Error, HdrStaffId, "'Staff ID' is required.");
             if (string.IsNullOrWhiteSpace(c.VendorName) && !Flagged(HdrVendor))
                 AddIssue(ValidationSeverity.Error, HdrVendor, "'Vendor / Merchant' is required.");
             if (c.Amount == 0m && !Flagged(HdrAmount))
@@ -795,7 +863,7 @@ internal static partial class SheetMapper
             {
                 if (string.IsNullOrWhiteSpace(c.VehiclePlate))
                 {
-                    AddIssue(ValidationSeverity.Error, HdrProjectId,
+                    AddIssue(isStaffSheet ? ValidationSeverity.Error : ValidationSeverity.Warning, HdrProjectId,
                         $"Claim type '{code}' requires a vehicle-linked Project Code (a Project with a Vehicle Plate in Project Manager).");
                 }
                 else
@@ -1073,6 +1141,18 @@ internal static partial class SheetMapper
                     grid.Set(r, projectNameCol, ServerSyncCommands.ProjectNameOf(code) is { Length: > 0 } pn2 ? pn2 : null);
                 }
 
+                // Project Code changed and Company still blank: default Company from the project's internal company.
+                int companyCol = grid.Col(HdrCompany);
+                if (plateChanged && companyCol > 0 && projectCol > 0 && grid.Text(r, companyCol).Length == 0)
+                {
+                    string co = ServerSyncCommands.CompanyOfProject(grid.Text(r, projectCol));
+                    if (co.Length > 0)
+                    {
+                        grid.Set(r, companyCol, co);
+                        autoCells.Add((r, companyCol));
+                    }
+                }
+
                 if ((glCodeChanged || typeChanged || rowProjectChanged) && typeCol > 0 && glCol > 0)
                 {
                     string curGl = grid.Text(r, glCol);
@@ -1211,11 +1291,14 @@ internal static partial class SheetMapper
             {
                 try { RuleEvaluator.MarkAutoDefaulted(grid.Cell(ar, ac)); } catch { }
             }
-            summarySource = grid.ToClaims(editedSheet.Direction);
-            // The summary always covers both sheets: add the sibling sheet's rows.
-            var sibling = ReferenceEquals(editedSheet, InSheet) ? OutSheet : InSheet;
-            SheetTableGrid? siblingGrid = ReadSheetTableGrid(wbObj, sibling);
-            if (siblingGrid != null) summarySource.AddRange(siblingGrid.ToClaims(sibling.Direction));
+            summarySource = grid.ToClaims(editedSheet);
+            // The summary always covers every claims sheet: add the sibling sheets' rows.
+            foreach (var sibling in ClaimSheets)
+            {
+                if (ReferenceEquals(sibling, editedSheet)) continue;
+                SheetTableGrid? siblingGrid = ReadSheetTableGrid(wbObj, sibling);
+                if (siblingGrid != null) summarySource.AddRange(siblingGrid.ToClaims(sibling));
+            }
         }
         catch (Exception ex)
         {
@@ -1259,7 +1342,7 @@ internal static partial class SheetMapper
         object wb = xlApp.ActiveWorkbook ?? throw new InvalidOperationException("No active workbook is open.");
 
         // Route each imported claim to its direction's sheet (Out -> Claims Out, In -> Claims In).
-        var bySheet = ClaimSheets.ToDictionary(s => s, s => newClaims.Where(c => ReferenceEquals(SheetForDirection(c.Direction), s)).ToList());
+        var bySheet = ClaimSheets.ToDictionary(s => s, s => newClaims.Where(c => ReferenceEquals(SheetForClaim(c), s)).ToList());
         var sheetWs = new Dictionary<ClaimSheet, object>();
         foreach (var (sheet, list) in bySheet)
         {
@@ -1282,7 +1365,7 @@ internal static partial class SheetMapper
                     {
                         // Untouched sibling sheet: only read it for the Claim Summary.
                         SheetTableGrid? siblingGrid = ReadSheetTableGrid(wb, sheet);
-                        if (siblingGrid != null) summaryRows.AddRange(siblingGrid.ToClaims(sheet.Direction));
+                        if (siblingGrid != null) summaryRows.AddRange(siblingGrid.ToClaims(sheet));
                         continue;
                     }
 
@@ -1495,7 +1578,7 @@ internal static partial class SheetMapper
 
             foreach (var sheet in ClaimSheets)
             {
-                var forSheet = touchedClaims.Where(c => ReferenceEquals(SheetForDirection(c.Direction), sheet)).ToList();
+                var forSheet = touchedClaims.Where(c => ReferenceEquals(SheetForClaim(c), sheet)).ToList();
                 if (forSheet.Count == 0) continue;
                 if (!PatchSavedClaimsInTable(wbObj, sheet, forSheet)) return false;
             }
@@ -1672,10 +1755,13 @@ internal static partial class SheetMapper
     // 7. BULK 2D GRID OVER CLAIMSTABLE (one read, one write per dirty column span)
     // =========================================================================
     /// <summary>Lightweight records for the summary (no rule healing / validation); Direction comes from the sheet.</summary>
-    internal static List<ClaimRecord> ToClaims(this SheetTableGrid grid, string direction)
+    internal static List<ClaimRecord> ToClaims(this SheetTableGrid grid, ClaimSheet sheet)
     {
+        string direction = sheet.Direction;
+        bool staffSheet = ReferenceEquals(sheet, StaffClaimsSheet);
         int date = grid.Col("Receipt Date"), proj = grid.Col(HdrProjectId), type = grid.Col(HdrClaimType), glc = grid.Col(HdrGlCode), amt = grid.Col(HdrAmount),
-            tax = grid.Col(HdrTaxAmount), status = grid.Col("Status"), staff = grid.Col("Staff ID"), id = grid.Col("Claim ID"), flowCol = grid.Col(HdrFlowType);
+            tax = grid.Col(HdrTaxAmount), status = grid.Col("Status"), staff = grid.Col("Staff ID"), id = grid.Col("Claim ID"), flowCol = grid.Col(HdrFlowType),
+            companyCol = grid.Col(HdrCompany);
         var list = new List<ClaimRecord>();
         for (int r = 1; r <= grid.RowCount; r++)
         {
@@ -1683,6 +1769,8 @@ internal static partial class SheetMapper
             string glCode = glc > 0 ? grid.Text(r, glc) : string.Empty;
             decimal amount = grid.Decimal(r, amt);
             if (claimType.Length == 0 && glCode.Length == 0 && amount == 0m) continue;
+            string flowText = flowCol > 0 ? grid.Text(r, flowCol) : string.Empty;
+            if (staffSheet && flowText.Length == 0) flowText = ClaimFlowTypes.StaffClaim;
 
             var c = new ClaimRecord
             {
@@ -1695,7 +1783,8 @@ internal static partial class SheetMapper
                 Amount = amount,
                 TaxAmount = grid.Decimal(r, tax),
                 Direction = direction,
-                FlowType = grid.Text(r, flowCol),
+                FlowType = flowText,
+                PayingCompany = companyCol > 0 ? grid.Text(r, companyCol) : string.Empty,
                 Status = Enum.TryParse<ClaimStatus>(grid.Text(r, status), ignoreCase: true, out var st) ? st : ClaimStatus.Pending_Approval
             };
             c.TotalAmount = c.Amount + c.TaxAmount;
