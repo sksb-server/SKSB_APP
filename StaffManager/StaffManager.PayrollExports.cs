@@ -188,7 +188,7 @@ internal static class PayrollExports
         var copy = new StringBuilder(header).AppendLine().AppendLine();
         foreach (var o in outputs)
             copy.AppendLine($"{o.FileName} | Rows {o.RecordCount} | RM {o.TotalAmount:#,##0.00} | Warnings {o.Warnings.Count}");
-        copy.AppendLine().AppendLine($"Warnings ({warnings.Count}):");
+        copy.AppendLine().AppendLine($"{T("sumWarnings", "Warnings")} ({warnings.Count}):");
         foreach (var w in warnings) copy.AppendLine("  - " + w);
 
         using var form = new Form
@@ -215,10 +215,10 @@ internal static class PayrollExports
             AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
             BackgroundColor = SystemColors.Window
         };
-        grid.Columns.Add("File", "File");
-        grid.Columns.Add("Rows", "Rows");
-        grid.Columns.Add("TotalRm", "Total RM");
-        grid.Columns.Add("Warnings", "Warnings");
+        grid.Columns.Add("File", T("colFile", "File"));
+        grid.Columns.Add("Rows", T("colRows", "Rows"));
+        grid.Columns.Add("TotalRm", T("colTotalRm", "Total RM"));
+        grid.Columns.Add("Warnings", T("colWarnings", "Warnings"));
         grid.Columns["File"]!.FillWeight = 300;
         foreach (var o in outputs)
             grid.Rows.Add(o.FileName, o.RecordCount, o.TotalAmount.ToString("#,##0.00"), o.Warnings.Count);
