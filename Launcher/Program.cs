@@ -24,7 +24,7 @@ public class LauncherPackageManifest
 
 static class Program
 {
-    private const string ServerHost = "http://192.168.30.20:5000";
+    private static string ServerHost => InternalEndpoints.SksbServerBaseUrl(ServerIp);
     // Long overall timeout for package downloads; the cheap version check uses its own short CTS.
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromMinutes(5) };
     private static readonly TimeSpan VersionCheckTimeout = TimeSpan.FromSeconds(10);
@@ -798,8 +798,11 @@ static class Program
                 {
                     ".xltx" or ".xltm" => Path.Combine(TemplatesFolder, fileName),
                     ".xll" or ".dna" => Path.Combine(AddInsFolder, fileName),
-                    _ => Path.Combine(RootPath, fileName)
+                    _ => Path.Combine(RootPath, relative)
                 };
+
+            string? destDir = Path.GetDirectoryName(destinationPath);
+            if (!string.IsNullOrEmpty(destDir)) Directory.CreateDirectory(destDir);
 
             for (int i = 0; i < 3; i++)
             {
