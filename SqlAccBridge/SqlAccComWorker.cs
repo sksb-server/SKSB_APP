@@ -57,6 +57,7 @@ public sealed class SqlAccComWorker : IDisposable
                 catch (Exception ex) { tcs.TrySetException(ex); }
             }, ct);
         }
+        catch (OperationCanceledException) { tcs.TrySetCanceled(ct); }
         catch (Exception ex) { tcs.TrySetException(ex); }
         return tcs.Task;
     }
