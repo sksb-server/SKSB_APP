@@ -105,9 +105,6 @@ public class RibbonController : ManagerRibbonBase
     public void OnTodayClicked(IRibbonControl control) =>
         ExcelAsyncUtil.QueueAsMacro(() => SheetMapper.GoToDate(DateOnly.FromDateTime(DateTime.Today)));
 
-    public void OnPrintScheduleClicked(IRibbonControl control) =>
-        ExcelAsyncUtil.QueueAsMacro(() => BoardPrinter.ExportPrintableSchedulePdf(SchedulePrintMode.Planned));
-
     public void OnPrintPlannedScheduleClicked(IRibbonControl control) =>
         ExcelAsyncUtil.QueueAsMacro(() => BoardPrinter.ExportPrintableSchedulePdf(SchedulePrintMode.Planned));
 

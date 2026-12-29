@@ -14,6 +14,7 @@ using SKSB_App.Core.RuntimeUI.Ribbon;
 using SKSB_App.Core.RuntimeUI.Undo;
 using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookOpen.Sync;
+using SKSB_App.Core.WorkbookSave.Provenance;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
 using SKSB_App.Core.WorkbookSave.Storage;
 using SKSB_App.Core.WorkbookSave.Validation;
@@ -317,6 +318,12 @@ public static class SaveEntry
                         || (ServerEnvironment.IsOnline && ClientVersionGuard.CheckBeforeMidEditCommit().Status == VersionGateStatus.UpdateRequired);
                     if (updateRequired)
                     {
+                        if (!HasLocalEditsForUpdate(contract, activeWb))
+                        {
+                            AppLogger.Info($"[{contract.ModuleName}] Update shutdown: required update pending, no local edits detected — skipping offline pending upload.");
+                            try { ((dynamic)ExcelDnaUtil.Application).ActiveWorkbook.Saved = true; } catch { }
+                            return true;
+                        }
                         AppLogger.Info($"[{contract.ModuleName}] Update shutdown: required update pending, saving offline.");
                         LoadingOverlay.Report(Loc.T("save.overlay.savingOffline"));
                         contract.SaveOffline(data);
@@ -481,6 +488,22 @@ public static class SaveEntry
             // 2. UNFREEZE SCREEN ONLY AT THE VERY END
             try { xlApp.EnableEvents = origEvents; } catch { }
             try { xlApp.ScreenUpdating = origUpdating; } catch { }
+        }
+    }
+
+    /// <summary>True when the workbook has unsaved local edits (undo history or dirty provenance rows). Fail-safe: true on uncertainty.</summary>
+    private static bool HasLocalEditsForUpdate<T>(SaveContract<T> contract, dynamic? activeWb)
+    {
+        try
+        {
+            if (ProvenanceTracker.IsDisabled) return true;
+            if (contract.ProvenanceTableKeys == null || contract.ProvenanceTableKeys.Count == 0) return true;
+            if (UndoManager.HasUndoEntries(activeWb)) return true;
+            return ProvenanceTracker.GetDirtyRows(contract.ProvenanceTableKeys).Count > 0;
+        }
+        catch
+        {
+            return true;
         }
     }
 

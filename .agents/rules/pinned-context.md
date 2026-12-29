@@ -10,9 +10,13 @@ description: >-
 
 # SKSB_App Pinned & Active Context Index
 
-*Last synced: 2026-12-23 (manual cleanup — all non-today, non-pinned chats archived).*
+*Last synced: 2026-12-29 (manual cleanup — 63 stale/one-off chats archived across all projects; 45 active kept).*
 
 ## Pinned Conversations
+- **[SQL Payroll Alternatives and Migration](conversation://4663f556-0c73-4b27-9353-2e038628d67b)** (`roadmap-erp`)
+- **[Compact Conversation History Management](conversation://c00c90f0-3545-419a-bbf8-85a3fd45b29e)** (`ops-git`)
+- **[Code Audit Run](conversation://294b9965-141a-49b9-aaa9-029eb8100587)** (`ops-git`)
+- **[Inventory Tracking In Projects](conversation://7bc11e98-7609-449a-9262-b62b4a8e755d)** (`roadmap-erp`)
 - **[Automating Odometer Data Import](conversation://3a7272ad-f6b3-4e1d-9dad-8978a17b101f)** (`vehicle-manager`) — Waiting on forwarding odometer emails to user's email for automated import.
 
 ## Pending Follow-Ups (Archived on 2026-12-23, Query Transcripts If Resumed)

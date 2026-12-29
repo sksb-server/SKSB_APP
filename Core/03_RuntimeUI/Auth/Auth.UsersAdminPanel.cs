@@ -70,8 +70,8 @@ public sealed class UsersAdminPanel : UserControl
     private List<AccessDelegation> _delegations = new();
     private List<UserAccount> _users = new();
     private UserAccount? _current;
-    private CheckBox _chkAllowSelfSetup = null!;
-    private bool _updatingSelfSetup;
+    private Label _lblPwdStatus = null!;
+    private Button _btnClearPwd = null!, _btnDelete = null!;
     private Dictionary<long, (string ShortName, string Email)> _staffLookup = new();
     private bool _loading;
     private GroupBox _focusGroup = null!;
@@ -209,13 +209,17 @@ public sealed class UsersAdminPanel : UserControl
         _btnSetPwd.Click += (s, e) => SetPassword();
         var pwdGroup = MakeGroup("Set / Reset Password");
         var pwdTbl = NewInnerTable();
-        _chkAllowSelfSetup = new CheckBox { Text = "Allow user to set own password on next login (no password required)", AutoSize = true };
-        _chkAllowSelfSetup.CheckedChanged += (s, e) => OnAllowSelfSetupChanged();
-        AddRow(pwdTbl, "", _chkAllowSelfSetup);
+        _lblPwdStatus = new Label { AutoSize = true, MaximumSize = new Size(460, 0), ForeColor = Slate500 };
+        _btnClearPwd = MakeButton("Clear Password (Self-Setup)", false);
+        _btnClearPwd.Click += (s, e) => ClearPassword();
+        AddRow(pwdTbl, "", _lblPwdStatus);
         AddRow(pwdTbl, "New Password", _txtNewPwd);
         AddRow(pwdTbl, "Confirm Password", _txtConfirmPwd);
         AddRow(pwdTbl, "", _chkMustChange);
-        AddRow(pwdTbl, "", _btnSetPwd);
+        var pwdBtnRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, FlowDirection = FlowDirection.LeftToRight };
+        pwdBtnRow.Controls.Add(_btnSetPwd);
+        pwdBtnRow.Controls.Add(_btnClearPwd);
+        AddRow(pwdTbl, "", pwdBtnRow);
         pwdGroup.Controls.Add(pwdTbl);
         AddSpan(editor, pwdGroup);
 
@@ -468,7 +472,14 @@ public sealed class UsersAdminPanel : UserControl
         _btnSave.Margin = new Padding(6, 6, 0, 0);
 
         rightHost.Controls.Add(tabs, 0, 0);
-        rightHost.Controls.Add(_btnSave, 0, 1);
+        _btnDelete = MakeButton("Delete User", false);
+        _btnDelete.ForeColor = Color.FromArgb(185, 28, 28);
+        _btnDelete.Margin = new Padding(6, 6, 0, 0);
+        _btnDelete.Click += (s, e) => DeleteUser();
+        var saveRow = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, WrapContents = false, FlowDirection = FlowDirection.LeftToRight };
+        saveRow.Controls.Add(_btnSave);
+        saveRow.Controls.Add(_btnDelete);
+        rightHost.Controls.Add(saveRow, 0, 1);
         split.Panel2.Padding = new Padding(6, 0, 0, 0);
         split.Panel2.Controls.Add(rightHost);
 
@@ -785,34 +796,35 @@ public sealed class UsersAdminPanel : UserControl
         _txtNewPwd.Text = _txtConfirmPwd.Text = string.Empty;
         _chkMustChange.Checked = false;
 
-        _updatingSelfSetup = true;
-        try
+        _btnDelete.Enabled = saved && _current!.UserId != AuthContext.CurrentSession?.UserId;
+        bool hasPwd = u != null && !string.IsNullOrEmpty(u.PasswordHash);
+        _btnClearPwd.Enabled = saved && !u!.IsAdmin && hasPwd;
+        if (u == null) { _lblPwdStatus.Text = string.Empty; }
+        else if (u.UserId <= 0)
         {
-            if (u == null)
-            {
-                _chkAllowSelfSetup.Checked = false; _chkAllowSelfSetup.Enabled = false;
-            }
-            else if (u.IsAdmin)
-            {
-                _chkAllowSelfSetup.Checked = false; _chkAllowSelfSetup.Enabled = false;
-                _tip.SetToolTip(_chkAllowSelfSetup, "Admin accounts always require a password.");
-            }
-            else if (u.UserId <= 0)
-            {
-                _chkAllowSelfSetup.Checked = true; _chkAllowSelfSetup.Enabled = false;
-                _tip.SetToolTip(_chkAllowSelfSetup, "New non-admin users set their own password on first login.");
-            }
-            else
-            {
-                bool hasNoPwd = string.IsNullOrEmpty(u.PasswordHash);
-                _chkAllowSelfSetup.Checked = hasNoPwd;
-                _chkAllowSelfSetup.Enabled = !hasNoPwd;
-                _tip.SetToolTip(_chkAllowSelfSetup, hasNoPwd
-                    ? "Password is cleared. User can sign in without a password and will be prompted to set a new one."
-                    : "Clears the current password so the user can sign in without a password and set a new one on next login.");
-            }
+            _lblPwdStatus.Text = "New user — will set their own password on first login.";
+            _lblPwdStatus.ForeColor = Slate500;
         }
-        finally { _updatingSelfSetup = false; }
+        else if (u.IsAdmin && !hasPwd)
+        {
+            _lblPwdStatus.Text = "Status: No password set (admin accounts require a password).";
+            _lblPwdStatus.ForeColor = Red600;
+        }
+        else if (!hasPwd)
+        {
+            _lblPwdStatus.Text = "Status: No password set — user will create one on next login.";
+            _lblPwdStatus.ForeColor = Color.FromArgb(180, 83, 9);
+        }
+        else
+        {
+            _lblPwdStatus.Text = "Status: Password is set.";
+            _lblPwdStatus.ForeColor = Slate500;
+        }
+        _tip.SetToolTip(_btnClearPwd, u == null ? "" :
+            u.IsAdmin ? "Admin accounts always require a password." :
+            u.UserId <= 0 ? "New non-admin users start without a password and set their own on first login." :
+            !hasPwd ? "Password is already cleared — user will set a new one on next login." :
+            "Clears the current password so the user can sign in without a password and set a new one on next login.");
 
         _txtUsername.Text = u?.Username ?? string.Empty;
         _txtDisplay.Text = u?.DisplayName ?? string.Empty;
@@ -1430,17 +1442,34 @@ public sealed class UsersAdminPanel : UserControl
         }
     }
 
-    private void OnAllowSelfSetupChanged()
+    private void DeleteUser()
     {
-        if (_updatingSelfSetup || !_chkAllowSelfSetup.Checked) return;
+        if (_current == null || _current.UserId <= 0) return;
+        string username = _current.Username;
+        if (MessageBox.Show(this, $"Permanently delete user '{username}'?\n\nTheir permissions, delegations and device bindings will be removed. This cannot be undone.\n\nIf you only want to disable login, uncheck 'Active' instead.",
+                "Delete User", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+            return;
+        try
+        {
+            if (!AuthRepository.DeleteUser(_current.UserId, out string error))
+            {
+                SetStatus(error, true);
+                MessageBox.Show(this, error, "Delete User", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            RefreshData();
+            SetStatus($"Deleted user '{username}'.", false);
+        }
+        catch (Exception ex) { SetStatus("Delete failed: " + ex.Message, true); }
+    }
+
+    private void ClearPassword()
+    {
         if (_current == null || _current.UserId <= 0 || _current.IsAdmin || string.IsNullOrEmpty(_current.PasswordHash)) return;
         string username = _current.Username;
         if (MessageBox.Show(this, $"Clear password for '{username}'?\n\nThey will be able to sign in without a password and will be prompted to set a new password on next login.",
                 "Reset Password for Self-Setup", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
-        {
-            _updatingSelfSetup = true; _chkAllowSelfSetup.Checked = false; _updatingSelfSetup = false;
             return;
-        }
         try
         {
             if (!AuthRepository.ClearPassword(_current.UserId))
@@ -1450,7 +1479,6 @@ public sealed class UsersAdminPanel : UserControl
         }
         catch (Exception ex)
         {
-            _updatingSelfSetup = true; _chkAllowSelfSetup.Checked = false; _updatingSelfSetup = false;
             SetStatus("Clear password failed: " + ex.Message, true);
         }
     }

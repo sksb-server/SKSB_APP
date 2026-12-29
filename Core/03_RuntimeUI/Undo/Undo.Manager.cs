@@ -360,6 +360,20 @@ public static class UndoManager
         catch { }
     }
 
+    public static bool HasUndoEntries(dynamic? wb)
+    {
+        try
+        {
+            if (wb == null) return false;
+            string wbKey = GetWorkbookKey(wb);
+            return _workbookStates.TryGetValue(wbKey, out var state) && state.UndoStack.Count > 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public static void ClearWorkbook(dynamic? wb)
     {
         try

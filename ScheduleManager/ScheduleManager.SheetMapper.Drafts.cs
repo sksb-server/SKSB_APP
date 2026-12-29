@@ -336,13 +336,6 @@ internal static partial class SheetMapper
         catch { return 0; }
     }
 
-    private static void ResetDraftCounts()
-    {
-        _cachedBoardDraftCount = 0;
-        _cachedEntryDraftCount = 0;
-        _cachedFileDraftCount = 0;
-    }
-
     // =========================================================================
     // 5. LOAD FROM SYSTEM — RECONCILIATION (macro thread, inside the Ribbon's LoadingOverlay scope)
     // =========================================================================
