@@ -12,7 +12,7 @@ public class PostgreSqlService
     private const int DefaultPort = 5432;
 
     private static string BuildConnectionString(string suffix) =>
-        $"Host={ActiveHost};Port={DefaultPort};Database=sksb_db;Username=sksb_server;Password=sksb7811;Timeout=5;{suffix}";
+        $"Host={ActiveHost};Port={DefaultPort};Database=sksb_db;Username=sksb_server;Password=sksb7811;Timeout=5;SslMode=Require;{suffix}";
 
     public static string ReleaseConnectionString => BuildConnectionString("");
     public static string DebugConnectionString => BuildConnectionString("SearchPath=debug;");
