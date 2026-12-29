@@ -131,6 +131,7 @@ public static class PayrollStatutoryEngine
     public static decimal CalculateMonthlyPcb(decimal monthlyTaxableWage, decimal monthlyEpfEmployee, PayrollEmployeeInput employee, PcbRuleConfig config)
     {
         if (employee.MonthlyPcbOverride.HasValue) return employee.MonthlyPcbOverride.Value;
+        if (employee.YtdContext != null) return CalculateCumulativeYtdPcb(monthlyTaxableWage, monthlyEpfEmployee, employee, config).PcbMonthly;
         var grossAnnual = Math.Max(0m, monthlyTaxableWage) * 12m;
         var reliefs = config.PersonalRelief
             + Math.Min(config.EpfReliefCap, Math.Max(0m, monthlyEpfEmployee) * 12m)
@@ -147,6 +148,47 @@ public static class PayrollStatutoryEngine
         }
         if (chargeable <= config.RebateThreshold) tax = Math.Max(0m, tax - config.RebateAmount);
         return Math.Floor(tax / 12m * 20m) / 20m;
+    }
+
+    /// <summary>LHDN cumulative YTD PCB/MTD: projects annual income, applies reliefs/brackets/rebates, then spreads the remaining tax over the remaining months.</summary>
+    public static PcbCalculationBreakdown CalculateCumulativeYtdPcb(decimal monthlyTaxableWage, decimal monthlyEpfEmployee, PayrollEmployeeInput employee, PcbRuleConfig config)
+    {
+        var ytd = employee.YtdContext ?? new PcbYtdContext();
+        var profile = employee.TaxProfile ?? new StaffTaxProfile();
+        int remainingMonths = Math.Max(0, 12 - Math.Clamp(ytd.PayMonth, 1, 12));
+        var wage = Math.Max(0m, monthlyTaxableWage);
+        var ytdTaxable = Math.Max(0m, ytd.YtdTaxableGross + ytd.YtdBik + wage);
+        var projectedAnnual = ytdTaxable + wage * remainingMonths;
+        var epfReliefUsed = Math.Min(config.EpfReliefCap, Math.Max(0m, ytd.YtdEpfEmployee) + Math.Max(0m, monthlyEpfEmployee) * (1 + remainingMonths));
+
+        bool married = string.Equals(profile.MaritalStatus, "Married", StringComparison.OrdinalIgnoreCase);
+        bool spouseNotWorking = (married && !profile.SpouseWorking) || employee.IsMarriedSpouseNotWorking;
+        int under18 = employee.TaxProfile == null ? Math.Max(0, employee.QualifyingChildren) : Math.Max(0, profile.ChildrenUnder18);
+        var reliefs = config.PersonalRelief
+            + (spouseNotWorking ? config.SpouseRelief : 0m)
+            + (profile.IsDisabledSelf ? 7000m : 0m)
+            + (married && profile.IsDisabledSpouse ? 6000m : 0m)
+            + under18 * config.ChildRelief
+            + Math.Max(0, profile.ChildrenHigherEd) * 8000m
+            + Math.Max(0, profile.ChildrenDisabled) * 8000m
+            + epfReliefUsed
+            + Math.Max(0m, profile.AdditionalReliefsAnnual);
+        var chargeable = Math.Max(0m, projectedAnnual - reliefs);
+
+        decimal taxBefore = 0m, lower = 0m;
+        foreach (var b in config.Brackets)
+        {
+            if (chargeable <= lower) break;
+            taxBefore += (Math.Min(chargeable, b.UpperLimit) - lower) * b.MarginalRate;
+            lower = b.UpperLimit;
+        }
+        decimal rebate = chargeable <= config.RebateThreshold ? config.RebateAmount + (spouseNotWorking ? config.RebateAmount : 0m) : 0m;
+        var taxAfter = Math.Max(0m, taxBefore - rebate);
+
+        var ytdZakat = Math.Max(0m, ytd.YtdZakatPaid + profile.ZakatMonthly);
+        var rawMonthly = (taxAfter - ytd.YtdPcbPaid) / (remainingMonths + 1) - profile.ZakatMonthly;
+        var pcb = employee.MonthlyPcbOverride ?? Math.Max(0m, Math.Floor(rawMonthly * 20m) / 20m);
+        return new PcbCalculationBreakdown(pcb, ytdTaxable, projectedAnnual, reliefs, epfReliefUsed, chargeable, taxBefore, ytdZakat, ytd.YtdPcbPaid, remainingMonths);
     }
 
     /// <summary>Calculates statutory contributions and net pay for one employee.</summary>
@@ -195,13 +237,14 @@ public static class PayrollStatutoryEngine
         var (epfEe, epfEr) = CalculateEpf(epfW, epfCfg, employee.EpfEmployeeRateOverride);
         var (socEe, socEr) = CalculateSocso(socsoW, socsoCfg);
         var (eisEe, eisEr) = CalculateEis(eisW, eisCfg);
-        var pcb = CalculateMonthlyPcb(pcbW, epfEe, employee, pcbCfg);
+        var pcbBreakdown = employee.YtdContext != null ? CalculateCumulativeYtdPcb(pcbW, epfEe, employee, pcbCfg) : null;
+        var pcb = pcbBreakdown?.PcbMonthly ?? CalculateMonthlyPcb(pcbW, epfEe, employee, pcbCfg);
         var hrdfEr = CalculateHrdf(hrdfW, hrdfCfg);
 
         var totalDed = nonStat + epfEe + socEe + eisEe + pcb;
         return new PayrollCalculationResult(employee.StaffId, group, gross, nonStat,
             epfW, epfEe, epfEr, socsoW, socEe, socEr, eisW, eisEe, eisEr,
-            pcbW, pcb, totalDed, gross - totalDed, warnings, hrdfW, hrdfEr);
+            pcbW, pcb, totalDed, gross - totalDed, warnings, hrdfW, hrdfEr, pcbBreakdown);
     }
 
     private static decimal RoundNearest5Sen(decimal value) => Math.Round(value * 20m, 0, MidpointRounding.AwayFromZero) / 20m;

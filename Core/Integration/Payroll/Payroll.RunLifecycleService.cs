@@ -267,8 +267,15 @@ public sealed class PayrollRunLifecycleService(PostgreSqlService db)
                 try
                 {
                     using var doc = JsonDocument.Parse(it.CalcNotes);
+                    JsonElement? notesArray = null;
                     if (doc.RootElement.ValueKind == JsonValueKind.Array)
-                        foreach (var n in doc.RootElement.EnumerateArray())
+                        notesArray = doc.RootElement;
+                    else if (doc.RootElement.ValueKind == JsonValueKind.Object
+                        && doc.RootElement.TryGetProperty("notes", out var notesEl)
+                        && notesEl.ValueKind == JsonValueKind.Array)
+                        notesArray = notesEl;
+                    if (notesArray is { } notes)
+                        foreach (var n in notes.EnumerateArray())
                             if (n.ValueKind == JsonValueKind.String && n.GetString() is { } s && s.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase))
                                 issues.Add(new PayrollRunBlockingIssue(it.StaffId, name, s));
                 }

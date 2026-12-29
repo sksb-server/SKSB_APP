@@ -329,3 +329,38 @@ BEGIN
             FOR EACH ROW EXECUTE FUNCTION public.fn_payroll_run_audit_log_immutable();
     END IF;
 END $$;
+
+-- ============================================================================
+-- LHDN cumulative YTD PCB/MTD: per-employee tax profile and YTD opening balances
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS public.staff_tax_profiles (
+    staff_id BIGINT PRIMARY KEY REFERENCES public.staff_master(staff_id) ON DELETE CASCADE,
+    tax_no VARCHAR(40) NOT NULL DEFAULT '',
+    marital_status VARCHAR(20) NOT NULL DEFAULT 'Single', -- Single, Married, Divorced, Widowed
+    spouse_working BOOLEAN NOT NULL DEFAULT FALSE,
+    children_under_18 INT NOT NULL DEFAULT 0,
+    children_higher_ed INT NOT NULL DEFAULT 0,
+    children_disabled INT NOT NULL DEFAULT 0,
+    is_disabled_self BOOLEAN NOT NULL DEFAULT FALSE,
+    is_disabled_spouse BOOLEAN NOT NULL DEFAULT FALSE,
+    zakat_monthly NUMERIC(12,2) NOT NULL DEFAULT 0.00,
+    additional_reliefs_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+ALTER TABLE public.staff_tax_profiles OWNER TO sksb_server;
+
+CREATE TABLE IF NOT EXISTS public.staff_ytd_opening (
+    id BIGSERIAL PRIMARY KEY,
+    staff_id BIGINT NOT NULL REFERENCES public.staff_master(staff_id) ON DELETE CASCADE,
+    company VARCHAR(150) NOT NULL,
+    tax_year INT NOT NULL,
+    ytd_gross NUMERIC(14,2) NOT NULL DEFAULT 0.00,
+    ytd_epf NUMERIC(14,2) NOT NULL DEFAULT 0.00,
+    ytd_pcb NUMERIC(14,2) NOT NULL DEFAULT 0.00,
+    ytd_zakat NUMERIC(14,2) NOT NULL DEFAULT 0.00,
+    ytd_bik NUMERIC(14,2) NOT NULL DEFAULT 0.00,
+    months_processed INT NOT NULL DEFAULT 0,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (staff_id, company, tax_year)
+);
+ALTER TABLE public.staff_ytd_opening OWNER TO sksb_server;

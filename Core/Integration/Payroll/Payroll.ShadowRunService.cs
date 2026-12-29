@@ -27,6 +27,9 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
     private sealed class AdjustmentRow { public long AdjustmentId { get; set; } public long StaffId { get; set; } public long? EmploymentId { get; set; } public string PayCode { get; set; } = ""; public string? Description { get; set; } public decimal Units { get; set; } public decimal Rate { get; set; } public decimal Amount { get; set; } public long? SourceClaimId { get; set; } public long? SourceFileId { get; set; } }
     private sealed class ClaimLinkRow { public long ClaimId { get; set; } public long StaffId { get; set; } public string PayrollPayCode { get; set; } = ""; public string? Description { get; set; } public decimal Amount { get; set; } public long? ReceiptFileId { get; set; } public DateTime? ClaimDate { get; set; } }
 
+    private sealed class TaxProfileRow { public long StaffId { get; set; } public string? MaritalStatus { get; set; } public bool SpouseWorking { get; set; } public int ChildrenUnder18 { get; set; } public int ChildrenHigherEd { get; set; } public int ChildrenDisabled { get; set; } public bool IsDisabledSelf { get; set; } public bool IsDisabledSpouse { get; set; } public decimal ZakatMonthly { get; set; } public string? AdditionalReliefsJson { get; set; } }
+    private sealed class YtdRow { public long StaffId { get; set; } public decimal YtdGross { get; set; } public decimal YtdEpf { get; set; } public decimal YtdPcb { get; set; } public decimal YtdZakat { get; set; } public decimal YtdBik { get; set; } public int MonthsProcessed { get; set; } }
+
     private sealed record LineOut(string PayCode, string Description, decimal Units, decimal Rate, decimal Amount, string SourceRef = "SHADOW_GEN", long? SourceFileId = null);
     private sealed record ItemOut(StaffRow Staff, SalaryRow Salary, int DaysWorked, decimal OtHours, decimal UnpaidDays, PayrollCalculationResult Calc, List<LineOut> Lines, string Notes);
 
@@ -186,6 +189,66 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
         }
         var consumedClaimIds = new HashSet<long>();
 
+        // ---- Cumulative YTD PCB inputs (guarded; legacy flat estimate when no supporting tables/history exist) ----
+        var staffIds = staff.Select(x => x.StaffId).ToArray();
+        var taxProfiles = new Dictionary<long, StaffTaxProfile>();
+        if (HasTable("staff_tax_profiles") && staffIds.Length > 0)
+        {
+            foreach (var r in db.Query<TaxProfileRow>(@"SELECT staff_id, marital_status, spouse_working, children_under_18, children_higher_ed, children_disabled,
+                    is_disabled_self, is_disabled_spouse, zakat_monthly, additional_reliefs_json::text AS additional_reliefs_json
+                FROM staff_tax_profiles WHERE staff_id = ANY(@Ids)", new { Ids = staffIds }))
+            {
+                decimal extra = 0m;
+                if (!string.IsNullOrWhiteSpace(r.AdditionalReliefsJson))
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(r.AdditionalReliefsJson);
+                        if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                            foreach (var prop in doc.RootElement.EnumerateObject())
+                                if (prop.Value.ValueKind == JsonValueKind.Number && prop.Value.TryGetDecimal(out var v) && v > 0m) extra += v;
+                    }
+                    catch (JsonException) { }
+                taxProfiles[r.StaffId] = new StaffTaxProfile(string.IsNullOrWhiteSpace(r.MaritalStatus) ? "Single" : r.MaritalStatus!, r.SpouseWorking, r.ChildrenUnder18, r.ChildrenHigherEd,
+                    r.ChildrenDisabled, r.IsDisabledSelf, r.IsDisabledSpouse, r.ZakatMonthly, extra);
+            }
+        }
+
+        var ytdByStaff = new Dictionary<long, YtdRow>();
+        bool hasPriorRuns = false;
+        int priorMonthsCount = 0;
+        if (request.PayMonth > 1 && HasTable("payroll_runs") && HasTable("payroll_items"))
+        {
+            string st = HasColumn("payroll_runs", "run_status") ? "COALESCE(run_status, status, '')" : "COALESCE(status, '')";
+            var prior = db.Query<YtdRow>($@"SELECT i.staff_id, COALESCE(SUM(i.gross_pay), 0) AS ytd_gross, COALESCE(SUM(i.epf_emp), 0) AS ytd_epf, COALESCE(SUM(i.pcb), 0) AS ytd_pcb,
+                    0::numeric AS ytd_zakat, 0::numeric AS ytd_bik, COUNT(*)::int AS months_processed
+                FROM (SELECT DISTINCT ON (pay_month) run_id FROM payroll_runs
+                      WHERE LOWER(TRIM(company)) = LOWER(TRIM(@Company)) AND pay_year = @PayYear AND pay_month < @PayMonth AND {st} NOT IN ('Voided', 'Void')
+                      ORDER BY pay_month, CASE WHEN {st} IN ('Finalized', 'Approved') THEN 0 ELSE 1 END, run_id DESC) r
+                JOIN payroll_items i ON i.run_id = r.run_id
+                GROUP BY i.staff_id", new { request.Company, request.PayYear, request.PayMonth }).ToList();
+            hasPriorRuns = prior.Count > 0;
+            foreach (var y in prior) ytdByStaff[y.StaffId] = y;
+            priorMonthsCount = db.ExecuteScalar<int>($@"SELECT COUNT(DISTINCT pay_month)::int FROM payroll_runs
+                WHERE LOWER(TRIM(company)) = LOWER(TRIM(@Company)) AND pay_year = @PayYear AND pay_month < @PayMonth AND {st} NOT IN ('Voided', 'Void')",
+                new { request.Company, request.PayYear, request.PayMonth });
+        }
+        bool hasOpeningTable = HasTable("staff_ytd_opening");
+        bool hasOpeningRows = false;
+        if (hasOpeningTable)
+        {
+            foreach (var o in db.Query<YtdRow>(@"SELECT staff_id, ytd_gross, ytd_epf, ytd_pcb, ytd_zakat, ytd_bik, months_processed FROM staff_ytd_opening
+                WHERE LOWER(TRIM(company)) = LOWER(TRIM(@Company)) AND tax_year = @PayYear", new { request.Company, request.PayYear }))
+            {
+                hasOpeningRows = true;
+                if (ytdByStaff.TryGetValue(o.StaffId, out var y))
+                { y.YtdGross += o.YtdGross; y.YtdEpf += o.YtdEpf; y.YtdPcb += o.YtdPcb; y.YtdZakat += o.YtdZakat; y.YtdBik += o.YtdBik; y.MonthsProcessed += o.MonthsProcessed; }
+                else ytdByStaff[o.StaffId] = o;
+            }
+        }
+        bool useCumulativePcb = request.PayMonth <= 1 || priorMonthsCount >= request.PayMonth - 1 || hasOpeningRows;
+        if (!useCumulativePcb)
+            warnings.Add($"Incomplete YTD history ({priorMonthsCount}/{request.PayMonth - 1} prior months, no opening balances); using annualized PCB fallback.");
+
         var otCode = rules.ContainsKey("OT_15") || !rules.ContainsKey("OT_1_5") ? "OT_15" : "OT_1_5";
         var items = new List<ItemOut>();
         foreach (var s in staff.OrderBy(x => x.StaffId))
@@ -271,13 +334,32 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
             bool foreign = !string.IsNullOrWhiteSpace(s.Nationality) && !string.Equals(s.Nationality!.Trim(), "Malaysian", StringComparison.OrdinalIgnoreCase);
             int? age = foreign ? null : TryDeriveAgeFromNric(s.Nric, periodEnd);
             if (!foreign && age == null) warnings.Add($"{name}: age not derivable from NRIC; assumed under 60.");
-            var emp = new PayrollEmployeeInput(s.StaffId, name, foreign, age ?? 30, EpfEmployeeRateOverride: s.EpfEeRateOverride);
+            taxProfiles.TryGetValue(s.StaffId, out var taxProfile);
+            PcbYtdContext? ytdCtx = null;
+            if (useCumulativePcb)
+            {
+                ytdByStaff.TryGetValue(s.StaffId, out var y);
+                ytdCtx = new PcbYtdContext(request.PayMonth, y?.YtdGross ?? 0m, y?.YtdEpf ?? 0m, y?.YtdPcb ?? 0m, y?.YtdZakat ?? 0m, y?.YtdBik ?? 0m, y?.MonthsProcessed ?? 0);
+            }
+            var emp = new PayrollEmployeeInput(s.StaffId, name, foreign, age ?? 30, EpfEmployeeRateOverride: s.EpfEeRateOverride, TaxProfile: taxProfile, YtdContext: ytdCtx);
             var group = PayrollStatutoryEngine.ResolveResidencyGroup(foreign, emp.AgeYears);
             var calc = PayrollStatutoryEngine.Calculate(emp, lines.Select(l => new PayrollLineInput(l.PayCode, l.Amount, l.Description)).ToList(), rules,
                 BuildEpf(configs, group), BuildSocso(configs, group), BuildEis(configs, group), BuildPcb(configs, group),
                 companyHrdfExempt ? new HrdfRuleConfig(0m, Exempt: true) : BuildHrdf(configs, group));
             foreach (var w in calc.Warnings) { warnings.Add($"{name}: {w}"); itemNotes.Add(w); }
-            items.Add(new ItemOut(s, sal, days, ot, ul, calc, lines, JsonSerializer.Serialize(itemNotes)));
+            string notesJson;
+            if (calc.PcbBreakdown is { } pb)
+                notesJson = JsonSerializer.Serialize(new Dictionary<string, object?>
+                {
+                    ["notes"] = itemNotes,
+                    ["pcb_breakdown"] = new Dictionary<string, object?>
+                    {
+                        ["ytd_taxable"] = pb.YtdTaxable, ["projected_annual"] = pb.ProjectedAnnual, ["epf_relief_used"] = pb.EpfReliefUsed, ["zakat_rebate"] = pb.ZakatRebate,
+                        ["ytd_pcb_paid"] = pb.YtdPcbPaid, ["total_reliefs"] = pb.TotalReliefs, ["chargeable_income"] = pb.ChargeableIncome, ["remaining_months"] = pb.RemainingMonths
+                    }
+                });
+            else notesJson = JsonSerializer.Serialize(itemNotes);
+            items.Add(new ItemOut(s, sal, days, ot, ul, calc, lines, notesJson));
         }
 
         decimal Sum(Func<PayrollCalculationResult, decimal> f) => items.Sum(i => f(i.Calc));
