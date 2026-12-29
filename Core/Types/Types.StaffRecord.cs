@@ -138,15 +138,30 @@ public record StaffRecord : IReviewableRow
         var positive = Salaries.Where(s => s != null && s.SalaryRate > 0m).ToList();
         if (positive.Count == 0) return null;
 
-        return positive
-                   .Where(s => s.EffectiveDate <= asOf)
-                   .OrderByDescending(s => s.EffectiveDate)
-                   .ThenByDescending(s => s.SalaryID)
-                   .FirstOrDefault()
-               ?? positive
-                   .OrderBy(s => s.EffectiveDate)
-                   .ThenBy(s => s.SalaryID)
-                   .First();
+        static StaffSalary Pick(IEnumerable<StaffSalary> rows, DateOnly asOf) =>
+            rows.Where(s => s.EffectiveDate <= asOf)
+                .OrderByDescending(s => s.EffectiveDate)
+                .ThenByDescending(s => s.SalaryID)
+                .FirstOrDefault()
+            ?? rows.OrderBy(s => s.EffectiveDate)
+                .ThenBy(s => s.SalaryID)
+                .First();
+
+        var groups = positive.GroupBy(s => s.EmploymentID ?? 0L).ToList();
+        if (groups.Count == 1) return Pick(positive, asOf);
+
+        var picked = groups.Select(g => Pick(g, asOf)).ToList();
+        if (picked.Any(p => p.EffectiveDate <= asOf))
+            picked = picked.Where(p => p.EffectiveDate <= asOf).ToList();
+
+        var primary = picked
+            .OrderByDescending(p => p.EffectiveDate)
+            .ThenByDescending(p => p.SalaryID)
+            .First();
+        if (picked.Count == 1 || picked.Select(p => p.SalaryBasis).Distinct().Count() > 1)
+            return Pick(positive, asOf);
+
+        return primary with { SalaryRate = picked.Sum(p => p.SalaryRate) };
     }
 
     /// <summary>Re-chains "Salary Before" and copies today's effective salary into the read-only "Current Salary" column.</summary>
@@ -162,7 +177,7 @@ public record StaffRecord : IReviewableRow
         StaffDetails ??= new StaffDetails();
         if (Salaries != null && Salaries.Count > 0)
         {
-            StaffSalary? previous = null;
+            var previousByEmployment = new Dictionary<long, StaffSalary>();
             foreach (var s in Salaries.Where(s => s != null)
                          .OrderBy(s => s.EffectiveDate)
                          .ThenBy(s => s.SalaryID > 0 ? s.SalaryID : long.MaxValue))
@@ -173,9 +188,11 @@ public record StaffRecord : IReviewableRow
                     s.SalaryBeforeBasis = SalaryBasis.None;
                     continue;
                 }
+                var key = s.EmploymentID ?? 0L;
+                previousByEmployment.TryGetValue(key, out var previous);
                 s.SalaryBefore = previous?.SalaryRate;
                 s.SalaryBeforeBasis = previous?.SalaryBasis ?? SalaryBasis.None;
-                previous = s;
+                previousByEmployment[key] = s;
             }
         }
 
@@ -191,12 +208,14 @@ public record StaffRecord : IReviewableRow
     public void ResolveSalaryBeforeBases()
     {
         if (Salaries == null || Salaries.Count == 0) return;
-        StaffSalary? previous = null;
+        var previousByEmployment = new Dictionary<long, StaffSalary>();
         foreach (var s in Salaries.Where(s => s != null).OrderBy(s => s.EffectiveDate).ThenBy(s => s.SalaryID))
         {
+            var key = s.EmploymentID ?? 0L;
+            previousByEmployment.TryGetValue(key, out var previous);
             if (!s.SalaryBefore.HasValue) s.SalaryBeforeBasis = SalaryBasis.None;
             else if (s.SalaryBeforeBasis == SalaryBasis.None) s.SalaryBeforeBasis = previous?.SalaryBasis ?? s.SalaryBasis;
-            previous = s;
+            previousByEmployment[key] = s;
         }
     }
 }
@@ -491,6 +510,10 @@ public record StaffSalary : IStaffSourceFileRow, IReviewableRow
     /// <summary>staff_salaries.updated_at as last read from the server (optimistic concurrency token).</summary>
     [JsonIgnore]
     public DateTime? ServerUpdatedAt { get; set; }
+
+    /// <summary>staff_employment_history.employment_id backing this revision (null for single/legacy rows; never in Excel/JSON).</summary>
+    [JsonIgnore]
+    public long? EmploymentID { get; set; }
 
     /// <summary>Unrounded hourly rate used for salary calculations.</summary>
     public decimal GetHourlyRateExact() =>

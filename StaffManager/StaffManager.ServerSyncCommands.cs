@@ -246,6 +246,7 @@ public static class ServerSyncCommands
         VehicleLicenseBaseline.Capture(serverList.SelectMany(s => s.VehicleLicenses), l => l.VehicleLicenseID, VehicleLicenseFingerprint, l => l.ServerUpdatedAt, VehicleLicenseCoreFingerprint);
         SkillLicenseBaseline.Capture(serverList.SelectMany(s => s.SkillLicenses), l => l.SkillLicenseID, SkillLicenseFingerprint, l => l.ServerUpdatedAt, SkillLicenseCoreFingerprint);
         WorkPermitBaseline.Capture(serverList.SelectMany(s => s.WorkPermits), p => p.PermitID, WorkPermitFingerprint, p => p.ServerUpdatedAt, WorkPermitCoreFingerprint);
+        RememberSalaryEmploymentIds(serverList);
         StaffSalaryBaseline.Capture(serverList.SelectMany(s => s.Salaries), w => w.SalaryID, StaffSalaryFingerprint, w => w.ServerUpdatedAt, StaffSalaryCoreFingerprint);
         StaffLeaveBaseline.Capture(serverList.SelectMany(s => s.Leaves), l => l.LeaveID, StaffLeaveFingerprint, l => l.ServerUpdatedAt, StaffLeaveCoreFingerprint);
         CaptureLeaveApprovals(serverList.SelectMany(s => s.Leaves ?? new List<StaffLeave>()));
@@ -371,6 +372,32 @@ public static class ServerSyncCommands
     // re-tagged from this set before saving (manual rows stay untagged and are keyed by leave_id).
     private static readonly HashSet<long> _payrollLeaveDocKeys = new();
     private static readonly object _payrollLeaveSync = new();
+
+    // SalaryID -> staff_employment_history.employment_id seen on load. The sheet has no employment column, so extracted
+    // salary rows are re-tagged from this map before chaining / duplicate-date validation.
+    private static readonly Dictionary<long, long> _salaryEmploymentIds = new();
+    private static readonly object _salaryEmploymentSync = new();
+
+    private static void RememberSalaryEmploymentIds(IEnumerable<StaffRecord>? staffList)
+    {
+        if (staffList == null) return;
+        lock (_salaryEmploymentSync)
+        {
+            foreach (var w in staffList.SelectMany(s => s.Salaries ?? new List<StaffSalary>()))
+                if (w != null && w.SalaryID > 0 && w.EmploymentID.HasValue) _salaryEmploymentIds[w.SalaryID] = w.EmploymentID.Value;
+        }
+    }
+
+    internal static void ApplySalaryEmploymentIds(StaffRecord? staff)
+    {
+        if (staff?.Salaries == null) return;
+        lock (_salaryEmploymentSync)
+        {
+            foreach (var w in staff.Salaries)
+                if (w != null && w.SalaryID > 0 && !w.EmploymentID.HasValue && _salaryEmploymentIds.TryGetValue(w.SalaryID, out var eid))
+                    w.EmploymentID = eid;
+        }
+    }
 
     private static void RememberPayrollLeaveKeys(IEnumerable<StaffRecord>? staffList)
     {
@@ -887,6 +914,9 @@ public static class ServerSyncCommands
         SalaryBasis = Enum.TryParse<SalaryBasis>((string)(sr.salary_basis ?? "Monthly"), true, out SalaryBasis sb) ? sb : SalaryBasis.Monthly,
         SalaryRate = sr.salary_rate != null ? Convert.ToDecimal(sr.salary_rate) : 0m,
         Remarks = (string)(sr.remarks ?? string.Empty),
+        EmploymentID = ServerSyncHelper.Col((object)sr, "employment_id") is { } eidObj && eidObj != DBNull.Value
+            ? Convert.ToInt64(eidObj)
+            : (long?)null,
         ServerUpdatedAt = RowDelta.ReadUpdatedAt((object)sr)
     }, (object)sr);
 
@@ -957,7 +987,10 @@ public static class ServerSyncCommands
                 WorkPermitBaseline.UpsertEntry(wp.PermitID, WorkPermitFingerprint(wp), wp.ServerUpdatedAt, WorkPermitCoreFingerprint(wp)); break;
             case "staff_salaries":
                 var sr = MapStaffSalaryRow(raw, string.Empty); mapped = sr;
-                StaffSalaryBaseline.UpsertEntry(sr.SalaryID, StaffSalaryFingerprint(sr), sr.ServerUpdatedAt, StaffSalaryCoreFingerprint(sr)); break;
+                StaffSalaryBaseline.UpsertEntry(sr.SalaryID, StaffSalaryFingerprint(sr), sr.ServerUpdatedAt, StaffSalaryCoreFingerprint(sr));
+                if (sr.SalaryID > 0 && sr.EmploymentID.HasValue)
+                    lock (_salaryEmploymentSync) _salaryEmploymentIds[sr.SalaryID] = sr.EmploymentID.Value;
+                break;
             case "staff_leaves":
                 var lv = MapStaffLeaveRow(raw, string.Empty); mapped = lv;
                 StaffLeaveBaseline.UpsertEntry(lv.LeaveID, StaffLeaveFingerprint(lv), lv.ServerUpdatedAt, StaffLeaveCoreFingerprint(lv));

@@ -213,6 +213,7 @@ public static partial class SheetMapper
                 NormalizeLeaveApproval(l, hasLeaveStatusColumn, hasIsApprovedColumn);
                 if (l != null && !l.LeaveEndDate.HasValue) l.LeaveEndDate = l.LeaveDate; // blank "Date To" = single day
             }
+            ServerSyncCommands.ApplySalaryEmploymentIds(s);
             s.RecomputeSalaryChain();
         }
 
@@ -225,17 +226,17 @@ public static partial class SheetMapper
         var locator = ProofLocator.CreateForActiveWorkbook();
         bool offline = ServerEnvironment.IsOffline;
 
-        // a. One salary revision per (Staff ID, Date).
+        // a. One salary revision per (Staff ID, Employment ID, Date).
         foreach (var s in result.Data)
         {
             if (s?.Salaries == null) continue;
-            foreach (var g in s.Salaries.Where(w => w != null && w.StaffID > 0 && w.SalaryRate > 0m).GroupBy(w => w.EffectiveDate).Where(g => g.Count() > 1))
+            foreach (var g in s.Salaries.Where(w => w != null && w.StaffID > 0 && w.SalaryRate > 0m).GroupBy(w => (w.EmploymentID ?? 0L, w.EffectiveDate)).Where(g => g.Count() > 1))
             {
                 foreach (var w in g)
                 {
                     var (sheet, row, col) = locator.Locate(StaffSalaryTableName, StaffSalaryAliases, "Salary ID", w.SalaryID, "Date");
                     result.Errors.Add(new ValidationIssue(ValidationSeverity.Error, sheet, StaffSalaryTableName, row, col, "Date",
-                        $"Staff #{s.StaffID} ({s.StaffDetails.StaffName}) has multiple salary entries on {g.Key:dd/MM/yyyy} — keep only one salary revision per date."));
+                        $"Staff #{s.StaffID} ({s.StaffDetails.StaffName}) has multiple salary entries on {g.Key.EffectiveDate:dd/MM/yyyy} — keep only one salary revision per date."));
                 }
             }
         }
