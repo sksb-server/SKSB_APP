@@ -24,6 +24,9 @@ public sealed class UserPreferencesData
     /// <summary>App version whose update notification the user dismissed locally.</summary>
     public string? DismissedUpdateVersion { get; set; }
 
+    /// <summary>Thumbprint of the bundled root CA whose trust prompt the user declined (suppresses re-prompting).</summary>
+    public string? DismissedRootCertThumbprint { get; set; }
+
     /// <summary>Keys of workflow guides already seen (e.g. "u5:staff", "local:claim").</summary>
     public List<string> SeenWorkflowGuides { get; set; } = new();
 

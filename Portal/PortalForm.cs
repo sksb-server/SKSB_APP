@@ -153,6 +153,7 @@ public class PortalForm : Form
     private readonly bool _startInBackground;
     private readonly EventWaitHandle? _showEvent;
     private bool _hasShownOnce;
+    private bool _rootCertPromptChecked;
     private bool _allowExit;
     private bool _dailyLogoutInProgress;
     private bool _servicesInitialized;
@@ -2179,6 +2180,48 @@ public class PortalForm : Form
         base.OnShown(e);
         RefreshOpenManagers();
         if (IsHandleCreated && ShowInTaskbar) _taskbarBadge?.Reapply(Handle);
+        if (!_rootCertPromptChecked) BeginInvoke(new Action(MaybePromptRootCertTrust));
+    }
+
+    private void MaybePromptRootCertTrust()
+    {
+        _rootCertPromptChecked = true;
+        try
+        {
+            if (IsDisposed || Disposing || Environment.GetEnvironmentVariable("SKSB_DISABLE_HTTPS") == "1") return;
+            if (RootCertInstaller.IsTrustedOnThisPc()) return;
+
+            using var cert = RootCertInstaller.LoadBundledCertificate();
+            string thumbprint = cert.Thumbprint;
+            var prefs = UserPreferences.Load();
+            if (string.Equals(prefs.DismissedRootCertThumbprint, thumbprint, StringComparison.OrdinalIgnoreCase)) return;
+
+            var answer = MessageBox.Show(this,
+                "SKSB App needs to trust the office server security certificate to enable encrypted connections.\n\nWindows will ask you to confirm — click Yes to install it once for your account.",
+                "Enable Secure Connection", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+
+            if (answer == DialogResult.No)
+            {
+                prefs.DismissedRootCertThumbprint = thumbprint;
+                UserPreferences.Save(prefs);
+                return;
+            }
+            if (answer != DialogResult.Yes) return;
+
+            if (RootCertInstaller.TryInstallForCurrentUser(out string? err))
+            {
+                MessageBox.Show(this, "Security certificate installed. Encrypted connections to the SKSB server are now enabled.",
+                    "Secure Connection Enabled", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            else
+            {
+                MessageBox.Show(this, $"The security certificate was not installed ({err ?? "cancelled"}).\n\nSKSB App will continue using the legacy connection for now and ask again next time.",
+                    "Certificate Not Installed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+        catch
+        {
+        }
     }
 
     protected override void WndProc(ref Message m)

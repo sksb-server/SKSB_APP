@@ -42,6 +42,17 @@ public static class InternalEndpoints
         }
     }
 
+    /// <summary>Clears the cached HTTPS probe so the next <see cref="PreferHttps"/> read re-probes (e.g. after installing the root cert).</summary>
+    public static void ResetHttpsProbeCache()
+    {
+        lock (_lock)
+        {
+            _probed = false;
+            _httpsTrusted = false;
+            _probedAtUtc = default;
+        }
+    }
+
     private static bool ProbeTls()
     {
         try
