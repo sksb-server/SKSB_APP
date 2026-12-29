@@ -3,6 +3,7 @@ namespace SKSB_App.ClaimManager;
 using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
+using System.Text;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Auth;
@@ -281,17 +282,19 @@ internal static partial class SheetMapper
     private static readonly string[] FallbackPayrollCompanies =
         { "Seleksi Kekal Sdn. Bhd.", "Pipesmore Sdn. Bhd.", "Call Times Engineering Sdn. Bhd." };
 
+    private const int MaxPayrollWarningsShown = 15;
+
     internal static void RunCalculatePayroll()
     {
-        const string title = "Calculate Payroll";
+        string title = Loc.T("staff.payrollShadow.title");
         if (!CanUsePayroll())
         {
-            MessageBox.Show("You do not have permission to run payroll.", title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(Loc.T("staff.payrollShadow.noAccess"), title, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
         if (ServerEnvironment.IsOffline)
         {
-            MessageBox.Show("Payroll calculation requires a server connection. Please go online and try again.", title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(Loc.T("staff.payrollShadow.offline"), title, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
 
@@ -328,18 +331,59 @@ internal static partial class SheetMapper
                 SelectPayrollRun(wb, summary.RunId);
             }
 
-            MessageBox.Show(
-                $"Payroll run #{summary.RunId} (Pending Review) calculated for {summary.Company} {summary.PayYear:0000}-{summary.PayMonth:00}: {summary.Headcount} staff, net RM {summary.TotalNet:N2}." +
-                (summary.Warnings.Count > 0 ? $"\n\n{summary.Warnings.Count} warning(s) — review the payslip items before approving." : string.Empty) +
-                "\n\nApproved staff claims included in this run are now marked 'In_Payroll' on Staff Claims." +
-                "\n\nReview it on the Payroll Runs sheet, change 'Run Status' to Approved / Finalized, then press Save (Ctrl+S).",
-                title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            ShowCalculatedPayrollSummary(summary);
         }
         catch (Exception ex)
         {
             AppLogger.Error("[ClaimManager] Calculate payroll failed", ex);
-            MessageBox.Show($"Payroll calculation failed: {ex.Message}", title, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(Loc.T("staff.payrollShadow.failed", ex.Message), title, MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
+    }
+
+    private static void ShowCalculatedPayrollSummary(PayrollShadowRunSummary s)
+    {
+        static string Rm(decimal v) => "RM " + v.ToString("#,##0.00");
+
+        var warnings = s.Warnings
+            .OrderBy(w => w.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+            .ToList();
+
+        var sb = new StringBuilder();
+        sb.AppendLine(Loc.T("staff.payrollShadow.sumRunId", s.RunId));
+        sb.AppendLine(Loc.T("staff.payrollShadow.sumCompany", s.Company));
+        sb.AppendLine(Loc.T("staff.payrollShadow.sumPeriod", $"{s.PayYear:0000}-{s.PayMonth:00}"));
+        sb.AppendLine(Loc.T("staff.payrollShadow.sumHeadcount", s.Headcount));
+        sb.AppendLine();
+        sb.AppendLine(Loc.T("staff.payrollShadow.sumGross", Rm(s.TotalGross)));
+        sb.AppendLine(Loc.T("staff.payrollShadow.sumDeductions", Rm(s.TotalDeductions)));
+        sb.AppendLine(Loc.T("staff.payrollShadow.sumNet", Rm(s.TotalNet)));
+        sb.AppendLine();
+        sb.AppendLine($"EPF (EE / ER): {Rm(s.TotalEpfEmp)} / {Rm(s.TotalEpfEmpr)}");
+        sb.AppendLine($"SOCSO (EE / ER): {Rm(s.TotalSocsoEmp)} / {Rm(s.TotalSocsoEmpr)}");
+        sb.AppendLine($"EIS (EE / ER): {Rm(s.TotalEisEmp)} / {Rm(s.TotalEisEmpr)}");
+        sb.AppendLine($"HRDF (ER): {Rm(s.TotalHrdf)}");
+        sb.AppendLine($"PCB: {Rm(s.TotalPcb)}");
+        sb.AppendLine();
+        sb.AppendLine(Loc.T("staff.payrollShadow.sumWarnings", warnings.Count));
+        foreach (var w in warnings.Take(MaxPayrollWarningsShown))
+            sb.AppendLine("  - " + w);
+
+        if (warnings.Count > MaxPayrollWarningsShown)
+        {
+            sb.AppendLine(Loc.T("staff.payrollShadow.sumMore", warnings.Count - MaxPayrollWarningsShown));
+            var full = new StringBuilder(sb.ToString());
+            foreach (var w in warnings.Skip(MaxPayrollWarningsShown))
+                full.AppendLine("  - " + w);
+            try { Clipboard.SetText(full.ToString()); } catch { }
+        }
+
+        bool hasError = warnings.Any(w => w.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase));
+        sb.AppendLine();
+        sb.AppendLine("Approved staff claims included in this run are now marked 'In_Payroll' on Staff Claims.");
+        sb.AppendLine("Review it on the Payroll Runs sheet, change 'Run Status' to Approved / Finalized, then press Save (Ctrl+S).");
+
+        MessageBox.Show(sb.ToString(), Loc.T("staff.payrollShadow.completeTitle"), MessageBoxButtons.OK,
+            hasError ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
     }
 
     private static string[] LoadPayrollCompanies()
