@@ -229,7 +229,7 @@ internal static class ServerSyncCommands
         }
     }
 
-    /// <summary>Fingerprint of every field except Remarks and the receipt file link.</summary>
+    /// <summary>Fingerprint of every field except Remarks, PayingCompany (Company) and the receipt file link, which remain editable on ERP-synced rows.</summary>
     internal sealed record BlockedSyncedFieldDiff(string ColumnHeader, string ServerValue, string SheetValue);
     internal sealed record BlockedSyncedEdit(ClaimRecord Record, IReadOnlyList<BlockedSyncedFieldDiff> Diffs);
 
@@ -266,8 +266,7 @@ internal static class ServerSyncCommands
         ServerDispatcher.NormalizeClaimDirection(c.Direction),
         ServerDispatcher.NormalizeClaimFlowType(c.FlowType),
         RowDelta.Norm(c.DueDate),
-        (c.PayrollPayCode ?? string.Empty).Trim().ToUpperInvariant(),
-        RowDelta.Norm(c.PayingCompany));
+        (c.PayrollPayCode ?? string.Empty).Trim().ToUpperInvariant());
 
     private static void AddDiff(List<BlockedSyncedFieldDiff> diffs, string header, string server, string sheet)
     {
@@ -310,7 +309,6 @@ internal static class ServerSyncCommands
         AddDiff(d, "Direction", ServerDispatcher.NormalizeClaimDirection(o.Direction), ServerDispatcher.NormalizeClaimDirection(c.Direction));
         AddDiff(d, "Flow Type", ServerDispatcher.NormalizeClaimFlowType(o.FlowType), ServerDispatcher.NormalizeClaimFlowType(c.FlowType));
         AddDiff(d, "Due Date", RowDelta.Norm(o.DueDate), RowDelta.Norm(c.DueDate));
-        AddDiff(d, "Company", RowDelta.Norm(o.PayingCompany), RowDelta.Norm(c.PayingCompany));
         return d;
     }
 
@@ -1022,6 +1020,9 @@ _lastSaveOutcome = new SaveOutcome(null, touched, false);
                 }
             }
             c.ProjectName = ProjectNameOf(c.ProjectId);
+            c.PayingCompany = (c.PayingCompany ?? string.Empty).Trim();
+            if (c.PayingCompany.Length == 0 && c.ProjectId.Length > 0)
+                c.PayingCompany = CompanyOfProject(c.ProjectId);
             c.SqlAccountProject = (c.SqlAccountProject ?? string.Empty).Trim();
             if (c.SqlAccountProject.Length == 0 && c.ProjectId.Length > 0) c.SqlAccountProject = SqlProjectOf(c.ProjectId);
             if (c.SqlAccountProject.Length == 0) c.SqlAccountProject = (c.ErpProjectCode ?? string.Empty).Trim();

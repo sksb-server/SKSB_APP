@@ -459,7 +459,7 @@ internal static partial class SheetMapper
             // Payroll link fields are not sheet columns: always carried from the server baseline.
             c.PayrollRunId ??= bl.PayrollRunId;
             c.PayrollPayoutKey ??= bl.PayrollPayoutKey;
-            if (string.IsNullOrWhiteSpace(c.PayingCompany)) c.PayingCompany = bl.PayingCompany;
+            if (c.IsStaffClaim && string.IsNullOrWhiteSpace(c.PayingCompany)) c.PayingCompany = bl.PayingCompany;
             if (IsInDirection(c.Direction))
             {
                 if (c.StaffId <= 0) c.StaffId = bl.StaffId;
@@ -1016,7 +1016,7 @@ internal static partial class SheetMapper
             bool projectNameChanged = changedHeaders.Contains(HdrProjectName);
             bool taxChanged = changedHeaders.Contains(HdrTaxCode) || changedHeaders.Contains(HdrAmount);
 
-            if (changedHeaders.Any(h => !string.Equals(h, HdrRemarks, StringComparison.OrdinalIgnoreCase)))
+            if (changedHeaders.Any(h => !string.Equals(h, HdrRemarks, StringComparison.OrdinalIgnoreCase) && !string.Equals(h, HdrCompany, StringComparison.OrdinalIgnoreCase)))
             {
                 int pvCol = grid.Col(HdrPvNo), idCol = grid.Col(HdrClaimId);
                 static object? DateVal(DateOnly? d) => d.HasValue && d.Value.Year > 1900 ? (object)d.Value.ToDateTime(TimeOnly.MinValue).ToOADate() : null;
@@ -1049,7 +1049,7 @@ internal static partial class SheetMapper
                     if (openAp)
                     {
                         var editable = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-                            { HdrStatus, HdrProjectId, HdrProjectName, HdrRemarks, HdrClaimType, HdrGlCode };
+                            { HdrStatus, HdrProjectId, HdrProjectName, HdrCompany, HdrRemarks, HdrClaimType, HdrGlCode };
                         if (!changedHeaders.Any(h => !editable.Contains(h))) continue;
                     }
 
@@ -1620,6 +1620,7 @@ internal static partial class SheetMapper
             if (fileCol <= 0) fileCol = grid.Col(ClaimFilesCoordinator.LegacyReceiptHeader);
             int dateCol = grid.Col(HdrReceiptDate), projCol = grid.Col(HdrProjectId), staffCol = grid.Col(HdrStaffId);
             int projNameCol = grid.Col(HdrProjectName);
+            int companyCol = grid.Col(HdrCompany);
             int typeCol = grid.Col(HdrClaimType), amtCol = grid.Col(HdrAmount), recNoCol = grid.Col("Receipt / Inv No");
 
             // Existing Claim ID -> grid row; blank-ID data rows (in sheet order) with their signatures.
@@ -1699,6 +1700,8 @@ internal static partial class SheetMapper
                 if (projCol > 0 && grid.Text(r, projCol).Length == 0 && !string.IsNullOrWhiteSpace(claim.ProjectId))
                     grid.Set(r, projCol, claim.ProjectId);
                 if (projNameCol > 0) grid.Set(r, projNameCol, TextVal(ServerSyncCommands.ProjectNameOf(claim.ProjectId)));
+                if (companyCol > 0 && grid.Text(r, companyCol).Length == 0 && !string.IsNullOrWhiteSpace(claim.PayingCompany))
+                    grid.Set(r, companyCol, claim.PayingCompany);
                 if (typeCol > 0) grid.Set(r, typeCol, TextVal(claim.ClaimType));
                 if (revCol > 0) grid.Set(r, revCol, claim.ReviewStatus.ToString());
                 else if (apprCol > 0) grid.Set(r, apprCol, claim.IsApproved);

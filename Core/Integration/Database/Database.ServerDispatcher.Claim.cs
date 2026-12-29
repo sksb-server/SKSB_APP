@@ -146,7 +146,15 @@ INSERT INTO claim_files (claim_id, file_id, file_name, doc_type, sort_order)
 SELECT claim_id, receipt_file_id, receipt_file_name, 'Receipt', 0
 FROM claims_master
 WHERE receipt_file_id IS NOT NULL AND receipt_file_id > 0
-ON CONFLICT (claim_id, file_id) DO NOTHING;";
+ON CONFLICT (claim_id, file_id) DO NOTHING;
+UPDATE claims_master c
+SET paying_company = TRIM(cm.short_company_name)
+FROM project_master pm
+JOIN company_master cm ON cm.company_id = pm.company_id
+WHERE COALESCE(TRIM(c.paying_company), '') = ''
+  AND COALESCE(TRIM(c.project_id), '') <> ''
+  AND UPPER(TRIM(pm.project_id)) = UPPER(TRIM(c.project_id))
+  AND COALESCE(TRIM(cm.short_company_name), '') <> '';";
 
     /// <summary>Forward-only: moves the sequence past MAX(claim_id), never backwards (in-flight nextval values stay unique).</summary>
     private const string SqlSyncClaimSequence = @"

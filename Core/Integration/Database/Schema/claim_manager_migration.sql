@@ -111,6 +111,16 @@ FROM claims_master
 WHERE receipt_file_id IS NOT NULL AND receipt_file_id > 0
 ON CONFLICT (claim_id, file_id) DO NOTHING;
 
+-- 3b. Backfill paying_company from the project's company (idempotent)
+UPDATE claims_master c
+SET paying_company = TRIM(cm.short_company_name)
+FROM project_master pm
+JOIN company_master cm ON cm.company_id = pm.company_id
+WHERE COALESCE(TRIM(c.paying_company), '') = ''
+  AND COALESCE(TRIM(c.project_id), '') <> ''
+  AND UPPER(TRIM(pm.project_id)) = UPPER(TRIM(c.project_id))
+  AND COALESCE(TRIM(cm.short_company_name), '') <> '';
+
 -- 4. Forward-only sequence sync (never moves backwards past in-flight nextval values)
 SELECT setval('claims_master_claim_id_seq', m.max_id, true)
 FROM (SELECT MAX(claim_id) AS max_id FROM claims_master) m
