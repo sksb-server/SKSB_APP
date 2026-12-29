@@ -3,23 +3,23 @@ namespace SKSB_App.Core.Integration.Payroll;
 /// <summary>Pure deterministic Malaysian statutory payroll calculations (no DB/COM/Excel).</summary>
 public static class PayrollStatutoryEngine
 {
-    private static PayCodeRule R(string c, PayrollPayCategory cat, bool epf, bool socso, bool eis, bool pcb) => new(c, cat, epf, socso, eis, pcb);
+    private static PayCodeRule R(string c, PayrollPayCategory cat, bool epf, bool socso, bool eis, bool pcb, bool hrdf = false) => new(c, cat, epf, socso, eis, pcb, hrdf);
 
     /// <summary>Default pay code rules, matching payroll_pay_codes after the UL and COMM fixes.</summary>
     public static IReadOnlyDictionary<string, PayCodeRule> DefaultPayCodeRules { get; } =
         new[]
         {
-            R("BASIC", PayrollPayCategory.Earning, true, true, true, true),
+            R("BASIC", PayrollPayCategory.Earning, true, true, true, true, true),
             R("OT_1_5", PayrollPayCategory.Earning, false, true, true, true),
             R("OT_2_0", PayrollPayCategory.Earning, false, true, true, true),
             R("OT_3_0", PayrollPayCategory.Earning, false, true, true, true),
-            R("UL", PayrollPayCategory.Deduction, true, true, true, true),
+            R("UL", PayrollPayCategory.Deduction, true, true, true, true, true),
             R("ALLOW", PayrollPayCategory.Earning, true, true, true, true),
             R("ADV", PayrollPayCategory.Deduction, false, false, false, false),
             R("DED", PayrollPayCategory.Deduction, false, false, false, false),
             R("SUNDAY", PayrollPayCategory.Earning, false, true, true, true),
             R("IJOB_ADD", PayrollPayCategory.Earning, false, true, true, true),
-            R("PAID_LEAVE", PayrollPayCategory.Earning, true, true, true, true),
+            R("PAID_LEAVE", PayrollPayCategory.Earning, false, true, true, true),
             R("COMM", PayrollPayCategory.Earning, false, true, true, true),
             R("BONUS", PayrollPayCategory.Earning, true, false, false, true),
             R("DIR_FEE", PayrollPayCategory.Earning, false, false, false, true),
@@ -28,6 +28,9 @@ public static class PayrollStatutoryEngine
             R("LOAN", PayrollPayCategory.Deduction, false, false, false, false),
             R("CP38", PayrollPayCategory.Statutory, false, false, false, false),
         }.ToDictionary(r => r.PayCode, StringComparer.OrdinalIgnoreCase);
+
+    public static PayCodeRule? GetDefaultPayCodeRule(string? payCode) =>
+        payCode != null && DefaultPayCodeRules.TryGetValue(payCode, out var r) ? r : null;
 
     /// <summary>Resolves residency group; foreign takes precedence, otherwise age 60+ is Local60Plus.</summary>
     public static PayrollResidencyGroup ResolveResidencyGroup(bool isForeign, int ageYears) =>
@@ -166,7 +169,7 @@ public static class PayrollStatutoryEngine
         var hrdfCfg = hrdfConfig ?? GetDefaultHrdfConfig(group);
 
         var warnings = new List<string>();
-        decimal gross = 0m, nonStat = 0m, epfW = 0m, socsoW = 0m, eisW = 0m, pcbW = 0m;
+        decimal gross = 0m, nonStat = 0m, epfW = 0m, hrdfW = 0m, socsoW = 0m, eisW = 0m, pcbW = 0m;
 
         foreach (var line in lines)
         {
@@ -180,19 +183,19 @@ public static class PayrollStatutoryEngine
             if (sign > 0) gross += amt; else nonStat += amt;
 
             if (line.EpfOverride ?? rule.IsEpfApplicable) epfW += sign * amt;
+            if (rule.IsHrdfApplicable) hrdfW += sign * amt;
             if (line.SocsoOverride ?? rule.IsSocsoApplicable) socsoW += sign * amt;
             if (line.EisOverride ?? rule.IsEisApplicable) eisW += sign * amt;
             if (line.PcbOverride ?? rule.IsPcbApplicable) pcbW += sign * amt;
         }
 
-        epfW = Math.Max(0m, epfW); socsoW = Math.Max(0m, socsoW);
+        epfW = Math.Max(0m, epfW); hrdfW = Math.Max(0m, hrdfW); socsoW = Math.Max(0m, socsoW);
         eisW = Math.Max(0m, eisW); pcbW = Math.Max(0m, pcbW);
 
         var (epfEe, epfEr) = CalculateEpf(epfW, epfCfg, employee.EpfEmployeeRateOverride);
         var (socEe, socEr) = CalculateSocso(socsoW, socsoCfg);
         var (eisEe, eisEr) = CalculateEis(eisW, eisCfg);
         var pcb = CalculateMonthlyPcb(pcbW, epfEe, employee, pcbCfg);
-        var hrdfW = Math.Max(0m, epfW);
         var hrdfEr = CalculateHrdf(hrdfW, hrdfCfg);
 
         var totalDed = nonStat + epfEe + socEe + eisEe + pcb;

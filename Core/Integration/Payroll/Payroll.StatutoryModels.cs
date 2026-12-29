@@ -4,7 +4,7 @@ public enum PayrollPayCategory { Earning, Deduction, Statutory, Adjustment }
 
 public enum PayrollResidencyGroup { LocalUnder60, Local60Plus, Foreign }
 
-public sealed record PayCodeRule(string PayCode, PayrollPayCategory Category, bool IsEpfApplicable, bool IsSocsoApplicable, bool IsEisApplicable, bool IsPcbApplicable);
+public sealed record PayCodeRule(string PayCode, PayrollPayCategory Category, bool IsEpfApplicable, bool IsSocsoApplicable, bool IsEisApplicable, bool IsPcbApplicable, bool IsHrdfApplicable = true);
 
 /// <summary>Amount is always positive; Category determines the sign.</summary>
 public sealed record PayrollLineInput(string PayCode, decimal Amount, string Description = "", bool? EpfOverride = null, bool? SocsoOverride = null, bool? EisOverride = null, bool? PcbOverride = null);

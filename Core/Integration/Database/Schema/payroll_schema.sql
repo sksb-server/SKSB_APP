@@ -236,3 +236,9 @@ CREATE INDEX IF NOT EXISTS ix_payroll_item_lines_pay_code
 
 -- Per-company HRDF exemption (e.g. <10 employees)
 ALTER TABLE public.company_master ADD COLUMN IF NOT EXISTS hrdf_exempt boolean NOT NULL DEFAULT FALSE;
+
+-- HRDF wage base tracked independently of EPF (SQL Payroll CONTRIBATTR parity)
+ALTER TABLE public.payroll_pay_codes ADD COLUMN IF NOT EXISTS is_hrdf_applicable boolean NOT NULL DEFAULT FALSE;
+UPDATE public.payroll_pay_codes SET is_hrdf_applicable = TRUE WHERE pay_code IN ('BASIC', 'UL');
+UPDATE public.payroll_pay_codes SET is_hrdf_applicable = FALSE WHERE pay_code NOT IN ('BASIC', 'UL');
+UPDATE public.payroll_pay_codes SET is_epf_applicable = FALSE WHERE pay_code = 'PAID_LEAVE';

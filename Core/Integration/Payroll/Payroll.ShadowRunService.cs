@@ -16,7 +16,7 @@ public sealed record PayrollShadowRunSummary(long RunId, string Company, int Pay
 /// <summary>Phase 3: generates non-authoritative shadow payroll runs from live attendance/leave/salary data.</summary>
 public sealed class PayrollShadowRunService(PostgreSqlService db)
 {
-    private sealed class PayCodeRow { public string PayCode { get; set; } = ""; public string? Category { get; set; } public bool IsEpfApplicable { get; set; } public bool IsSocsoApplicable { get; set; } public bool IsEisApplicable { get; set; } public bool IsPcbApplicable { get; set; } }
+    private sealed class PayCodeRow { public string PayCode { get; set; } = ""; public string? Category { get; set; } public bool IsEpfApplicable { get; set; } public bool IsSocsoApplicable { get; set; } public bool IsEisApplicable { get; set; } public bool IsPcbApplicable { get; set; } public bool? IsHrdfApplicable { get; set; } }
     private sealed class ConfigRow { public string Scheme { get; set; } = ""; public string? ResidencyGroup { get; set; } public string? Params { get; set; } }
     private sealed class StaffRow { public long StaffId { get; set; } public string? StaffName { get; set; } public string? Nric { get; set; } public string? Nationality { get; set; } public string? BankName { get; set; } public string? BankAccount { get; set; } public long EmploymentId { get; set; } public DateTime EffectiveFrom { get; set; } public DateTime? EffectiveTo { get; set; } public DateTime? JoinDate { get; set; } public DateTime? ResignDate { get; set; } public decimal? EpfEeRateOverride { get; set; } }
     private sealed class SalaryRow { public long StaffId { get; set; } public long? EmploymentId { get; set; } public string? SalaryBasis { get; set; } public decimal SalaryRate { get; set; } }
@@ -40,10 +40,12 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
         var warnings = new List<string>();
 
         // ---- Reference data ----
-        var payCodes = db.Query<PayCodeRow>("SELECT pay_code, category, is_epf_applicable, is_socso_applicable, is_eis_applicable, is_pcb_applicable FROM public.payroll_pay_codes WHERE is_active = TRUE")
+        bool hasPayCodeHrdf = HasColumn("payroll_pay_codes", "is_hrdf_applicable");
+        var payCodes = db.Query<PayCodeRow>($"SELECT pay_code, category, is_epf_applicable, is_socso_applicable, is_eis_applicable, is_pcb_applicable{(hasPayCodeHrdf ? ", is_hrdf_applicable" : "")} FROM public.payroll_pay_codes WHERE is_active = TRUE")
             .ToDictionary(r => r.PayCode, r => new PayCodeRule(r.PayCode,
                 Enum.TryParse<PayrollPayCategory>(r.Category, true, out var cat) ? cat : PayrollPayCategory.Earning,
-                r.IsEpfApplicable, r.IsSocsoApplicable, r.IsEisApplicable, r.IsPcbApplicable), StringComparer.OrdinalIgnoreCase);
+                r.IsEpfApplicable, r.IsSocsoApplicable, r.IsEisApplicable, r.IsPcbApplicable,
+                hasPayCodeHrdf ? (r.IsHrdfApplicable ?? false) : PayrollStatutoryEngine.GetDefaultPayCodeRule(r.PayCode)?.IsHrdfApplicable ?? false), StringComparer.OrdinalIgnoreCase);
         IReadOnlyDictionary<string, PayCodeRule> rules = payCodes.Count > 0 ? payCodes : PayrollStatutoryEngine.DefaultPayCodeRules;
         if (payCodes.Count == 0) warnings.Add("No active payroll_pay_codes found; using engine defaults.");
 
