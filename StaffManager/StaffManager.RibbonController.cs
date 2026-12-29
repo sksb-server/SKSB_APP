@@ -60,6 +60,16 @@ public class RibbonController : ManagerRibbonBase
                           getScreentip='GetCustomScreentip'
                           getSupertip='GetCustomSupertip'
                           onAction='OnSendTelegramInviteClicked' />
+                </group>
+                <group id='grpPayrollStatutory' getLabel='GetCustomLabel'>
+                  <button id='btnReviewStatutory'
+                          getEnabled='GetStatutoryReviewEnabled'
+                          getLabel='GetCustomLabel'
+                          size='large'
+                          imageMso='AcceptTask'
+                          getScreentip='GetCustomScreentip'
+                          getSupertip='GetCustomSupertip'
+                          onAction='OnReviewStatutoryClicked' />
                 </group>";
 
     protected override string FileTreeManagerKey => "staff";
@@ -99,5 +109,13 @@ public class RibbonController : ManagerRibbonBase
     {
         if (AuthContext.IsCurrentWorkbookReadOnly || !AuthContext.CanEdit(ManagerKeys.Staff)) return;
         TelegramInvite.RunForSelectedStaff();
+    }
+
+    public bool GetStatutoryReviewEnabled(IRibbonControl control) =>
+        AuthContext.IsAdmin && !SKSB_App.Core.Integration.Database.ServerEnvironment.IsOffline;
+
+    public void OnReviewStatutoryClicked(IRibbonControl control)
+    {
+        StatutoryReview.ShowDialog();
     }
 }
