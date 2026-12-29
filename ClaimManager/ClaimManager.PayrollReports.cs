@@ -1,4 +1,4 @@
-namespace SKSB_App.StaffManager;
+namespace SKSB_App.ClaimManager;
 
 using System.Diagnostics;
 using System.Drawing;
@@ -24,7 +24,7 @@ internal static class PayrollReports
 
     public static void Run()
     {
-        if (!AuthContext.CanViewSensitive(ManagerKeys.Staff))
+        if (!(AuthContext.CanViewSensitive(ManagerKeys.Staff) || AuthContext.IsAdmin))
         {
             MessageBox.Show(T("noAccess", "You do not have permission to export payroll reports."), Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;

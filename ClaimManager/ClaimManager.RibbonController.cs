@@ -64,6 +64,13 @@ public class RibbonController : ManagerRibbonBase
                           screentip='Export Payroll Files'
                           supertip='Exports EPF, SOCSO, EIS, HRDF, LHDN and bank IBG files for a saved payroll run.'
                           onAction='OnExportClaimPayrollClicked' />
+                  <button id='btnClaimPayrollReports'
+                          size='large'
+                          imageMso='FileDocumentInspect'
+                          label='Payslips, EA &amp; GL'
+                          screentip='Export Payslips, Borang EA/CP8D &amp; SQL Accounting GL Journal'
+                          supertip='Generates printable HTML/PDF monthly payslips, annual LHDN Borang EA (CP8A) / CP8D / Borang E exports, and balanced SQL Accounting GL journal CSV/JSON.'
+                          onAction='OnClaimPayrollReportsClicked' />
                 </group>";
 
     public void OnSplitClaimClicked(IRibbonControl control) =>
@@ -75,11 +82,15 @@ public class RibbonController : ManagerRibbonBase
     public void OnExportClaimPayrollClicked(IRibbonControl control) =>
         ExcelAsyncUtil.QueueAsMacro(() => SheetMapper.RunExportPayrollFiles());
 
+    public void OnClaimPayrollReportsClicked(IRibbonControl control) =>
+        ExcelAsyncUtil.QueueAsMacro(() => PayrollReports.Run());
+
     protected override void RegisterCustomAiCommands() => AiCommandRegistry.RegisterRange(new[]
     {
         AiCommand("claim.split_claim", "Split Claim", "claim", AiCommandTier.Confirm, "Split the selected claim.", ManagerAccessLevel.Edit, () => OnSplitClaimClicked(null!)),
         AiCommand("claim.calculate_payroll", "Calculate Payroll", "claim", AiCommandTier.Confirm, "Calculate a monthly payroll run (Pending Review).", ManagerAccessLevel.Edit, () => OnCalculatePayrollClicked(null!)),
         AiCommand("claim.export_payroll", "Export Payroll Files", "claim", AiCommandTier.Confirm, "Export statutory and bank payroll files for a run.", ManagerAccessLevel.Edit, () => OnExportClaimPayrollClicked(null!)),
+        AiCommand("claim.payroll_reports", "Payroll Reports & GL Export", "claim", AiCommandTier.Confirm, "Generate payslips, Borang EA/CP8D/Borang E exports and a SQL Accounting GL journal (read-only).", ManagerAccessLevel.ReadOnly, () => OnClaimPayrollReportsClicked(null!)),
     });
     protected override string FileTreeManagerKey => "claim";
 

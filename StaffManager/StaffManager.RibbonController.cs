@@ -60,32 +60,6 @@ public class RibbonController : ManagerRibbonBase
                           getScreentip='GetCustomScreentip'
                           getSupertip='GetCustomSupertip'
                           onAction='OnSendTelegramInviteClicked' />
-                </group>
-                <group id='grpStaffPayroll' getLabel='GetCustomLabel'>
-                  <button id='btnRunShadowPayroll'
-                          getEnabled='GetShadowPayrollEnabled'
-                          getLabel='GetCustomLabel'
-                          size='large'
-                          imageMso='Calculator'
-                          getScreentip='GetCustomScreentip'
-                          getSupertip='GetCustomSupertip'
-                          onAction='OnRunShadowPayrollClicked' />
-                  <button id='btnExportPayrollFiles'
-                          getEnabled='GetPayrollExportEnabled'
-                          getLabel='GetCustomLabel'
-                          size='large'
-                          imageMso='ExportTextFile'
-                          getScreentip='GetCustomScreentip'
-                          getSupertip='GetCustomSupertip'
-                          onAction='OnExportPayrollFilesClicked' />
-                  <button id='btnPayrollReports'
-                          getEnabled='GetPayrollExportEnabled'
-                          getLabel='GetCustomLabel'
-                          size='large'
-                          imageMso='FilePrintPreview'
-                          getScreentip='GetCustomScreentip'
-                          getSupertip='GetCustomSupertip'
-                          onAction='OnPayrollReportsClicked' />
                 </group>";
 
     protected override string FileTreeManagerKey => "staff";
@@ -113,29 +87,7 @@ public class RibbonController : ManagerRibbonBase
             () => ExcelAsyncUtil.QueueAsMacro(() => OnPushStaffToTerminalClicked(null!)), requireOnline: true),
         AiCommand("staff.send_telegram_invite", "Send Telegram Invite", "staff", AiCommandTier.HighImpact, "Send Telegram bot invites to the selected staff.", ManagerAccessLevel.Edit,
             () => ExcelAsyncUtil.QueueAsMacro(() => OnSendTelegramInviteClicked(null!)), requireOnline: true),
-        AiCommand("staff.run_shadow_payroll", "Calculate Payroll", "staff", AiCommandTier.HighImpact, "Calculate a monthly payroll run (Pending Review) for a company and month.", ManagerAccessLevel.Edit,
-            () => ExcelAsyncUtil.QueueAsMacro(() => OnRunShadowPayrollClicked(null!)), requireOnline: true),
-        AiCommand("staff.export_payroll_files", "Export Payroll Files", "staff", AiCommandTier.Confirm, "Export KWSP, PERKESO, EIS, HRDF, LHDN and bank IBG files for a selected payroll run (read-only).", ManagerAccessLevel.ReadOnly,
-            () => ExcelAsyncUtil.QueueAsMacro(() => OnExportPayrollFilesClicked(null!)), requireOnline: true),
-        AiCommand("staff.payroll_reports", "Payroll Reports & GL Export", "staff", AiCommandTier.Confirm, "Generate payslips, Borang EA/CP8D/Borang E exports and a SQL Accounting GL journal (read-only).", ManagerAccessLevel.ReadOnly,
-            () => ExcelAsyncUtil.QueueAsMacro(() => OnPayrollReportsClicked(null!)), requireOnline: true),
     });
-
-    public bool GetPayrollExportEnabled(IRibbonControl control) => AuthContext.CanViewSensitive(ManagerKeys.Staff);
-
-    public void OnExportPayrollFilesClicked(IRibbonControl control)
-    {
-        if (!AuthContext.CanViewSensitive(ManagerKeys.Staff)) return;
-        PayrollExports.Run();
-    }
-
-    public void OnPayrollReportsClicked(IRibbonControl control)
-    {
-        if (!AuthContext.CanViewSensitive(ManagerKeys.Staff)) return;
-        PayrollReports.Run();
-    }
-
-    // Payroll ribbon controls resolve via ribbon.custom.<id>.<kind> keys (ManagerRibbonBase.ResolveCustomControlText).
 
     public void OnPushStaffToTerminalClicked(IRibbonControl control)
     {
@@ -147,15 +99,5 @@ public class RibbonController : ManagerRibbonBase
     {
         if (AuthContext.IsCurrentWorkbookReadOnly || !AuthContext.CanEdit(ManagerKeys.Staff)) return;
         TelegramInvite.RunForSelectedStaff();
-    }
-
-    public bool GetShadowPayrollEnabled(IRibbonControl control) =>
-        !AuthContext.IsCurrentWorkbookReadOnly && AuthContext.CanEdit(ManagerKeys.Staff) && AuthContext.CanViewSensitive(ManagerKeys.Staff);
-
-    public void OnRunShadowPayrollClicked(IRibbonControl control)
-    {
-        if (AuthContext.IsCurrentWorkbookReadOnly) return;
-        if (!AuthContext.CanEdit(ManagerKeys.Staff) || !AuthContext.CanViewSensitive(ManagerKeys.Staff)) return;
-        PayrollShadowRun.Run();
     }
 }
