@@ -341,11 +341,22 @@ internal static class ScheduleFilesCoordinator
         try
         {
             if (!TryReadRowAt((object)entriesSheet, sheetRow, out AttendanceEntry entry, out int _, out int _)) return;
+            var (wbName, wsName) = CaptureSheetRef((object)entriesSheet);
             using var overlayPause = LoadingOverlay.Suspend();
             SheetOperations.UnfreezeForModal();
             using var dlg = new AttendanceProofDialog(entry,
-                key => ExcelAsyncUtil.QueueAsMacro(() => Guard(() => WriteProofKeyToRow(entriesSheet, sheetRow, key))),
-                (status, overrideReason) => ExcelAsyncUtil.QueueAsMacro(() => Guard(() => SetRowReviewStatus(entriesSheet, sheetRow, status, overrideReason))));
+                key => ExcelAsyncUtil.QueueAsMacro(() => Guard(() =>
+                {
+                    var ws = TryResolveSheet(wbName, wsName);
+                    if (ws == null) return;
+                    WriteProofKeyToRow(ws, sheetRow, key);
+                })),
+                (status, overrideReason) => ExcelAsyncUtil.QueueAsMacro(() => Guard(() =>
+                {
+                    var ws = TryResolveSheet(wbName, wsName);
+                    if (ws == null) return;
+                    SetRowReviewStatus(ws, sheetRow, status, overrideReason);
+                })));
             dlg.ShowDialog(ExcelOwnerWindow.TryCreate());
         }
         catch (Exception ex)
@@ -358,6 +369,27 @@ internal static class ScheduleFilesCoordinator
     {
         try { a(); }
         catch (Exception ex) { AppLogger.Warn($"[ScheduleFiles] Row write failed: {ex.Message}"); }
+    }
+
+    /// <summary>Reads workbook/sheet names on the Excel UI thread so no COM RCW is captured by a queued macro.</summary>
+    private static (string WorkbookName, string SheetName) CaptureSheetRef(object entriesSheet)
+    {
+        dynamic ws = entriesSheet;
+        return ((string)ws.Parent.Name, (string)ws.Name);
+    }
+
+    /// <summary>Re-resolves a worksheet by name inside a queued macro; returns null if it is no longer open.</summary>
+    private static dynamic? TryResolveSheet(string workbookName, string sheetName)
+    {
+        try
+        {
+            dynamic app = ExcelDnaUtil.Application;
+            return app.Workbooks[workbookName].Worksheets[sheetName];
+        }
+        catch (Exception)
+        {
+            return null;
+        }
     }
 
     internal static void UploadProofForRowInteractive(dynamic entriesSheet, int sheetRow)
@@ -383,7 +415,13 @@ internal static class ScheduleFilesCoordinator
             string key;
             using (LoadingOverlay.BeginScope("Uploading proof...", Path.GetFileName(path)))
                 key = Task.Run(() => UploadManualProofAsync(entry.Date, entry.StaffID, path)).GetAwaiter().GetResult();
-            ExcelAsyncUtil.QueueAsMacro(() => Guard(() => WriteProofKeyToRow(entriesSheet, sheetRow, key)));
+            var (wbName, wsName) = CaptureSheetRef((object)entriesSheet);
+            ExcelAsyncUtil.QueueAsMacro(() => Guard(() =>
+            {
+                var ws = TryResolveSheet(wbName, wsName);
+                if (ws == null) return;
+                WriteProofKeyToRow(ws, sheetRow, key);
+            }));
         }
         catch (Exception ex)
         {
