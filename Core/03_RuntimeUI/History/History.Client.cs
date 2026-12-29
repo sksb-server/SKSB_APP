@@ -21,7 +21,12 @@ public static class HistoryClient
     {
         string url = $"{SKSB_App.Core.Integration.Database.InternalEndpoints.SksbServerBaseUrl("192.168.30.20")}/api/history/cell?tableKey={Uri.EscapeDataString(tableKey)}&rowKey={Uri.EscapeDataString(rowKey)}"
                    + $"&field={Uri.EscapeDataString(field)}&limit={limit}&offset={offset}";
-        using var resp = await _http.GetAsync(url, ct).ConfigureAwait(false);
+        using var req = new HttpRequestMessage(HttpMethod.Get, url);
+        // Older servers ignore unknown headers, so attaching the signature is backward-compatible.
+        string? sigToken = await SKSB_App.Core.Integration.Ai.AiGatekeeperClient.TryGetCurrentSignedTokenAsync(ct).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(sigToken))
+            req.Headers.TryAddWithoutValidation("X-User-Signature", sigToken);
+        using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
         await using var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
         return await JsonSerializer.DeserializeAsync<CellHistoryResponse>(stream, _json, ct).ConfigureAwait(false) ?? new CellHistoryResponse();

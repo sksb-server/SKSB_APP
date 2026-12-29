@@ -1019,6 +1019,21 @@ public static class AuthRepository
         return result;
     }
 
+    /// <summary>Reads access levels and approve flags in a single <c>app.user_permissions</c> query.</summary>
+    private static (Dictionary<string, ManagerAccessLevel> Levels, Dictionary<string, bool> Approve) ReadPermissionsAndApprove(NpgsqlConnection conn, int userId)
+    {
+        var levels = new Dictionary<string, ManagerAccessLevel>(StringComparer.OrdinalIgnoreCase);
+        var approve = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        foreach (var row in conn.Query<UserPermissionRow>(
+            "SELECT manager_key, access_level, can_approve FROM app.user_permissions WHERE user_id = @userId", new { userId }))
+        {
+            string key = row.ManagerKey.Trim().ToLowerInvariant();
+            levels[key] = LevelFromDb(row.AccessLevel);
+            approve[key] = row.CanApprove;
+        }
+        return (levels, approve);
+    }
+
     /// <summary>Upserts access levels; <paramref name="approvePerms"/> (optional) sets <c>can_approve</c> per manager (missing key = false; null = keep existing).</summary>
     public static void SetUserPermissions(int userId, Dictionary<string, ManagerAccessLevel> perms, string updatedBy,
         Dictionary<string, bool>? approvePerms = null)
@@ -1284,9 +1299,10 @@ public static class AuthRepository
         }
 
         using var conn = OpenEnsured();
-        foreach (var kv in ReadPermissions(conn, user.UserId))
+        var (levelRows, approveRows) = ReadPermissionsAndApprove(conn, user.UserId);
+        foreach (var kv in levelRows)
             if (result.ContainsKey(kv.Key)) result[kv.Key] = kv.Value;
-        foreach (var kv in ReadApprovePermissions(conn, user.UserId))
+        foreach (var kv in approveRows)
             if (approvePerms.ContainsKey(kv.Key) && kv.Value) approvePerms[kv.Key] = true;
 
         // Manual delegations
