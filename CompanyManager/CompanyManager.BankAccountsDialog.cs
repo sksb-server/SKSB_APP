@@ -1,5 +1,6 @@
 namespace SKSB_App.CompanyManager;
 
+using SKSB_App.Core.Integration.Files;
 using SKSB_App.Core.Localization;
 using System.Globalization;
 using System.Windows.Forms;
@@ -184,14 +185,49 @@ internal sealed class CompanyBankAccountsDialog : Form
         RefreshGrid();
     }
 
-    private void AttachProof()
+    private async void AttachProof()
     {
         if (!_canEdit || Selected() is not { } a) return;
         using var ofd = new OpenFileDialog { Title = Loc.T("company.bankAccounts.proofDialogTitle"), CheckFileExists = true };
         if (ofd.ShowDialog(this) != DialogResult.OK) return;
-        a.ProofFilePath = ofd.FileName;
-        Touch(a);
-        RefreshGrid();
+
+        string localPath = ofd.FileName;
+        string fileName = Path.GetFileName(localPath);
+        string targetFolder = $"Companies/{_companyId}/BankProofs";
+        Cursor oldCursor = Cursor;
+        Cursor = Cursors.WaitCursor;
+        Enabled = false;
+        try
+        {
+            var resp = await FileTreeClient.UploadFilesAsync(
+                "company",
+                new[] { (localPath, fileName) },
+                targetFolder: targetFolder,
+                autoEvaluate: false);
+            if (IsDisposed) return;
+
+            var uploaded = resp.Items.FirstOrDefault();
+            if (uploaded != null && !string.IsNullOrWhiteSpace(uploaded.RelativePath))
+            {
+                a.ProofFilePath = uploaded.RelativePath;
+                Touch(a);
+                RefreshGrid();
+            }
+            else
+            {
+                string reason = resp.Failures.FirstOrDefault()?.Reason ?? "Upload failed.";
+                MessageBox.Show(this, reason, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+        catch (Exception ex)
+        {
+            if (!IsDisposed)
+                MessageBox.Show(this, ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            if (!IsDisposed) { Enabled = true; Cursor = oldCursor; }
+        }
     }
 
     private void Review(string status)

@@ -8,10 +8,10 @@ public sealed class SqlPayOptions
 {
     public string Host { get; set; } = "localhost";
     public int Port { get; set; } = 3050;
-    public string Username { get; set; } = "SYSDBA";
-    public string Password { get; set; } = "masterkey";
-    public string ProdDatabase { get; set; } = @"C:\eStream\SQL Payroll\DB\PAY-0002.FDB";
-    public string DebugDatabase { get; set; } = @"C:\eStream\SQL Payroll\DB\PAY-DEBUG.FDB";
+    public string Username { get; set; } = string.Empty;
+    public string Password { get; set; } = string.Empty;
+    public string ProdDatabase { get; set; } = string.Empty;
+    public string DebugDatabase { get; set; } = string.Empty;
 }
 
 public sealed record PayrollPendingWageRow(string Employee, string Project, string Code, string Description, decimal WorkUnit, decimal Rate, decimal Amount);
@@ -39,6 +39,8 @@ public sealed class SqlPayFirebirdWriter(SqlPayOptions cfg)
         var dbPath = env == "debug" ? cfg.DebugDatabase : cfg.ProdDatabase;
         if (string.IsNullOrWhiteSpace(dbPath))
             throw new ArgumentException($"SQL Payroll database path for '{env}' is not configured.");
+        if (string.IsNullOrWhiteSpace(cfg.Username) || string.IsNullOrWhiteSpace(cfg.Password))
+            throw new InvalidOperationException("SQL Payroll Firebird credentials (SqlPayroll:Username / SqlPayroll:Password) are not configured in appsettings.json.");
 
         var cs = new FbConnectionStringBuilder
         {
