@@ -123,6 +123,7 @@ ON CONFLICT (fact_key) DO UPDATE SET fact_value = EXCLUDED.fact_value, category 
     public static void SaveBotNotificationPrefs(long staffId, IEnumerable<BotNotifPrefRow> rows)
     {
         using var conn = Open();
+        using var tx = conn.BeginTransaction();
         foreach (var r in rows)
         {
             TimeSpan? t = TimeSpan.TryParse(r.CustomTime?.Trim(), out var ts) ? ts : null;
@@ -130,8 +131,9 @@ ON CONFLICT (fact_key) DO UPDATE SET fact_value = EXCLUDED.fact_value, category 
 VALUES (@sid, @cat, @en, @t, @dm, CURRENT_TIMESTAMP)
 ON CONFLICT (staff_id, category) DO UPDATE SET enabled = EXCLUDED.enabled, custom_time = EXCLUDED.custom_time,
     delay_minutes = EXCLUDED.delay_minutes, updated_at = CURRENT_TIMESTAMP",
-                new { sid = staffId, cat = r.Category, en = r.Enabled, t, dm = r.DelayMinutes });
+                new { sid = staffId, cat = r.Category, en = r.Enabled, t, dm = r.DelayMinutes }, transaction: tx);
         }
+        tx.Commit();
     }
 
     public static void ResetBotNotificationPrefs(long staffId)

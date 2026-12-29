@@ -725,6 +725,12 @@ public class PortalForm : Form
         _taskbarBadge?.Dispose();
         _taskbarBadge = null;
         _bellToolTip.Dispose();
+        _toolsMenu?.Dispose();
+        _toolsMenu = null!;
+        _avatarToolTip?.Dispose();
+        _avatarToolTip = null!;
+        _avatarImage?.Dispose();
+        _avatarImage = null;
         if (_languageChangedHandler != null)
         {
             Loc.LanguageChanged -= _languageChangedHandler;
