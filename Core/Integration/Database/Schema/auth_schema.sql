@@ -20,10 +20,12 @@ CREATE TABLE IF NOT EXISTS app.users (
     created_at           TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at           TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     last_login_at        TIMESTAMPTZ NULL,
-    avatar_png           BYTEA NULL
+    avatar_png           BYTEA NULL,
+    password_expires_at  TIMESTAMPTZ NULL
 );
 
 ALTER TABLE app.users ADD COLUMN IF NOT EXISTS avatar_png BYTEA NULL;
+ALTER TABLE app.users ADD COLUMN IF NOT EXISTS password_expires_at TIMESTAMPTZ NULL;
 
 CREATE TABLE IF NOT EXISTS app.user_permissions (
     user_id      INTEGER NOT NULL REFERENCES app.users(user_id) ON DELETE CASCADE,

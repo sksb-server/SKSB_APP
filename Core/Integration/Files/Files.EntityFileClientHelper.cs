@@ -16,7 +16,7 @@ internal static class EntityFileHttp
     internal static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
 
     /// <summary>Base URL of a file-vault route, e.g. <c>staff-files</c> -> <c>http://host:5000/api/staff-files</c>.</summary>
-    internal static string BaseUrl(string route) => $"http://{PostgreSqlService.ActiveHost}:5000/api/{route}";
+    internal static string BaseUrl(string route) => $"{InternalEndpoints.SksbServerBaseUrl()}/api/{route}";
 
     internal static HttpRequestMessage NewRequest(HttpMethod method, string url)
     {

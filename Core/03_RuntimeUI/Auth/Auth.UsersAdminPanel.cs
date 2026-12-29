@@ -210,7 +210,7 @@ public sealed class UsersAdminPanel : UserControl
         var pwdGroup = MakeGroup("Set / Reset Password");
         var pwdTbl = NewInnerTable();
         _lblPwdStatus = new Label { AutoSize = true, MaximumSize = new Size(460, 0), ForeColor = Slate500 };
-        _btnClearPwd = MakeButton("Clear Password (Self-Setup)", false);
+        _btnClearPwd = MakeButton("Reset (Temp Password)", false);
         _btnClearPwd.Click += (s, e) => ClearPassword();
         AddRow(pwdTbl, "", _lblPwdStatus);
         AddRow(pwdTbl, "New Password", _txtNewPwd);
@@ -798,11 +798,11 @@ public sealed class UsersAdminPanel : UserControl
 
         _btnDelete.Enabled = saved && _current!.UserId != AuthContext.CurrentSession?.UserId;
         bool hasPwd = u != null && !string.IsNullOrEmpty(u.PasswordHash);
-        _btnClearPwd.Enabled = saved && !u!.IsAdmin && hasPwd;
+        _btnClearPwd.Enabled = saved && !u!.IsAdmin;
         if (u == null) { _lblPwdStatus.Text = string.Empty; }
         else if (u.UserId <= 0)
         {
-            _lblPwdStatus.Text = "New user — will set their own password on first login.";
+            _lblPwdStatus.Text = "New user — set a password or issue a temp password after saving.";
             _lblPwdStatus.ForeColor = Slate500;
         }
         else if (u.IsAdmin && !hasPwd)
@@ -812,7 +812,12 @@ public sealed class UsersAdminPanel : UserControl
         }
         else if (!hasPwd)
         {
-            _lblPwdStatus.Text = "Status: No password set — user will create one on next login.";
+            _lblPwdStatus.Text = "Status: No password set — login disabled until a password or temp password is issued.";
+            _lblPwdStatus.ForeColor = Color.FromArgb(180, 83, 9);
+        }
+        else if (u.PasswordExpiresAt.HasValue)
+        {
+            _lblPwdStatus.Text = $"Status: Temporary password set (expires {u.PasswordExpiresAt.Value.ToLocalTime():yyyy-MM-dd HH:mm}).";
             _lblPwdStatus.ForeColor = Color.FromArgb(180, 83, 9);
         }
         else
@@ -822,9 +827,8 @@ public sealed class UsersAdminPanel : UserControl
         }
         _tip.SetToolTip(_btnClearPwd, u == null ? "" :
             u.IsAdmin ? "Admin accounts always require a password." :
-            u.UserId <= 0 ? "New non-admin users start without a password and set their own on first login." :
-            !hasPwd ? "Password is already cleared — user will set a new one on next login." :
-            "Clears the current password so the user can sign in without a password and set a new one on next login.");
+            u.UserId <= 0 ? "Save the user first, then issue a temporary password." :
+            "Issues a one-time temporary password valid for 24 hours. The previous password stops working immediately.");
 
         _txtUsername.Text = u?.Username ?? string.Empty;
         _txtDisplay.Text = u?.DisplayName ?? string.Empty;
@@ -1465,22 +1469,42 @@ public sealed class UsersAdminPanel : UserControl
 
     private void ClearPassword()
     {
-        if (_current == null || _current.UserId <= 0 || _current.IsAdmin || string.IsNullOrEmpty(_current.PasswordHash)) return;
+        if (_current == null || _current.UserId <= 0 || _current.IsAdmin) return;
         string username = _current.Username;
-        if (MessageBox.Show(this, $"Clear password for '{username}'?\n\nThey will be able to sign in without a password and will be prompted to set a new password on next login.",
-                "Reset Password for Self-Setup", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+        if (MessageBox.Show(this, $"Issue a 24-hour temporary password for '{username}'?\n\nTheir previous password will stop working immediately, and they must choose a new password on next login.",
+                "Reset (Temp Password)", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
             return;
         try
         {
-            if (!AuthRepository.ClearPassword(_current.UserId))
+            if (!AuthRepository.IssueTemporaryPassword(_current.UserId, out string tempPwd))
                 throw new InvalidOperationException("User not found or is an admin.");
+            ShowTempPasswordDialog(username, tempPwd);
             RefreshData();
-            SetStatus($"Password cleared for '{username}'. They will set a new password on next login.", false);
+            SetStatus($"Temporary password issued for '{username}' (valid for 24h).", false);
         }
         catch (Exception ex)
         {
-            SetStatus("Clear password failed: " + ex.Message, true);
+            SetStatus("Temp password failed: " + ex.Message, true);
         }
+    }
+
+    private void ShowTempPasswordDialog(string username, string tempPwd)
+    {
+        using var dlg = new Form
+        {
+            Text = "Temporary Password", StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
+            ShowInTaskbar = false, ClientSize = new Size(380, 170)
+        };
+        var lblUser = new Label { Text = $"User: {username}", AutoSize = true, Location = new Point(16, 16) };
+        var txt = new TextBox { Text = tempPwd, ReadOnly = true, Location = new Point(16, 44), Width = 348, Font = new Font("Consolas", 12f) };
+        var lblNote = new Label { Text = "Expires in 24 hours. Shown once.", AutoSize = true, Location = new Point(16, 82), ForeColor = Color.FromArgb(180, 83, 9) };
+        var btnCopy = new Button { Text = "Copy Password", Location = new Point(16, 120), Size = new Size(120, 30) };
+        var btnOk = new Button { Text = "OK", Location = new Point(264, 120), Size = new Size(100, 30), DialogResult = DialogResult.OK };
+        btnCopy.Click += (s, e) => { try { Clipboard.SetText(tempPwd); } catch { } };
+        dlg.Controls.AddRange(new Control[] { lblUser, txt, lblNote, btnCopy, btnOk });
+        dlg.AcceptButton = btnOk;
+        dlg.ShowDialog(this);
     }
 }
 #endif

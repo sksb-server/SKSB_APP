@@ -97,11 +97,19 @@ public static class AuthRepository
         catch (PostgresException) { }
             if (conn.ExecuteScalar<int?>("SELECT 1 FROM app.users WHERE username = 'he'") == null)
             {
-                conn.Execute(@"
-                    INSERT INTO app.users (username, display_name, password_hash, is_admin, is_active)
-                    VALUES ('he', 'He', @h, TRUE, TRUE)
-                    ON CONFLICT (username) DO NOTHING",
-                    new { h = PasswordHasher.HashPassword("sksb7811") });
+                string? bootstrapPwd = Environment.GetEnvironmentVariable("SKSB_BOOTSTRAP_ADMIN_PASSWORD");
+                if (!string.IsNullOrWhiteSpace(bootstrapPwd))
+                {
+                    conn.Execute(@"
+                        INSERT INTO app.users (username, display_name, password_hash, is_admin, is_active, must_change_password)
+                        VALUES ('he', 'He', @h, TRUE, TRUE, TRUE)
+                        ON CONFLICT (username) DO NOTHING",
+                        new { h = PasswordHasher.HashPassword(bootstrapPwd) });
+                }
+                else
+                {
+                    System.Diagnostics.Debug.WriteLine("[Auth] Admin account 'he' is absent. SKSB_BOOTSTRAP_ADMIN_PASSWORD is required to bootstrap the initial admin account; skipping seed.");
+                }
             }
             _schemaEnsured = true;
         }
@@ -122,7 +130,7 @@ public static class AuthRepository
         COALESCE(NULLIF(TRIM(s.nickname), ''), NULLIF(TRIM(s.short_name), ''), u.display_name) AS display_name,
         COALESCE(NULLIF(TRIM(s.email), ''), u.email) AS email,
         u.email_notify_mode, u.fallback_managers, u.password_hash, u.is_admin, u.is_active, u.erp_username,
-        u.must_change_password, u.created_at, u.updated_at, u.last_login_at, u.preferred_language, u.project_focus::text AS project_focus_json";
+        u.must_change_password, u.password_expires_at, u.created_at, u.updated_at, u.last_login_at, u.preferred_language, u.project_focus::text AS project_focus_json";
 
     public static bool HasAnyAdminUser()
     {
@@ -202,20 +210,34 @@ public static class AuthRepository
     public static void SetPassword(int userId, string newPassword, bool mustChangePassword)
     {
         using var conn = OpenEnsured();
-        conn.Execute(@"UPDATE app.users SET password_hash = @h, must_change_password = @m, updated_at = CURRENT_TIMESTAMP
+        conn.Execute(@"UPDATE app.users SET password_hash = @h, must_change_password = @m, password_expires_at = NULL, updated_at = CURRENT_TIMESTAMP
                        WHERE user_id = @userId",
             new { h = PasswordHasher.HashPassword(newPassword), m = mustChangePassword, userId });
     }
 
-    public static bool ClearPassword(int userId)
+    private const string TempPasswordAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
+
+    /// <summary>Issues a one-time temporary password (non-admin only) that expires after <paramref name="expiryHours"/>.</summary>
+    public static bool IssueTemporaryPassword(int userId, out string tempPassword, int expiryHours = 24)
     {
+        expiryHours = Math.Clamp(expiryHours, 1, 168);
+        var chars = new char[12];
+        for (int i = 0; i < chars.Length; i++)
+            chars[i] = TempPasswordAlphabet[System.Security.Cryptography.RandomNumberGenerator.GetInt32(TempPasswordAlphabet.Length)];
+        string pwd = new string(chars);
         using var conn = OpenEnsured();
-        string? uname = conn.ExecuteScalar<string?>(@"UPDATE app.users SET password_hash = NULL, must_change_password = TRUE, updated_at = CURRENT_TIMESTAMP
-                       WHERE user_id = @userId AND NOT is_admin RETURNING username", new { userId });
-        if (uname == null) return false;
-        LogAuditEvent("password_cleared", uname, false, null);
+        string? uname = conn.ExecuteScalar<string?>(@"UPDATE app.users SET password_hash = @h, must_change_password = TRUE,
+                       password_expires_at = CURRENT_TIMESTAMP + make_interval(hours => @hours), updated_at = CURRENT_TIMESTAMP
+                       WHERE user_id = @userId AND NOT is_admin RETURNING username",
+            new { h = PasswordHasher.HashPassword(pwd), hours = expiryHours, userId });
+        if (uname == null) { tempPassword = string.Empty; return false; }
+        tempPassword = pwd;
+        LogAuditEvent("temp_password_issued", uname, false, null);
         return true;
     }
+
+    public static bool IsPasswordExpired(DateTime? expiresAtUtc, DateTime nowUtc)
+        => expiresAtUtc.HasValue && expiresAtUtc.Value.ToUniversalTime() <= nowUtc;
 
     public static bool DeleteUser(int userId, out string error)
     {
@@ -1521,15 +1543,18 @@ public static class AuthRepository
             RegisterCurrentDeviceSafe();
             var user = GetUserByUsername(username);
             string uname = (username ?? string.Empty).Trim();
-            bool hasNoPassword = user != null && string.IsNullOrEmpty(user.PasswordHash);
             bool credentialsOk = user != null && user.IsActive
-                && (hasNoPassword
-                    ? !user.IsAdmin
-                    : PasswordHasher.VerifyPassword(password, user.PasswordHash));
+                && !string.IsNullOrEmpty(user.PasswordHash)
+                && PasswordHasher.VerifyPassword(password, user.PasswordHash);
             if (user == null || !credentialsOk)
             {
                 LogAuditEvent("login_failed", uname, isSwitchUser, defaultUsername);
                 return AuthLoginResult.Fail("Invalid username or password.");
+            }
+            if (IsPasswordExpired(user.PasswordExpiresAt, DateTime.UtcNow))
+            {
+                LogAuditEvent("login_failed_expired_temp_password", uname, isSwitchUser, defaultUsername);
+                return AuthLoginResult.Fail("Temporary password has expired. Please ask an admin to reset it.");
             }
             string machineGuid = MachineIdentity.GetMachineGuid();
             if (rememberOnThisPc && !user.IsAdmin && machineGuid.Length > 0)
@@ -1547,7 +1572,7 @@ public static class AuthRepository
 
             var session = BuildSession(user, isSwitchUser, defaultUsername);
             AuthSessionStore.RecordDailyPasswordAuth(machineGuid, user.UserId);
-            return new AuthLoginResult { Success = true, Session = session, MustChangePassword = hasNoPassword || user.MustChangePassword };
+            return new AuthLoginResult { Success = true, Session = session, MustChangePassword = user.MustChangePassword };
         }
         catch (Exception ex) when (ServerEnvironment.IsConnectionException(ex))
         {

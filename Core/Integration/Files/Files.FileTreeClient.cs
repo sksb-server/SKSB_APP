@@ -12,7 +12,7 @@ public static class FileTreeClient
     private static readonly HttpClient _http = new() { Timeout = TimeSpan.FromMinutes(5) };
     private static readonly JsonSerializerOptions _json = new() { PropertyNameCaseInsensitive = true };
 
-    private static string BaseUrl => $"http://{PostgreSqlService.ActiveHost}:5000/api/file-tree";
+    private static string BaseUrl => $"{InternalEndpoints.SksbServerBaseUrl()}/api/file-tree";
 
     private static HttpRequestMessage NewRequest(HttpMethod method, string url)
     {

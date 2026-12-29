@@ -41,7 +41,7 @@ public static class PortalSyncClient
     private static readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(15) };
     private static readonly JsonSerializerOptions _json = new() { PropertyNameCaseInsensitive = true };
 
-    private static string BaseUrl => $"http://{PostgreSqlService.ActiveHost}:5000/api/portal-sync";
+    private static string BaseUrl => $"{InternalEndpoints.SksbServerBaseUrl()}/api/portal-sync";
 
     private static HttpRequestMessage NewRequest(HttpMethod method, string url)
     {

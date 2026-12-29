@@ -90,6 +90,7 @@ public sealed class UserAccount
     public bool IsActive { get; set; } = true;
     public string? ErpUsername { get; set; }
     public bool MustChangePassword { get; set; }
+    public DateTime? PasswordExpiresAt { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
     public DateTime? LastLoginAt { get; set; }

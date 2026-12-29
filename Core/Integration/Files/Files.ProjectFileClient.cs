@@ -104,7 +104,7 @@ public static class ProjectFileClient
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(TimeSpan.FromSeconds(8));
-            var url = $"http://{PostgreSqlService.ActiveHost}:5000/api/projects/{Uri.EscapeDataString(projectCode.Trim())}/re-evaluate-status";
+            var url = $"{InternalEndpoints.SksbServerBaseUrl()}/api/projects/{Uri.EscapeDataString(projectCode.Trim())}/re-evaluate-status";
             using var req = NewRequest(HttpMethod.Post, url);
             req.Content = new StringContent(JsonSerializer.Serialize(new { clearManualCancel }), System.Text.Encoding.UTF8, "application/json");
             using var resp = await _http.SendAsync(req, cts.Token).ConfigureAwait(false);

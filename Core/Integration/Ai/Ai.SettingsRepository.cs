@@ -258,7 +258,7 @@ public static class AiSettingsRepository
         if (token.Length == 0)
             token = (Environment.GetEnvironmentVariable("GATEKEEPER_SERVICE_TOKEN") ?? string.Empty).Trim();
 
-        var result = (url.TrimEnd('/'), token);
+        var result = (InternalEndpoints.UpgradeUrlIfTrusted(url.TrimEnd('/')), token);
         if (fromDb || token.Length > 0)
         {
             lock (_cacheLock) _cachedGatekeeper = result;
@@ -317,7 +317,7 @@ public static class AiSettingsRepository
         if (token.Length == 0)
             token = GetGatekeeperConfig().ServiceToken;
 
-        var result = (url.TrimEnd('/'), token);
+        var result = (InternalEndpoints.UpgradeUrlIfTrusted(url.TrimEnd('/')), token);
         if (fromDb || token.Length > 0)
         {
             lock (_cacheLock) _cachedAiService = result;

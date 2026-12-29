@@ -104,7 +104,7 @@ public static class ClientVersionGuard
         try
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(TimeoutSeconds));
-            string json = Http.GetStringAsync(UpdateVersionUrl, cts.Token).GetAwaiter().GetResult();
+            string json = Http.GetStringAsync(InternalEndpoints.UpgradeUrlIfTrusted(UpdateVersionUrl), cts.Token).GetAwaiter().GetResult();
             using var doc = JsonDocument.Parse(json);
             if (doc.RootElement.TryGetProperty("version", out var v) && v.ValueKind == JsonValueKind.String)
                 return NormalizeVersion(v.GetString());
@@ -119,7 +119,7 @@ public static class ClientVersionGuard
         try
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(TimeoutSeconds));
-            string json = Http.GetStringAsync(UpdateReleaseNotesUrl, cts.Token).GetAwaiter().GetResult();
+            string json = Http.GetStringAsync(InternalEndpoints.UpgradeUrlIfTrusted(UpdateReleaseNotesUrl), cts.Token).GetAwaiter().GetResult();
             return string.IsNullOrWhiteSpace(json) ? null : json;
         }
         catch (Exception ex) { AppLogger.Warn($"[ClientVersionGuard] Release notes unavailable: {ex.Message}"); }

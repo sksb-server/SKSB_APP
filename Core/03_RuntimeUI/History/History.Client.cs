@@ -11,11 +11,7 @@ public static class HistoryClient
     // NOTE: No "X-SKSB-Env" header is sent on purpose (server defaults to the "app" schema). The history index is
     // only populated for the "app" (public.*) tables; the "debug" manifest has no snapshots, so forcing
     // "X-SKSB-Env: debug" in DEBUG builds would show an empty history.
-    private static readonly HttpClient _http = new()
-    {
-        BaseAddress = new Uri("http://192.168.30.20:5000/api/history/"),
-        Timeout = TimeSpan.FromSeconds(10)
-    };
+    private static readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(10) };
 
     private static readonly JsonSerializerOptions _json = new() { PropertyNameCaseInsensitive = true };
 
@@ -23,7 +19,7 @@ public static class HistoryClient
     public static async Task<CellHistoryResponse> GetCellHistoryAsync(
         string tableKey, string rowKey, string field, int limit, int offset, CancellationToken ct)
     {
-        string url = $"cell?tableKey={Uri.EscapeDataString(tableKey)}&rowKey={Uri.EscapeDataString(rowKey)}"
+        string url = $"{SKSB_App.Core.Integration.Database.InternalEndpoints.SksbServerBaseUrl("192.168.30.20")}/api/history/cell?tableKey={Uri.EscapeDataString(tableKey)}&rowKey={Uri.EscapeDataString(rowKey)}"
                    + $"&field={Uri.EscapeDataString(field)}&limit={limit}&offset={offset}";
         using var resp = await _http.GetAsync(url, ct).ConfigureAwait(false);
         resp.EnsureSuccessStatusCode();
