@@ -1,6 +1,8 @@
 namespace SKSB_App.InventoryManager;
 
+using SKSB_App.Core.Localization;
 using System.Globalization;
+using static SKSB_App.InventoryManager.InventoryJsonHelpers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -16,7 +18,7 @@ using SKSB_App.Core.Integration.Files;
 // =========================================================================
 internal static class InventoryPhotoEvaluator
 {
-    private const string Title = "AI Photo Evaluation";
+    private static string Title => Loc.T("inventory.photoEval.title");
     private static readonly string[] ImageExts = { ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp" };
     private static readonly string[] LocationHeaders = { "Storage Room", "Shelf", "Row", "Col" };
 
@@ -36,7 +38,7 @@ internal static class InventoryPhotoEvaluator
             || (file.ContentType ?? string.Empty).StartsWith("image/", StringComparison.OrdinalIgnoreCase);
         if (!isImage)
         {
-            MessageBox.Show("Only image files (JPG, PNG, WEBP, GIF, BMP) are supported for AI photo evaluation.\nPDFs and other documents cannot be analyzed here.",
+            MessageBox.Show(Loc.T("inventory.photoEval.imagesOnly"),
                 Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
@@ -44,7 +46,7 @@ internal static class InventoryPhotoEvaluator
         var (apiKey, primary) = AiSettingsRepository.GetGeminiConfig();
         if (string.IsNullOrWhiteSpace(apiKey))
         {
-            MessageBox.Show("The Gemini API key is not configured. Please set it in AI Settings first.", Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(Loc.T("inventory.photoEval.noApiKey"), Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
         var models = new[] { primary }.Concat(AiSettingsRepository.GetGeminiFallbackModels())
@@ -54,7 +56,7 @@ internal static class InventoryPhotoEvaluator
         try { sig = AiUserSignature.RequireCurrent(); }
         catch (Exception)
         {
-            MessageBox.Show("Please sign in before using AI evaluation.", Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(Loc.T("inventory.photoEval.signIn"), Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
 
@@ -69,7 +71,7 @@ internal static class InventoryPhotoEvaluator
         try
         {
             Cursor.Current = Cursors.WaitCursor;
-            try { xlApp.StatusBar = "Analyzing photo with AI..."; } catch { }
+            try { xlApp.StatusBar = Loc.T("inventory.photoEval.analyzing"); } catch { }
 
             using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(3));
             var ct = cts.Token;
@@ -96,7 +98,7 @@ internal static class InventoryPhotoEvaluator
             var root = ex is AggregateException ae ? ae.GetBaseException() : ex;
             AppLogger.Warn($"[InventoryPhotoEvaluator] Analyze failed for file {file.FileId}: {root.Message}");
             Cursor.Current = oldCursor;
-            MessageBox.Show($"AI photo evaluation failed:\n{root.Message}", Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(Loc.T("inventory.photoEval.failed", root.Message), Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
         finally
@@ -112,28 +114,28 @@ internal static class InventoryPhotoEvaluator
             var r = doc.RootElement;
             var sugg = new[] { Str(r, "suggested_storage_room"), Str(r, "suggested_shelf_code"), Str(r, "suggested_shelf_row"), Str(r, "suggested_shelf_col") }
                 .Select(s => GeminiClient.SanitizeExcelText(s.Trim())).ToArray();
-            double conf = Num(r, "confidence");
+            double conf = NumDouble(r, "confidence");
             if (conf <= 1.0) conf *= 100.0;
             string count = r.TryGetProperty("estimated_count", out var ec) && ec.ValueKind == JsonValueKind.Number && ec.TryGetDouble(out var cd)
-                ? cd.ToString("0.##", CultureInfo.InvariantCulture) : "n/a";
+                ? cd.ToString("0.##", CultureInfo.InvariantCulture) : Loc.T("inventory.photoEval.na");
             bool match = r.TryGetProperty("matches_record", out var m) && m.ValueKind == JsonValueKind.True;
 
             var sb = new StringBuilder();
-            sb.AppendLine($"File: {name}");
-            sb.AppendLine($"Entity: {entityType} {entityId}");
-            sb.AppendLine($"Match: {(match ? "Appears to MATCH the record" : "Does NOT clearly match the record")}");
-            sb.AppendLine($"Confidence: {conf:0}%");
-            sb.AppendLine($"Detected: {Str(r, "detected_label")}");
-            sb.AppendLine($"Estimated count: {count}");
-            sb.AppendLine($"Notes: {Str(r, "notes")}");
+            sb.AppendLine(Loc.T("inventory.photoEval.res.file", name));
+            sb.AppendLine(Loc.T("inventory.photoEval.res.entity", entityType, entityId));
+            sb.AppendLine(Loc.T("inventory.photoEval.res.match", match ? Loc.T("inventory.photoEval.res.matchYes") : Loc.T("inventory.photoEval.res.matchNo")));
+            sb.AppendLine(Loc.T("inventory.photoEval.res.confidence", conf.ToString("0", CultureInfo.InvariantCulture)));
+            sb.AppendLine(Loc.T("inventory.photoEval.res.detected", Str(r, "detected_label")));
+            sb.AppendLine(Loc.T("inventory.photoEval.res.count", count));
+            sb.AppendLine(Loc.T("inventory.photoEval.res.notes", Str(r, "notes")));
             bool anySugg = sugg.Any(s => s.Length > 0);
             if (anySugg)
             {
-                sb.AppendLine().AppendLine("Suggested Bin Location:");
+                sb.AppendLine().AppendLine(Loc.T("inventory.photoEval.res.suggested"));
                 for (int i = 0; i < LocationHeaders.Length; i++)
                     if (sugg[i].Length > 0) sb.AppendLine($"  {LocationHeaders[i]}: {sugg[i]}");
             }
-            sb.AppendLine().Append("AI output is advisory. Review before saving.");
+            sb.AppendLine().Append(Loc.T("inventory.photoEval.res.advisory"));
 
             bool canFill = anySugg && (entityType == InventoryFileEntityType.Item || entityType == InventoryFileEntityType.Tool);
             ShowResults(sb.ToString(), canFill, () => FillLocation(sheetName, row, sugg));
@@ -141,7 +143,7 @@ internal static class InventoryPhotoEvaluator
         catch (Exception ex)
         {
             AppLogger.Warn($"[InventoryPhotoEvaluator] Parse failed for file {file.FileId}: {ex.Message}");
-            MessageBox.Show("The AI returned an unreadable response. Please try again.", Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(Loc.T("inventory.photoEval.unreadable"), Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 
@@ -201,11 +203,11 @@ internal static class InventoryPhotoEvaluator
             Left = 10, Top = 10, Width = 500, Height = 300, Multiline = true, ReadOnly = true,
             ScrollBars = ScrollBars.Vertical, Text = text.Replace("\r\n", "\n").Replace("\n", "\r\n")
         };
-        var close = new Button { Text = "Close", Left = 405, Top = 320, Width = 105, Height = 28, DialogResult = DialogResult.Cancel };
+        var close = new Button { Text = Loc.T("inventory.files.btn.close"), Left = 405, Top = 320, Width = 105, Height = 28, DialogResult = DialogResult.Cancel };
         form.Controls.Add(box);
         if (canFill)
         {
-            var btn = new Button { Text = "Fill Suggested Location", Left = 10, Top = 320, Width = 180, Height = 28 };
+            var btn = new Button { Text = Loc.T("inventory.photoEval.btn.fill"), Left = 10, Top = 320, Width = 180, Height = 28 };
             btn.Click += (_, _) => { fill(); };
             form.Controls.Add(btn);
         }
@@ -251,14 +253,14 @@ internal static class InventoryPhotoEvaluator
                 break;
             }
             MessageBox.Show(written > 0
-                    ? $"Filled {written} location field(s) on the sheet as a DRAFT. Review them, then use Save Inventory."
-                    : "No matching location columns were found for this row.",
+                    ? Loc.T("inventory.photoEval.filled", written)
+                    : Loc.T("inventory.photoEval.noColumns"),
                 Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         catch (Exception ex)
         {
             AppLogger.Warn($"[InventoryPhotoEvaluator] Fill location failed: {ex.Message}");
-            MessageBox.Show($"Could not fill the location:\n{ex.Message}", Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(Loc.T("inventory.photoEval.fillFailed", ex.Message), Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 
@@ -276,28 +278,5 @@ internal static class InventoryPhotoEvaluator
         }
         return !string.IsNullOrWhiteSpace(contentType) && contentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
             ? contentType : "image/jpeg";
-    }
-
-    private static string StripFences(string s)
-    {
-        s = (s ?? string.Empty).Trim();
-        if (s.StartsWith("```"))
-        {
-            int nl = s.IndexOf('\n');
-            if (nl >= 0) s = s[(nl + 1)..];
-            int end = s.LastIndexOf("```", StringComparison.Ordinal);
-            if (end >= 0) s = s[..end];
-        }
-        return s.Trim();
-    }
-
-    private static string Str(JsonElement e, string name) =>
-        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? string.Empty : string.Empty;
-
-    private static double Num(JsonElement e, string name)
-    {
-        if (e.ValueKind != JsonValueKind.Object || !e.TryGetProperty(name, out var v)) return 0;
-        if (v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out var n)) return n;
-        return v.ValueKind == JsonValueKind.String && double.TryParse(v.GetString(), NumberStyles.Any, CultureInfo.InvariantCulture, out var m) ? m : 0;
     }
 }

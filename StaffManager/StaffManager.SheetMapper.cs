@@ -1,6 +1,7 @@
 namespace SKSB_App.StaffManager;
 
 using ExcelDna.Integration;
+using SKSB_App.Core.Localization;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.RuntimeUI.DropDown;
@@ -799,7 +800,7 @@ public static partial class SheetMapper
         catch (Exception ex)
         {
             if (showDialogIfFailed)
-                System.Windows.Forms.MessageBox.Show($"Failed populating skill license types: {ex.Message}");
+                System.Windows.Forms.MessageBox.Show(Loc.T("staff.sheet.skillTypesFailed", ex.Message));
         }
     }
 
@@ -1013,7 +1014,7 @@ public static partial class SheetMapper
         catch (Exception ex)
         {
             if (showDialogIfFailed)
-                System.Windows.Forms.MessageBox.Show($"Failed populating allowance types: {ex.Message}");
+                System.Windows.Forms.MessageBox.Show(Loc.T("staff.sheet.allowanceTypesFailed", ex.Message));
         }
     }
 

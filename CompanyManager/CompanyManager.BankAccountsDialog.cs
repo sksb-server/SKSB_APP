@@ -1,5 +1,6 @@
 namespace SKSB_App.CompanyManager;
 
+using SKSB_App.Core.Localization;
 using System.Globalization;
 using System.Windows.Forms;
 using SKSB_App.Core.Types;
@@ -30,7 +31,7 @@ internal sealed class CompanyBankAccountsDialog : Form
         _user = currentUser ?? string.Empty;
         _accounts = accounts.Where(a => a.CompanyID == companyId).Select(a => a with { }).ToList();
 
-        Text = $"Bank Accounts - {companyName} (#{companyId.ToString(CultureInfo.InvariantCulture)})";
+        Text = Loc.T("company.bankAccounts.title", companyName, companyId.ToString(CultureInfo.InvariantCulture));
         StartPosition = FormStartPosition.CenterScreen;
         FormBorderStyle = FormBorderStyle.Sizable;
         MinimizeBox = false;
@@ -64,8 +65,8 @@ internal sealed class CompanyBankAccountsDialog : Form
         _grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.AllCells;
         _grid.BackgroundColor = SystemColors.Window;
         _grid.BorderStyle = BorderStyle.None;
-        foreach (var h in new[] { "Source", "ERP Code", "Bank", "Account No", "Account Name", "Primary", "Review Status", "Proof File", "Active" })
-            _grid.Columns.Add(h, h);
+        foreach (var (name, key) in new[] { ("Source", "source"), ("ERP Code", "erpCode"), ("Bank", "bank"), ("Account No", "accountNo"), ("Account Name", "accountName"), ("Primary", "primary"), ("Review Status", "reviewStatus"), ("Proof File", "proofFile"), ("Active", "active") })
+            _grid.Columns.Add(name, Loc.T("company.bankAccounts.col." + key));
         _grid.Columns["Proof File"]!.AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
         _grid.CellDoubleClick += (_, e) => { if (e.RowIndex >= 0) EditSelected(); };
     }
@@ -87,16 +88,16 @@ internal sealed class CompanyBankAccountsDialog : Form
             return b;
         }
 
-        Add("Add", (_, _) => AddAccount(), _editButtons);
-        Add("Edit", (_, _) => EditSelected(), _editButtons);
-        Add("Set Primary", (_, _) => SetPrimary(), _editButtons);
-        Add("Toggle Active", (_, _) => ToggleActive(), _editButtons);
-        Add("Attach Proof...", (_, _) => AttachProof(), _editButtons);
-        Add("Approve", (_, _) => Review("Approved"), _approveButtons);
-        Add("Reject", (_, _) => Review("Rejected"), _approveButtons);
+        Add(Loc.T("company.bankAccounts.btn.add"), (_, _) => AddAccount(), _editButtons);
+        Add(Loc.T("company.bankAccounts.btn.edit"), (_, _) => EditSelected(), _editButtons);
+        Add(Loc.T("company.bankAccounts.btn.setPrimary"), (_, _) => SetPrimary(), _editButtons);
+        Add(Loc.T("company.bankAccounts.btn.toggleActive"), (_, _) => ToggleActive(), _editButtons);
+        Add(Loc.T("company.bankAccounts.btn.attachProof"), (_, _) => AttachProof(), _editButtons);
+        Add(Loc.T("company.bankAccounts.btn.approve"), (_, _) => Review("Approved"), _approveButtons);
+        Add(Loc.T("company.bankAccounts.btn.reject"), (_, _) => Review("Rejected"), _approveButtons);
 
-        var cancel = new Button { Text = _canEdit ? "Cancel" : "Close", AutoSize = true, MinimumSize = new Size(80, 28), DialogResult = DialogResult.Cancel, Margin = new Padding(24, 0, 6, 0) };
-        var ok = new Button { Text = "Save", AutoSize = true, MinimumSize = new Size(80, 28), DialogResult = DialogResult.OK, Margin = new Padding(0, 0, 6, 0) };
+        var cancel = new Button { Text = _canEdit ? Loc.T("common.cancel") : Loc.T("company.bankAccounts.btn.close"), AutoSize = true, MinimumSize = new Size(80, 28), DialogResult = DialogResult.Cancel, Margin = new Padding(24, 0, 6, 0) };
+        var ok = new Button { Text = Loc.T("company.bankAccounts.btn.save"), AutoSize = true, MinimumSize = new Size(80, 28), DialogResult = DialogResult.OK, Margin = new Padding(0, 0, 6, 0) };
         if (_canEdit || _canApprove) bar.Controls.Add(ok);
         bar.Controls.Add(cancel);
         CancelButton = cancel;
@@ -113,8 +114,8 @@ internal sealed class CompanyBankAccountsDialog : Form
         _grid.Rows.Clear();
         foreach (var a in _accounts)
         {
-            int i = _grid.Rows.Add(a.SourceRole, a.ErpCode, a.BankName, a.AccountNo, a.AccountName, a.IsPrimary ? "Yes" : "",
-                a.ReviewStatus, a.ProofFilePath, a.IsActive ? "Yes" : "No");
+            int i = _grid.Rows.Add(a.SourceRole, a.ErpCode, a.BankName, a.AccountNo, a.AccountName, a.IsPrimary ? Loc.T("company.bankAccounts.yes") : "",
+                a.ReviewStatus, a.ProofFilePath, a.IsActive ? Loc.T("company.bankAccounts.yes") : Loc.T("company.bankAccounts.no"));
             _grid.Rows[i].Tag = a;
             if (!a.IsActive) _grid.Rows[i].DefaultCellStyle.ForeColor = SystemColors.GrayText;
             else if (a.IsPrimary) _grid.Rows[i].DefaultCellStyle.Font = new Font(Font, FontStyle.Bold);
@@ -141,7 +142,7 @@ internal sealed class CompanyBankAccountsDialog : Form
         if (!ShowEditor(rec, isNew: true)) return;
         if (_accounts.Any(a => a.SourceRole == rec.SourceRole && string.Equals(a.AccountNo, rec.AccountNo, StringComparison.OrdinalIgnoreCase)))
         {
-            MessageBox.Show(this, "An account with this Source and Account No already exists.", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, Loc.T("company.bankAccounts.msg.duplicate"), Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
         rec.ReviewStatus = "Pending_Review";
@@ -165,7 +166,7 @@ internal sealed class CompanyBankAccountsDialog : Form
         if (!_canEdit || Selected() is not { } a) return;
         if (!a.IsActive)
         {
-            MessageBox.Show(this, "An inactive account cannot be primary.", Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(this, Loc.T("company.bankAccounts.msg.inactivePrimary"), Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
         foreach (var other in _accounts.Where(x => !ReferenceEquals(x, a) && x.IsPrimary)) other.IsPrimary = false;
@@ -186,7 +187,7 @@ internal sealed class CompanyBankAccountsDialog : Form
     private void AttachProof()
     {
         if (!_canEdit || Selected() is not { } a) return;
-        using var ofd = new OpenFileDialog { Title = "Select bank proof document", CheckFileExists = true };
+        using var ofd = new OpenFileDialog { Title = Loc.T("company.bankAccounts.proofDialogTitle"), CheckFileExists = true };
         if (ofd.ShowDialog(this) != DialogResult.OK) return;
         a.ProofFilePath = ofd.FileName;
         Touch(a);
@@ -204,7 +205,7 @@ internal sealed class CompanyBankAccountsDialog : Form
     {
         using var f = new Form
         {
-            Text = isNew ? "Add Bank Account" : "Edit Bank Account", StartPosition = FormStartPosition.CenterParent,
+            Text = isNew ? Loc.T("company.bankAccounts.editor.addTitle") : Loc.T("company.bankAccounts.editor.editTitle"), StartPosition = FormStartPosition.CenterParent,
             FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false,
             AutoScaleMode = AutoScaleMode.Dpi, Font = Font, ClientSize = new Size(420, 220)
         };
@@ -225,10 +226,10 @@ internal sealed class CompanyBankAccountsDialog : Form
             c.Dock = DockStyle.Fill;
             table.Controls.Add(c);
         }
-        Row("Source", source); Row("ERP Code", erp); Row("Bank", bank); Row("Account No", no); Row("Account Name", name);
+        Row(Loc.T("company.bankAccounts.col.source"), source); Row(Loc.T("company.bankAccounts.col.erpCode"), erp); Row(Loc.T("company.bankAccounts.col.bank"), bank); Row(Loc.T("company.bankAccounts.col.accountNo"), no); Row(Loc.T("company.bankAccounts.col.accountName"), name);
 
-        var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, Location = new Point(240, 180), Size = new Size(80, 28) };
-        var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Location = new Point(326, 180), Size = new Size(80, 28) };
+        var ok = new Button { Text = Loc.T("common.ok"), DialogResult = DialogResult.OK, Location = new Point(240, 180), Size = new Size(80, 28) };
+        var cancel = new Button { Text = Loc.T("common.cancel"), DialogResult = DialogResult.Cancel, Location = new Point(326, 180), Size = new Size(80, 28) };
         f.Controls.AddRange(new Control[] { table, ok, cancel });
         f.AcceptButton = ok; f.CancelButton = cancel;
 
@@ -236,7 +237,7 @@ internal sealed class CompanyBankAccountsDialog : Form
         {
             if (no.Text.Trim().Length == 0)
             {
-                MessageBox.Show(f, "Account No is required.", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(f, Loc.T("company.bankAccounts.msg.accountNoRequired"), Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 continue;
             }
             rec.SourceRole = (source.SelectedItem as string) ?? "AP";

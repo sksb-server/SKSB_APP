@@ -1,5 +1,6 @@
 namespace SKSB_App.InventoryManager;
 
+using SKSB_App.Core.Localization;
 using System.Globalization;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
@@ -15,7 +16,7 @@ using SKSB_App.Core.WorkbookSave.SheetMapper;
 internal static class InventoryFileActionOverlay
 {
     private const string PhotoHeader = "Photo";
-    private const string Caption = "Inventory Files";
+    private static string Caption => Loc.T("inventory.files.title");
 
     private static readonly FileActionOverlayHost OverlayHost = new("InventoryFiles", TryMatchDoubleClick)
     {
@@ -65,7 +66,7 @@ internal static class InventoryFileActionOverlay
     {
         if (string.IsNullOrWhiteSpace(c.EntityId))
         {
-            MessageBox.Show($"Enter / save the {c.KeyLabel} first, then attach files.", Caption, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(Loc.T("inventory.files.enterKeyFirst", c.KeyLabel), Caption, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
 
@@ -73,7 +74,7 @@ internal static class InventoryFileActionOverlay
         {
             List<InventoryFileRecord> files;
             try { files = Task.Run(() => InventoryFileClient.ListFilesAsync(c.EntityType, c.EntityId)).GetAwaiter().GetResult(); }
-            catch (Exception ex) { ShowError("Could not load files", ex); return; }
+            catch (Exception ex) { ShowError(Loc.T("inventory.files.err.load"), ex); return; }
 
             if (files.Count == 0)
             {
@@ -109,13 +110,13 @@ internal static class InventoryFileActionOverlay
     {
         if (AuthContext.IsCurrentWorkbookReadOnly)
         {
-            MessageBox.Show("This workbook is read-only; files cannot be attached.", Caption, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(Loc.T("inventory.files.readOnlyAttach"), Caption, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return false;
         }
         using var dlg = new OpenFileDialog
         {
-            Title = $"Attach file - {c.EntityId}",
-            Filter = "Images & PDFs|*.jpg;*.jpeg;*.png;*.webp;*.pdf|All Files|*.*",
+            Title = Loc.T("inventory.files.attachTitle", c.EntityId),
+            Filter = Loc.T("inventory.files.filter.images") + "|*.jpg;*.jpeg;*.png;*.webp;*.pdf|" + Loc.T("inventory.files.filter.all") + "|*.*",
             CheckFileExists = true
         };
         if (dlg.ShowDialog() != DialogResult.OK) return false;
@@ -127,20 +128,20 @@ internal static class InventoryFileActionOverlay
             WriteLabel(c, Summarize(files));
             return true;
         }
-        catch (Exception ex) { ShowError("Upload failed", ex); return false; }
+        catch (Exception ex) { ShowError(Loc.T("inventory.files.err.upload"), ex); return false; }
     }
 
     private static void DeleteFile(InventoryFileRecord f)
     {
         if (AuthContext.IsCurrentWorkbookReadOnly)
         {
-            MessageBox.Show("This workbook is read-only; files cannot be deleted.", Caption, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(Loc.T("inventory.files.readOnlyDelete"), Caption, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
         string name = f.ResolveName($"File_{f.FileId}");
-        if (MessageBox.Show($"Delete '{name}' from the server?", Caption, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+        if (MessageBox.Show(Loc.T("inventory.files.deleteConfirm", name), Caption, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
         try { Task.Run(() => InventoryFileClient.DeleteFileAsync(f.FileId)).GetAwaiter().GetResult(); }
-        catch (Exception ex) { ShowError("Delete failed", ex); }
+        catch (Exception ex) { ShowError(Loc.T("inventory.files.err.delete"), ex); }
     }
 
     private static void OpenFile(InventoryFileRecord f)
@@ -153,7 +154,7 @@ internal static class InventoryFileActionOverlay
             Task.Run(() => InventoryFileClient.DownloadFileToPathAsync(f.FileId, dest, makeReadOnly: true)).GetAwaiter().GetResult();
             FileShellHelper.OpenWithShell(dest);
         }
-        catch (Exception ex) { ShowError("Could not open the file", ex); }
+        catch (Exception ex) { ShowError(Loc.T("inventory.files.err.open"), ex); }
     }
 
     private static void ShowError(string what, Exception ex)
@@ -206,9 +207,9 @@ internal static class InventoryFileActionOverlay
             b.Click += (_, _) => { result = a; form.DialogResult = DialogResult.OK; form.Close(); };
             return b;
         }
-        var close = new Button { Text = "Close", Left = 475, Top = 230, Width = 105, Height = 28, DialogResult = DialogResult.Cancel };
-        form.Controls.AddRange(new Control[] { list, Make("Open", 10, PickerAction.Open), Make("Attach...", 125, PickerAction.Attach),
-            Make("Analyze AI", 240, PickerAction.Analyze), Make("Delete", 355, PickerAction.Delete), close });
+        var close = new Button { Text = Loc.T("inventory.files.btn.close"), Left = 475, Top = 230, Width = 105, Height = 28, DialogResult = DialogResult.Cancel };
+        form.Controls.AddRange(new Control[] { list, Make(Loc.T("inventory.files.btn.open"), 10, PickerAction.Open), Make(Loc.T("inventory.files.btn.attach"), 125, PickerAction.Attach),
+            Make(Loc.T("inventory.files.btn.analyze"), 240, PickerAction.Analyze), Make(Loc.T("inventory.files.btn.delete"), 355, PickerAction.Delete), close });
         form.AcceptButton = null; form.CancelButton = close;
         list.DoubleClick += (_, _) => { result = PickerAction.Open; form.DialogResult = DialogResult.OK; form.Close(); };
 

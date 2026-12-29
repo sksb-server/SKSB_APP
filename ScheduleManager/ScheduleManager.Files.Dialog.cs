@@ -1,6 +1,7 @@
 namespace SKSB_App.ScheduleManager;
 
 using System.Diagnostics;
+using SKSB_App.Core.Localization;
 using System.Globalization;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Auth;
@@ -15,8 +16,8 @@ internal sealed class AttendanceProofDialog : Form
     private readonly Action<string> _onProofUploaded;
     private readonly Action<ReviewStatus, string?> _onApprovalToggled;
 
-    private readonly Button _prevPhoto = new() { Text = "◀ Prev", AutoSize = true };
-    private readonly Button _nextPhoto = new() { Text = "Next ▶", AutoSize = true };
+    private readonly Button _prevPhoto = new() { Text = Loc.T("schedule.files.btnPrev"), AutoSize = true };
+    private readonly Button _nextPhoto = new() { Text = Loc.T("schedule.files.btnNext"), AutoSize = true };
     private readonly Label _photoCounter = new() { AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(8, 8, 8, 0) };
     private readonly Label _photoCaption = new() { AutoSize = true, ForeColor = Color.DimGray, Anchor = AnchorStyles.Left, Margin = new Padding(8, 8, 8, 0) };
     private readonly FlowLayoutPanel _photoBar = new() { Dock = DockStyle.Fill, AutoSize = true, FlowDirection = FlowDirection.LeftToRight, Visible = false };
@@ -29,12 +30,12 @@ internal sealed class AttendanceProofDialog : Form
         Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, ForeColor = Color.Gainsboro,
         BackColor = Color.FromArgb(0x1E, 0x1E, 0x1E)
     };
-    private readonly Button _openExternal = new() { Text = "Open External", AutoSize = true, Enabled = false };
-    private readonly Button _saveCopy = new() { Text = "Save Copy...", AutoSize = true, Enabled = false };
-    private readonly Button _upload = new() { Text = "↑ Upload / Attach Proof Photo...", AutoSize = true };
+    private readonly Button _openExternal = new() { Text = Loc.T("schedule.files.btnOpenExternal"), AutoSize = true, Enabled = false };
+    private readonly Button _saveCopy = new() { Text = Loc.T("schedule.files.btnSaveCopy"), AutoSize = true, Enabled = false };
+    private readonly Button _upload = new() { Text = Loc.T("schedule.files.btnUpload"), AutoSize = true };
     private readonly Button _toggleApproval = new() { AutoSize = true };
-    private readonly Button _reject = new() { Text = "✕ Reject Entry", AutoSize = true };
-    private readonly Button _close = new() { Text = "Close", AutoSize = true, DialogResult = DialogResult.Cancel };
+    private readonly Button _reject = new() { Text = Loc.T("schedule.files.btnReject"), AutoSize = true };
+    private readonly Button _close = new() { Text = Loc.T("schedule.files.btnClose"), AutoSize = true, DialogResult = DialogResult.Cancel };
     private readonly Label _approvalBadge = new() { AutoSize = true, Padding = new Padding(8, 2, 8, 2) };
     private readonly Label _proofKeyValue = new() { AutoSize = true };
     private readonly TableLayoutPanel _details = new()
@@ -52,7 +53,7 @@ internal sealed class AttendanceProofDialog : Form
         _onApprovalToggled = onApprovalToggled;
 
         AutoScaleMode = AutoScaleMode.Dpi;
-        Text = "Attendance Proof";
+        Text = Loc.T("schedule.files.title");
         StartPosition = FormStartPosition.CenterParent;
         MinimumSize = new Size(780, 540);
         Size = new Size(960, 640);
@@ -161,14 +162,14 @@ internal sealed class AttendanceProofDialog : Form
     {
         using var dlg = new Form
         {
-            AutoScaleMode = AutoScaleMode.Dpi, Text = "Reject Entry", StartPosition = FormStartPosition.CenterParent,
+            AutoScaleMode = AutoScaleMode.Dpi, Text = Loc.T("schedule.files.rejectTitle"), StartPosition = FormStartPosition.CenterParent,
             FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false,
             ClientSize = new Size(440, 190)
         };
-        var lbl = new Label { Text = "Optional reason for rejecting this entry (excluded from attendance rollups):", Left = 12, Top = 12, Width = 416, Height = 36 };
+        var lbl = new Label { Text = Loc.T("schedule.files.rejectPrompt"), Left = 12, Top = 12, Width = 416, Height = 36 };
         var txt = new TextBox { Left = 12, Top = 52, Width = 416, Height = 80, Multiline = true, ScrollBars = ScrollBars.Vertical };
-        var ok = new Button { Text = "Reject", Left = 256, Top = 148, Width = 84, DialogResult = DialogResult.OK };
-        var cancel = new Button { Text = "Cancel", Left = 346, Top = 148, Width = 82, DialogResult = DialogResult.Cancel };
+        var ok = new Button { Text = Loc.T("schedule.files.btnReject2"), Left = 256, Top = 148, Width = 84, DialogResult = DialogResult.OK };
+        var cancel = new Button { Text = Loc.T("schedule.files.btnCancel"), Left = 346, Top = 148, Width = 82, DialogResult = DialogResult.Cancel };
         dlg.Controls.AddRange(new Control[] { lbl, txt, ok, cancel });
         dlg.AcceptButton = null;
         dlg.CancelButton = cancel;
@@ -365,7 +366,7 @@ internal sealed class AttendanceProofDialog : Form
 
         string note = string.Join(" — ", new[] { cur?.Caption, cur?.Reason }.Where(s => !string.IsNullOrWhiteSpace(s)));
         _photoCaption.Text = note;
-        _photoCounter.Text = $"Photo {_photoIndex + 1} of {_photos.Count}";
+        _photoCounter.Text = Loc.T("schedule.files.photoCounter", _photoIndex + 1, _photos.Count);
         _prevPhoto.Enabled = _photoIndex > 0;
         _nextPhoto.Enabled = _photoIndex < _photos.Count - 1;
         _photoBar.Visible = _photos.Count > 1 || note.Length > 0;
@@ -387,28 +388,28 @@ internal sealed class AttendanceProofDialog : Form
         if (string.IsNullOrWhiteSpace(initial))
         {
             var parts = new List<string>();
-            if (!string.IsNullOrWhiteSpace(eval.GpsStatus)) parts.Add($"GPS: {eval.GpsStatus}");
+            if (!string.IsNullOrWhiteSpace(eval.GpsStatus)) parts.Add(Loc.T("schedule.files.overrideGps", eval.GpsStatus));
             if (eval.DistanceMeters is double d && !string.IsNullOrWhiteSpace(eval.NearestSiteName))
-                parts.Add(string.Create(CultureInfo.InvariantCulture, $"{d:0} m from {eval.NearestSiteName}"));
-            if (!string.IsNullOrWhiteSpace(eval.ExceptionReason)) parts.Add($"Worker: {eval.ExceptionReason}");
+                parts.Add(Loc.T("schedule.files.overrideDistance", d.ToString("0", CultureInfo.InvariantCulture), eval.NearestSiteName));
+            if (!string.IsNullOrWhiteSpace(eval.ExceptionReason)) parts.Add(Loc.T("schedule.files.overrideWorker", eval.ExceptionReason));
             initial = string.Join("; ", parts);
         }
 
         using var dlg = new Form
         {
-            AutoScaleMode = AutoScaleMode.Dpi, Text = "Override Reason Required", StartPosition = FormStartPosition.CenterParent,
+            AutoScaleMode = AutoScaleMode.Dpi, Text = Loc.T("schedule.files.overrideTitle"), StartPosition = FormStartPosition.CenterParent,
             FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false, ShowInTaskbar = false,
             ClientSize = new Size(440, 190)
         };
-        var lbl = new Label { Text = "This entry has a GPS/location exception. Enter the reason for approving it:", Left = 12, Top = 12, Width = 416, Height = 36 };
+        var lbl = new Label { Text = Loc.T("schedule.files.overridePrompt"), Left = 12, Top = 12, Width = 416, Height = 36 };
         var txt = new TextBox { Left = 12, Top = 52, Width = 416, Height = 80, Multiline = true, ScrollBars = ScrollBars.Vertical, Text = initial };
-        var ok = new Button { Text = "Approve", Left = 256, Top = 148, Width = 84 };
-        var cancel = new Button { Text = "Cancel", Left = 346, Top = 148, Width = 82, DialogResult = DialogResult.Cancel };
+        var ok = new Button { Text = Loc.T("schedule.files.btnApprove"), Left = 256, Top = 148, Width = 84 };
+        var cancel = new Button { Text = Loc.T("schedule.files.btnCancel"), Left = 346, Top = 148, Width = 82, DialogResult = DialogResult.Cancel };
         ok.Click += (_, _) =>
         {
             if (string.IsNullOrWhiteSpace(txt.Text))
             {
-                MessageBox.Show(dlg, "An override reason is required.", "Attendance Proof", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(dlg, Loc.T("schedule.files.overrideRequired"), Loc.T("schedule.files.title"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
             dlg.DialogResult = DialogResult.OK;
@@ -475,26 +476,26 @@ internal sealed class AttendanceProofDialog : Form
             string local = await Task.Run(() => FileTreeClient.DownloadToTempReadOnlyAsync(path)).ConfigureAwait(true);
             FileShellHelper.OpenWithShell(local);
         }
-        catch (Exception ex) { ShowError("Could not open the proof", ex); }
+        catch (Exception ex) { ShowError(Loc.T("schedule.files.errOpen"), ex); }
     }
 
     private async Task SaveCopyAsync()
     {
         if (_relativePath.Length == 0) return;
-        using var dlg = new SaveFileDialog { FileName = Path.GetFileName(_relativePath), Title = "Save proof copy" };
+        using var dlg = new SaveFileDialog { FileName = Path.GetFileName(_relativePath), Title = Loc.T("schedule.files.saveCopyTitle") };
         if (dlg.ShowDialog(this) != DialogResult.OK) return;
         try
         {
             string rel = _relativePath, dest = dlg.FileName;
             await Task.Run(() => FileTreeClient.DownloadToPathAsync(rel, dest)).ConfigureAwait(true);
         }
-        catch (Exception ex) { ShowError("Could not save the proof", ex); }
+        catch (Exception ex) { ShowError(Loc.T("schedule.files.errSave"), ex); }
     }
 
     private async Task UploadAsync()
     {
         string file;
-        using (var dlg = new OpenFileDialog { Title = "Select proof photo / PDF", Filter = ScheduleFilesCoordinator.ProofFileFilter, CheckFileExists = true })
+        using (var dlg = new OpenFileDialog { Title = Loc.T("schedule.files.pickTitle"), Filter = ScheduleFilesCoordinator.ProofFileFilter, CheckFileExists = true })
         {
             if (dlg.ShowDialog(this) != DialogResult.OK) return;
             file = dlg.FileName;
@@ -515,7 +516,7 @@ internal sealed class AttendanceProofDialog : Form
         }
         catch (Exception ex)
         {
-            ShowError("Proof upload failed", ex);
+            ShowError(Loc.T("schedule.files.errUpload"), ex);
             await LoadPreviewAsync().ConfigureAwait(true);
         }
         finally
@@ -530,7 +531,7 @@ internal sealed class AttendanceProofDialog : Form
     private void ShowError(string title, Exception ex)
     {
         AppLogger.Warn($"[ScheduleFiles] {title}: {ex.Message}");
-        MessageBox.Show(this, $"{title}:\n{ex.Message}", "Attendance Proof", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        MessageBox.Show(this, Loc.T("schedule.files.errBody", title, ex.Message), Loc.T("schedule.files.title"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
     }
 
     protected override void Dispose(bool disposing)

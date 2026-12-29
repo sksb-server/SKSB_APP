@@ -1,6 +1,7 @@
 ﻿namespace SKSB_App.ClaimManager;
 
 using System.Globalization;
+using SKSB_App.Core.Localization;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Database;
@@ -481,14 +482,14 @@ internal static partial class SheetMapper
                 SheetOperations.UnfreezeForModal();
                 if (claimId <= 0)
                 {
-                    MessageBox.Show(ExcelOwnerWindow.TryCreate(), "Save this new claim first (Ctrl+S), then pick the server file again to link it.",
-                        "Claim Files", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    MessageBox.Show(ExcelOwnerWindow.TryCreate(), Loc.T("claim.files.saveFirst"),
+                        Loc.T("claim.files.title"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
                 var fresh = ServerSyncCommands.AttachFilesToSavedClaim(claimId, new[] { new ClaimFileLink(fileId, fileName) });
                 if (fresh == null)
                 {
-                    MessageBox.Show(ExcelOwnerWindow.TryCreate(), $"Claim {claimId} was not found on the server.", "Claim Files",
+                    MessageBox.Show(ExcelOwnerWindow.TryCreate(), Loc.T("claim.files.claimNotFound", claimId), Loc.T("claim.files.title"),
                         MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
@@ -531,7 +532,7 @@ internal static partial class SheetMapper
                 bool ok = ClaimFilesCoordinator.TryUploadAndLinkMany(claimId, projectId, probe.Description, receiptDate ?? DateOnly.FromDateTime(DateTime.Today),
                     paths.Select(p => (p, ClaimDocTypes.Receipt)), ClaimFilesCoordinator.SourceManual, out string err);
                 if (!ok)
-                    MessageBox.Show(ExcelOwnerWindow.TryCreate(), $"Some files could not be uploaded:\n{err}", "Claim Files", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show(ExcelOwnerWindow.TryCreate(), Loc.T("claim.files.uploadPartial", err), Loc.T("claim.files.title"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 var fresh = ServerSyncCommands.TryGetBaselineClaim(claimId);
                 if (fresh != null) ShowCell(fresh);
                 SKSB_App.Core.RuntimeUI.FileTree.FileTreeTaskPaneManager.RefreshActiveIfVisible();

@@ -1,6 +1,8 @@
 namespace SKSB_App.InventoryManager;
 
+using SKSB_App.Core.Localization;
 using System.Globalization;
+using static SKSB_App.InventoryManager.InventoryJsonHelpers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -18,7 +20,7 @@ using SKSB_App.Core.Types;
 /// </summary>
 public static class BrktExtractor
 {
-    private const string Title = "BRKT PDF Scan";
+    private static string Title => Loc.T("inventory.brkt.title");
     private const int MaxCatalogItems = 400, MaxCatalogTools = 200;
 
     private const string SystemInstruction =
@@ -36,7 +38,7 @@ public static class BrktExtractor
     {
         if (SKSB_App.Core.Integration.Auth.AuthContext.IsCurrentWorkbookReadOnly)
         {
-            MessageBox.Show("This workbook is read-only; BRKT scanning is disabled.", Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(Loc.T("inventory.brkt.readOnly"), Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
         try
@@ -51,12 +53,12 @@ public static class BrktExtractor
                 ?? activeLocs.FirstOrDefault())?.LocationCode?.Trim() ?? string.Empty;
 
             // 1. Cutoff date
-            string? dateText = PromptText("Scan BRKT PDFs for projects starting on or after (yyyy-MM-dd):", "2026-11-01");
+            string? dateText = PromptText(Loc.T("inventory.brkt.promptDate"), "2026-11-01");
             if (dateText == null) return;
             if (!DateOnly.TryParseExact(dateText.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var since)
                 && !DateOnly.TryParse(dateText.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.None, out since))
             {
-                MessageBox.Show("Invalid date. Use yyyy-MM-dd.", Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(Loc.T("inventory.brkt.invalidDate"), Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
@@ -64,24 +66,24 @@ public static class BrktExtractor
             var all = ServerDispatcher.FetchBrktProjectFiles(since, out string fetchErr);
             if (!string.IsNullOrEmpty(fetchErr))
             {
-                MessageBox.Show($"Could not list BRKT files:\n{fetchErr}", Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(Loc.T("inventory.brkt.listFailed", fetchErr), Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
             var files = all.Where(f => !existingRefs.Contains($"BRKT-{f.FileId}")).ToList();
             int skipped = all.Count - files.Count;
             if (files.Count == 0)
             {
-                MessageBox.Show($"No new BRKT PDFs to scan.\nFound: {all.Count}; already in the Check Out sheet: {skipped}.",
+                MessageBox.Show(Loc.T("inventory.brkt.nothingNew", all.Count, skipped),
                     Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
             // 3. Batch limit
-            string? limText = PromptText($"{files.Count} BRKT PDF(s) remaining ({skipped} already in sheet). How many to scan now? (0 = all)", "10");
+            string? limText = PromptText(Loc.T("inventory.brkt.promptLimit", files.Count, skipped), "10");
             if (limText == null) return;
             if (!int.TryParse(limText.Trim(), out int limit) || limit < 0)
             {
-                MessageBox.Show("Invalid number.", Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(Loc.T("inventory.brkt.invalidNumber"), Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
             if (limit > 0) files = files.Take(limit).ToList();
@@ -90,7 +92,7 @@ public static class BrktExtractor
             var (apiKey, primary) = AiSettingsRepository.GetGeminiConfig();
             if (string.IsNullOrWhiteSpace(apiKey))
             {
-                MessageBox.Show("The AI document reader is not configured (missing API key).", Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(Loc.T("inventory.brkt.noApiKey"), Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
             var models = new[] { primary }.Concat(AiSettingsRepository.GetGeminiFallbackModels())
@@ -99,7 +101,7 @@ public static class BrktExtractor
             try { sig = AiUserSignature.RequireCurrent(); }
             catch (Exception)
             {
-                MessageBox.Show("Please sign in before using AI extraction.", Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(Loc.T("inventory.brkt.signIn"), Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
@@ -107,7 +109,7 @@ public static class BrktExtractor
             dynamic xlApp = ExcelDnaUtil.Application;
             string targetWorkbook = string.Empty;
             try { targetWorkbook = (string?)xlApp.ActiveWorkbook?.FullName ?? string.Empty; } catch { }
-            xlApp.StatusBar = $"BRKT scan: 0/{files.Count}...";
+            xlApp.StatusBar = Loc.T("inventory.brkt.progress", 0, files.Count);
 
             // 5. Background extraction (never block the COM thread)
             var batch = files;
@@ -127,11 +129,11 @@ public static class BrktExtractor
                     catch (Exception ex)
                     {
                         stats.PdfsFailed++;
-                        if (stats.Errors.Count < 5) stats.Errors.Add($"File {file.FileId}: {Brief(ex.Message)}");
+                        if (stats.Errors.Count < 5) stats.Errors.Add(Loc.T("inventory.brkt.fileError", file.FileId, Brief(ex.Message)));
                         AppLogger.Warn($"[BrktExtractor] File {file.FileId} failed: {ex.Message}");
                     }
                     int done = stats.PdfsScanned + stats.PdfsFailed;
-                    ExcelAsyncUtil.QueueAsMacro(() => { try { ((dynamic)ExcelDnaUtil.Application).StatusBar = $"BRKT scan: {done}/{batch.Count}..."; } catch { } });
+                    ExcelAsyncUtil.QueueAsMacro(() => { try { ((dynamic)ExcelDnaUtil.Application).StatusBar = Loc.T("inventory.brkt.progress", done, batch.Count); } catch { } });
                 }
                 stats.DraftRowsAdded = drafts.Count;
 
@@ -142,7 +144,7 @@ public static class BrktExtractor
         catch (Exception ex)
         {
             AppLogger.Error("[BrktExtractor] RunInteractiveScan failed.", ex);
-            MessageBox.Show($"BRKT scan failed:\n{ex.Message}", Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(Loc.T("inventory.brkt.scanFailed", ex.Message), Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
@@ -154,24 +156,24 @@ public static class BrktExtractor
         {
             if (SheetMapper.AppendCheckOuts(drafts, targetWorkbook, out string? appendError) < 0)
             {
-                MessageBox.Show($"{appendError}\n\n{drafts.Count} extracted draft row(s) were NOT written. Re-open the Inventory workbook and run the scan again.",
+                MessageBox.Show(Loc.T("inventory.brkt.appendFailedDrafts", appendError, drafts.Count),
                     Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
             var sb = new StringBuilder();
-            sb.AppendLine($"PDFs scanned: {s.PdfsScanned}");
-            sb.AppendLine($"Draft rows appended: {s.DraftRowsAdded}");
-            sb.AppendLine($"  - matched: {s.MatchedRows}");
-            sb.AppendLine($"  - need Item Code / Tool Asset Code before saving: {s.UnmappedRows}");
-            sb.AppendLine($"PDFs failed: {s.PdfsFailed}");
+            sb.AppendLine(Loc.T("inventory.brkt.sum.scanned", s.PdfsScanned));
+            sb.AppendLine(Loc.T("inventory.brkt.sum.appended", s.DraftRowsAdded));
+            sb.AppendLine(Loc.T("inventory.brkt.sum.matched", s.MatchedRows));
+            sb.AppendLine(Loc.T("inventory.brkt.sum.unmapped", s.UnmappedRows));
+            sb.AppendLine(Loc.T("inventory.brkt.sum.failed", s.PdfsFailed));
             foreach (var e in s.Errors) sb.AppendLine($"    {e}");
-            sb.AppendLine().Append("These rows are DRAFTS only (not saved yet). Review them, then use Save Inventory.");
+            sb.AppendLine().Append(Loc.T("inventory.brkt.sum.draftNote"));
             MessageBox.Show(sb.ToString(), Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         catch (Exception ex)
         {
             AppLogger.Error("[BrktExtractor] Finish failed.", ex);
-            MessageBox.Show($"Could not append draft rows:\n{ex.Message}", Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(Loc.T("inventory.brkt.appendFailed", ex.Message), Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
@@ -234,7 +236,7 @@ public static class BrktExtractor
             foreach (var p in parts.EnumerateArray())
             {
                 string raw = Join(Str(p, "raw_name"), Str(p, "size_spec"));
-                var row = NewRow(Num(p, "qty"));
+                var row = NewRow(NumDecimal(p, "qty"));
                 row.Reason = InventoryCheckOutReasons.Use;
                 if (itemsByCode.TryGetValue(Str(p, "matched_item_code").Trim(), out var item))
                 {
@@ -257,7 +259,7 @@ public static class BrktExtractor
             foreach (var t in tools.EnumerateArray())
             {
                 string raw = Str(t, "raw_name");
-                var row = NewRow(Num(t, "qty"));
+                var row = NewRow(NumDecimal(t, "qty"));
                 row.Reason = InventoryCheckOutReasons.IssueTool;
                 if (toolsByCode.TryGetValue(Str(t, "matched_asset_code").Trim(), out var tool))
                 {
@@ -333,29 +335,6 @@ public static class BrktExtractor
                 ["tools"] = Arr(new JsonObject { ["raw_name"] = S(), ["qty"] = N(), ["matched_asset_code"] = S() })
             }
         };
-    }
-
-    private static string StripFences(string s)
-    {
-        s = (s ?? string.Empty).Trim();
-        if (s.StartsWith("```"))
-        {
-            int nl = s.IndexOf('\n');
-            if (nl >= 0) s = s[(nl + 1)..];
-            int end = s.LastIndexOf("```", StringComparison.Ordinal);
-            if (end >= 0) s = s[..end];
-        }
-        return s.Trim();
-    }
-
-    private static string Str(JsonElement e, string name) =>
-        e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? string.Empty : string.Empty;
-
-    private static decimal Num(JsonElement e, string name)
-    {
-        if (e.ValueKind != JsonValueKind.Object || !e.TryGetProperty(name, out var v)) return 0;
-        if (v.ValueKind == JsonValueKind.Number && v.TryGetDecimal(out var n)) return n;
-        return v.ValueKind == JsonValueKind.String && decimal.TryParse(v.GetString(), NumberStyles.Any, CultureInfo.InvariantCulture, out var m) ? m : 0;
     }
 
     private static string Join(string a, string b) => string.Join(" ", new[] { a, b }.Where(x => !string.IsNullOrWhiteSpace(x)));

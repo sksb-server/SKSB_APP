@@ -1,6 +1,7 @@
 namespace SKSB_App.ScheduleManager;
 
 using System.Diagnostics;
+using SKSB_App.Core.Localization;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Auth;
@@ -34,7 +35,7 @@ internal static class BoardPrinter
             }
             if (wbObj == null || (projectBoard == null && dutyBoard == null))
             {
-                MessageBox.Show("The 'Project Schedule' sheet was not found in the active workbook.", "Print Schedule", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(Loc.T("schedule.boardPrinter.sheetNotFound"), Loc.T("schedule.boardPrinter.title"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
@@ -66,7 +67,7 @@ internal static class BoardPrinter
         catch (Exception ex)
         {
             AppLogger.Error($"[BoardPrinter] Print Schedule failed: {ex}");
-            MessageBox.Show($"Could not export the schedule PDF.\n\n{ex.Message}", "Print Schedule", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(Loc.T("schedule.boardPrinter.exportFailed", ex.Message), Loc.T("schedule.boardPrinter.title"), MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
@@ -402,46 +403,6 @@ internal static class BoardPrinter
             state?.Dispose();
         }
         return File.Exists(outputPdfPath);
-    }
-
-    /// <summary>Copies rows (formats, borders, merges, then plain values) from a board sheet to the temp sheet.</summary>
-    private static void CopyRangeValuesAndFormats(dynamic xlApp, dynamic srcWs, int srcTopRow, int srcBottomRow, int copyLastCol, dynamic destWs, int destTopRow)
-    {
-        dynamic src = srcWs.Range[srcWs.Cells[srcTopRow, 1], srcWs.Cells[srcBottomRow, copyLastCol]];
-        dynamic dest = destWs.Cells[destTopRow, 1];
-        try
-        {
-            src.Copy(dest);
-            // Flatten formulas in the copied range without touching non-formula or merged cells.
-            try
-            {
-                dynamic formulaCells = src.SpecialCells(-4123); // xlCellTypeFormulas
-                foreach (dynamic cell in formulaCells)
-                {
-                    try
-                    {
-                        int r = (int)cell.Row - srcTopRow + destTopRow;
-                        int c = (int)cell.Column;
-                        destWs.Cells[r, c].Value2 = cell.Value2;
-                    }
-                    catch { }
-                }
-            }
-            catch { /* SpecialCells throws when there are no formula cells */ }
-        }
-        finally
-        {
-            try { xlApp.CutCopyMode = false; } catch { }
-        }
-        for (int r = srcTopRow; r <= srcBottomRow; r++)
-        {
-            try
-            {
-                double h = (double)srcWs.Rows[r].RowHeight;
-                if (h > 0) destWs.Rows[destTopRow + (r - srcTopRow)].RowHeight = h;
-            }
-            catch { }
-        }
     }
 
     private static void WriteLeavesTable(dynamic ws, int leaveStart, int maxSlotCount, DateOnly date)

@@ -1,5 +1,6 @@
 namespace SKSB_App.VehicleManager;
 
+using SKSB_App.Core.Localization;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Auth;
@@ -124,18 +125,18 @@ internal static class OdometerFileActionOverlay
             if (draftLog == null)
             {
                 SheetOperations.UnfreezeForModal();
-                MessageBox.Show("Save this fuel row to the system first, then attach its source file.", "Source File",
+                MessageBox.Show(Loc.T("vehicle.files.saveFirst"), Loc.T("vehicle.files.sourceFileTitle"),
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
-            string? draftPath = FileShellHelper.PickSingleFile("Select source file", OdometerFilesCoordinator.SourceFileFilter);
+            string? draftPath = FileShellHelper.PickSingleFile(Loc.T("vehicle.files.selectSource"), OdometerFilesCoordinator.SourceFileFilter);
             if (draftPath == null) return;
             OdometerFilesCoordinator.QueueForNewOdometer(draftLog, draftPath, OdometerFilesCoordinator.SourceManual);
             WriteCellLabel(c, FileButtonCellStyler.PendingLabel);
             return;
         }
 
-        string? path = FileShellHelper.PickSingleFile("Select source file", OdometerFilesCoordinator.SourceFileFilter);
+        string? path = FileShellHelper.PickSingleFile(Loc.T("vehicle.files.selectSource"), OdometerFilesCoordinator.SourceFileFilter);
         if (path == null) return;
 
         string label;
@@ -150,11 +151,11 @@ internal static class OdometerFileActionOverlay
                     OdometerFilesCoordinator.SourceManual, null, out err);
             if (!ok)
             {
-                MessageBox.Show($"Could not attach the file: {err}", "Source File", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(Loc.T("vehicle.files.attachFailed", err), Loc.T("vehicle.files.sourceFileTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
             var (fileId, name) = GetServerFile(c);
-            label = "▸ " + (string.IsNullOrWhiteSpace(name) ? $"File #{fileId}" : name);
+            label = "▸ " + (string.IsNullOrWhiteSpace(name) ? Loc.T("vehicle.files.fileNum", fileId) : name);
         }
         else
         {

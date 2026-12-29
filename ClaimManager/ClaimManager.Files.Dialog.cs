@@ -1,6 +1,7 @@
 namespace SKSB_App.ClaimManager;
 
 using System.Diagnostics;
+using SKSB_App.Core.Localization;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
@@ -44,7 +45,7 @@ internal sealed class ClaimFilesDialog : Form
         _signature = ClaimFilesCoordinator.SignatureOf(claim);
 
         AutoScaleMode = AutoScaleMode.Dpi;
-        Text = "Claim Files";
+        Text = Loc.T("claim.files.title");
         StartPosition = FormStartPosition.CenterScreen;
         MinimumSize = new Size(720, 440);
         Size = new Size(860, 500);
@@ -55,7 +56,7 @@ internal sealed class ClaimFilesDialog : Form
 
         var header = new Label
         {
-            Text = claim.ClaimId > 0 ? $"Claim Files — Claim #{claim.ClaimId}" : "Claim Files — New Claim (unsaved)",
+            Text = claim.ClaimId > 0 ? Loc.T("claim.files.headerSaved", claim.ClaimId) : Loc.T("claim.files.headerNew"),
             Font = new Font("Segoe UI", 13f, FontStyle.Bold),
             Dock = DockStyle.Top,
             Height = 34,
@@ -63,7 +64,7 @@ internal sealed class ClaimFilesDialog : Form
         };
         var subtitle = new Label
         {
-            Text = "Uploaded files are archived in the File Vault. Pending files upload on 'Save to System'. Only an Admin can unlink an uploaded file.",
+            Text = Loc.T("claim.files.subtitle"),
             ForeColor = Color.FromArgb(100, 100, 110),
             Dock = DockStyle.Top,
             Height = 26,
@@ -86,7 +87,7 @@ internal sealed class ClaimFilesDialog : Form
         _grid.ColumnHeadersDefaultCellStyle.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
         _grid.ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.Single;
         foreach (var (name, weight) in new[] { ("File Name", 55f), ("Doc Type", 20f), ("Status", 25f) })
-            _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = name, Name = name, FillWeight = weight });
+            _grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = Loc.T("claim.files.col." + name.Replace(" ", "")), Name = name, FillWeight = weight });
         _grid.SelectionChanged += (_, _) => UpdateButtons();
         _grid.CellDoubleClick += (_, e) => { if (e.RowIndex >= 0) _btnPreview.PerformClick(); };
 
@@ -99,12 +100,12 @@ internal sealed class ClaimFilesDialog : Form
             BackColor = Color.FromArgb(248, 250, 252),
             WrapContents = false
         };
-        StyleButton(_btnPreview, "▸ Preview", 100, Color.FromArgb(0x0F, 0x76, 0x6E), Color.White);
-        StyleButton(_btnDownload, "↓ Download", 105, Color.White, Color.Black);
-        StyleButton(_btnAdd, "+ Add Files…", 115, Color.White, Color.Black);
-        StyleButton(_btnDocType, "Doc Type ▾", 105, Color.White, Color.Black);
-        StyleButton(_btnRemove, "Remove / Unlink", 130, Color.White, Color.FromArgb(0xB9, 0x1C, 0x1C));
-        StyleButton(_btnClose, "Close", 80, Color.White, Color.Black);
+        StyleButton(_btnPreview, Loc.T("claim.files.btnPreview"), 100, Color.FromArgb(0x0F, 0x76, 0x6E), Color.White);
+        StyleButton(_btnDownload, Loc.T("claim.files.btnDownload"), 105, Color.White, Color.Black);
+        StyleButton(_btnAdd, Loc.T("claim.files.btnAdd"), 115, Color.White, Color.Black);
+        StyleButton(_btnDocType, Loc.T("claim.files.btnDocType"), 105, Color.White, Color.Black);
+        StyleButton(_btnRemove, Loc.T("claim.files.btnRemove"), 130, Color.White, Color.FromArgb(0xB9, 0x1C, 0x1C));
+        StyleButton(_btnClose, Loc.T("claim.files.btnClose"), 80, Color.White, Color.Black);
         _btnPreview.Click += (_, _) => Guarded(PreviewSelected);
         _btnDownload.Click += (_, _) => Guarded(DownloadSelected);
         _btnAdd.Click += (_, _) => Guarded(AddFromPicker);
@@ -189,7 +190,7 @@ internal sealed class ClaimFilesDialog : Form
         {
             var root = ex is AggregateException agg ? agg.Flatten().InnerException ?? ex : ex;
             AppLogger.Error($"[ClaimFiles] Dialog action failed for claim {_claim.ClaimId}", root);
-            MessageBox.Show(this, $"The action failed.\n\n{root.Message}", "Claim Files", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(this, Loc.T("claim.files.actionFailed", root.Message), Loc.T("claim.files.title"), MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
@@ -206,7 +207,7 @@ internal sealed class ClaimFilesDialog : Form
         {
             if (!File.Exists(it.Pending.LocalPath))
             {
-                MessageBox.Show(this, "The local file no longer exists on this PC.", "Claim Files", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(this, Loc.T("claim.files.localMissing"), Loc.T("claim.files.title"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
             FileShellHelper.OpenWithShell(it.Pending.LocalPath);
@@ -278,7 +279,7 @@ internal sealed class ClaimFilesDialog : Form
                     paths.Select(p => (p, docType)), ClaimFilesCoordinator.SourceManual, out error);
             }
             if (!ok)
-                MessageBox.Show(this, $"Some files could not be attached: {error}", "Claim Files", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(this, Loc.T("claim.files.attachPartial", error), Loc.T("claim.files.title"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         else
         {
@@ -297,8 +298,8 @@ internal sealed class ClaimFilesDialog : Form
     {
         string names = string.Join("\n", paths.Select(p => "• " + Path.GetFileName(p)));
         return MessageBox.Show(owner,
-            $"Attach {paths.Count} file(s) to Claim #{claimId}?\n\n{names}\n\nNote: Once uploaded to a saved claim, files can only be unlinked by an Admin.",
-            "Attach Claim Files", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
+            Loc.T("claim.files.attachBody", paths.Count, claimId, names),
+            Loc.T("claim.files.attachTitle"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
     }
 
     private void ShowDocTypeMenu()
@@ -343,8 +344,8 @@ internal sealed class ClaimFilesDialog : Form
         {
             if (!AuthContext.IsAdmin || ServerEnvironment.IsOffline) return;
             if (MessageBox.Show(this,
-                    $"Unlink '{it.Server.FileName}' from Claim #{_claim.ClaimId}? The file will remain safely archived in the File Vault.",
-                    "Unlink File", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                    Loc.T("claim.files.unlinkBody", it.Server.FileName, _claim.ClaimId),
+                    Loc.T("claim.files.unlinkTitle"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             ServerSyncCommands.UnlinkFileFromSavedClaim(_claim.ClaimId, it.Server.FileId);
         }
         Changed = true;

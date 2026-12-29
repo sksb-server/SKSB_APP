@@ -1,5 +1,6 @@
 namespace SKSB_App.ReportGenerator;
 
+using SKSB_App.Core.Localization;
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
@@ -209,7 +210,7 @@ public static class AnnotationManager
             box.Line.ForeColor.RGB = RedRgb;
             box.Line.Weight = 1.0f;
 
-            box.DrawingObject.Text = "Note...";
+            box.DrawingObject.Text = Loc.T("report.annot.placeholder");
             box.DrawingObject.Font.Name = "Segoe UI";
             box.DrawingObject.Font.Size = 8.5;
             box.DrawingObject.Font.Bold = true;
@@ -229,7 +230,7 @@ public static class AnnotationManager
             if (boxSnap != null) addedList.Add(boxSnap);
             if (addedList.Count > 0)
             {
-                UndoEntry entry = UndoManager.CreateEntry(ws, "Add Annotation");
+                UndoEntry entry = UndoManager.CreateEntry(ws, Loc.T("report.annot.undo.add"));
                 entry.AddedAnnotations.Add(new AnnotationDelta
                 {
                     OwnerPhotoName = targetShapeName,
@@ -296,7 +297,7 @@ public static class AnnotationManager
             var rects = PhotoManager.GetSelectedRects(app);
             if (rects.Count == 0) return;
 
-            entry = UndoManager.CreateEntry(ws, "Clear Annotations");
+            entry = UndoManager.CreateEntry(ws, Loc.T("report.annot.undo.clear"));
 
             // Reverse pass: ungrouping/regrouping only shifts indexes above the current one.
             for (int i = (int)ws.Shapes.Count; i >= 1; i--)
@@ -504,7 +505,7 @@ public static class AnnotationManager
                 box.Line.ForeColor.RGB = RedRgb;
                 box.Line.Weight = 1.0f;
 
-                box.DrawingObject.Text = string.IsNullOrEmpty(snap.Text) ? "Note..." : snap.Text;
+                box.DrawingObject.Text = string.IsNullOrEmpty(snap.Text) ? Loc.T("report.annot.placeholder") : snap.Text;
                 box.DrawingObject.Font.Name = "Segoe UI";
                 box.DrawingObject.Font.Size = 8.5;
                 box.DrawingObject.Font.Bold = true;

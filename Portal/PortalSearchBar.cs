@@ -380,7 +380,6 @@ public sealed class PortalSearchDropdown : Form
     private readonly Label _lblStatus;
     private List<DeterministicSearchHit> _hits = new();
     private int _hoverIndex = -1;
-    private bool _searching;
 
     public event EventHandler<DeterministicSearchHit>? ItemActivated;
 
@@ -466,7 +465,6 @@ public sealed class PortalSearchDropdown : Form
     public void SetResults(IReadOnlyList<DeterministicSearchHit> hits, bool searching)
     {
         _hits = new List<DeterministicSearchHit>(hits);
-        _searching = searching;
         _hoverIndex = -1;
         _list.BeginUpdate();
         _list.Items.Clear();

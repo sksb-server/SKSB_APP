@@ -1,6 +1,7 @@
 namespace SKSB_App.ScheduleManager;
 
 using System.Net;
+using SKSB_App.Core.Localization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -86,12 +87,12 @@ internal static class TelegramPush
 
     public static void Run()
     {
-        const string Title = "Push Schedule";
+        string Title = Loc.T("schedule.telegramPush.title");
         try
         {
             if (ServerEnvironment.SimulateOffline)
             {
-                MessageBox.Show("Offline mode is active. Connect online to push Telegram schedules.", Title,
+                MessageBox.Show(Loc.T("schedule.telegramPush.offline"), Title,
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
@@ -116,7 +117,7 @@ internal static class TelegramPush
 
             if (slots.Count == 0)
             {
-                MessageBox.Show($"No saved schedule found for {dateStr}.\n\nSave the schedule first before pushing to Telegram.",
+                MessageBox.Show(Loc.T("schedule.telegramPush.noSaved", dateStr),
                     Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
@@ -236,19 +237,18 @@ internal static class TelegramPush
             catch (Exception ex) { AppLogger.Warn($"[TelegramPush] Schedule PDF archive skipped: {ex.Message}"); }
 
             string summary =
-                $"Schedule push for {dateStr} complete:\n\n" +
-                $"• Queued for Telegram: {queued} worker(s)\n" +
-                $"• Already pushed (unchanged): {already.Count - resent + skipped} worker(s)\n";
-            if (resent > 0) summary += $"• Re-sent (manual override): {resent} worker(s)\n";
-            if (unlinked.Count > 0) summary += $"• Not linked on Telegram: {unlinked.Count} worker(s)\n";
-            summary += "\nLinked workers will receive their message within ~1 minute. Auto-push will not re-send unless the schedule is edited.";
+                Loc.T("schedule.telegramPush.sumHeader", dateStr) +
+                Loc.T("schedule.telegramPush.sumQueued", queued) +
+                Loc.T("schedule.telegramPush.sumAlready", already.Count - resent + skipped);
+            if (resent > 0) summary += Loc.T("schedule.telegramPush.sumResent", resent);
+            if (unlinked.Count > 0) summary += Loc.T("schedule.telegramPush.sumUnlinked", unlinked.Count);
+            summary += Loc.T("schedule.telegramPush.sumFooter");
             MessageBox.Show(summary, Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         catch (Exception ex)
         {
             MessageBox.Show(
-                "Failed to push the schedule to Telegram.\n\n" + ex.Message +
-                "\n\n(If this mentions bot_notifications or staff_telegram_links, make sure the Telegram bot migration 004 has been applied.)",
+                Loc.T("schedule.telegramPush.failed", ex.Message),
                 Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }

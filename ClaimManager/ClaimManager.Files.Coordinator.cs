@@ -1,6 +1,7 @@
 ﻿namespace SKSB_App.ClaimManager;
 
 using System.Globalization;
+using SKSB_App.Core.Localization;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Database;
@@ -479,15 +480,14 @@ internal static class ClaimFilesCoordinator
 
         if (failures.Count > 0 || unmatchedFiles > 0)
         {
-            string msg = (linked > 0 ? $"{linked} claim file(s) were uploaded.\n\n" : string.Empty)
-                + (failures.Count > 0 ? $"{failures.Count} claim file(s) failed:\n" + string.Join("\n", failures.Select(f => "• " + f)) + "\n\n" : string.Empty)
-                + (unmatchedFiles > 0 ? $"{unmatchedFiles} claim file(s) could not be matched to a saved claim and remain pending. " +
-                                        "Use the 'Claim Files' cell button to attach them manually." : string.Empty);
+            string msg = (linked > 0 ? Loc.T("claim.files.flushUploaded", linked) : string.Empty)
+                + (failures.Count > 0 ? Loc.T("claim.files.flushFailed", failures.Count) + string.Join("\n", failures.Select(f => "• " + f)) + "\n\n" : string.Empty)
+                + (unmatchedFiles > 0 ? Loc.T("claim.files.flushUnmatched", unmatchedFiles) : string.Empty);
             // Shown after the save overlay closes (Excel state restored).
             ExcelAsyncUtil.QueueAsMacro(() =>
             {
                 SheetOperations.UnfreezeForModal();
-                MessageBox.Show(msg.TrimEnd(), "Claim Files", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(msg.TrimEnd(), Loc.T("claim.files.title"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
             });
         }
         return linked;

@@ -1,5 +1,6 @@
 namespace SKSB_App.VehicleManager;
 
+using SKSB_App.Core.Localization;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Database;
@@ -22,9 +23,9 @@ internal static class OdometerFilesCoordinator
     public const string SourceFuelImport = "FuelImport";
     public const string SourceManual = "Manual";
 
-    internal const string SourceFileFilter =
-        "Source Files|*.pdf;*.xlsx;*.xlsm;*.xls;*.csv;*.jpg;*.jpeg;*.png;*.webp|PDF Files (*.pdf)|*.pdf|" +
-        "Excel / CSV|*.xlsx;*.xlsm;*.xls;*.csv|Image Files|*.jpg;*.jpeg;*.png;*.webp|All Files (*.*)|*.*";
+    internal static string SourceFileFilter =>
+        Loc.T("vehicle.files.filter.source") + "|*.pdf;*.xlsx;*.xlsm;*.xls;*.csv;*.jpg;*.jpeg;*.png;*.webp|" + Loc.T("vehicle.files.filter.pdf") + "|*.pdf|" +
+        Loc.T("vehicle.files.filter.excel") + "|*.xlsx;*.xlsm;*.xls;*.csv|" + Loc.T("vehicle.files.filter.image") + "|*.jpg;*.jpeg;*.png;*.webp|" + Loc.T("vehicle.files.filter.all") + "|*.*";
 
     // =========================================================================
     // 1. STATE
@@ -86,7 +87,7 @@ internal static class OdometerFilesCoordinator
     internal static string DisplayFor(OdometerLog o)
     {
         if (o.SourceFileId is > 0)
-            return "▸ " + (string.IsNullOrWhiteSpace(o.SourceFileName) ? $"File #{o.SourceFileId}" : o.SourceFileName);
+            return "▸ " + (string.IsNullOrWhiteSpace(o.SourceFileName) ? Loc.T("vehicle.files.fileNum", o.SourceFileId) : o.SourceFileName);
 
         if (HasPendingFor(o.OdometerID, SignatureOf(o))) return PendingLabel;
 
@@ -209,14 +210,13 @@ internal static class OdometerFilesCoordinator
 
         if (failures.Count > 0 || unmatched.Count > 0)
         {
-            string msg = (linked > 0 ? $"{linked} fuel row(s) were linked to their source file.\n\n" : string.Empty)
-                + (failures.Count > 0 ? $"{failures.Count} source file upload(s) failed:\n" + string.Join("\n", failures.Select(f => "• " + f)) + "\n\n" : string.Empty)
-                + (unmatched.Count > 0 ? $"{unmatched.Count} queued file(s) could not be matched to a saved fuel row and remain pending. " +
-                                         "Use the 'Source File' cell button to attach them manually." : string.Empty);
+            string msg = (linked > 0 ? Loc.T("vehicle.files.fuelLinked", linked) + "\n\n" : string.Empty)
+                + (failures.Count > 0 ? Loc.T("vehicle.files.uploadFailed", failures.Count) + "\n" + string.Join("\n", failures.Select(f => "• " + f)) + "\n\n" : string.Empty)
+                + (unmatched.Count > 0 ? Loc.T("vehicle.files.fuelUnmatched", unmatched.Count) : string.Empty);
             ExcelAsyncUtil.QueueAsMacro(() =>
             {
                 SheetOperations.UnfreezeForModal();
-                MessageBox.Show(msg.TrimEnd(), "Fuel Source Files", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(msg.TrimEnd(), Loc.T("vehicle.files.fuelTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
             });
         }
         return linked;

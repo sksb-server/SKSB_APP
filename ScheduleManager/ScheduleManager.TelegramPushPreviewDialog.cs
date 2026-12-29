@@ -1,6 +1,7 @@
 namespace SKSB_App.ScheduleManager;
 
 using System.Drawing;
+using SKSB_App.Core.Localization;
 using System.Net;
 using System.Text.RegularExpressions;
 
@@ -22,7 +23,7 @@ internal sealed class TelegramPushPreviewDialog : Form
         string dateStr = targetDate.ToString("yyyy-MM-dd");
         var date = targetDate.ToDateTime(TimeOnly.MinValue);
         _willSend = willSend;
-        Text = "Telegram Schedule Preview";
+        Text = Loc.T("schedule.telegramPush.previewTitle");
         Size = new Size(860, 580);
         MinimumSize = new Size(700, 460);
         StartPosition = FormStartPosition.CenterParent;
@@ -35,17 +36,17 @@ internal sealed class TelegramPushPreviewDialog : Form
         {
             Dock = DockStyle.Bottom, Height = 40, Visible = isEarlyFuturePush, Padding = new Padding(8, 4, 8, 4),
             BackColor = Color.FromArgb(255, 243, 205), ForeColor = Color.FromArgb(102, 77, 3),
-            Text = "⚠ It's before 7:00 PM — schedules may still change. Better to Save and let auto-push send at 7:00 PM (or 30 min after your last save), or click Send below to push now."
+            Text = Loc.T("schedule.telegramPush.earlyWarn")
         };
         var stats = new Label
         {
             Dock = DockStyle.Top, Height = 22, ForeColor = Color.DimGray,
-            Text = $"Will send: {willSend.Count}   •   Already sent (unchanged): {already.Count}   •   Not linked: {unlinked.Count}"
+            Text = Loc.T("schedule.telegramPush.stats", willSend.Count, already.Count, unlinked.Count)
         };
         var title = new Label
         {
             Dock = DockStyle.Top, Height = 30, Font = new Font("Segoe UI Semibold", 13F),
-            Text = $"Telegram Schedule Preview — {dateStr} ({date:ddd})"
+            Text = Loc.T("schedule.telegramPush.header", dateStr, date.ToString("ddd"))
         };
         header.Controls.Add(warn);
         header.Controls.Add(stats);
@@ -61,7 +62,7 @@ internal sealed class TelegramPushPreviewDialog : Form
         send.ForeColor = Color.White;
         send.FlatStyle = FlatStyle.Flat;
         send.FlatAppearance.BorderSize = 0;
-        var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Dock = DockStyle.Right, Width = 100 };
+        var cancel = new Button { Text = Loc.T("schedule.telegramPush.btnCancel"), DialogResult = DialogResult.Cancel, Dock = DockStyle.Right, Width = 100 };
         var gap = new Panel { Dock = DockStyle.Right, Width = 8 };
         bar.Controls.Add(cancel);
         bar.Controls.Add(gap);
@@ -88,8 +89,8 @@ internal sealed class TelegramPushPreviewDialog : Form
                 };
                 tp.Controls.Add(clb);
                 var top = new Panel { Dock = DockStyle.Top, Height = note != null ? 44 : 28 };
-                var all = new Button { Text = "All", Dock = DockStyle.Left, Width = 50 };
-                var none = new Button { Text = "None", Dock = DockStyle.Left, Width = 50 };
+                var all = new Button { Text = Loc.T("schedule.telegramPush.btnAll"), Dock = DockStyle.Left, Width = 50 };
+                var none = new Button { Text = Loc.T("schedule.telegramPush.btnNone"), Dock = DockStyle.Left, Width = 50 };
                 all.Click += (_, _) => SetAll(clb, true);
                 none.Click += (_, _) => SetAll(clb, false);
                 if (note != null)
@@ -107,11 +108,11 @@ internal sealed class TelegramPushPreviewDialog : Form
             }
             tabs.TabPages.Add(tp);
         }
-        AddTab($"Will Send ({willSend.Count})", _lbSend, willSend.Select(w => w.Name), null, true);
-        AddTab($"Already Sent ({already.Count})", _lbDone, already.Select(w => w.Name),
-            "Check a worker below to force re-send their schedule notification.");
-        AddTab($"Not Linked ({unlinked.Count})", _lbUnlinked, unlinked,
-            "These workers are on the board but haven't linked Telegram yet.");
+        AddTab(Loc.T("schedule.telegramPush.tabWillSend", willSend.Count), _lbSend, willSend.Select(w => w.Name), null, true);
+        AddTab(Loc.T("schedule.telegramPush.tabAlreadySent", already.Count), _lbDone, already.Select(w => w.Name),
+            Loc.T("schedule.telegramPush.tabAlreadyHint"));
+        AddTab(Loc.T("schedule.telegramPush.tabNotLinked", unlinked.Count), _lbUnlinked, unlinked,
+            Loc.T("schedule.telegramPush.tabUnlinkedHint"));
 
         // Right preview
         var right = new Panel { Dock = DockStyle.Fill };
@@ -124,7 +125,7 @@ internal sealed class TelegramPushPreviewDialog : Form
         var hint = new Label
         {
             Dock = DockStyle.Bottom, Height = 26, ForeColor = Color.DimGray, Padding = new Padding(10, 4, 8, 4),
-            Text = "HTML preview — workers will receive this formatted message in Telegram within ~1 minute."
+            Text = Loc.T("schedule.telegramPush.htmlHint")
         };
         var rtbWrap = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(232, 241, 250), Padding = new Padding(10, 8, 10, 8) };
         _rtb.Dock = DockStyle.Fill;
@@ -154,19 +155,19 @@ internal sealed class TelegramPushPreviewDialog : Form
             split.SplitterDistance = Math.Min(target, max);
         };
 
-        _lbSend.SelectedIndexChanged += (_, _) => ShowSelected(_lbSend, "Ready to send");
-        _lbDone.SelectedIndexChanged += (_, _) => ShowSelected(_lbDone, "Already sent");
+        _lbSend.SelectedIndexChanged += (_, _) => ShowSelected(_lbSend, Loc.T("schedule.telegramPush.statusReady"));
+        _lbDone.SelectedIndexChanged += (_, _) => ShowSelected(_lbDone, Loc.T("schedule.telegramPush.statusAlready"));
         _lbUnlinked.SelectedIndexChanged += (_, _) => NotLinked();
         tabs.SelectedIndexChanged += (_, _) =>
         {
-            if (tabs.SelectedIndex == 0) ShowSelected(_lbSend, "Ready to send");
-            else if (tabs.SelectedIndex == 1) ShowSelected(_lbDone, "Already sent");
+            if (tabs.SelectedIndex == 0) ShowSelected(_lbSend, Loc.T("schedule.telegramPush.statusReady"));
+            else if (tabs.SelectedIndex == 1) ShowSelected(_lbDone, Loc.T("schedule.telegramPush.statusAlready"));
             else NotLinked();
         };
 
         UpdateSendButton();
         if (_lbSend.Items.Count > 0) _lbSend.SelectedIndex = 0;
-        else _lblPreviewHdr.Text = "Nothing to send";
+        else _lblPreviewHdr.Text = Loc.T("schedule.telegramPush.nothingToSend");
     }
 
     public IReadOnlyList<int> SelectedSendIndices => _lbSend.CheckedIndices.Cast<int>().ToList();
@@ -180,22 +181,22 @@ internal sealed class TelegramPushPreviewDialog : Form
     private void UpdateSendButton()
     {
         int s = _lbSend.CheckedIndices.Count, r = _lbDone.CheckedIndices.Count;
-        _btnSend.Text = s > 0 && r > 0 ? $"Send ({s} + {r} resend)"
-            : r > 0 ? $"Resend to {r} Worker(s)"
-            : $"Send to {s} Worker(s)";
+        _btnSend.Text = s > 0 && r > 0 ? Loc.T("schedule.telegramPush.btnSendBoth", s, r)
+            : r > 0 ? Loc.T("schedule.telegramPush.btnResend", r)
+            : Loc.T("schedule.telegramPush.btnSend", s);
         _btnSend.Enabled = s + r > 0;
     }
 
     private void NotLinked()
     {
-        _lblPreviewHdr.Text = "Not linked — will not be notified";
+        _lblPreviewHdr.Text = Loc.T("schedule.telegramPush.notLinkedHdr");
         _rtb.Clear();
     }
 
     private void ShowSelected(ListBox lb, string status)
     {
         if (lb.SelectedIndex < 0) { _rtb.Clear(); return; }
-        _lblPreviewHdr.Text = $"Preview for {lb.SelectedItem} — {status}";
+        _lblPreviewHdr.Text = Loc.T("schedule.telegramPush.previewFor", lb.SelectedItem, status);
         var (_, title, body) = lb == _lbSend ? _willSend[lb.SelectedIndex] : _already[lb.SelectedIndex];
         Render(title + "\n\n" + body);
     }

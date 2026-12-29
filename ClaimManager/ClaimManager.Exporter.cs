@@ -1,6 +1,7 @@
 ﻿namespace SKSB_App.ClaimManager;
 
 using System.Drawing;
+using SKSB_App.Core.Localization;
 using System.Globalization;
 using System.Text;
 using SKSB_App.Core.Diagnostics;
@@ -54,7 +55,7 @@ internal static class ClaimExporter
                 if (key.Length == 0 || c.ReviewStatus == ReviewStatus.Approved) continue;
                 if (!approved.Any(a => PvKeyOf(a) == key)) continue;
                 if (blockedPvKeys.Add(key))
-                    warnings.Add($"PV '{key}' cannot be synced because Claim #{c.ClaimId.ToString(CultureInfo.InvariantCulture)} is not approved yet. Set Review Status to 'Approved' first.");
+                    warnings.Add(Loc.T("claim.export.pvNotApproved", key, c.ClaimId.ToString(CultureInfo.InvariantCulture)));
             }
 
             // ---- Build lines (SQL Account Project + GL code required).
@@ -84,9 +85,9 @@ internal static class ClaimExporter
                 ready.Add((new PvItem(c, line), pvKey, pmGl, docDate));
             }
             if (noProject.Count > 0)
-                warnings.Add($"No SQL Account Project mapped in Project Manager for: {Labels(noProject)}.");
+                warnings.Add(Loc.T("claim.export.noProject", Labels(noProject)));
             if (noGl.Count > 0)
-                warnings.Add($"No GL code for claim type: {Labels(noGl)}.");
+                warnings.Add(Loc.T("claim.export.noGl", Labels(noGl)));
 
             // ---- Group: explicit PV No -> one batch per PV; blank PV No -> one auto-numbered batch per (Payment Account, date).
             var batches = new List<PvBatch>();
@@ -95,7 +96,7 @@ internal static class ClaimExporter
                 var heads = g.Select(r => (r.PmGl, r.DocDate)).Distinct().ToList();
                 if (heads.Count > 1)
                 {
-                    warnings.Add($"PV '{g.Key}' cannot be synced because its entries have different Payment Accounts or Payout Dates. Make them match first.");
+                    warnings.Add(Loc.T("claim.export.pvMismatch", g.Key));
                     continue;
                 }
                 batches.Add(new PvBatch(g.Key, heads[0].PmGl, heads[0].DocDate, OrderItems(g.Select(r => r.Item))));
@@ -117,7 +118,7 @@ internal static class ClaimExporter
                     }
                     if (!exists) continue;
                     batches.Remove(b);
-                    warnings.Add($"PV No '{b.ExplicitPvNo}' already exists in SQL Accounting. Choose from the dropdown instead.");
+                    warnings.Add(Loc.T("claim.export.pvExists", b.ExplicitPvNo));
                 }
             }
 
@@ -153,7 +154,7 @@ internal static class ClaimExporter
                         }
                     }
                     if (failure != null)
-                        warnings.Insert(0, $"Some PVs could not be synced to SQL Accounting:\n\n{failure}\n\nThe remaining claims stay Approved; you will be asked again on the next Save.");
+                        warnings.Insert(0, Loc.T("claim.export.someFailed", failure));
                     if (paid.Count > 0) ServerSyncCommands.ApplySyncedClaimsToBaseline(paid);
                 }
             }
@@ -161,7 +162,7 @@ internal static class ClaimExporter
         catch (Exception ex)
         {
             AppLogger.Warn($"[{Module}] SQL Accounting PV sync failed: {ex.Message}");
-            warnings.Insert(0, $"Claims were saved, but could not be synced to SQL Accounting:\n\n{ex.Message}\n\nYou will be asked again on the next Save.");
+            warnings.Insert(0, Loc.T("claim.export.saveFailed", ex.Message));
         }
 
         if (warnings.Count > 0) warningMessage = string.Join("\n\n", warnings);
@@ -181,7 +182,7 @@ internal static class ClaimExporter
     {
         using var form = new Form
         {
-            Text = "Sync to SQL Accounting",
+            Text = Loc.T("claim.export.dialogTitle"),
             FormBorderStyle = FormBorderStyle.FixedDialog,
             StartPosition = FormStartPosition.CenterScreen,
             MaximizeBox = false,
@@ -194,7 +195,7 @@ internal static class ClaimExporter
 
         var header = new Label
         {
-            Text = $"{batches.Count} Payment Voucher(s) are ready to sync to SQL Accounting:",
+            Text = Loc.T("claim.export.header", batches.Count),
             AutoSize = false, Dock = DockStyle.Top, Height = 28, Padding = new Padding(10, 8, 10, 0)
         };
 
@@ -203,11 +204,11 @@ internal static class ClaimExporter
             View = View.Details, FullRowSelect = true, GridLines = true, HeaderStyle = ColumnHeaderStyle.Nonclickable,
             Dock = DockStyle.Fill, MultiSelect = false
         };
-        list.Columns.Add("PV No", 120);
-        list.Columns.Add("Payment Account", 190);
-        list.Columns.Add("Payout Date", 100);
-        list.Columns.Add("Lines", 60, HorizontalAlignment.Right);
-        list.Columns.Add("Total (RM)", 120, HorizontalAlignment.Right);
+        list.Columns.Add(Loc.T("claim.export.colPv"), 120);
+        list.Columns.Add(Loc.T("claim.export.colAccount"), 190);
+        list.Columns.Add(Loc.T("claim.export.colDate"), 100);
+        list.Columns.Add(Loc.T("claim.export.colLines"), 60, HorizontalAlignment.Right);
+        list.Columns.Add(Loc.T("claim.export.colTotal"), 120, HorizontalAlignment.Right);
         foreach (var b in batches)
         {
             var item = new ListViewItem(b.DisplayPv);
@@ -223,14 +224,13 @@ internal static class ClaimExporter
 
         var warn = new Label
         {
-            Text = "Once synced to SQL Accounting, these PVs and entries cannot be directly edited inside SKSB App — " +
-                   "any further edits must be carried out in SQL Accounting.",
+            Text = Loc.T("claim.export.warn"),
             AutoSize = false, Dock = DockStyle.Bottom, Height = 48, Padding = new Padding(10, 6, 10, 0),
             ForeColor = Color.FromArgb(160, 60, 0)
         };
 
-        var btnSync = new Button { Text = "Sync to SQL Accounting", DialogResult = DialogResult.OK, AutoSize = true, Padding = new Padding(6, 2, 6, 2) };
-        var btnLater = new Button { Text = "Not Yet", DialogResult = DialogResult.Cancel, AutoSize = true, Padding = new Padding(6, 2, 6, 2) };
+        var btnSync = new Button { Text = Loc.T("claim.export.btnSync"), DialogResult = DialogResult.OK, AutoSize = true, Padding = new Padding(6, 2, 6, 2) };
+        var btnLater = new Button { Text = Loc.T("claim.export.btnLater"), DialogResult = DialogResult.Cancel, AutoSize = true, Padding = new Padding(6, 2, 6, 2) };
         var buttons = new FlowLayoutPanel
         {
             Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft, Height = 46, Padding = new Padding(10, 6, 10, 6)

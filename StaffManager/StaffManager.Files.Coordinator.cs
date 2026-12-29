@@ -1,6 +1,7 @@
 namespace SKSB_App.StaffManager;
 
 using System.Globalization;
+using SKSB_App.Core.Localization;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Database;
@@ -290,14 +291,13 @@ internal static class StaffFilesCoordinator
 
     private static void NotifyFlush(int linked, List<string> failures, int unmatchedCount)
     {
-        string msg = (linked > 0 ? $"{linked} row(s) were linked to their source file.\n\n" : string.Empty)
-            + (failures.Count > 0 ? $"{failures.Count} source file upload(s) failed:\n" + string.Join("\n", failures.Select(f => "• " + f)) + "\n\n" : string.Empty)
-            + (unmatchedCount > 0 ? $"{unmatchedCount} queued file(s) could not be matched to a saved row and remain pending. " +
-                                     "Use the 'Source File' cell to attach them manually." : string.Empty);
+        string msg = (linked > 0 ? Loc.T("staff.files.flushLinked", linked) : string.Empty)
+            + (failures.Count > 0 ? Loc.T("staff.files.flushFailed", failures.Count) + string.Join("\n", failures.Select(f => "• " + f)) + "\n\n" : string.Empty)
+            + (unmatchedCount > 0 ? Loc.T("staff.files.flushUnmatched", unmatchedCount) : string.Empty);
         ExcelAsyncUtil.QueueAsMacro(() =>
         {
             SheetOperations.UnfreezeForModal();
-            MessageBox.Show(msg.TrimEnd(), "Staff Source Files", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(msg.TrimEnd(), Loc.T("staff.files.flushTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
         });
     }
 

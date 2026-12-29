@@ -1,6 +1,7 @@
 namespace SKSB_App.ScheduleManager;
 
 using System.Globalization;
+using SKSB_App.Core.Localization;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Auth;
@@ -30,7 +31,7 @@ internal static class ScheduleFilesCoordinator
     /// <summary>Legacy boolean column on old .xltx workbooks (fallback when "Review Status" is absent).</summary>
     public const string ApprovedHeader = "Is Approved";
     public const string OverrideReasonHeader = "Override Reason";
-    internal const string ProofFileFilter = "Images / PDF|*.jpg;*.jpeg;*.png;*.webp;*.bmp;*.pdf";
+    internal static string ProofFileFilter => Loc.T("schedule.files.proofFilter");
 
     private const string ActionView = "proof:view";
     private const string ActionUpload = "proof:upload";
@@ -368,12 +369,12 @@ internal static class ScheduleFilesCoordinator
             if (HasProof(entry))
             {
                 SheetOperations.UnfreezeForModal();
-                MessageBox.Show(ExcelOwnerWindow.TryCreate(), "This entry already has a proof photo attached. Replacing existing proof photos is disabled — add a new attendance entry row to attach a new photo.", "Attendance Proof", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(ExcelOwnerWindow.TryCreate(), Loc.T("schedule.files.alreadyAttached"), Loc.T("schedule.files.title"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
             SheetOperations.UnfreezeForModal();
             string path;
-            using (var dlg = new OpenFileDialog { Title = "Select proof photo / PDF", Filter = ProofFileFilter, CheckFileExists = true })
+            using (var dlg = new OpenFileDialog { Title = Loc.T("schedule.files.pickTitle"), Filter = ProofFileFilter, CheckFileExists = true })
             {
                 if (dlg.ShowDialog(ExcelOwnerWindow.TryCreate()) != DialogResult.OK) return;
                 path = dlg.FileName;
@@ -388,7 +389,7 @@ internal static class ScheduleFilesCoordinator
         {
             AppLogger.Error("[ScheduleFiles] Proof upload failed", ex);
             SheetOperations.UnfreezeForModal();
-            MessageBox.Show(ExcelOwnerWindow.TryCreate(), $"Proof upload failed:\n{ex.Message}", "Attendance Proof", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(ExcelOwnerWindow.TryCreate(), Loc.T("schedule.files.uploadFailed", ex.Message), Loc.T("schedule.files.title"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 
@@ -403,7 +404,7 @@ internal static class ScheduleFilesCoordinator
             if (AuthContext.IsCurrentWorkbookReadOnly)
             {
                 SheetOperations.UnfreezeForModal();
-                MessageBox.Show(ExcelOwnerWindow.TryCreate(), "This workbook is read-only. Uploading proof photos is disabled.", "Attendance Proof",
+                MessageBox.Show(ExcelOwnerWindow.TryCreate(), Loc.T("schedule.files.readOnly"), Loc.T("schedule.files.title"),
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
@@ -447,7 +448,7 @@ internal static class ScheduleFilesCoordinator
             SheetOperations.UnfreezeForModal();
             if (rows.Count == 0)
             {
-                MessageBox.Show(ExcelOwnerWindow.TryCreate(), $"No attendance entries found for {date:yyyy-MM-dd}. Add or sync an entry first.", "Attendance Proof",
+                MessageBox.Show(ExcelOwnerWindow.TryCreate(), Loc.T("schedule.files.noEntries", date), Loc.T("schedule.files.title"),
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
@@ -459,12 +460,12 @@ internal static class ScheduleFilesCoordinator
         {
             AppLogger.Error("[ScheduleFiles] Manual proof upload failed", ex);
             SheetOperations.UnfreezeForModal();
-            MessageBox.Show(ExcelOwnerWindow.TryCreate(), $"Proof upload failed:\n{ex.Message}", "Attendance Proof", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(ExcelOwnerWindow.TryCreate(), Loc.T("schedule.files.uploadFailed", ex.Message), Loc.T("schedule.files.title"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 
     private static int? PickEntryRow(DateOnly date, List<(int Row, AttendanceEntry Entry)> rows) =>
-        PickEntryRow($"Upload Proof Photo — {date:yyyy-MM-dd}", "Select the attendance entry to attach the proof photo to:", "Choose Photo…", rows);
+        PickEntryRow(Loc.T("schedule.files.pickerTitle", date), Loc.T("schedule.files.pickerPrompt"), Loc.T("schedule.files.pickerOk"), rows);
 
     private static int? PickEntryRow(string title, string prompt, string okText, List<(int Row, AttendanceEntry Entry)> rows)
     {
@@ -484,7 +485,7 @@ internal static class ScheduleFilesCoordinator
             list.Items.Add(DescribeEntry(e));
         list.SelectedIndex = 0;
         var ok = new Button { Text = okText, AutoSize = true, DialogResult = DialogResult.OK };
-        var cancel = new Button { Text = "Cancel", AutoSize = true, DialogResult = DialogResult.Cancel };
+        var cancel = new Button { Text = Loc.T("schedule.files.btnCancel"), AutoSize = true, DialogResult = DialogResult.Cancel };
         var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft, Height = 44, Padding = new Padding(6) };
         bar.Controls.Add(cancel);
         bar.Controls.Add(ok);

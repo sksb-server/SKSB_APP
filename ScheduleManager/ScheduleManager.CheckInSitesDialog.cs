@@ -1,6 +1,7 @@
 namespace SKSB_App.ScheduleManager;
 
 using System.Diagnostics;
+using SKSB_App.Core.Localization;
 using System.Globalization;
 using System.Text.RegularExpressions;
 using SKSB_App.Core.Diagnostics;
@@ -19,24 +20,24 @@ internal sealed class CheckInSitesDialog : Form
         AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, BackgroundColor = SystemColors.Window
     };
 
-    private readonly TextBox _quickPaste = new() { Dock = DockStyle.Fill, PlaceholderText = "Google Maps URL or lat, lng" };
-    private readonly Button _parse = new() { Text = "Parse", AutoSize = true };
+    private readonly TextBox _quickPaste = new() { Dock = DockStyle.Fill, PlaceholderText = Loc.T("schedule.checkInSites.quickPastePlaceholder") };
+    private readonly Button _parse = new() { Text = Loc.T("schedule.checkInSites.btnParse"), AutoSize = true };
     private readonly TextBox _name = new() { Dock = DockStyle.Fill, MaxLength = 128 };
     private readonly ComboBox _type = new() { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList };
     private readonly TextBox _lat = new() { Dock = DockStyle.Fill };
     private readonly TextBox _lng = new() { Dock = DockStyle.Fill };
     private readonly NumericUpDown _radius = new() { Minimum = 25, Maximum = 5000, Value = 150, Dock = DockStyle.Left, Width = 100 };
-    private readonly CheckBox _active = new() { Text = "Active", Checked = true, AutoSize = true };
+    private readonly CheckBox _active = new() { Text = Loc.T("schedule.checkInSites.chkActive"), Checked = true, AutoSize = true };
     private readonly TextBox _remarks = new() { Dock = DockStyle.Fill };
-    private readonly LinkLabel _mapLink = new() { Text = "Open in Google Maps", AutoSize = true };
-    private readonly Button _new = new() { Text = "New Site", AutoSize = true };
-    private readonly Button _save = new() { Text = "Save Site", AutoSize = true };
-    private readonly Button _delete = new() { Text = "Delete Site", AutoSize = true };
+    private readonly LinkLabel _mapLink = new() { Text = Loc.T("schedule.checkInSites.mapLink"), AutoSize = true };
+    private readonly Button _new = new() { Text = Loc.T("schedule.checkInSites.btnNew"), AutoSize = true };
+    private readonly Button _save = new() { Text = Loc.T("schedule.checkInSites.btnSave"), AutoSize = true };
+    private readonly Button _delete = new() { Text = Loc.T("schedule.checkInSites.btnDelete"), AutoSize = true };
 
     private readonly NumericUpDown _defaultProjectRadius = new() { Minimum = 25, Maximum = 5000, Value = 250, Width = 100 };
     private readonly NumericUpDown _maxAccuracy = new() { Minimum = 10, Maximum = 2000, Value = 100, Width = 100 };
-    private readonly Button _savePolicy = new() { Text = "Save Policy", AutoSize = true };
-    private readonly Button _close = new() { Text = "Close", AutoSize = true, DialogResult = DialogResult.Cancel };
+    private readonly Button _savePolicy = new() { Text = Loc.T("schedule.checkInSites.btnSavePolicy"), AutoSize = true };
+    private readonly Button _close = new() { Text = Loc.T("schedule.checkInSites.btnClose"), AutoSize = true, DialogResult = DialogResult.Cancel };
     private readonly Label _note = new() { AutoSize = true, ForeColor = Color.DimGray, MaximumSize = new Size(700, 0) };
 
     private List<CheckInSite> _sites = new();
@@ -47,7 +48,7 @@ internal sealed class CheckInSitesDialog : Form
     private CheckInSitesDialog()
     {
         AutoScaleMode = AutoScaleMode.Dpi;
-        Text = "Allowed Check-In Sites & Geofence Policy";
+        Text = Loc.T("schedule.checkInSites.title");
         StartPosition = FormStartPosition.CenterParent;
         MinimumSize = new Size(820, 640);
         Size = new Size(900, 700);
@@ -69,8 +70,8 @@ internal sealed class CheckInSitesDialog : Form
         SheetOperations.UnfreezeForModal();
         if (ServerEnvironment.IsOffline)
         {
-            MessageBox.Show("Check-in sites are stored on the server and are unavailable while offline.\nReconnect and try again.",
-                "Check-In Sites", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(Loc.T("schedule.checkInSites.offline"),
+                Loc.T("schedule.checkInSites.msgTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
         using var dlg = new CheckInSitesDialog();
@@ -82,13 +83,13 @@ internal sealed class CheckInSitesDialog : Form
     // =========================================================================
     private void BuildLayout()
     {
-        _grid.Columns.Add("SiteName", "Site Name");
-        _grid.Columns.Add("Type", "Type");
-        _grid.Columns.Add("Lat", "Latitude");
-        _grid.Columns.Add("Lng", "Longitude");
-        _grid.Columns.Add("Radius", "Radius (m)");
-        _grid.Columns.Add("Active", "Active");
-        _grid.Columns.Add("Remarks", "Remarks");
+        _grid.Columns.Add("SiteName", Loc.T("schedule.checkInSites.colSiteName"));
+        _grid.Columns.Add("Type", Loc.T("schedule.checkInSites.colType"));
+        _grid.Columns.Add("Lat", Loc.T("schedule.checkInSites.colLat"));
+        _grid.Columns.Add("Lng", Loc.T("schedule.checkInSites.colLng"));
+        _grid.Columns.Add("Radius", Loc.T("schedule.checkInSites.colRadius"));
+        _grid.Columns.Add("Active", Loc.T("schedule.checkInSites.colActive"));
+        _grid.Columns.Add("Remarks", Loc.T("schedule.checkInSites.colRemarks"));
 
         var editor = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, AutoSize = true, Padding = new Padding(8) };
         editor.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -104,32 +105,32 @@ internal sealed class CheckInSitesDialog : Form
             if (extra != null) editor.Controls.Add(extra, 2, r);
         }
 
-        Row("Quick paste", _quickPaste, _parse);
-        Row("Site Name", _name);
-        Row("Type", _type);
-        Row("Latitude", _lat);
-        Row("Longitude", _lng);
-        Row("Radius (m)", _radius);
-        Row("Status", _active);
-        Row("Remarks", _remarks);
-        Row("Map", _mapLink);
+        Row(Loc.T("schedule.checkInSites.rowQuickPaste"), _quickPaste, _parse);
+        Row(Loc.T("schedule.checkInSites.colSiteName"), _name);
+        Row(Loc.T("schedule.checkInSites.colType"), _type);
+        Row(Loc.T("schedule.checkInSites.colLat"), _lat);
+        Row(Loc.T("schedule.checkInSites.colLng"), _lng);
+        Row(Loc.T("schedule.checkInSites.colRadius"), _radius);
+        Row(Loc.T("schedule.checkInSites.rowStatus"), _active);
+        Row(Loc.T("schedule.checkInSites.colRemarks"), _remarks);
+        Row(Loc.T("schedule.checkInSites.rowMap"), _mapLink);
 
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, FlowDirection = FlowDirection.LeftToRight, Padding = new Padding(8, 0, 8, 0) };
         buttons.Controls.AddRange(new Control[] { _new, _save, _delete });
 
-        var policy = new GroupBox { Text = "Geofence Policy", Dock = DockStyle.Fill, AutoSize = true, Padding = new Padding(8) };
+        var policy = new GroupBox { Text = Loc.T("schedule.checkInSites.grpPolicy"), Dock = DockStyle.Fill, AutoSize = true, Padding = new Padding(8) };
         var pl = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, AutoSize = true };
         pl.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         pl.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        pl.Controls.Add(new Label { Text = "Default Project Radius (m)", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 6, 8, 3) }, 0, 0);
+        pl.Controls.Add(new Label { Text = Loc.T("schedule.checkInSites.lblDefaultRadius"), AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 6, 8, 3) }, 0, 0);
         pl.Controls.Add(_defaultProjectRadius, 1, 0);
         pl.Controls.Add(new Label
         {
-            Text = "Used for airselangor_ijobs project coordinates; projects without coords use address & route to pending approval.",
+            Text = Loc.T("schedule.checkInSites.radiusHint"),
             AutoSize = true, ForeColor = Color.DimGray, MaximumSize = new Size(700, 0), Margin = new Padding(3, 0, 3, 6)
         }, 0, 1);
         pl.SetColumnSpan(pl.GetControlFromPosition(0, 1)!, 2);
-        pl.Controls.Add(new Label { Text = "Max GPS Accuracy (m)", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 6, 8, 3) }, 0, 2);
+        pl.Controls.Add(new Label { Text = Loc.T("schedule.checkInSites.lblMaxAccuracy"), AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 6, 8, 3) }, 0, 2);
         pl.Controls.Add(_maxAccuracy, 1, 2);
         policy.Controls.Add(pl);
 
@@ -157,7 +158,7 @@ internal sealed class CheckInSitesDialog : Form
         if (!_readOnly) return;
         foreach (Control c in new Control[] { _quickPaste, _parse, _name, _type, _lat, _lng, _radius, _active, _remarks, _new, _save, _delete, _defaultProjectRadius, _maxAccuracy, _savePolicy })
             c.Enabled = false;
-        _note.Text = "This workbook is read-only: editing, saving and deleting are disabled.";
+        _note.Text = Loc.T("schedule.checkInSites.readOnlyNote");
     }
 
     private void WireEvents()
@@ -176,7 +177,7 @@ internal sealed class CheckInSitesDialog : Form
                 _lng.Text = lo.ToString("0.######", CultureInfo.InvariantCulture);
                 UpdateMapLink();
             }
-            else MessageBox.Show(this, "Could not find coordinates in the pasted text.", "Check-In Sites", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            else MessageBox.Show(this, Loc.T("schedule.checkInSites.noCoords"), Loc.T("schedule.checkInSites.msgTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information);
         };
         _lat.TextChanged += (_, _) => UpdateMapLink();
         _lng.TextChanged += (_, _) => UpdateMapLink();
@@ -208,7 +209,7 @@ internal sealed class CheckInSitesDialog : Form
             _maxAccuracy.Value = Clamp(policy.MaxGpsAccuracyMeters, _maxAccuracy);
             ReloadSites(null);
         }
-        catch (Exception ex) { ShowError("Could not load check-in sites", ex); }
+        catch (Exception ex) { ShowError(Loc.T("schedule.checkInSites.errLoad"), ex); }
     }
 
     private static decimal Clamp(int v, NumericUpDown n) => Math.Min(n.Maximum, Math.Max(n.Minimum, v));
@@ -273,7 +274,7 @@ internal sealed class CheckInSitesDialog : Form
     {
         if (!TryReadCoords(out double la, out double lo))
         {
-            MessageBox.Show(this, "Enter valid numeric latitude and longitude.", "Check-In Sites", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, Loc.T("schedule.checkInSites.badCoords"), Loc.T("schedule.checkInSites.msgTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
         var site = new CheckInSite
@@ -292,21 +293,21 @@ internal sealed class CheckInSitesDialog : Form
             var saved = ServerDispatcher.UpsertCheckInSite(site);
             ReloadSites(saved.SiteId);
         }
-        catch (ArgumentException ex) { MessageBox.Show(this, ex.Message, "Check-In Sites", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
-        catch (Exception ex) { ShowError("Could not save the site", ex); }
+        catch (ArgumentException ex) { MessageBox.Show(this, ex.Message, Loc.T("schedule.checkInSites.msgTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+        catch (Exception ex) { ShowError(Loc.T("schedule.checkInSites.errSaveSite"), ex); }
     }
 
     private void DeleteSite()
     {
         if (_editingId <= 0) return;
-        if (MessageBox.Show(this, $"Delete check-in site '{_name.Text.Trim()}'?", "Check-In Sites",
+        if (MessageBox.Show(this, Loc.T("schedule.checkInSites.confirmDelete", _name.Text.Trim()), Loc.T("schedule.checkInSites.msgTitle"),
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
         try
         {
             ServerDispatcher.DeleteCheckInSite(_editingId);
             ReloadSites(null);
         }
-        catch (Exception ex) { ShowError("Could not delete the site", ex); }
+        catch (Exception ex) { ShowError(Loc.T("schedule.checkInSites.errDeleteSite"), ex); }
     }
 
     private void SavePolicy()
@@ -318,15 +319,15 @@ internal sealed class CheckInSitesDialog : Form
                 DefaultProjectRadiusMeters = (int)_defaultProjectRadius.Value,
                 MaxGpsAccuracyMeters = (int)_maxAccuracy.Value
             });
-            MessageBox.Show(this, "Geofence policy saved.", "Check-In Sites", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(this, Loc.T("schedule.checkInSites.policySaved"), Loc.T("schedule.checkInSites.msgTitle"), MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
-        catch (Exception ex) { ShowError("Could not save the policy", ex); }
+        catch (Exception ex) { ShowError(Loc.T("schedule.checkInSites.errSavePolicy"), ex); }
     }
 
     private void ShowError(string title, Exception ex)
     {
         AppLogger.Warn($"[CheckInSites] {title}: {ex.Message}");
-        MessageBox.Show(this, $"{title}:\n{ex.Message}", "Check-In Sites", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        MessageBox.Show(this, Loc.T("schedule.checkInSites.errBody", title, ex.Message), Loc.T("schedule.checkInSites.msgTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
     }
 
     // =========================================================================

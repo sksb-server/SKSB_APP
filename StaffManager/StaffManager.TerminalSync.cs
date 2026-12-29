@@ -312,27 +312,27 @@ internal static class TerminalSync
             t1.Controls.Add(_g1); t2.Controls.Add(_g2);
             tabs.TabPages.Add(t1); tabs.TabPages.Add(t2);
 
-            _g1.Columns.Add(new DataGridViewCheckBoxColumn { HeaderText = "Apply", FillWeight = 40 });
+            _g1.Columns.Add(new DataGridViewCheckBoxColumn { HeaderText = Loc.T("staff.terminal.colApply"), FillWeight = 40 });
             _g1.Columns.Add(TextCol("Staff ID", 50));
             _g1.Columns.Add(TextCol("Staff Name (DB)", 150));
             _g1.Columns.Add(TextCol("Dept", 80));
-            _g1.Columns.Add(new DataGridViewComboBoxColumn { HeaderText = "Mapped Terminal UID", FillWeight = 190, ValueType = typeof(int), FlatStyle = FlatStyle.Flat });
+            _g1.Columns.Add(new DataGridViewComboBoxColumn { HeaderText = Loc.T("staff.terminal.colMappedUid"), FillWeight = 190, ValueType = typeof(int), FlatStyle = FlatStyle.Flat });
             _g1.Columns.Add(TextCol("Terminal Now", 120));
             _g1.Columns.Add(TextCol("Will Write", 190));
             _g1.Columns.Add(TextCol("Status", 80));
 
-            _g2.Columns.Add(new DataGridViewCheckBoxColumn { HeaderText = "Apply", FillWeight = 40 });
+            _g2.Columns.Add(new DataGridViewCheckBoxColumn { HeaderText = Loc.T("staff.terminal.colApply"), FillWeight = 40 });
             _g2.Columns.Add(TextCol("UID", 45));
             _g2.Columns.Add(TextCol("Role", 55));
             _g2.Columns.Add(TextCol("Terminal ID (Now)", 80));
             _g2.Columns.Add(TextCol("Terminal Name (Now)", 130));
-            _g2.Columns.Add(new DataGridViewComboBoxColumn { HeaderText = "Assigned Active Staff (DB)", FillWeight = 200, ValueType = typeof(int), FlatStyle = FlatStyle.Flat });
+            _g2.Columns.Add(new DataGridViewComboBoxColumn { HeaderText = Loc.T("staff.terminal.colAssignedStaff"), FillWeight = 200, ValueType = typeof(int), FlatStyle = FlatStyle.Flat });
             _g2.Columns.Add(TextCol("Will Write", 190));
             _g2.Columns.Add(TextCol("Status", 80));
             foreach (DataGridViewColumn c in _g1.Columns) { c.SortMode = DataGridViewColumnSortMode.Programmatic; if (c.Index is not (0 or 4)) c.ReadOnly = true; }
             foreach (DataGridViewColumn c in _g2.Columns) { c.SortMode = DataGridViewColumnSortMode.Programmatic; if (c.Index is not (0 or 5)) c.ReadOnly = true; }
-            _g1.Columns[2].HeaderText = "Staff Name (DB)";
-            _g1.Columns[1].HeaderText = "Staff ID";
+            _g1.Columns[2].HeaderText = Loc.T("staff.terminal.colStaffName");
+            _g1.Columns[1].HeaderText = Loc.T("staff.terminal.colStaffId");
 
             _g1.ColumnHeaderMouseClick += (_, e) =>
             {
@@ -355,16 +355,16 @@ internal static class TerminalSync
             {
                 Dock = DockStyle.Top, Height = 30, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(8, 0, 0, 0),
                 BackColor = Color.FromArgb(255, 243, 205), ForeColor = Color.FromArgb(120, 85, 0),
-                Text = "⚠ Sync today's attendance first and run ID changes off-shift, so no open Check-In is split mid-day. Fingerprint templates, cards, PINs and roles are preserved."
+                Text = Loc.T("staff.terminal.banner")
             };
             var searchRow = new Panel { Dock = DockStyle.Top, Height = 38, Padding = new Padding(8, 6, 8, 4) };
-            var lblSearch = new Label { Text = "Search:", AutoSize = true, Location = new Point(10, 11) };
+            var lblSearch = new Label { Text = Loc.T("staff.terminal.lblSearch"), AutoSize = true, Location = new Point(10, 11) };
             _search.SetBounds(65, 8, 300, 24);
-            _search.PlaceholderText = "Staff ID, name, dept, UID, terminal ID or name";
+            _search.PlaceholderText = Loc.T("staff.terminal.searchPlaceholder");
             _search.TextChanged += (_, _) => { Populate1(); Populate2(); };
-            var lblFilter = new Label { Text = "Filter:", AutoSize = true, Location = new Point(385, 11) };
+            var lblFilter = new Label { Text = Loc.T("staff.terminal.lblFilter"), AutoSize = true, Location = new Point(385, 11) };
             _filter.DropDownStyle = ComboBoxStyle.DropDownList;
-            _filter.Items.AddRange(new object[] { "All (default)", "Needs update", "Unmapped only", "Already synced" });
+            _filter.Items.AddRange(new object[] { Loc.T("staff.terminal.filterAll"), Loc.T("staff.terminal.filterNeedsUpdate"), Loc.T("staff.terminal.filterUnmapped"), Loc.T("staff.terminal.filterSynced") });
             _filter.SelectedIndex = 0;
             _filter.SetBounds(435, 8, 170, 24);
             _filter.SelectedIndexChanged += (_, _) => { Populate1(); Populate2(); };
@@ -372,11 +372,11 @@ internal static class TerminalSync
 
             // Bottom: footer
             var footer = new Panel { Dock = DockStyle.Bottom, Height = 46, Padding = new Padding(8) };
-            var btnCheck = new Button { Text = "Check All Changed", AutoSize = true, Location = new Point(10, 8) };
-            var btnUncheck = new Button { Text = "Uncheck All", AutoSize = true, Location = new Point(150, 8) };
+            var btnCheck = new Button { Text = Loc.T("staff.terminal.btnCheckAll"), AutoSize = true, Location = new Point(10, 8) };
+            var btnUncheck = new Button { Text = Loc.T("staff.terminal.btnUncheckAll"), AutoSize = true, Location = new Point(150, 8) };
             _queued.AutoSize = true; _queued.Location = new Point(255, 13);
-            var btnCancel = new Button { Text = "Cancel", Size = new Size(90, 30), Anchor = AnchorStyles.Top | AnchorStyles.Right, DialogResult = DialogResult.Cancel };
-            _push.Text = "Push to Terminal"; _push.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
+            var btnCancel = new Button { Text = Loc.T("staff.terminal.btnCancel"), Size = new Size(90, 30), Anchor = AnchorStyles.Top | AnchorStyles.Right, DialogResult = DialogResult.Cancel };
+            _push.Text = Loc.T("staff.terminal.btnPush"); _push.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
             _push.Size = new Size(150, 30); _push.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             footer.Resize += (_, _) =>
             {
@@ -659,9 +659,9 @@ internal static class TerminalSync
             finally { _syncingGrids = false; }
 
             int mappedActive = _active.Count(s => _staffToUid.ContainsKey(s.Id));
-            _summary.Text = $"Terminal: {DeviceSyncManager.DefaultIp}  |  Terminal UIDs returned: {_users.Count}  |  Active DB staff: {_active.Count}  |  Mapped: {mappedActive}  |  Unmapped staff: {_active.Count - mappedActive}  |  Unassigned UIDs: {_users.Count - _uidToStaff.Count}";
+            _summary.Text = Loc.T("staff.terminal.summary", DeviceSyncManager.DefaultIp, _users.Count, _active.Count, mappedActive, _active.Count - mappedActive, _users.Count - _uidToStaff.Count);
             int queued = _users.Count(u => Queued(u.Uid));
-            _queued.Text = $"{queued} update(s) queued";
+            _queued.Text = Loc.T("staff.terminal.queued", queued);
             _push.Enabled = queued > 0;
         }
 
@@ -710,7 +710,7 @@ internal static class TerminalSync
             if (_collide.Count > 0)
             {
                 RefreshAll(false);
-                MessageBox.Show(this, "Some target IDs collide with another terminal user that is not part of this push (shown in red). Check that user too, reassign it, or change the mapping.",
+                MessageBox.Show(this, Loc.T("staff.terminal.collide"),
                     Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }

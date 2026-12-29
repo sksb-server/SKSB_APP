@@ -1,5 +1,6 @@
 ﻿namespace SKSB_App.ProjectManager;
 
+using SKSB_App.Core.Localization;
 using System.Runtime.InteropServices;
 using ExcelDna.Integration;
 using ExcelDna.Integration.CustomUI;
@@ -19,7 +20,7 @@ public class RibbonController : ManagerRibbonBase
     // =========================================================================
     protected override ISaveContract Contract => Events.ProjectSyncDescriptor;
     protected override string TabId => "tabProjectManager";
-    protected override string TabLabel => "Project Manager";
+    protected override string TabLabel => Loc.T("module.project.name");
 
     protected override string PersistenceGroupXml => BuildPersistenceGroupXml(
         groupId: "grpProjectPersistence",
@@ -95,7 +96,7 @@ public class RibbonController : ManagerRibbonBase
     public string GetProjectSyncLabel(IRibbonControl c)
     {
         KickRefreshIfStale();
-        return _lastSyncCache?.AnySyncing == true ? "Portal\nSyncing…" : "Project\nSync";
+        return _lastSyncCache?.AnySyncing == true ? Loc.T("project.sync.label.syncing") : Loc.T("project.sync.label.idle");
     }
 
     public string GetProjectSyncScreentip(IRibbonControl c)
@@ -103,8 +104,8 @@ public class RibbonController : ManagerRibbonBase
         KickRefreshIfStale();
         var cache = _lastSyncCache;
         return cache != null && !string.IsNullOrWhiteSpace(cache.LatestSyncAtMyt)
-            ? $"External Portal Sync — Last: {cache.LatestSyncAtMyt}"
-            : "External Portal Sync (Salesforce / Oracle / Gmail)";
+            ? Loc.T("project.sync.screentip.last", cache.LatestSyncAtMyt)
+            : Loc.T("project.sync.screentip.default");
     }
 
     public string GetProjectSyncSupertip(IRibbonControl c)
@@ -115,14 +116,14 @@ public class RibbonController : ManagerRibbonBase
         if (portals is { Count: > 0 })
         {
             foreach (var p in portals)
-                sb.AppendLine($"{p.Name}: {(string.IsNullOrWhiteSpace(p.LastRunAtMyt) ? "never" : p.LastRunAtMyt)} ({p.State})");
+                sb.AppendLine($"{p.Name}: {(string.IsNullOrWhiteSpace(p.LastRunAtMyt) ? Loc.T("project.sync.never") : p.LastRunAtMyt)} ({p.State})");
         }
         else
         {
-            sb.AppendLine("Salesforce iJob, Oracle Fusion MWO/Invoices, Gmail IMAP: status loading…");
+            sb.AppendLine(Loc.T("project.sync.loading"));
         }
         sb.AppendLine();
-        sb.Append("Click to view live sync status or trigger a manual sync now. After sync completes, click Load from System to pull new/updated projects.");
+        sb.Append(Loc.T("project.sync.supertip.hint"));
         return sb.ToString();
     }
 
@@ -132,115 +133,16 @@ public class RibbonController : ManagerRibbonBase
         try
         {
             SheetOperations.UnfreezeForModal();
-            using var dlg = new PortalSyncDialog(InvalidateSyncButton, s => { _lastSyncCache = s; _lastSyncFetchedUtc = DateTime.UtcNow; });
+            using var dlg = new PortalSyncDialog(
+                Loc.T("project.sync.dlg.title"),
+                Loc.T("project.sync.dlg.desc"),
+                new[] { (Loc.T("project.sync.btn.all"), "all"), (Loc.T("project.sync.btn.salesforce"), "salesforce"), (Loc.T("project.sync.btn.oracle"), "oracle"), (Loc.T("project.sync.btn.gmail"), "gmail") },
+                null, InvalidateSyncButton, s => { _lastSyncCache = s; _lastSyncFetchedUtc = DateTime.UtcNow; });
             dlg.ShowDialog();
         }
         catch (Exception ex)
         {
-            MessageBox.Show("Project Sync failed to open: " + ex.Message, "Project Sync", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
-    }
-
-    private sealed class PortalSyncDialog : Form
-    {
-        private readonly Action _invalidate;
-        private readonly Action<PortalSyncStatusResponse> _cacheUpdate;
-        private readonly ListView _list = new() { View = View.Details, FullRowSelect = true, GridLines = true, Dock = DockStyle.Fill };
-        private readonly Label _message = new() { Dock = DockStyle.Fill, AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
-        private readonly FlowLayoutPanel _buttons = new() { Dock = DockStyle.Fill, FlowDirection = FlowDirection.LeftToRight, WrapContents = true };
-        private bool _busy;
-
-        public PortalSyncDialog(Action invalidate, Action<PortalSyncStatusResponse> cacheUpdate)
-        {
-            _invalidate = invalidate;
-            _cacheUpdate = cacheUpdate;
-            Text = "Project Sync — External Portals";
-            StartPosition = FormStartPosition.CenterScreen;
-            Size = new Size(780, 520);
-            MinimizeBox = false; MaximizeBox = false;
-            FormBorderStyle = FormBorderStyle.FixedDialog;
-
-            _list.Columns.Add("Portal", 220);
-            _list.Columns.Add("State", 90);
-            _list.Columns.Add("Last Sync (MYT)", 200);
-            _list.Columns.Add("Next Scheduled (MYT)", 200);
-
-            var note = new Label
-            {
-                Dock = DockStyle.Fill,
-                Text = "What syncs: Salesforce iJob (~30 min), Oracle MWO/Invoices (07:30 & 18:30 MYT), Gmail sksb.system@gmail.com (10 min), OneDrive folders (~12 min).\n" +
-                       "NOT synced: Actual Return stays SQL Accounting only; pre-2026 closed POs; Oracle Work Confirmations; manually Cancelled projects.\n" +
-                       "After a sync, click Load from System to pull new/updated projects.",
-            };
-
-            AddButton("Sync All Portals", "all");
-            AddButton("Salesforce (iJob)", "salesforce");
-            AddButton("Oracle (MWO/Inv)", "oracle");
-            AddButton("Gmail", "gmail");
-            var refresh = new Button { Text = "Refresh Status", AutoSize = true };
-            refresh.Click += async (_, _) => await RefreshAsync();
-            var close = new Button { Text = "Close", AutoSize = true, DialogResult = DialogResult.Cancel };
-            _buttons.Controls.Add(refresh);
-            _buttons.Controls.Add(close);
-            CancelButton = close;
-
-            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Padding = new Padding(10) };
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 70));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 70));
-            layout.Controls.Add(_list, 0, 0);
-            layout.Controls.Add(_message, 0, 1);
-            layout.Controls.Add(note, 0, 2);
-            layout.Controls.Add(_buttons, 0, 3);
-            Controls.Add(layout);
-
-            Shown += async (_, _) => await RefreshAsync();
-        }
-
-        private void AddButton(string text, string target)
-        {
-            var b = new Button { Text = text, AutoSize = true };
-            b.Click += async (_, _) => await TriggerAsync(target);
-            _buttons.Controls.Add(b);
-        }
-
-        private async Task RefreshAsync()
-        {
-            if (_busy) return;
-            _busy = true;
-            try
-            {
-                _message.Text = "Loading status…";
-                var s = await Task.Run(() => PortalSyncClient.GetStatusAsync());
-                _cacheUpdate(s);
-                _list.Items.Clear();
-                foreach (var p in s.Portals)
-                    _list.Items.Add(new ListViewItem(new[] { p.Name, p.State, p.LastRunAtMyt ?? "never", p.NextRunAtMyt ?? "-" }));
-                _message.Text = s.AnySyncing ? "A sync is currently running." : "Status updated.";
-                _invalidate();
-            }
-            catch (Exception ex) { _message.Text = "Status unavailable: " + ex.Message; }
-            finally { _busy = false; }
-        }
-
-        private async Task TriggerAsync(string target)
-        {
-            if (_busy) return;
-            try
-            {
-                _message.Text = "Requesting sync…";
-                var r = await Task.Run(() => PortalSyncClient.TriggerAsync(target));
-                var msg = !string.IsNullOrWhiteSpace(r.Message)
-                    ? r.Message!
-                    : $"Triggered: {string.Join(", ", r.Triggered)}"
-                      + (r.AlreadyRunning.Count > 0 ? $" | Already running: {string.Join(", ", r.AlreadyRunning)}" : "")
-                      + (r.Errors.Count > 0 ? $" | Errors: {string.Join("; ", r.Errors)}" : "");
-                _message.Text = msg;
-            }
-            catch (Exception ex) { _message.Text = "Sync request failed: " + ex.Message; }
-            await RefreshAsync();
-            _invalidate();
+            MessageBox.Show(Loc.T("project.sync.msg.openFailed", ex.Message), Loc.T("project.sync.msg.title"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 

@@ -1,6 +1,7 @@
 namespace SKSB_App.ClaimManager;
 
 using System.Globalization;
+using SKSB_App.Core.Localization;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Auth;
@@ -1232,12 +1233,11 @@ internal static partial class SheetMapper
 
         if (syncedEdits.Count > 0)
         {
-            string list = string.Join("\n", syncedEdits.Take(15)) + (syncedEdits.Count > 15 ? $"\n... (+{syncedEdits.Count - 15} more)" : string.Empty);
-            string msg = $"The following record(s) are already synced to SQL Accounting:\n\n{list}\n\n" +
-                         "Your changes have been reverted. Please edit synced records directly in SQL Accounting instead.";
+            string list = string.Join("\n", syncedEdits.Take(15)) + (syncedEdits.Count > 15 ? Loc.T("claim.sync.alreadyMore", syncedEdits.Count - 15) : string.Empty);
+            string msg = Loc.T("claim.sync.alreadyBody", list);
             IWin32Window? owner = ExcelOwnerWindow.TryCreate();
-            if (owner != null) MessageBox.Show(owner, msg, "Already Synced to SQL Accounting", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            else MessageBox.Show(msg, "Already Synced to SQL Accounting", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            if (owner != null) MessageBox.Show(owner, msg, Loc.T("claim.sync.alreadyTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            else MessageBox.Show(msg, Loc.T("claim.sync.alreadyTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
 
         // ClaimsOutTable / ClaimsInTable edits refresh the Claim Summary sheet (own frozen scope).
@@ -1465,7 +1465,7 @@ internal static partial class SheetMapper
         {
             AppLogger.Error("[ClaimManager] Split claim failed", ex);
             SheetOperations.UnfreezeForModal();
-            MessageBox.Show("Could not split the claim: " + ex.Message, "Split Claim", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(Loc.T("claim.sheet.splitFailed", ex.Message), Loc.T("claim.sheet.splitTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 

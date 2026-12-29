@@ -1,6 +1,7 @@
 namespace SKSB_App.ClaimManager;
 
 using System.Globalization;
+using SKSB_App.Core.Localization;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Ai;
@@ -133,8 +134,8 @@ internal static class ServerSyncCommands
         {
             SheetOperations.UnfreezeForModal();
             var owner = ExcelOwnerWindow.TryCreate();
-            if (owner != null) MessageBox.Show(owner, warn, "SQL Accounting Sync", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            else MessageBox.Show(warn, "SQL Accounting Sync", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            if (owner != null) MessageBox.Show(owner, warn, Loc.T("claim.sync.title"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            else MessageBox.Show(warn, Loc.T("claim.sync.title"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         catch (Exception ex)
         {

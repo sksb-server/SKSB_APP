@@ -1,5 +1,6 @@
 ﻿namespace SKSB_App.ReportGenerator;
 
+using SKSB_App.Core.Localization;
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -85,7 +86,7 @@ public class DropZoneForm : Form
 
     public DropZoneForm()
     {
-        Text = "Insert Photo Panel";
+        Text = Loc.T("report.dropZone.title");
         FormBorderStyle = FormBorderStyle.SizableToolWindow;
         StartPosition = FormStartPosition.Manual;
         ShowInTaskbar = false;
@@ -111,7 +112,7 @@ public class DropZoneForm : Form
             TextAlign = ContentAlignment.MiddleCenter,
             ForeColor = Color.FromArgb(51, 65, 85),
             Font = new Font("Segoe UI", 10f, FontStyle.Bold),
-            Text = "Drop photo(s) or folder here to stage\n\nClick a cell in Excel, then click Insert\n(or double-click any thumbnail)",
+            Text = Loc.T("report.dropZone.hint"),
             AllowDrop = true,
             BackColor = Color.Transparent
         };
@@ -132,9 +133,9 @@ public class DropZoneForm : Form
         _list.KeyDown += OnListKeyDown;
 
         var menu = new ContextMenuStrip();
-        _miInsert = new ToolStripMenuItem("Insert Selected");
-        _miUnmark = new ToolStripMenuItem("Mark as Un-inserted");
-        _miRemove = new ToolStripMenuItem("Remove from Tray");
+        _miInsert = new ToolStripMenuItem(Loc.T("report.dropZone.btn.insertSelected"));
+        _miUnmark = new ToolStripMenuItem(Loc.T("report.dropZone.menu.unmark"));
+        _miRemove = new ToolStripMenuItem(Loc.T("report.dropZone.menu.remove"));
         _miInsert.Click += (_, _) => InsertSelected();
         _miUnmark.Click += (_, _) => MarkSelectedUninserted();
         _miRemove.Click += (_, _) => RemoveSelected();
@@ -159,7 +160,7 @@ public class DropZoneForm : Form
             Height = 20,
             TextAlign = ContentAlignment.MiddleCenter,
             ForeColor = Color.FromArgb(71, 85, 105),
-            Text = "Select a photo to preview"
+            Text = Loc.T("report.dropZone.previewHint")
         };
         _previewPanel = new Panel { Dock = DockStyle.Top, Height = 170, Padding = new Padding(6, 4, 6, 2) };
         _previewPanel.Controls.Add(_previewBox);
@@ -180,11 +181,11 @@ public class DropZoneForm : Form
             toolbar.Controls.Add(b);
             return b;
         }
-        var btnAdd = MakeBtn("Add Photos...");
-        var btnAddFolder = MakeBtn("Add Folder...");
-        _btnClearInserted = MakeBtn("Clear Inserted");
-        _btnClearAll = MakeBtn("Clear All");
-        _btnPreviewToggle = MakeBtn("Preview \u25BE");
+        var btnAdd = MakeBtn(Loc.T("report.dropZone.btn.addPhotos"));
+        var btnAddFolder = MakeBtn(Loc.T("report.dropZone.btn.addFolder"));
+        _btnClearInserted = MakeBtn(Loc.T("report.dropZone.btn.clearInserted"));
+        _btnClearAll = MakeBtn(Loc.T("report.dropZone.btn.clearAll"));
+        _btnPreviewToggle = MakeBtn(Loc.T("report.dropZone.btn.preview") + " \u25BE");
         btnAdd.Click += (_, _) => BrowseAndStage();
         btnAddFolder.Click += (_, _) => BrowseFolderAndStage();
         _btnClearInserted.Click += (_, _) => ClearItems(onlyInserted: true);
@@ -213,23 +214,23 @@ public class DropZoneForm : Form
             AutoEllipsis = true,
             TextAlign = ContentAlignment.MiddleLeft,
             ForeColor = Color.FromArgb(30, 64, 175),
-            Text = "Target: (select a cell in Excel)"
+            Text = Loc.T("report.dropZone.target.default")
         };
-        _btnInsertSelected = new Button { Text = "Insert Selected", Dock = DockStyle.Fill, Font = new Font("Segoe UI", 9.5f, FontStyle.Bold), Enabled = false };
+        _btnInsertSelected = new Button { Text = Loc.T("report.dropZone.btn.insertSelected"), Dock = DockStyle.Fill, Font = new Font("Segoe UI", 9.5f, FontStyle.Bold), Enabled = false };
         _btnInsertSelected.Click += (_, _) => InsertSelected();
 
         var secondary = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = new Padding(0) };
         secondary.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
         secondary.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
-        _btnInsertAll = new Button { Text = "Insert All", Dock = DockStyle.Fill, Enabled = false };
-        _btnFillEmpty = new Button { Text = "Fill Empty Photo Cells", Dock = DockStyle.Fill, Enabled = false };
+        _btnInsertAll = new Button { Text = Loc.T("report.dropZone.btn.insertAll"), Dock = DockStyle.Fill, Enabled = false };
+        _btnFillEmpty = new Button { Text = Loc.T("report.dropZone.btn.fillEmpty"), Dock = DockStyle.Fill, Enabled = false };
         _btnInsertAll.Click += (_, _) => InsertAllRemaining();
         _btnFillEmpty.Click += (_, _) => FillEmptyCells();
         secondary.Controls.Add(_btnInsertAll, 0, 0);
         secondary.Controls.Add(_btnFillEmpty, 1, 0);
 
-        _chkTime = new CheckBox { Text = "Include Timestamp", Dock = DockStyle.Fill, Checked = SettingsManager.IncludeTimestamp };
-        _chkLoc = new CheckBox { Text = "Include Location", Dock = DockStyle.Fill, Checked = SettingsManager.IncludeLocation };
+        _chkTime = new CheckBox { Text = Loc.T("report.dropZone.chk.timestamp"), Dock = DockStyle.Fill, Checked = SettingsManager.IncludeTimestamp };
+        _chkLoc = new CheckBox { Text = Loc.T("report.dropZone.chk.location"), Dock = DockStyle.Fill, Checked = SettingsManager.IncludeLocation };
         _chkTime.CheckedChanged += (_, _) => { SettingsManager.IncludeTimestamp = _chkTime.Checked; RibbonController.RefreshMetadataToggles(); };
         _chkLoc.CheckedChanged += (_, _) => { SettingsManager.IncludeLocation = _chkLoc.Checked; RibbonController.RefreshMetadataToggles(); };
 
@@ -320,8 +321,8 @@ public class DropZoneForm : Form
     {
         using var fd = new OpenFileDialog
         {
-            Title = "Add Photos to Staging Tray",
-            Filter = "Images (*.jpg;*.jpeg;*.png;*.bmp;*.webp)|*.jpg;*.jpeg;*.png;*.bmp;*.webp",
+            Title = Loc.T("report.dropZone.addTitle"),
+            Filter = Loc.T("report.photo.imageFilter") + " (*.jpg;*.jpeg;*.png;*.bmp;*.webp)|*.jpg;*.jpeg;*.png;*.bmp;*.webp",
             Multiselect = true
         };
         if (fd.ShowDialog(this) == DialogResult.OK) AddFiles(fd.FileNames);
@@ -329,7 +330,7 @@ public class DropZoneForm : Form
 
     private void BrowseFolderAndStage()
     {
-        string? selectedPath = ShowModernFolderDialog(this, "Select a folder containing photos");
+        string? selectedPath = ShowModernFolderDialog(this, Loc.T("report.dropZone.folderTitle"));
         if (string.IsNullOrEmpty(selectedPath)) return;
 
         var images = Directory.EnumerateFiles(selectedPath!)
@@ -339,7 +340,7 @@ public class DropZoneForm : Form
 
         if (images.Count == 0)
         {
-            MessageBox.Show(this, "No supported image files were found in the selected folder.", "Insert Photo Panel", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(this, Loc.T("report.dropZone.noImages"), Loc.T("report.dropZone.title"), MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
 
@@ -593,7 +594,7 @@ public class DropZoneForm : Form
     private void UpdatePreviewCaption(StagedPhoto? sp)
     {
         _previewCaption.Text = sp == null
-            ? "Select a photo to preview"
+            ? Loc.T("report.dropZone.previewHint")
             : string.IsNullOrEmpty(sp.Timestamp) ? sp.FileName : $"{sp.FileName} \u2022 {sp.Timestamp}";
     }
 
@@ -601,7 +602,7 @@ public class DropZoneForm : Form
     {
         bool show = !_previewPanel.Visible;
         _previewPanel.Visible = show;
-        _btnPreviewToggle.Text = show ? "Preview \u25BE" : "Preview \u25B4";
+        _btnPreviewToggle.Text = show ? Loc.T("report.dropZone.btn.preview") + " \u25BE" : Loc.T("report.dropZone.btn.preview") + " \u25B4";
         if (show) OnSelectionChangedInternal();
     }
 
@@ -635,7 +636,7 @@ public class DropZoneForm : Form
     {
         int sel = _list.SelectedItems.Count;
         int remaining = _items.Count(i => !i.IsInserted);
-        _btnInsertSelected.Text = sel > 0 ? $"Insert Selected ({sel})" : "Insert Selected";
+        _btnInsertSelected.Text = sel > 0 ? Loc.T("report.dropZone.btn.insertSelectedN", sel) : Loc.T("report.dropZone.btn.insertSelected");
         _btnInsertSelected.Enabled = sel > 0 && !_busy;
         _btnInsertAll.Enabled = remaining > 0 && !_busy;
         _btnFillEmpty.Enabled = remaining > 0 && !_busy;
@@ -830,7 +831,7 @@ public class DropZoneForm : Form
             // FOS_PICKFOLDERS (0x20) | FOS_FORCEFILESYSTEM (0x40) | FOS_PATHMUSTEXIST (0x800)
             dialog.SetOptions(opts | 0x20u | 0x40u | 0x800u);
             dialog.SetTitle(title);
-            dialog.SetOkButtonLabel("Select Folder");
+            dialog.SetOkButtonLabel(Loc.T("report.dropZone.selectFolder"));
 
             uint hr = dialog.Show(owner.Handle);
             if (hr == 0) // S_OK

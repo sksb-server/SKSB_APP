@@ -1,5 +1,6 @@
 namespace SKSB_App.ProjectManager;
 
+using SKSB_App.Core.Localization;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Integration.Files;
@@ -55,47 +56,38 @@ internal static class ProjectFilesCoordinator
         {
             case "workers":
             case "vehicles":
-                Set(snap, "Schedule Manager", "Read-only: derived from Schedule Manager (daily_project_schedules); edit in Schedule Manager.",
-                    "Crew and vehicle assignments are edited in Schedule Manager, not uploaded project files.");
+                Set(snap, Loc.T("module.schedule.name"), Loc.T("project.files.src.scheduleReadOnly"), Loc.T("project.files.src.scheduleReadOnlyReason"));
                 break;
             case "days worked":
             case "total hours":
             case "total overtime hours":
-                Set(snap, "Schedule Manager", "Rolled up from Schedule Manager attendance and daily schedules.",
-                    "Calculated from Schedule Manager records — files are not attached to this metric.");
+                Set(snap, Loc.T("module.schedule.name"), Loc.T("project.files.src.scheduleRollup"), Loc.T("project.files.src.scheduleRollupReason"));
                 break;
             case "labour cost":
-                Set(snap, "Schedule Manager", "Calculated from Schedule Manager attendance × effective staff salary.",
-                    "Calculated from attendance and salary records — files are not attached to this metric.");
+                Set(snap, Loc.T("module.schedule.name"), Loc.T("project.files.src.salary"), Loc.T("project.files.src.salaryReason"));
                 break;
             case "total odometer":
             case "fuel cost":
-                Set(snap, "Vehicle Manager", "Rolled up from Vehicle Manager odometer / fuel logs.",
-                    "Calculated from Vehicle Manager records — files are not attached to this metric.");
+                Set(snap, Loc.T("module.vehicle.name"), Loc.T("project.files.src.vehicle"), Loc.T("project.files.src.vehicleReason"));
                 break;
             case "claim cost":
             case "actual return":
-                Set(snap, "Claim Manager", "Rolled up from linked claims in Claim Manager.",
-                    "Calculated from Claim Manager records — files are not attached to this metric.");
+                Set(snap, Loc.T("module.claim.name"), Loc.T("project.files.src.claim"), Loc.T("project.files.src.claimReason"));
                 break;
             case "parts cost":
             case "materials cost":
             case "tool cost":
-                Set(snap, "Inventory Manager", "Rolled up from Inventory Manager check-outs linked to this project.",
-                    "Calculated from Inventory Manager records — files are not attached to this metric.");
+                Set(snap, Loc.T("module.inventory.name"), Loc.T("project.files.src.inventory"), Loc.T("project.files.src.inventoryReason"));
                 break;
             case "parts used":
-                Set(snap, "Inventory Manager", "Read-only: rolled up from Inventory Manager parts check-outs linked to this project (Item Name × Qty [UOM]).",
-                    "Calculated from Inventory Manager records — files are not attached to this metric.");
+                Set(snap, Loc.T("module.inventory.name"), Loc.T("project.files.src.parts"), Loc.T("project.files.src.inventoryReason"));
                 break;
             case "materials used":
-                Set(snap, "Inventory Manager", "Read-only: rolled up from Inventory Manager materials check-outs linked to this project (Item Name × Qty [UOM]).",
-                    "Calculated from Inventory Manager records — files are not attached to this metric.");
+                Set(snap, Loc.T("module.inventory.name"), Loc.T("project.files.src.materials"), Loc.T("project.files.src.inventoryReason"));
                 break;
             case "actual project cost":
             case "profit / margin":
-                Set(snap, "Project Manager", "Calculated from other columns in this project row.",
-                    "Calculated formula metric — files are not attached to this metric.");
+                Set(snap, Loc.T("module.project.name"), Loc.T("project.files.src.formula"), Loc.T("project.files.src.formulaReason"));
                 break;
             case "reference no":
             case "source":
@@ -104,7 +96,7 @@ internal static class ProjectFilesCoordinator
             default:
                 if (snap.LinkedFile == null && snap.OriginalSourceFile == null
                     && string.IsNullOrWhiteSpace(snap.LiveOriginKind) && string.IsNullOrWhiteSpace(snap.OriginDisplayName))
-                    snap.OriginDisplayName = "Project Manager";
+                    snap.OriginDisplayName = Loc.T("module.project.name");
                 break;
         }
     }
@@ -340,22 +332,22 @@ internal static class ProjectFilesCoordinator
         try
         {
             var sb = new System.Text.StringBuilder();
-            sb.AppendLine($"Uploaded {uploadedFiles.Count} file(s) automatically to cloud storage:");
+            sb.AppendLine(Loc.T("project.files.upload.header", uploadedFiles.Count));
             foreach (var (code, rec) in uploadedFiles)
             {
                 string name = string.IsNullOrWhiteSpace(rec.DisplayName) ? rec.OriginalName : rec.DisplayName;
                 sb.AppendLine();
                 sb.AppendLine($"• {code} — {name}");
-                sb.AppendLine($"  Location: {ProjectFileRecord.FormatCloudPath(rec.RelativePath)}");
+                sb.AppendLine(Loc.T("project.files.upload.location", ProjectFileRecord.FormatCloudPath(rec.RelativePath)));
             }
             if (failures.Count > 0)
             {
                 sb.AppendLine();
-                sb.AppendLine($"{failures.Count} file(s) failed and remain pending:");
+                sb.AppendLine(Loc.T("project.files.upload.failed", failures.Count));
                 foreach (var f in failures) sb.AppendLine($"• {f}");
             }
             SheetOperations.UnfreezeForModal();
-            MessageBox.Show(sb.ToString().TrimEnd(), "Files Uploaded to Cloud", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(sb.ToString().TrimEnd(), Loc.T("project.files.upload.title"), MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         catch (Exception ex)
         {

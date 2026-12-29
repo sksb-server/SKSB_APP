@@ -1,5 +1,6 @@
 namespace SKSB_App.VehicleManager;
 
+using SKSB_App.Core.Localization;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Database;
@@ -177,7 +178,7 @@ internal static class ComplianceFilesCoordinator
     {
         var d = v.VehicleDetail;
         if (d?.SourceFileId is > 0)
-            return "▸ " + (string.IsNullOrWhiteSpace(d.SourceFileName) ? $"File #{d.SourceFileId}" : d.SourceFileName);
+            return "▸ " + (string.IsNullOrWhiteSpace(d.SourceFileName) ? Loc.T("vehicle.files.fileNum", d.SourceFileId) : d.SourceFileName);
         if (HasPendingMaster(v.VehiclePlate)) return OdometerFilesCoordinator.PendingLabel;
         return string.IsNullOrWhiteSpace(v.VehiclePlate) ? string.Empty : OdometerFilesCoordinator.AttachLabel;
     }
@@ -220,7 +221,7 @@ internal static class ComplianceFilesCoordinator
                     _masters.RemovePendingForSaved(kv.Key);
                     linked++;
                 }
-                else failures.Add($"Vehicle {kv.Key} no longer exists on the server.");
+                else failures.Add(Loc.T("vehicle.files.vehicleGone", kv.Key));
             }
             catch (Exception ex)
             {
@@ -273,7 +274,7 @@ internal static class ComplianceFilesCoordinator
     {
         if (!TryView(row, out var v)) return string.Empty;
         if (v.FileId is > 0)
-            return "▸ " + (string.IsNullOrWhiteSpace(v.FileName) ? $"File #{v.FileId}" : v.FileName);
+            return "▸ " + (string.IsNullOrWhiteSpace(v.FileName) ? Loc.T("vehicle.files.fileNum", v.FileId) : v.FileName);
         if (HasPendingFor(row)) return OdometerFilesCoordinator.PendingLabel;
         bool hasData = v.Id > 0 || !string.IsNullOrWhiteSpace(v.Plate);
         if (!hasData) return string.Empty;
@@ -430,14 +431,13 @@ internal static class ComplianceFilesCoordinator
 
     private static void NotifyFlush(int linked, List<string> failures, int unmatchedCount)
     {
-        string msg = (linked > 0 ? $"{linked} row(s) were linked to their source file.\n\n" : string.Empty)
-            + (failures.Count > 0 ? $"{failures.Count} source file upload(s) failed:\n" + string.Join("\n", failures.Select(f => "• " + f)) + "\n\n" : string.Empty)
-            + (unmatchedCount > 0 ? $"{unmatchedCount} queued file(s) could not be matched to a saved row and remain pending. " +
-                                     "Use the 'Source File' cell to attach them manually." : string.Empty);
+        string msg = (linked > 0 ? Loc.T("vehicle.files.rowsLinked", linked) + "\n\n" : string.Empty)
+            + (failures.Count > 0 ? Loc.T("vehicle.files.uploadFailed", failures.Count) + "\n" + string.Join("\n", failures.Select(f => "• " + f)) + "\n\n" : string.Empty)
+            + (unmatchedCount > 0 ? Loc.T("vehicle.files.rowsUnmatched", unmatchedCount) : string.Empty);
         ExcelAsyncUtil.QueueAsMacro(() =>
         {
             SheetOperations.UnfreezeForModal();
-            MessageBox.Show(msg.TrimEnd(), "Vehicle Source Files", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(msg.TrimEnd(), Loc.T("vehicle.files.vehicleTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
         });
     }
 

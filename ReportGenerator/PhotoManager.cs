@@ -1,5 +1,6 @@
 ﻿namespace SKSB_App.ReportGenerator;
 
+using SKSB_App.Core.Localization;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -27,7 +28,7 @@ public static class PhotoManager
     public const string AddAnotherButtonPrefix = "BTN_ADD_ANOTHER_";
     private const int MaxSelectionCells = 500;
 
-    private const string ImageFilter = "Images (*.jpg;*.jpeg;*.png;*.bmp;*.webp)|*.jpg;*.jpeg;*.png;*.bmp;*.webp";
+    private static string ImageFilter => Loc.T("report.photo.imageFilter") + " (*.jpg;*.jpeg;*.png;*.bmp;*.webp)|*.jpg;*.jpeg;*.png;*.bmp;*.webp";
     private const string TemplateResourceName = "SKSB_App.ReportGenerator.Templates.iJob_Report_Template.xltx";
 
     public static bool IsManagedPhotoName(string name) =>
@@ -93,13 +94,13 @@ public static class PhotoManager
 
             using var fd = new OpenFileDialog
             {
-                Title = "Select Photo to Insert",
+                Title = Loc.T("report.photo.selectOne"),
                 Filter = ImageFilter,
                 Multiselect = false
             };
             if (fd.ShowDialog() != DialogResult.OK || !SafeExists(fd.FileName)) return;
 
-            UndoEntry entry = UndoManager.CreateEntry(ws, "Insert Photo");
+            UndoEntry entry = UndoManager.CreateEntry(ws, Loc.T("report.photo.undo.insert"));
             if (InsertPhotoIntoArea(targetArea, fd.FileName, undoEntry: entry))
             {
                 try { if (btnShape != null) btnShape.Delete(); } catch { } // normally already removed by InsertPhotoIntoArea
@@ -109,7 +110,7 @@ public static class PhotoManager
             }
             else
             {
-                MessageBox.Show("Failed to insert the selected photo.", "Photo Insert", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(Loc.T("report.photo.insertFailed"), Loc.T("report.photo.msgTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
         catch (Exception ex)
@@ -173,7 +174,7 @@ public static class PhotoManager
 
             using var fd = new OpenFileDialog
             {
-                Title = "Select Detail Photo (Photo 2)",
+                Title = Loc.T("report.photo.selectDetail"),
                 Filter = ImageFilter,
                 Multiselect = false
             };
@@ -206,7 +207,7 @@ public static class PhotoManager
                 catch { }
             }
 
-            UndoEntry entry = UndoManager.CreateEntry(ws, "Insert Detail Photo");
+            UndoEntry entry = UndoManager.CreateEntry(ws, Loc.T("report.photo.undo.insertDetail"));
 
             // Photo 1 -> top half.
             dynamic? photo1 = null;
@@ -261,7 +262,7 @@ public static class PhotoManager
         catch (Exception ex)
         {
             Logger.LogException("OnUploadAnotherClicked Error", ex);
-            MessageBox.Show("Failed to insert the detail photo.", "Photo Insert", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(Loc.T("report.photo.detailFailed"), Loc.T("report.photo.msgTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 
@@ -294,7 +295,7 @@ public static class PhotoManager
         {
             using var fd = new OpenFileDialog
             {
-                Title = "Select Photo(s) to Insert",
+                Title = Loc.T("report.photo.selectMany"),
                 Filter = ImageFilter,
                 Multiselect = true
             };
@@ -335,7 +336,7 @@ public static class PhotoManager
             var areas = explicitArea != null ? new List<dynamic> { explicitArea } : GetSelectedMergeAreas(app);
             if (areas.Count == 0) return succeeded;
             ws = areas[0].Parent;
-            entry = UndoManager.CreateEntry(ws, valid.Count == 1 ? "Insert Photo" : "Insert Photos");
+            entry = UndoManager.CreateEntry(ws, valid.Count == 1 ? Loc.T("report.photo.undo.insert") : Loc.T("report.photo.undo.insertMany"));
 
             if (areas.Count > 1)
             {
@@ -380,8 +381,8 @@ public static class PhotoManager
         }
 
         if (failures.Count > 0)
-            MessageBox.Show("Some photos could not be inserted:\n" + string.Join("\n", failures.Take(10)),
-                "Photo Insert", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(Loc.T("report.photo.someFailed", string.Join("\n", failures.Take(10))),
+                Loc.T("report.photo.msgTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
         return succeeded;
     }
 
@@ -401,7 +402,7 @@ public static class PhotoManager
             app = ExcelDnaUtil.Application;
             ws = app.ActiveSheet;
             if (ws == null) return succeeded;
-            entry = UndoManager.CreateEntry(ws, valid.Count == 1 ? "Insert Photo" : "Bulk Insert Photos");
+            entry = UndoManager.CreateEntry(ws, valid.Count == 1 ? Loc.T("report.photo.undo.insert") : Loc.T("report.photo.undo.bulkInsert"));
 
             var photos = new List<(double Cx, double Cy)>();
             int shapeCount = (int)ws.Shapes.Count;
@@ -439,7 +440,7 @@ public static class PhotoManager
 
             if (emptyAreas.Count == 0)
             {
-                MessageBox.Show("No empty Photo cells found on the active sheet.", "Bulk Photo Insert",
+                MessageBox.Show(Loc.T("report.photo.noEmptyCells"), Loc.T("report.photo.bulkTitle"),
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return succeeded;
             }
@@ -468,8 +469,8 @@ public static class PhotoManager
         }
 
         if (failures.Count > 0)
-            MessageBox.Show("Some photos could not be inserted:\n" + string.Join("\n", failures.Take(10)),
-                "Photo Insert", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(Loc.T("report.photo.someFailed", string.Join("\n", failures.Take(10))),
+                Loc.T("report.photo.msgTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
         return succeeded;
     }
 
@@ -479,18 +480,18 @@ public static class PhotoManager
         try
         {
             dynamic app = ExcelDnaUtil.Application;
-            if (!(bool)app.Ready) return "Target: (Excel busy)";
+            if (!(bool)app.Ready) return Loc.T("report.photo.target.busy");
             var areas = GetSelectedMergeAreas(app);
-            if (areas.Count == 0) return "Target: (no cell selected)";
+            if (areas.Count == 0) return Loc.T("report.photo.target.none");
             string sheetName = (string)areas[0].Parent.Name;
             if (areas.Count == 1)
             {
                 string addr = ((string)areas[0].Address).Replace("$", string.Empty);
-                return $"Target: {sheetName}!{addr}";
+                return Loc.T("report.photo.target.cell", sheetName, addr);
             }
-            return $"Target: {areas.Count} cells selected ({sheetName})";
+            return Loc.T("report.photo.target.cells", areas.Count, sheetName);
         }
-        catch { return "Target: (Excel busy)"; }
+        catch { return Loc.T("report.photo.target.busy"); }
     }
     /// <summary>Fits and centers one photo into a cell / merge area. Never throws.</summary>
     public static bool InsertPhotoIntoArea(dynamic targetArea, string filePath, ISet<string>? protectedNames = null, UndoEntry? undoEntry = null)
@@ -990,7 +991,7 @@ public static class PhotoManager
             if (ws == null) return;
             var rects = GetSelectedRects(app);
             if (rects.Count == 0) return;
-            entry = UndoManager.CreateEntry(ws, "Clear Cell Photo");
+            entry = UndoManager.CreateEntry(ws, Loc.T("report.photo.undo.clear"));
             DeletePhotosInRects(ws, rects, null, entry.RemovedPhotos);
         }
         catch (Exception ex)
@@ -1096,7 +1097,7 @@ public static class PhotoManager
             if (rng == null) return;
 
             string newStyleName = detail ? StyleManager.StyleDetailPhoto : StyleManager.StylePhoto;
-            UndoEntry entry = UndoManager.CreateEntry(ws, detail ? "Make Detail Photo Cell" : "Make Photo Cell");
+            UndoEntry entry = UndoManager.CreateEntry(ws, detail ? Loc.T("report.photo.undo.makeDetailCell") : Loc.T("report.photo.undo.makeCell"));
 
             long cellCount = 0;
             try { cellCount = (long)rng.CountLarge; } catch { }
@@ -1149,7 +1150,7 @@ public static class PhotoManager
             if (ws == null) return;
 
             var rects = GetSelectedRects(app);
-            UndoEntry entry = UndoManager.CreateEntry(ws, "Remove Photo Cell Style");
+            UndoEntry entry = UndoManager.CreateEntry(ws, Loc.T("report.photo.undo.removeStyle"));
 
             dynamic? rng = null;
             try { dynamic? sel = app.Selection; if (sel != null && (int)sel!.Areas.Count >= 1) rng = sel; } catch { }
@@ -1390,7 +1391,7 @@ public static class PhotoManager
             btn.Line.ForeColor.RGB = 0;
             btn.Line.Weight = 1.0f;
 
-            btn.DrawingObject.Text = "+ Click to upload another";
+            btn.DrawingObject.Text = Loc.T("report.photo.uploadAnother");
             btn.DrawingObject.Font.Name = "Segoe UI";
             btn.DrawingObject.Font.Size = 8.5;
             btn.DrawingObject.Font.Bold = true;
@@ -1576,7 +1577,7 @@ public static class PhotoManager
                 if (rs == null)
                 {
                     Logger.Log($"[PhotoManager] Embedded resource '{TemplateResourceName}' not found.");
-                    MessageBox.Show("The iJob Report template is missing from this add-in build.", "New iJob Report",
+                    MessageBox.Show(Loc.T("report.photo.ijobMissing"), Loc.T("report.photo.ijobTitle"),
                         MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
@@ -1612,7 +1613,7 @@ public static class PhotoManager
         catch (Exception ex)
         {
             Logger.LogException("OpenLegacyIJobTemplate", ex);
-            MessageBox.Show("Could not create a workbook from the iJob Report template:\n" + ex.Message, "New iJob Report",
+            MessageBox.Show(Loc.T("report.photo.ijobFailed", ex.Message), Loc.T("report.photo.ijobTitle"),
                 MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }

@@ -1,6 +1,7 @@
 namespace SKSB_App.StaffManager;
 
 using ExcelDna.Integration;
+using SKSB_App.Core.Localization;
 using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.RuntimeUI.Auth;
@@ -8,7 +9,7 @@ using SKSB_App.Core.RuntimeUI.Auth;
 /// <summary>Sends a Telegram enrollment invite (24h link code) to the staff row selected on All Staffs.</summary>
 internal static class TelegramInvite
 {
-    private const string Title = "Telegram Invite";
+    private static string Title => Loc.T("staff.telegramInvite.title");
     private const string SheetName = "All Staffs";
     private const string TableName = "AllStaffsTable";
 
@@ -16,13 +17,13 @@ internal static class TelegramInvite
     {
         if (ServerEnvironment.IsOffline)
         {
-            MessageBox.Show("You are offline. Telegram invites need a server connection.", Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(Loc.T("staff.telegramInvite.offline"), Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
 
         if (!TryReadSelectedRow(out long staffId, out string displayName, out string phone))
         {
-            MessageBox.Show("Please select a staff row on the All Staffs sheet first.", Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(Loc.T("staff.telegramInvite.selectRow"), Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
 
@@ -30,7 +31,7 @@ internal static class TelegramInvite
         {
             var existing = AuthRepository.GetTelegramLinkByStaffId(staffId);
             if (existing is { IsLinked: true } &&
-                MessageBox.Show($"{displayName} is already linked to Telegram.\n\nGenerate a new invite code anyway?", Title,
+                MessageBox.Show(Loc.T("staff.telegramInvite.alreadyLinked", displayName), Title,
                     MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                 return;
 
@@ -41,12 +42,12 @@ internal static class TelegramInvite
             if (TelegramInviteHelper.NormalizeWhatsAppPhone(phone) != null)
                 TelegramInviteHelper.OpenWhatsAppInvite(phone, displayName, link.LinkCode!);
             else
-                MessageBox.Show($"The invite for {displayName} was copied to the clipboard because no phone number is recorded for this staff member.",
+                MessageBox.Show(Loc.T("staff.telegramInvite.copied", displayName),
                     Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         catch (Exception ex)
         {
-            MessageBox.Show("Failed to send Telegram invite: " + ex.Message, Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(Loc.T("staff.telegramInvite.failed", ex.Message), Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 

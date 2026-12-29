@@ -1,6 +1,7 @@
 namespace SKSB_App.ClaimManager;
 
 using System.Globalization;
+using SKSB_App.Core.Localization;
 using SKSB_App.Core.Types;
 
 /// <summary>Splits one claim into 2..N editable lines that share the original's receipt file(s).</summary>
@@ -30,7 +31,7 @@ internal sealed class ClaimSplitDialog : Form
         _origTotal = original.Amount + original.TaxAmount;
 
         AutoScaleMode = AutoScaleMode.Dpi;
-        Text = "Split Claim / Invoice";
+        Text = Loc.T("claim.split.title");
         StartPosition = FormStartPosition.CenterScreen;
         FormBorderStyle = FormBorderStyle.Sizable;
         MinimumSize = new Size(900, 480);
@@ -45,15 +46,15 @@ internal sealed class ClaimSplitDialog : Form
             Height = 58,
             Padding = new Padding(10, 8, 10, 4),
             Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
-            Text = $"{(original.ClaimId > 0 ? $"Claim #{original.ClaimId}" : "(New)")}  |  Vendor: {Dash(original.VendorName)}  |  Receipt No: {Dash(original.ReceiptNo)}  |  Date: {original.ReceiptDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "-"}"
-                 + $"\nOriginal Ex-Tax: RM {original.Amount:N2}   Tax: RM {original.TaxAmount:N2}   Total: RM {_origTotal:N2}"
+            Text = Loc.T("claim.split.headerLine1", original.ClaimId > 0 ? Loc.T("claim.split.claimNo", original.ClaimId) : Loc.T("claim.split.newClaim"), Dash(original.VendorName), Dash(original.ReceiptNo), original.ReceiptDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "-")
+                 + "\n" + Loc.T("claim.split.headerLine2", original.Amount, original.TaxAmount, _origTotal)
         };
 
         BuildGrid();
 
-        var addBtn = new Button { Text = "+ Add Line", AutoSize = true };
+        var addBtn = new Button { Text = Loc.T("claim.split.btnAddLine"), AutoSize = true };
         addBtn.Click += (_, _) => { AddRow(null); UpdateSummary(); };
-        _remove.Text = "- Remove Line";
+        _remove.Text = Loc.T("claim.split.btnRemoveLine");
         _remove.AutoSize = true;
         _remove.Click += (_, _) => RemoveSelected();
         var lineBar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 38, Padding = new Padding(6, 4, 6, 0) };
@@ -65,9 +66,9 @@ internal sealed class ClaimSplitDialog : Form
         _summary.Padding = new Padding(10, 0, 0, 0);
         _summary.Font = new Font("Segoe UI", 10f, FontStyle.Bold);
 
-        var ok = new Button { Text = "Apply Split", AutoSize = true, MinimumSize = new Size(110, 30) };
+        var ok = new Button { Text = Loc.T("claim.split.btnApply"), AutoSize = true, MinimumSize = new Size(110, 30) };
         ok.Click += (_, _) => Apply();
-        var cancel = new Button { Text = "Cancel", AutoSize = true, MinimumSize = new Size(90, 30), DialogResult = DialogResult.Cancel };
+        var cancel = new Button { Text = Loc.T("claim.split.btnCancel"), AutoSize = true, MinimumSize = new Size(90, 30), DialogResult = DialogResult.Cancel };
         var btnBar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 46, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(8) };
         btnBar.Controls.AddRange(new Control[] { cancel, ok });
         CancelButton = cancel;
@@ -110,13 +111,13 @@ internal sealed class ClaimSplitDialog : Form
         string origGl = ServerSyncCommands.ResolveParentGlCode(_orig);
         if (origGl.Length > 0 && !gls.Contains(origGl, StringComparer.OrdinalIgnoreCase)) gls.Insert(0, origGl);
 
-        _grid.Columns.Add(Combo(ColProject, "Project Code", projects, 15));
-        _grid.Columns.Add(Combo(ColGl, "GL Code", gls, 13));
-        _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = ColDesc, HeaderText = "Description", FillWeight = 30 });
-        _grid.Columns.Add(Num(ColAmount, "Amount (Ex-Tax)", false));
-        _grid.Columns.Add(Combo(ColTaxCode, "Tax Code", ClaimTaxCodes.All, 10));
-        _grid.Columns.Add(Num(ColTax, "Tax Amount", false));
-        _grid.Columns.Add(Num(ColTotal, "Total", true));
+        _grid.Columns.Add(Combo(ColProject, Loc.T("claim.split.colProject"), projects, 15));
+        _grid.Columns.Add(Combo(ColGl, Loc.T("claim.split.colGl"), gls, 13));
+        _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = ColDesc, HeaderText = Loc.T("claim.split.colDesc"), FillWeight = 30 });
+        _grid.Columns.Add(Num(ColAmount, Loc.T("claim.split.colAmount"), false));
+        _grid.Columns.Add(Combo(ColTaxCode, Loc.T("claim.split.colTaxCode"), ClaimTaxCodes.All, 10));
+        _grid.Columns.Add(Num(ColTax, Loc.T("claim.split.colTaxAmount"), false));
+        _grid.Columns.Add(Num(ColTotal, Loc.T("claim.split.colTotal"), true));
 
         _grid.CellValueChanged += OnCellValueChanged;
         _grid.CurrentCellDirtyStateChanged += (_, _) =>
@@ -221,7 +222,7 @@ internal sealed class ClaimSplitDialog : Form
     private void UpdateSummary()
     {
         decimal split = SplitTotal(), remaining = _origTotal - split;
-        _summary.Text = $"Original Total: RM {_origTotal:N2}  |  Split Total: RM {split:N2}  |  Remaining: RM {remaining:N2}";
+        _summary.Text = Loc.T("claim.split.summary", _origTotal, split, remaining);
         _summary.ForeColor = Math.Abs(remaining) < 0.005m ? Color.FromArgb(22, 128, 61) : Color.FromArgb(185, 28, 28);
     }
 
@@ -230,21 +231,21 @@ internal sealed class ClaimSplitDialog : Form
         _grid.EndEdit();
         if (_grid.Rows.Count < 2)
         {
-            MessageBox.Show(this, "A split needs at least 2 lines.", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(this, Loc.T("claim.split.minLines"), Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
         for (int i = 0; i < _grid.Rows.Count; i++)
         {
             if (Parse(_grid.Rows[i].Cells[ColAmount].Value) == 0m)
             {
-                MessageBox.Show(this, $"Line {i + 1} has a zero Amount. Enter a non-zero amount or remove the line.", Text,
+                MessageBox.Show(this, Loc.T("claim.split.zeroAmount", i + 1), Text,
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
         }
         decimal remaining = _origTotal - SplitTotal();
         if (Math.Abs(remaining) >= 0.005m &&
-            MessageBox.Show(this, $"Split total differs from original total by RM {Math.Abs(remaining):N2}. Apply anyway?", Text,
+            MessageBox.Show(this, Loc.T("claim.split.totalDiffers", Math.Abs(remaining)), Text,
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
             return;
 

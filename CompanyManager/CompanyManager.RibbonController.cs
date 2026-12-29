@@ -65,17 +65,17 @@ public class RibbonController : ManagerRibbonBase
 
     protected override string ResolveCustomControlText(IRibbonControl control, string kind) => (control?.Id, kind) switch
     {
-        ("grpCompanyFiles", "label") => "Company Files",
-        ("btnToggleFileTree", "label") => "Server Files",
-        ("btnToggleFileTree", "screentip") => "Server Files",
-        ("btnToggleFileTree", "supertip") => "Show or hide the Server Files pane to browse company certificates, SSM, CIDB, SPAN, MOF, and bank statements.",
+        ("grpCompanyFiles", "label") => Loc.T("ribbon.company.files.label"),
+        ("btnToggleFileTree", "label") => Loc.T("ribbon.company.files.btnLabel"),
+        ("btnToggleFileTree", "screentip") => Loc.T("ribbon.company.files.btnLabel"),
+        ("btnToggleFileTree", "supertip") => Loc.T("ribbon.company.files.supertip"),
         ("grpCompanyErp", "label") => Loc.T("ribbon.company.erpGroup"),
         ("btnSyncCompanyErp", "label") => Loc.T("ribbon.company.syncLabel"),
         ("btnSyncCompanyErp", "screentip") => Loc.T("ribbon.company.syncScreentip"),
         ("btnSyncCompanyErp", "supertip") => Loc.T("ribbon.company.syncSupertip"),
-        ("btnManageBankAccounts", "label") => "Bank Accounts",
-        ("btnManageBankAccounts", "screentip") => "Bank Accounts",
-        ("btnManageBankAccounts", "supertip") => "Open the bank accounts of the selected company: add, edit, set the primary account, attach proof files and review.",
+        ("btnManageBankAccounts", "label") => Loc.T("ribbon.company.bank.label"),
+        ("btnManageBankAccounts", "screentip") => Loc.T("ribbon.company.bank.label"),
+        ("btnManageBankAccounts", "supertip") => Loc.T("ribbon.company.bank.supertip"),
         _ => base.ResolveCustomControlText(control!, kind)
     };
 
@@ -131,7 +131,7 @@ public class RibbonController : ManagerRibbonBase
         {
             if (!TryGetSelectedCompany(out long id, out string name))
             {
-                System.Windows.Forms.MessageBox.Show("Select a company row (in All Companies or Vendors) first.", "Company Manager",
+                System.Windows.Forms.MessageBox.Show(Loc.T("company.msg.selectRow"), Loc.T("module.company.name"),
                     System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Information);
                 return;
             }
@@ -145,7 +145,7 @@ public class RibbonController : ManagerRibbonBase
 
             if (!ServerSyncCommands.SaveBankAccounts(id, dlg.Accounts, out string err))
             {
-                System.Windows.Forms.MessageBox.Show($"Could not save the bank accounts:\n\n{err}", "Company Manager",
+                System.Windows.Forms.MessageBox.Show(Loc.T("company.bankAccounts.msg.saveFailed", err), Loc.T("module.company.name"),
                     System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Warning);
                 return;
             }
@@ -154,7 +154,7 @@ public class RibbonController : ManagerRibbonBase
         catch (Exception ex)
         {
             AppLogger.Error("[CompanyManager] Bank accounts dialog failed", ex);
-            System.Windows.Forms.MessageBox.Show($"Could not open the bank accounts:\n\n{ex.Message}", "Company Manager",
+            System.Windows.Forms.MessageBox.Show(Loc.T("company.bankAccounts.msg.openFailed", ex.Message), Loc.T("module.company.name"),
                 System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Warning);
         }
     }
@@ -197,21 +197,20 @@ public class RibbonController : ManagerRibbonBase
                 SourceSystemName = "SQL Accounting",
                 EntityLabel = "Companies",
                 SuccessfullyImportedCount = result.Added + result.Updated,
-                Title = "Company Sync Completed",
-                SkippedSectionTitle = "Data Advisories",
+                Title = Loc.T("company.sync.completedTitle"),
+                SkippedSectionTitle = Loc.T("company.sync.advisoriesTitle"),
                 AdvisoryBanner = result.Advisories.Count > 0
-                    ? $"{result.Advisories.Count} record(s) have dirty data in SQL Accounting. Fix them there; the dirty values were not imported."
+                    ? Loc.T("company.sync.advisoryBanner", result.Advisories.Count)
                     : null,
-                FooterHint = $"Added {result.Added}, updated {result.Updated}, AR/AP overlaps merged {result.OverlapMerged}, " +
-                             $"bank accounts {result.BankAccountsSynced}. Review the sheets, then click 'Save to System'.",
+                FooterHint = Loc.T("company.sync.footerHint", result.Added, result.Updated, result.OverlapMerged, result.BankAccountsSynced),
                 SkippedErrors = result.Advisories.Select((a, i) => new ImportSkippedRecord
                 {
                     Identifier = (i + 1).ToString(),
                     Reason = a,
-                    Category = "Advisory",
+                    Category = Loc.T("company.sync.category.advisory"),
                     GroupKey = a.Contains("ATTENTION") ? "attention" : "email",
-                    SummaryTitle = a.Contains("ATTENTION") ? "ATTENTION holds a bank account" : "EMAIL is malformed",
-                    FixGuidance = "Correct the field in SQL Accounting, then sync again."
+                    SummaryTitle = a.Contains("ATTENTION") ? Loc.T("company.sync.summary.attention") : Loc.T("company.sync.summary.email"),
+                    FixGuidance = Loc.T("company.sync.fixGuidance")
                 }).ToList()
             };
 
@@ -223,7 +222,7 @@ public class RibbonController : ManagerRibbonBase
         {
             AppLogger.Error("[CompanyManager] SQL Accounting sync failed", ex);
             SheetOperations.UnfreezeForModal();
-            System.Windows.Forms.MessageBox.Show($"Could not sync from SQL Accounting:\n\n{ex.Message}", "Company Manager",
+            System.Windows.Forms.MessageBox.Show(Loc.T("company.sync.msg.failed", ex.Message), Loc.T("module.company.name"),
                 System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Warning);
         }
     }

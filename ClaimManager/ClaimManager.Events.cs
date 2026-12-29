@@ -1,6 +1,7 @@
 ﻿namespace SKSB_App.ClaimManager;
 
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Localization;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.RuntimeUI.DropDown;
 using SKSB_App.Core.Types;
@@ -115,8 +116,8 @@ public class Events : ManagerEventsBase<List<ClaimRecord>>
             {
                 SheetOperations.UnfreezeForModal();
                 var owner = ExcelOwnerWindow.TryCreate();
-                if (owner != null) MessageBox.Show(owner, syncWarn, "SQL Accounting Sync", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                else MessageBox.Show(syncWarn, "SQL Accounting Sync", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                if (owner != null) MessageBox.Show(owner, syncWarn, Loc.T("claim.sync.title"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                else MessageBox.Show(syncWarn, Loc.T("claim.sync.title"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
         catch (Exception ex)

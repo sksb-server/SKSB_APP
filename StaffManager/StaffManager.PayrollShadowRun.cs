@@ -1,6 +1,7 @@
 namespace SKSB_App.StaffManager;
 
 using System.Drawing;
+using SKSB_App.Core.Localization;
 using System.Text;
 using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
@@ -9,7 +10,7 @@ using SKSB_App.Core.Integration.Payroll;
 /// <summary>Runs a non-authoritative Phase 3 shadow payroll for a company and month and shows the totals and warnings.</summary>
 internal static class PayrollShadowRun
 {
-    private const string Title = "Shadow Payroll";
+    private static string Title => Loc.T("staff.payrollShadow.title");
     private const string DefaultCompany = "Seleksi Kekal Sdn. Bhd.";
     private const int MaxWarningsShown = 15;
     private static readonly string[] FallbackCompanies =
@@ -19,13 +20,13 @@ internal static class PayrollShadowRun
     {
         if (!AuthContext.CanViewSensitive(ManagerKeys.Staff))
         {
-            MessageBox.Show("You do not have access to sensitive staff data required for shadow payroll.", Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(Loc.T("staff.payrollShadow.noAccess"), Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
 
         if (ServerEnvironment.IsOffline)
         {
-            MessageBox.Show("You are offline. Shadow payroll runs require a server connection.", Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(Loc.T("staff.payrollShadow.offline"), Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
 
@@ -41,7 +42,7 @@ internal static class PayrollShadowRun
         }
         catch (Exception ex)
         {
-            MessageBox.Show("Failed to run shadow payroll: " + ex.Message, Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            MessageBox.Show(Loc.T("staff.payrollShadow.failed", ex.Message), Title, MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         finally
         {
@@ -71,7 +72,7 @@ internal static class PayrollShadowRun
 
         using var form = new Form
         {
-            Text = "Run Shadow Payroll",
+            Text = Loc.T("staff.payrollShadow.dlgTitle"),
             StartPosition = FormStartPosition.CenterScreen,
             FormBorderStyle = FormBorderStyle.FixedDialog,
             MaximizeBox = false,
@@ -83,29 +84,29 @@ internal static class PayrollShadowRun
 
         var note = new Label
         {
-            Text = "Saves a DRAFT shadow run (is_shadow_run = true, Pending / No Source) to public.payroll_runs. Re-running the same company & month replaces the previous shadow run.",
+            Text = Loc.T("staff.payrollShadow.note"),
             AutoSize = false,
             TextAlign = ContentAlignment.TopLeft
         };
 
-        var lblCompany = new Label { Text = "Company", AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
+        var lblCompany = new Label { Text = Loc.T("staff.payrollShadow.lblCompany"), AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
         var cboCompany = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
         cboCompany.Items.AddRange(companies);
         int defaultIdx = Array.IndexOf(companies, DefaultCompany);
         cboCompany.SelectedIndex = defaultIdx >= 0 ? defaultIdx : 0;
 
-        var lblYear = new Label { Text = "Year", AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
+        var lblYear = new Label { Text = Loc.T("staff.payrollShadow.lblYear"), AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
         var numYear = new NumericUpDown { Minimum = 2020, Maximum = 2035 };
         numYear.Value = Math.Clamp(DateTime.Today.Year, (int)numYear.Minimum, (int)numYear.Maximum);
 
-        var lblMonth = new Label { Text = "Month", AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
+        var lblMonth = new Label { Text = Loc.T("staff.payrollShadow.lblMonth"), AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
         var cboMonth = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
         for (int m = 1; m <= 12; m++)
             cboMonth.Items.Add($"{m:00} - {new DateTime(2000, m, 1):MMM}");
         cboMonth.SelectedIndex = DateTime.Today.Month - 1;
 
-        var btnCancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = false };
-        var btnOk = new Button { Text = "Run Shadow", DialogResult = DialogResult.OK, AutoSize = false };
+        var btnCancel = new Button { Text = Loc.T("staff.payrollShadow.btnCancel"), DialogResult = DialogResult.Cancel, AutoSize = false };
+        var btnOk = new Button { Text = Loc.T("staff.payrollShadow.btnRun"), DialogResult = DialogResult.OK, AutoSize = false };
 
         form.Controls.AddRange(new Control[] { note, lblCompany, cboCompany, lblYear, numYear, lblMonth, cboMonth, btnCancel, btnOk });
         form.AcceptButton = btnOk;
@@ -192,14 +193,14 @@ internal static class PayrollShadowRun
             .ToList();
 
         var sb = new StringBuilder();
-        sb.AppendLine($"Run ID: {s.RunId}");
-        sb.AppendLine($"Company: {s.Company}");
-        sb.AppendLine($"Period: {s.PayYear:0000}-{s.PayMonth:00}");
-        sb.AppendLine($"Headcount: {s.Headcount}");
+        sb.AppendLine(Loc.T("staff.payrollShadow.sumRunId", s.RunId));
+        sb.AppendLine(Loc.T("staff.payrollShadow.sumCompany", s.Company));
+        sb.AppendLine(Loc.T("staff.payrollShadow.sumPeriod", $"{s.PayYear:0000}-{s.PayMonth:00}"));
+        sb.AppendLine(Loc.T("staff.payrollShadow.sumHeadcount", s.Headcount));
         sb.AppendLine();
-        sb.AppendLine($"Gross: {Rm(s.TotalGross)}");
-        sb.AppendLine($"Deductions: {Rm(s.TotalDeductions)}");
-        sb.AppendLine($"Net: {Rm(s.TotalNet)}");
+        sb.AppendLine(Loc.T("staff.payrollShadow.sumGross", Rm(s.TotalGross)));
+        sb.AppendLine(Loc.T("staff.payrollShadow.sumDeductions", Rm(s.TotalDeductions)));
+        sb.AppendLine(Loc.T("staff.payrollShadow.sumNet", Rm(s.TotalNet)));
         sb.AppendLine();
         sb.AppendLine($"EPF (EE / ER): {Rm(s.TotalEpfEmp)} / {Rm(s.TotalEpfEmpr)}");
         sb.AppendLine($"SOCSO (EE / ER): {Rm(s.TotalSocsoEmp)} / {Rm(s.TotalSocsoEmpr)}");
@@ -207,13 +208,13 @@ internal static class PayrollShadowRun
         sb.AppendLine($"HRDF (ER): {Rm(s.TotalHrdf)}");
         sb.AppendLine($"PCB: {Rm(s.TotalPcb)}");
         sb.AppendLine();
-        sb.AppendLine($"Warnings: {warnings.Count}");
+        sb.AppendLine(Loc.T("staff.payrollShadow.sumWarnings", warnings.Count));
         foreach (var w in warnings.Take(MaxWarningsShown))
             sb.AppendLine("  - " + w);
 
         if (warnings.Count > MaxWarningsShown)
         {
-            sb.AppendLine($"  ... and {warnings.Count - MaxWarningsShown} more (full list copied to clipboard)");
+            sb.AppendLine(Loc.T("staff.payrollShadow.sumMore", warnings.Count - MaxWarningsShown));
             var full = new StringBuilder(sb.ToString());
             foreach (var w in warnings.Skip(MaxWarningsShown))
                 full.AppendLine("  - " + w);
@@ -221,7 +222,7 @@ internal static class PayrollShadowRun
         }
 
         bool hasError = warnings.Any(w => w.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase));
-        MessageBox.Show(sb.ToString(), "Shadow Payroll Complete", MessageBoxButtons.OK,
+        MessageBox.Show(sb.ToString(), Loc.T("staff.payrollShadow.completeTitle"), MessageBoxButtons.OK,
             hasError ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
     }
 }

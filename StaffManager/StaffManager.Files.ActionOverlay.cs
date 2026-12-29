@@ -1,6 +1,7 @@
 namespace SKSB_App.StaffManager;
 
 using ExcelDna.Integration;
+using SKSB_App.Core.Localization;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Files;
 using SKSB_App.Core.RuntimeUI.FileButton;
@@ -70,7 +71,7 @@ internal static class StaffFileActionOverlay
             PreAttachCheck = () =>
             {
                 if (c.StaffId > 0) return true;
-                MessageBox.Show("Select a Staff first, then attach its source file.", "Source File", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(Loc.T("staff.files.selectStaff"), Loc.T("staff.files.title"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return false;
             },
             OpenServerFile = OpenServerFile,
@@ -111,7 +112,7 @@ internal static class StaffFileActionOverlay
         {
             var root = ex is AggregateException ae ? ae.GetBaseException() : ex;
             AppLogger.Warn($"[StaffFiles] Open file {fileId} failed: {root.Message}");
-            MessageBox.Show($"Could not open the file: {root.Message}", "Source File", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            MessageBox.Show(Loc.T("staff.files.openFailed", root.Message), Loc.T("staff.files.title"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 
