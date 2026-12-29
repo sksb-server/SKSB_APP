@@ -19,6 +19,7 @@ internal static class PayrollReports
     private sealed record Selection(Mode Mode, PayrollRunListItem? Run, string Company, int Year, bool Mask, bool Ytd, bool DraftYtd, bool Edge, bool Preview, string DocNo);
 
     private static string T(string key, string fallback) => Loc.TryT($"staff.payrollReports.{key}", out var s) ? s : fallback;
+    private static string F(string key, params object[] args) => Loc.T($"staff.payrollReports.{key}", args);
     private static string Title => T("title", "Payroll Reports & GL Export");
 
     public static void Run()
@@ -95,13 +96,13 @@ internal static class PayrollReports
         Cursor.Current = Cursors.Default;
 
         var rows = new List<(string File, string Detail)>();
-        if (write.CombinedHtmlPath != null) rows.Add((write.CombinedHtmlPath, $"Combined HTML ({batch.EmployeePayslips.Count} payslips)"));
-        rows.Add((Path.Combine(dir, "Individual"), $"{write.IndividualHtmlPaths.Count} individual HTML payslips"));
-        foreach (var p in write.PdfPaths) rows.Add((p, "PDF"));
+        if (write.CombinedHtmlPath != null) rows.Add((write.CombinedHtmlPath, F("combinedHtml", batch.EmployeePayslips.Count)));
+        rows.Add((Path.Combine(dir, "Individual"), F("individualHtml", write.IndividualHtmlPaths.Count)));
+        foreach (var p in write.PdfPaths) rows.Add((p, F("pdf")));
         var warnings = batch.Warnings.Concat(write.Warnings).ToList();
         string header = string.Join(Environment.NewLine,
-            $"Monthly Payslips — Run #{batch.RunId} | {batch.Company} | {batch.PayYear:0000}-{batch.PayMonth:00} | Status: {batch.RunStatus}{(batch.IsShadowRun ? " [Shadow]" : "")}",
-            $"Output Folder: {dir}");
+            F("hdrPayslips", batch.RunId, batch.Company, $"{batch.PayYear:0000}-{batch.PayMonth:00}", batch.RunStatus, batch.IsShadowRun ? F("shadowTag") : ""),
+            F("outFolder", dir));
         ShowSummary(header, rows, warnings, dir);
     }
 
@@ -129,15 +130,15 @@ internal static class PayrollReports
 
         var rows = new List<(string File, string Detail)>
         {
-            (write.CombinedEaHtmlPath, $"Combined Borang EA / CP8A ({result.Employees.Count} employees)"),
-            (Path.Combine(dir, "Individual"), $"{write.IndividualEaHtmlPaths.Count} individual EA HTML files"),
-            (write.Cp8dCsvPath, $"CP8D CSV ({result.Cp8dCsv.RecordCount} rows)"),
-            (write.Cp8dPipeTxtPath, $"CP8D e-Data Praisi pipe file ({result.Cp8dPipeTxt.RecordCount} rows)"),
-            (write.BorangESummaryCsvPath, "Borang E summary")
+            (write.CombinedEaHtmlPath, F("annualCombined", result.Employees.Count)),
+            (Path.Combine(dir, "Individual"), F("annualIndividual", write.IndividualEaHtmlPaths.Count)),
+            (write.Cp8dCsvPath, F("cp8dCsv", result.Cp8dCsv.RecordCount)),
+            (write.Cp8dPipeTxtPath, F("cp8dPipe", result.Cp8dPipeTxt.RecordCount)),
+            (write.BorangESummaryCsvPath, F("borangE"))
         };
         string header = string.Join(Environment.NewLine,
-            $"Annual Tax Exports — {result.Company} | Year {result.TaxYear} | Runs included: {result.IncludedRunIds.Count}{(result.UsedDraftOrShadowFallback ? " | PREVIEW (Draft/Shadow data)" : "")}",
-            $"Output Folder: {dir}");
+            F("hdrAnnual", result.Company, result.TaxYear, result.IncludedRunIds.Count, result.UsedDraftOrShadowFallback ? F("previewTag") : ""),
+            F("outFolder", dir));
         ShowSummary(header, rows, result.Warnings.Concat(write.Warnings).ToList(), dir);
     }
 
@@ -149,11 +150,11 @@ internal static class PayrollReports
         var paths = SqlAccountingGlExporter.WriteToDirectory(result, dir);
         Cursor.Current = Cursors.Default;
 
-        var rows = paths.Select(p => (p, $"{doc.Lines.Count} lines")).ToList();
+        var rows = paths.Select(p => (p, F("glLines", doc.Lines.Count))).ToList();
         string header = string.Join(Environment.NewLine,
-            $"SQL Accounting GL Journal — {doc.DocNo} | {doc.Company} | {doc.PayYear:0000}-{doc.PayMonth:00} | Mapping: {doc.MappingSource}",
-            $"Debit RM {doc.TotalDebit:#,##0.00} {(doc.IsBalanced ? "==" : "!=")} Credit RM {doc.TotalCredit:#,##0.00} ({(doc.IsBalanced ? "BALANCED" : "OUT OF BALANCE")})",
-            $"Output Folder: {dir}");
+            F("hdrGl", doc.DocNo, doc.Company, $"{doc.PayYear:0000}-{doc.PayMonth:00}", doc.MappingSource),
+            F("glBalance", doc.TotalDebit.ToString("#,##0.00"), doc.IsBalanced ? "==" : "!=", doc.TotalCredit.ToString("#,##0.00"), F(doc.IsBalanced ? "balanced" : "outOfBalance")),
+            F("outFolder", dir));
         ShowSummary(header, rows, doc.Warnings.ToList(), dir);
     }
 
@@ -181,7 +182,7 @@ internal static class PayrollReports
         var lblRun = new Label { Text = T("lblRun", "Payroll run:"), AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
         var cboRun = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
         foreach (var r in runs)
-            cboRun.Items.Add($"#{r.RunId} | {r.PayYear:0000}-{r.PayMonth:00} | {r.Company} | {r.RunType}{(r.IsShadowRun ? " [Shadow]" : "")} | {r.Status} ({r.Headcount} staff, Net RM {r.TotalNet:#,##0.00})");
+            cboRun.Items.Add($"#{r.RunId} | {r.PayYear:0000}-{r.PayMonth:00} | {r.Company} | {r.RunType}{(r.IsShadowRun ? F("shadowTag") : "")} | {r.Status} {F("runItem", r.Headcount, r.TotalNet.ToString("#,##0.00"))}");
         cboRun.SelectedIndex = 0;
 
         var chkMask = new CheckBox { Text = T("chkMask", "Mask bank account numbers (****1234)"), Checked = true, AutoSize = false };
@@ -298,7 +299,7 @@ internal static class PayrollReports
         var warnings = warningsIn.OrderBy(w => w.Contains("ERROR:", StringComparison.OrdinalIgnoreCase) ? 0 : 1).ToList();
         var copy = new StringBuilder(header).AppendLine().AppendLine();
         foreach (var r in rows) copy.AppendLine($"{r.File} | {r.Detail}");
-        copy.AppendLine().AppendLine($"Warnings ({warnings.Count}):");
+        copy.AppendLine().AppendLine($"{T("sumWarnings", "Warnings")} ({warnings.Count}):");
         foreach (var w in warnings) copy.AppendLine("  - " + w);
 
         using var form = new Form
@@ -325,8 +326,8 @@ internal static class PayrollReports
             AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
             BackgroundColor = SystemColors.Window
         };
-        grid.Columns.Add("File", "File / Output");
-        grid.Columns.Add("Detail", "Details");
+        grid.Columns.Add("File", T("colFile", "File / Output"));
+        grid.Columns.Add("Detail", T("colDetail", "Details"));
         grid.Columns["File"]!.FillWeight = 300;
         foreach (var r in rows) grid.Rows.Add(r.File, r.Detail);
 

@@ -145,27 +145,7 @@ public class RibbonController : ManagerRibbonBase
         PayrollReports.Run();
     }
 
-    protected override string ResolveCustomControlText(IRibbonControl control, string kind) => (control?.Id, kind) switch
-    {
-        ("btnManagePayrollRuns", "label") => "Payroll\nLifecycle",
-        ("btnManagePayrollRuns", "screentip") => "Manage Payroll Lifecycle",
-        ("btnManagePayrollRuns", "supertip") => "Review, approve, finalize/lock, or void payroll runs with full audit trail.",
-        ("btnExportPayrollFiles", _) when !Loc.TryT($"ribbon.custom.btnExportPayrollFiles.{kind}", out _) => kind switch
-        {
-            "label" => "Export Payroll\nFiles",
-            "screentip" => "Export Statutory & Bank Files",
-            "supertip" => "Exports KWSP Form A, PERKESO Form 8A & EIS, HRD Corp Levy, LHDN CP39/e-PCB, and Bank IBG files for a selected payroll run.",
-            _ => string.Empty
-        },
-        ("btnPayrollReports", _) when !Loc.TryT($"ribbon.custom.btnPayrollReports.{kind}", out _) => kind switch
-        {
-            "label" => "Payslips, EA &\nGL Reports",
-            "screentip" => "Export Payslips, Borang EA/CP8D & SQL Accounting GL Journal",
-            "supertip" => "Generates printable HTML/PDF monthly payslips, annual LHDN Borang EA (CP8A) / CP8D / Borang E exports, and balanced SQL Accounting GL journal CSV/JSON.",
-            _ => string.Empty
-        },
-        _ => base.ResolveCustomControlText(control!, kind)
-    };
+    // Payroll ribbon controls resolve via ribbon.custom.<id>.<kind> keys (ManagerRibbonBase.ResolveCustomControlText).
 
     public void OnPushStaffToTerminalClicked(IRibbonControl control)
     {

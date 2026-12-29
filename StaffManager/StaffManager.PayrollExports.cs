@@ -91,7 +91,7 @@ internal static class PayrollExports
         var lblRun = new Label { Text = T("lblRun", "Payroll run:"), AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
         var cboRun = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
         foreach (var r in runs)
-            cboRun.Items.Add($"#{r.RunId} | {r.PayYear:0000}-{r.PayMonth:00} | {r.Company} | {r.RunType}{(r.IsShadowRun ? " [Shadow]" : "")} ({r.Headcount} staff, Net RM {r.TotalNet:#,##0.00})");
+            cboRun.Items.Add($"#{r.RunId} | {r.PayYear:0000}-{r.PayMonth:00} | {r.Company} | {r.RunType}{(r.IsShadowRun ? Loc.T("staff.payrollExport.shadowTag") : "")} {Loc.T("staff.payrollExport.runStaffNet", r.Headcount, r.TotalNet.ToString("#,##0.00"))}");
         cboRun.SelectedIndex = 0;
 
         var lblBank = new Label { Text = T("lblBank", "Bank format:"), AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
@@ -187,7 +187,7 @@ internal static class PayrollExports
 
         var copy = new StringBuilder(header).AppendLine().AppendLine();
         foreach (var o in outputs)
-            copy.AppendLine($"{o.FileName} | Rows {o.RecordCount} | RM {o.TotalAmount:#,##0.00} | Warnings {o.Warnings.Count}");
+            copy.AppendLine($"{o.FileName} | {T("colRows", "Rows")} {o.RecordCount} | RM {o.TotalAmount:#,##0.00} | {T("colWarnings", "Warnings")} {o.Warnings.Count}");
         copy.AppendLine().AppendLine($"{T("sumWarnings", "Warnings")} ({warnings.Count}):");
         foreach (var w in warnings) copy.AppendLine("  - " + w);
 
