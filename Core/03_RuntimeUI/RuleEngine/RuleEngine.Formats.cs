@@ -78,7 +78,9 @@ public static partial class RuleRegistry
         bool isDec = t == typeof(decimal) || t == typeof(double) || t == typeof(float);
         if (!isInt && !isDec) return ColumnFormatKind.Text; // string / enum / List<...> / bool
 
-        if (isInt && (defaultAttr?.Kind == DefaultKind.AutoIncrement || h.EndsWith(" ID", StringComparison.OrdinalIgnoreCase)))
+        if (isInt && (defaultAttr?.Kind == DefaultKind.AutoIncrement
+                      || h.EndsWith(" ID", StringComparison.OrdinalIgnoreCase)
+                      || h.Equals("Year", StringComparison.OrdinalIgnoreCase)))
             return ColumnFormatKind.Id;
 
         if (prop.Name is "CurrentOdometer" or "OdometerBefore" or "OdometerIn" or "OdometerOut" or "OdometerDifference" or "OdometerAtService" or "NextServiceOdometer")

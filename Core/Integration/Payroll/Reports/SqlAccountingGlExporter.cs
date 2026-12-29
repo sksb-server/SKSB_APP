@@ -113,12 +113,12 @@ ALTER TABLE public.payroll_gl_account_mappings OWNER TO sksb_server;
         // Mappings.
         var map = new Dictionary<string, GlAccountMapping>(DefaultGlMappings, StringComparer.OrdinalIgnoreCase);
         string source = "Built-in defaults (ACC-0007.FDB)";
-        bool hasTable = db.ExecuteScalar<bool>("SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'payroll_gl_account_mappings')");
+        bool hasTable = db.ExecuteScalar<bool>("SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'payroll_gl_account_mappings')");
         if (hasTable)
         {
             var rows = db.Query<MappingRow>(@"
 SELECT company AS Company, slot_key AS SlotKey, gl_code AS GlCode, account_name AS AccountName, project_code AS ProjectCode
-FROM public.payroll_gl_account_mappings
+FROM payroll_gl_account_mappings
 WHERE is_active = TRUE AND (company = @Company OR company IN ('*', ''))", new { Company = run.Company }).ToList();
             foreach (var wildcard in new[] { true, false })
                 foreach (var r in rows.Where(r => (r.Company == "*" || string.IsNullOrEmpty(r.Company)) == wildcard))
@@ -130,11 +130,11 @@ WHERE is_active = TRUE AND (company = @Company OR company IN ('*', ''))", new { 
                         string.IsNullOrWhiteSpace(r.AccountName) ? fallbackName : r.AccountName.Trim(),
                         string.IsNullOrWhiteSpace(r.ProjectCode) ? "" : r.ProjectCode.Trim());
                 }
-            source = "public.payroll_gl_account_mappings";
+            source = "payroll_gl_account_mappings";
         }
         else
         {
-            warnings.Add("Info: public.payroll_gl_account_mappings does not exist; using built-in default GL mappings. Create it with SqlAccountingGlExporter.RecommendedMappingTableDdl to customise accounts.");
+            warnings.Add("Info: payroll_gl_account_mappings does not exist; using built-in default GL mappings. Create it with SqlAccountingGlExporter.RecommendedMappingTableDdl to customise accounts.");
         }
 
         // Lines.

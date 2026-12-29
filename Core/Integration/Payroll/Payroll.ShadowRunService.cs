@@ -41,7 +41,7 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
 
         // ---- Reference data ----
         bool hasPayCodeHrdf = HasColumn("payroll_pay_codes", "is_hrdf_applicable");
-        var payCodes = db.Query<PayCodeRow>($"SELECT pay_code, category, is_epf_applicable, is_socso_applicable, is_eis_applicable, is_pcb_applicable{(hasPayCodeHrdf ? ", is_hrdf_applicable" : "")} FROM public.payroll_pay_codes WHERE is_active = TRUE")
+        var payCodes = db.Query<PayCodeRow>($"SELECT pay_code, category, is_epf_applicable, is_socso_applicable, is_eis_applicable, is_pcb_applicable{(hasPayCodeHrdf ? ", is_hrdf_applicable" : "")} FROM payroll_pay_codes WHERE is_active = TRUE")
             .ToDictionary(r => r.PayCode, r => new PayCodeRule(r.PayCode,
                 Enum.TryParse<PayrollPayCategory>(r.Category, true, out var cat) ? cat : PayrollPayCategory.Earning,
                 r.IsEpfApplicable, r.IsSocsoApplicable, r.IsEisApplicable, r.IsPcbApplicable,
@@ -49,11 +49,11 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
         IReadOnlyDictionary<string, PayCodeRule> rules = payCodes.Count > 0 ? payCodes : PayrollStatutoryEngine.DefaultPayCodeRules;
         if (payCodes.Count == 0) warnings.Add("No active payroll_pay_codes found; using engine defaults.");
 
-        var configs = db.Query<ConfigRow>(@"SELECT scheme, residency_group, params::text AS params FROM public.payroll_statutory_configs
+        var configs = db.Query<ConfigRow>(@"SELECT scheme, residency_group, params::text AS params FROM payroll_statutory_configs
             WHERE effective_from <= @PeriodEnd AND (effective_to IS NULL OR effective_to >= @PeriodEnd) ORDER BY effective_from DESC", p).ToList();
 
         bool companyHrdfExempt = HasColumn("company_master", "hrdf_exempt")
-            && db.Query<bool>("SELECT COALESCE(hrdf_exempt, FALSE) FROM public.company_master WHERE legal_company_name = @Company LIMIT 1",
+            && db.Query<bool>("SELECT COALESCE(hrdf_exempt, FALSE) FROM company_master WHERE legal_company_name = @Company LIMIT 1",
                 new { request.Company }).FirstOrDefault();
         if (companyHrdfExempt) warnings.Add("HRDF exempt for this company (company_master.hrdf_exempt = true).");
 
@@ -65,21 +65,21 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
         var epfOverrideSelect = hasEpfOverrideCol ? "h.epf_ee_rate_override" : "NULL::numeric AS epf_ee_rate_override";
         var staff = db.Query<StaffRow>($@"SELECT DISTINCT ON (m.staff_id) m.staff_id, m.staff_name, m.nric, m.nationality, m.bank_name, m.bank_account, h.employment_id,
                 h.effective_from, h.effective_to, m.join_date, m.resign_date, {epfOverrideSelect}
-            FROM public.staff_employment_history h JOIN public.staff_master m ON m.staff_id = h.staff_id
+            FROM staff_employment_history h JOIN staff_master m ON m.staff_id = h.staff_id
             WHERE h.company = @Company AND h.effective_from <= @PeriodEnd AND (h.effective_to IS NULL OR h.effective_to >= @PeriodStart)
               AND (m.join_date IS NULL OR m.join_date <= @PeriodEnd) AND (m.resign_date IS NULL OR m.resign_date >= @PeriodStart)
             ORDER BY m.staff_id, h.employment_id DESC", p).ToList();
 
         var dualCompanyMap = db.Query<OverlapRow>(@"SELECT staff_id, string_agg(DISTINCT company, ', ' ORDER BY company) AS companies
-            FROM public.staff_employment_history
+            FROM staff_employment_history
             WHERE effective_from <= @PeriodEnd AND (effective_to IS NULL OR effective_to >= @PeriodStart)
             GROUP BY staff_id HAVING COUNT(DISTINCT company) > 1", p)
             .ToDictionary(r => r.StaffId, r => r.Companies);
 
         var salaryRows = hasSalaryEmpCol
-            ? db.Query<SalaryRow>(@"SELECT DISTINCT ON (staff_id, employment_id) staff_id, employment_id, salary_basis, salary_rate FROM public.staff_salaries
+            ? db.Query<SalaryRow>(@"SELECT DISTINCT ON (staff_id, employment_id) staff_id, employment_id, salary_basis, salary_rate FROM staff_salaries
                 WHERE effective_date <= @PeriodEnd ORDER BY staff_id, employment_id, effective_date DESC, salary_id DESC", p).ToList()
-            : db.Query<SalaryRow>(@"SELECT DISTINCT ON (staff_id) staff_id, NULL::bigint AS employment_id, salary_basis, salary_rate FROM public.staff_salaries
+            : db.Query<SalaryRow>(@"SELECT DISTINCT ON (staff_id) staff_id, NULL::bigint AS employment_id, salary_basis, salary_rate FROM staff_salaries
                 WHERE effective_date <= @PeriodEnd ORDER BY staff_id, effective_date DESC, salary_id DESC", p).ToList();
 
         SalaryRow? PickSalary(long staffId, long employmentId) =>
@@ -88,9 +88,9 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
 
         var attendance = db.Query<AttRow>(@"SELECT staff_id, (COUNT(*) FILTER (WHERE COALESCE(regular_shift, 0) > 0 OR clock_in_time IS NOT NULL))::int AS days_worked,
                 COALESCE(SUM(COALESCE(ot_hours, 0) + COALESCE(additional_ot_hours, 0)), 0) AS ot_hours
-            FROM public.daily_attendances WHERE schedule_date BETWEEN @PeriodStart AND @PeriodEnd GROUP BY staff_id", p).ToDictionary(r => r.StaffId);
+            FROM daily_attendances WHERE schedule_date BETWEEN @PeriodStart AND @PeriodEnd GROUP BY staff_id", p).ToDictionary(r => r.StaffId);
 
-        var leaves = db.Query<LeaveSpanRow>(@"SELECT staff_id, leave_date, leave_end_date, COALESCE(leave_day, 0) AS leave_day FROM public.staff_leaves
+        var leaves = db.Query<LeaveSpanRow>(@"SELECT staff_id, leave_date, leave_end_date, COALESCE(leave_day, 0) AS leave_day FROM staff_leaves
             WHERE leave_type = 'Unpaid_Leave'
               AND leave_date <= @PeriodEnd AND COALESCE(leave_end_date, leave_date) >= @PeriodStart
               AND COALESCE(LOWER(status), '') NOT IN ('rejected', 'cancelled')", p)
@@ -115,7 +115,7 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
         if (HasTable("payroll_adjustments"))
         {
             adjustments = db.Query<AdjustmentRow>(@"SELECT adjustment_id, staff_id, employment_id, pay_code, description, units, rate, amount, source_claim_id, source_file_id
-                FROM public.payroll_adjustments
+                FROM payroll_adjustments
                 WHERE company = @Company AND COALESCE(review_status, '') <> 'Rejected'
                   AND ((is_recurring = FALSE AND pay_year = @PayYear AND pay_month = @PayMonth)
                     OR (is_recurring = TRUE AND effective_from <= @PeriodEnd AND (effective_to IS NULL OR effective_to >= @PeriodStart)))
@@ -137,7 +137,7 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
             var yearExpr = $"COALESCE(c.payroll_period_year, EXTRACT(YEAR FROM {dateExpr})::int)";
             var monthExpr = $"COALESCE(c.payroll_period_month, EXTRACT(MONTH FROM {dateExpr})::int)";
             claimLinks = db.Query<ClaimLinkRow>($@"SELECT c.claim_id, c.staff_id, {codeExpr} AS payroll_pay_code, {descSel}, c.amount, {fileSel}
-                FROM public.claims_master c
+                FROM claims_master c
                 {joinSql}
                 WHERE c.direction = 'Out' AND COALESCE(c.is_approved, FALSE) = TRUE AND c.payroll_pay_code IS NOT NULL AND BTRIM(c.payroll_pay_code) <> ''
                   AND {yearExpr} = @PayYear AND {monthExpr} = @PayMonth
@@ -239,31 +239,33 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
         bool hasItemHrdf = HasColumn("payroll_items", "hrdf_empr");
         long runId = 0;
 
+        // Constraint upgrade runs in its own transaction so a permission error cannot abort (25P02) the main save.
+        try { db.ExecuteInTransaction((c2, t2) => PayrollRunLifecycleService.EnsurePendingReviewConstraint(c2, t2)); } catch { }
+
         // ---- Persist (single transaction) ----
         db.ExecuteInTransaction((conn, trx) =>
         {
             var key = new { request.Company, request.PayYear, request.PayMonth, request.RunType };
             const string where = "company = @Company AND pay_year = @PayYear AND pay_month = @PayMonth AND run_type = @RunType";
 
-            bool ColExists(string col) => conn.ExecuteScalar<int>(@"SELECT COUNT(*)::int FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'payroll_runs' AND column_name = @Col", new { Col = col }, trx) > 0;
+            bool ColExists(string col) => conn.ExecuteScalar<int>(@"SELECT COUNT(*)::int FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'payroll_runs' AND column_name = @Col", new { Col = col }, trx) > 0;
             bool hasLifecycleCols = ColExists("run_status") && ColExists("is_locked") && ColExists("replaces_run_id");
-            bool hasAuditTable = conn.ExecuteScalar<int>(@"SELECT COUNT(*)::int FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'payroll_run_audit_log'", transaction: trx) > 0;
-            bool hasLegacyUniqueIdx = conn.ExecuteScalar<long>("SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'payroll_runs' AND indexname = 'uq_payroll_runs_period'", transaction: trx) > 0;
+            bool hasAuditTable = conn.ExecuteScalar<int>(@"SELECT COUNT(*)::int FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'payroll_run_audit_log'", transaction: trx) > 0;
+            bool hasLegacyUniqueIdx = conn.ExecuteScalar<long>("SELECT COUNT(*) FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'payroll_runs' AND indexname = 'uq_payroll_runs_period'", transaction: trx) > 0;
 
             // Immutability guardrail: never generate over a Finalized period.
             if (hasLifecycleCols)
             {
-                PayrollRunLifecycleService.EnsurePendingReviewConstraint(conn, trx);
-                var finalizedId = conn.Query<long?>(@"SELECT run_id FROM public.payroll_runs WHERE company = @Company AND pay_year = @PayYear AND pay_month = @PayMonth
+                var finalizedId = conn.Query<long?>(@"SELECT run_id FROM payroll_runs WHERE company = @Company AND pay_year = @PayYear AND pay_month = @PayMonth
                     AND (run_status = 'Finalized' OR status = 'Finalized') ORDER BY run_id DESC LIMIT 1", key, trx).FirstOrDefault();
                 if (finalizedId.HasValue)
                     throw new InvalidOperationException($"A Finalized payroll run (#{finalizedId.Value}) already exists for {request.Company} {request.PayYear:0000}-{request.PayMonth:00}. Void the finalized run before generating a new run.");
             }
-            else if (conn.ExecuteScalar<long>($"SELECT COUNT(*) FROM public.payroll_runs WHERE {where} AND COALESCE(is_shadow_run, FALSE) = FALSE", key, trx) > 0)
+            else if (conn.ExecuteScalar<long>($"SELECT COUNT(*) FROM payroll_runs WHERE {where} AND COALESCE(is_shadow_run, FALSE) = FALSE", key, trx) > 0)
                 throw new InvalidOperationException($"A live {request.RunType} payroll run already exists for {request.Company} {request.PayYear}-{request.PayMonth:00}; new run not saved.");
 
             long? replacesRunId = hasLifecycleCols
-                ? conn.Query<long?>($"SELECT run_id FROM public.payroll_runs WHERE {where} ORDER BY run_id DESC LIMIT 1", key, trx).FirstOrDefault()
+                ? conn.Query<long?>($"SELECT run_id FROM payroll_runs WHERE {where} ORDER BY run_id DESC LIMIT 1", key, trx).FirstOrDefault()
                 : null;
 
             // Only when the legacy unique index is still present (unmigrated DB) do we replace prior mutable, unlocked, un-audited shadow/draft rows.
@@ -271,15 +273,15 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
             {
                 var mutable = $"{where} AND is_shadow_run = TRUE AND COALESCE(status, 'Draft') NOT IN ('Finalized', 'Void', 'Verified')"
                     + (hasLifecycleCols ? " AND run_status IN ('Pending Review', 'Shadow', 'Draft') AND COALESCE(is_locked, FALSE) = FALSE" : "")
-                    + (hasAuditTable ? " AND NOT EXISTS (SELECT 1 FROM public.payroll_run_audit_log a WHERE a.run_id = public.payroll_runs.run_id)" : "");
-                var shadowIds = $"SELECT run_id FROM public.payroll_runs WHERE {mutable}";
-                conn.Execute($"DELETE FROM public.payroll_item_lines WHERE item_id IN (SELECT item_id FROM public.payroll_items WHERE run_id IN ({shadowIds}))", key, trx);
-                conn.Execute($"DELETE FROM public.payroll_items WHERE run_id IN ({shadowIds})", key, trx);
-                conn.Execute($"DELETE FROM public.payroll_runs WHERE {mutable}", key, trx);
+                    + (hasAuditTable ? " AND NOT EXISTS (SELECT 1 FROM payroll_run_audit_log a WHERE a.run_id = payroll_runs.run_id)" : "");
+                var shadowIds = $"SELECT run_id FROM payroll_runs WHERE {mutable}";
+                conn.Execute($"DELETE FROM payroll_item_lines WHERE item_id IN (SELECT item_id FROM payroll_items WHERE run_id IN ({shadowIds}))", key, trx);
+                conn.Execute($"DELETE FROM payroll_items WHERE run_id IN ({shadowIds})", key, trx);
+                conn.Execute($"DELETE FROM payroll_runs WHERE {mutable}", key, trx);
             }
 
             string runStatus = PayrollRunStatuses.PendingReview;
-            runId = conn.ExecuteScalar<long>($@"INSERT INTO public.payroll_runs
+            runId = conn.ExecuteScalar<long>($@"INSERT INTO payroll_runs
                 (company, pay_year, pay_month, run_type, period_start, period_end, status, is_shadow_run, {(hasLifecycleCols ? "run_status, is_locked, replaces_run_id, " : "")}headcount, total_gross, total_deductions, total_net,
                  total_epf_emp, total_epf_empr, total_socso_emp, total_socso_empr, total_eis_emp, total_eis_empr, {(hasRunHrdf ? "total_hrdf, " : "")}total_pcb, remarks, created_by, updated_at)
                 VALUES (@Company, @PayYear, @PayMonth, @RunType, @PeriodStart, @PeriodEnd, 'Draft', @IsShadow, {(hasLifecycleCols ? "@RunStatus, FALSE, @ReplacesRunId, " : "")}@Headcount, @Gross, @Ded, @Net,
@@ -298,7 +300,7 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
                     ["total_epf_emp"] = epfEe, ["total_epf_empr"] = epfEr, ["total_socso_emp"] = socEe, ["total_socso_empr"] = socEr,
                     ["total_eis_emp"] = eisEe, ["total_eis_empr"] = eisEr, ["total_hrdf"] = hrdf, ["total_pcb"] = pcb
                 });
-                conn.Execute(@"INSERT INTO public.payroll_run_audit_log (run_id, action, actor, reason, snapshot_totals) VALUES (@RunId, 'CREATE', @Actor, @Reason, @Snapshot::jsonb)",
+                conn.Execute(@"INSERT INTO payroll_run_audit_log (run_id, action, actor, reason, snapshot_totals) VALUES (@RunId, 'CREATE', @Actor, @Reason, @Snapshot::jsonb)",
                     new { RunId = runId, Actor = string.IsNullOrWhiteSpace(request.CreatedBy) ? "SYSTEM" : request.CreatedBy,
                           Reason = "Payroll run calculated (Pending Review)", Snapshot = snapshot }, trx);
             }
@@ -306,7 +308,7 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
             foreach (var it in items)
             {
                 var c = it.Calc;
-                var itemId = conn.ExecuteScalar<long>($@"INSERT INTO public.payroll_items
+                var itemId = conn.ExecuteScalar<long>($@"INSERT INTO payroll_items
                     (run_id, staff_id, employment_id, salary_basis, salary_rate, days_worked, ot_hours, unpaid_leave_days, gross_pay, total_deductions, net_pay,
                      epf_emp, epf_empr, socso_emp, socso_empr, eis_emp, eis_empr, {(hasItemHrdf ? "hrdf_empr, " : "")}pcb, bank_name, bank_account, source_file_id, review_status, review_reason, calc_notes, updated_at)
                     VALUES (@RunId, @StaffId, @EmploymentId, @Basis, @Rate, @Days, @Ot, @Ul, @Gross, @Ded, @Net,
@@ -315,7 +317,7 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
                           Gross = c.GrossEarnings, Ded = c.TotalDeductions, Net = c.NetPay, EpfEe = c.EpfEmployee, EpfEr = c.EpfEmployer, SocEe = c.SocsoEmployee, SocEr = c.SocsoEmployer,
                           EisEe = c.EisEmployee, EisEr = c.EisEmployer, Hrdf = c.HrdfEmployer, Pcb = c.PcbMonthly, BankName = it.Staff.BankName ?? "", BankAccount = it.Staff.BankAccount ?? "", Notes = string.IsNullOrWhiteSpace(it.Notes) ? "[]" : it.Notes }, trx);
 
-                conn.Execute(@"INSERT INTO public.payroll_item_lines (item_id, pay_code, description, units, rate, amount, source_ref, source_file_id, created_at)
+                conn.Execute(@"INSERT INTO payroll_item_lines (item_id, pay_code, description, units, rate, amount, source_ref, source_file_id, created_at)
                     VALUES (@ItemId, @PayCode, @Description, @Units, @Rate, @Amount, @SourceRef, @SourceFileId, CURRENT_TIMESTAMP)",
                     it.Lines.Select(l => new { ItemId = itemId, l.PayCode, l.Description, l.Units, l.Rate, l.Amount, l.SourceRef, l.SourceFileId }).ToList(), trx);
             }
@@ -341,12 +343,12 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
     }
 
     private bool HasTable(string tableName) =>
-        db.Query<int>(@"SELECT COUNT(*)::int FROM information_schema.tables WHERE table_schema = 'public' AND table_name = @Table",
+        db.Query<int>(@"SELECT COUNT(*)::int FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = @Table",
             new { Table = tableName }).FirstOrDefault() > 0;
 
     private bool HasColumn(string tableName, string columnName) =>
         db.Query<int>(@"SELECT COUNT(*)::int FROM information_schema.columns
-            WHERE table_schema = 'public' AND table_name = @Table AND column_name = @Col",
+            WHERE table_schema = current_schema() AND table_name = @Table AND column_name = @Col",
             new { Table = tableName, Col = columnName }).FirstOrDefault() > 0;
 
     // ---- Config parsing (null => engine default) ----

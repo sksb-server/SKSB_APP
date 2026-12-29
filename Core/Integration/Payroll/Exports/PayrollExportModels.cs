@@ -264,7 +264,7 @@ public static class PayrollExportLoader
     public static List<PayrollRunListItem> ListRuns(PostgreSqlService db, int limit = 50)
     {
         bool hasRunStatus = db.Query<int>(@"SELECT COUNT(*)::int FROM information_schema.columns
-            WHERE table_schema = 'public' AND table_name = 'payroll_runs' AND column_name = 'run_status'").FirstOrDefault() > 0;
+            WHERE table_schema = current_schema() AND table_name = 'payroll_runs' AND column_name = 'run_status'").FirstOrDefault() > 0;
         string statusExpr = hasRunStatus
             ? "CASE WHEN run_status IN ('Shadow', 'Draft') OR run_status IS NULL THEN 'Pending Review' ELSE run_status END"
             : "CASE WHEN status = 'Finalized' THEN 'Finalized' WHEN status = 'Void' THEN 'Voided' WHEN status = 'Verified' THEN 'Approved' ELSE 'Pending Review' END";
@@ -302,7 +302,7 @@ LIMIT @Limit";
         var present = new HashSet<string>(db.Query<string>(@"
 SELECT table_name || ':' || column_name
 FROM information_schema.columns
-WHERE table_schema = 'public' AND (
+WHERE table_schema = current_schema() AND (
       (table_name = 'company_master' AND column_name = ANY(@Cm))
    OR (table_name = 'payroll_items' AND column_name = 'hrdf_empr')
    OR (table_name = 'payroll_pay_codes' AND column_name = 'is_hrdf_applicable')

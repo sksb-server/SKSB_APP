@@ -132,7 +132,7 @@ public static class PayslipGenerator
         // Feature detection.
         var present = new HashSet<string>(db.Query<string>(@"
 SELECT table_name || ':' || column_name FROM information_schema.columns
-WHERE table_schema = 'public' AND ((table_name = 'payroll_runs' AND column_name = 'run_status')
+WHERE table_schema = current_schema() AND ((table_name = 'payroll_runs' AND column_name = 'run_status')
    OR (table_name = 'payroll_items' AND column_name = 'hrdf_empr'))"), StringComparer.OrdinalIgnoreCase);
         bool hasRunStatus = present.Contains("payroll_runs:run_status");
         bool hasHrdf = present.Contains("payroll_items:hrdf_empr");
@@ -661,7 +661,7 @@ internal static class PayrollReportCommon
 
     public static HashSet<string> ColumnSet(PostgreSqlService db, string table, params string[] columns) =>
         new(db.Query<string>(
-            "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = @T AND column_name = ANY(@C)",
+            "SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = @T AND column_name = ANY(@C)",
             new { T = table, C = columns }), StringComparer.OrdinalIgnoreCase);
 
     public static (string Address, string Phone) LoadCompanyContact(PostgreSqlService db, long companyId)

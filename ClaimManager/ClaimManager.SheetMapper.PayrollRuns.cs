@@ -336,7 +336,7 @@ internal static partial class SheetMapper
         try
         {
             var list = new PostgreSqlService()
-                .Query<string>("SELECT DISTINCT company FROM public.staff_employment_history WHERE company IS NOT NULL AND TRIM(company) <> '' ORDER BY company")
+                .Query<string>("SELECT DISTINCT company FROM staff_employment_history WHERE company IS NOT NULL AND TRIM(company) <> '' ORDER BY company")
                 .Where(c => !string.IsNullOrWhiteSpace(c)).ToArray();
             if (list.Length > 0) return list;
         }

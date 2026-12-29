@@ -588,6 +588,7 @@ public record PayrollRunSheetRow
     public string Company { get; set; } = string.Empty;
 
     [ExcelColumn("Year")]
+    [ColumnFormat(ColumnFormatKind.Id)]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
     public int PayYear { get; set; }
 

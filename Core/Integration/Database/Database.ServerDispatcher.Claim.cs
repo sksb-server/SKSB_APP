@@ -314,7 +314,7 @@ ON CONFLICT (gl_code) DO UPDATE SET
         Db.ExecuteInTransaction((conn, trans) =>
         {
             list = conn.Query<string>(
-                    "SELECT pay_code FROM public.payroll_pay_codes WHERE is_active = TRUE ORDER BY sort_order, pay_code;", transaction: trans)
+                    "SELECT pay_code FROM payroll_pay_codes WHERE is_active = TRUE ORDER BY sort_order, pay_code;", transaction: trans)
                 .Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim().ToUpperInvariant()).Distinct().ToList();
         });
         return list;

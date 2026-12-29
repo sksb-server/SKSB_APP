@@ -87,19 +87,19 @@ public sealed class PayrollRunLifecycleService(PostgreSqlService db)
     // Feature detection
     // =========================================================================
     private bool HasColumn(string table, string column) =>
-        db.Query<int>(@"SELECT COUNT(*)::int FROM information_schema.columns WHERE table_schema = 'public' AND table_name = @Table AND column_name = @Col",
+        db.Query<int>(@"SELECT COUNT(*)::int FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = @Table AND column_name = @Col",
             new { Table = table, Col = column }).FirstOrDefault() > 0;
 
     private bool HasTable(string table) =>
-        db.Query<int>(@"SELECT COUNT(*)::int FROM information_schema.tables WHERE table_schema = 'public' AND table_name = @Table",
+        db.Query<int>(@"SELECT COUNT(*)::int FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = @Table",
             new { Table = table }).FirstOrDefault() > 0;
 
     private static bool HasColumn(IDbConnection conn, IDbTransaction trx, string table, string column) =>
-        conn.ExecuteScalar<int>(@"SELECT COUNT(*)::int FROM information_schema.columns WHERE table_schema = 'public' AND table_name = @Table AND column_name = @Col",
+        conn.ExecuteScalar<int>(@"SELECT COUNT(*)::int FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = @Table AND column_name = @Col",
             new { Table = table, Col = column }, trx) > 0;
 
     private static bool HasTable(IDbConnection conn, IDbTransaction trx, string table) =>
-        conn.ExecuteScalar<int>(@"SELECT COUNT(*)::int FROM information_schema.tables WHERE table_schema = 'public' AND table_name = @Table",
+        conn.ExecuteScalar<int>(@"SELECT COUNT(*)::int FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = @Table",
             new { Table = table }, trx) > 0;
 
     public void EnsureLifecycleSchema()
@@ -107,6 +107,42 @@ public sealed class PayrollRunLifecycleService(PostgreSqlService db)
         bool ok = HasTable("payroll_run_audit_log");
         foreach (var col in new[] { "run_status", "is_locked", "voided_by", "voided_at", "void_reason", "replaces_run_id" })
             ok = ok && HasColumn("payroll_runs", col);
+        if (!ok)
+        {
+            // Idempotent upgrade on the active schema (current_schema()); non-owner roles fall through to the error below.
+            try
+            {
+                db.ExecuteInTransaction((conn, trx) =>
+                {
+                    conn.Execute(@"ALTER TABLE payroll_runs ADD COLUMN IF NOT EXISTS run_status VARCHAR(20) NOT NULL DEFAULT 'Pending Review';
+                        ALTER TABLE payroll_runs ADD COLUMN IF NOT EXISTS is_locked BOOLEAN NOT NULL DEFAULT FALSE;
+                        ALTER TABLE payroll_runs ADD COLUMN IF NOT EXISTS finalized_by VARCHAR(120) NULL;
+                        ALTER TABLE payroll_runs ADD COLUMN IF NOT EXISTS finalized_at TIMESTAMP NULL;
+                        ALTER TABLE payroll_runs ADD COLUMN IF NOT EXISTS voided_by VARCHAR(120) NULL;
+                        ALTER TABLE payroll_runs ADD COLUMN IF NOT EXISTS voided_at TIMESTAMP NULL;
+                        ALTER TABLE payroll_runs ADD COLUMN IF NOT EXISTS void_reason TEXT NULL;
+                        ALTER TABLE payroll_runs ADD COLUMN IF NOT EXISTS replaces_run_id BIGINT NULL;
+                        ALTER TABLE payroll_runs ADD COLUMN IF NOT EXISTS statutory_export_locked BOOLEAN NOT NULL DEFAULT FALSE;
+                        DROP INDEX IF EXISTS uq_payroll_runs_period;
+                        CREATE UNIQUE INDEX IF NOT EXISTS uq_payroll_runs_one_finalized_per_period
+                            ON payroll_runs (company, pay_year, pay_month) WHERE run_status = 'Finalized';
+                        CREATE TABLE IF NOT EXISTS payroll_run_audit_log (
+                            audit_id BIGSERIAL PRIMARY KEY,
+                            run_id BIGINT NOT NULL,
+                            action VARCHAR(30) NOT NULL,
+                            actor VARCHAR(120) NOT NULL DEFAULT '',
+                            reason TEXT NOT NULL DEFAULT '',
+                            snapshot_totals JSONB NULL,
+                            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                        );", transaction: trx);
+                });
+            }
+            catch { /* non-owner role or missing base table; re-check below */ }
+
+            ok = HasTable("payroll_run_audit_log");
+            foreach (var col in new[] { "run_status", "is_locked", "voided_by", "voided_at", "void_reason", "replaces_run_id" })
+                ok = ok && HasColumn("payroll_runs", col);
+        }
         if (!ok)
             throw new InvalidOperationException("Payroll lifecycle schema migration has not been applied yet. Please run Core/Integration/Database/Schema/payroll_schema.sql.");
         try { db.ExecuteInTransaction((conn, trx) => EnsurePendingReviewConstraint(conn, trx)); }
@@ -119,14 +155,14 @@ public sealed class PayrollRunLifecycleService(PostgreSqlService db)
         try
         {
             bool needs = conn.ExecuteScalar<int>(@"SELECT COUNT(*)::int FROM pg_constraint
-                WHERE conrelid = 'public.payroll_runs'::regclass AND conname = 'ck_payroll_runs_run_status'
+                WHERE conrelid = to_regclass('payroll_runs') AND conname = 'ck_payroll_runs_run_status'
                   AND pg_get_constraintdef(oid) NOT LIKE '%Pending Review%'", transaction: trx) > 0;
             if (!needs) return;
-            conn.Execute("ALTER TABLE public.payroll_runs DROP CONSTRAINT ck_payroll_runs_run_status", transaction: trx);
-            conn.Execute(@"ALTER TABLE public.payroll_runs ADD CONSTRAINT ck_payroll_runs_run_status
+            conn.Execute("ALTER TABLE payroll_runs DROP CONSTRAINT ck_payroll_runs_run_status", transaction: trx);
+            conn.Execute(@"ALTER TABLE payroll_runs ADD CONSTRAINT ck_payroll_runs_run_status
                 CHECK (run_status IN ('Pending Review', 'Shadow', 'Draft', 'Approved', 'Finalized', 'Voided'))", transaction: trx);
-            conn.Execute("ALTER TABLE public.payroll_runs ALTER COLUMN run_status SET DEFAULT 'Pending Review'", transaction: trx);
-            conn.Execute("UPDATE public.payroll_runs SET run_status = 'Pending Review' WHERE run_status IN ('Shadow', 'Draft')", transaction: trx);
+            conn.Execute("ALTER TABLE payroll_runs ALTER COLUMN run_status SET DEFAULT 'Pending Review'", transaction: trx);
+            conn.Execute("UPDATE payroll_runs SET run_status = 'Pending Review' WHERE run_status IN ('Shadow', 'Draft')", transaction: trx);
         }
         catch { /* read-only or non-owner role; skip */ }
     }
@@ -160,7 +196,7 @@ public sealed class PayrollRunLifecycleService(PostgreSqlService db)
                 COALESCE(remarks, '') AS remarks, COALESCE(created_by, '') AS created_by, created_at::timestamp AS created_at,
                 {finBy} AS finalized_by, {finAt}::timestamp AS finalized_at, {voidedBy} AS voided_by, {voidedAt}::timestamp AS voided_at,
                 {voidReason} AS void_reason, {replaces} AS replaces_run_id
-            FROM public.payroll_runs";
+            FROM payroll_runs";
     }
 
     public PayrollRunRecord? GetRun(long runId)
@@ -210,7 +246,7 @@ public sealed class PayrollRunLifecycleService(PostgreSqlService db)
     {
         var issues = new List<PayrollRunBlockingIssue>();
         var items = conn.Query<ItemRow>(@"SELECT i.staff_id, m.staff_name, COALESCE(i.net_pay, 0) AS net_pay, COALESCE(i.review_status, '') AS review_status, i.calc_notes::text AS calc_notes
-            FROM public.payroll_items i LEFT JOIN public.staff_master m ON m.staff_id = i.staff_id
+            FROM payroll_items i LEFT JOIN staff_master m ON m.staff_id = i.staff_id
             WHERE i.run_id = @RunId ORDER BY i.staff_id", new { run.RunId }, trx).ToList();
 
         if (run.Headcount <= 0 || items.Count == 0)
@@ -256,7 +292,7 @@ public sealed class PayrollRunLifecycleService(PostgreSqlService db)
             if (!PayrollRunStatuses.IsPendingReview(run.RunStatus))
                 throw new InvalidOperationException($"Run #{runId} is currently '{run.RunStatus}'; only Pending Review runs can be approved.");
 
-            conn.Execute(@"UPDATE public.payroll_runs SET run_status = 'Approved', status = 'Verified', updated_at = CURRENT_TIMESTAMP WHERE run_id = @RunId", new { RunId = runId }, trx);
+            conn.Execute(@"UPDATE payroll_runs SET run_status = 'Approved', status = 'Verified', updated_at = CURRENT_TIMESTAMP WHERE run_id = @RunId", new { RunId = runId }, trx);
             InsertAudit(conn, trx, runId, "APPROVE", actor, reason?.Trim() ?? "", BuildSnapshotTotalsJson(run, PayrollRunStatuses.Approved));
             result = new PayrollLifecycleResult(runId, run.RunStatus, PayrollRunStatuses.Approved, false, actor, DateTime.UtcNow);
         });
@@ -281,12 +317,12 @@ public sealed class PayrollRunLifecycleService(PostgreSqlService db)
                 throw new InvalidOperationException($"Run #{runId} has {issues.Count} blocking issue(s):\n" +
                     string.Join("\n", issues.Take(15).Select(i => $"- {i.StaffName}: {i.Issue}")));
 
-            var existingId = conn.Query<long?>(@"SELECT run_id FROM public.payroll_runs WHERE company = @Company AND pay_year = @PayYear AND pay_month = @PayMonth
+            var existingId = conn.Query<long?>(@"SELECT run_id FROM payroll_runs WHERE company = @Company AND pay_year = @PayYear AND pay_month = @PayMonth
                 AND run_status = 'Finalized' AND run_id <> @RunId LIMIT 1 FOR UPDATE", new { run.Company, run.PayYear, run.PayMonth, RunId = runId }, trx).FirstOrDefault();
             if (existingId.HasValue)
                 throw new InvalidOperationException($"Cannot finalize run #{runId}: finalized run #{existingId.Value} already exists for {run.Company} {run.PayYear:0000}-{run.PayMonth:00}. Void the existing finalized run first.");
 
-            conn.Execute(@"UPDATE public.payroll_runs SET run_status = 'Finalized', status = 'Finalized', is_shadow_run = FALSE, is_locked = TRUE,
+            conn.Execute(@"UPDATE payroll_runs SET run_status = 'Finalized', status = 'Finalized', is_shadow_run = FALSE, is_locked = TRUE,
                 finalized_by = @Actor, finalized_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE run_id = @RunId", new { RunId = runId, Actor = actor }, trx);
             InsertAudit(conn, trx, runId, "FINALIZE", actor, reason?.Trim() ?? "", BuildSnapshotTotalsJson(run, PayrollRunStatuses.Finalized));
             GenerateCashOutObligations(conn, trx, run, actor);
@@ -313,18 +349,18 @@ public sealed class PayrollRunLifecycleService(PostgreSqlService db)
 
             if (HasTable(conn, trx, "claims_master") && HasColumn(conn, trx, "claims_master", "payroll_run_id"))
             {
-                int paidCount = conn.ExecuteScalar<int>(@"SELECT COUNT(*)::int FROM public.claims_master
+                int paidCount = conn.ExecuteScalar<int>(@"SELECT COUNT(*)::int FROM claims_master
                     WHERE payroll_run_id = @RunId AND (status = 'Paid' OR erp_dtlkey IS NOT NULL)", new { RunId = runId }, trx);
                 if (paidCount > 0 && !adminOverride)
                     throw new InvalidOperationException($"Cannot void run #{runId}: {paidCount} payout row(s) in Claim Manager (Cash Out) are already marked Paid. Revert/adjust them or use an administrator override.");
-                conn.Execute(@"UPDATE public.claims_master
+                conn.Execute(@"UPDATE claims_master
                     SET status = 'Rejected', review_status = 'Rejected', is_approved = FALSE,
                         review_reason = @VoidNote, updated_at = CURRENT_TIMESTAMP
                     WHERE payroll_run_id = @RunId AND status <> 'Paid'",
                     new { RunId = runId, VoidNote = $"Voided Payroll Run #{runId}: {reason.Trim()}" }, trx);
             }
 
-            conn.Execute(@"UPDATE public.payroll_runs SET run_status = 'Voided', status = 'Void', is_locked = TRUE, voided_by = @Actor, voided_at = CURRENT_TIMESTAMP,
+            conn.Execute(@"UPDATE payroll_runs SET run_status = 'Voided', status = 'Void', is_locked = TRUE, voided_by = @Actor, voided_at = CURRENT_TIMESTAMP,
                 void_reason = @Reason, updated_at = CURRENT_TIMESTAMP WHERE run_id = @RunId", new { RunId = runId, Actor = actor, Reason = reason.Trim() }, trx);
             InsertAudit(conn, trx, runId, exportLocked && adminOverride ? "VOID_ADMIN_OVERRIDE" : "VOID", actor, reason.Trim(), BuildSnapshotTotalsJson(run, PayrollRunStatuses.Voided));
             result = new PayrollLifecycleResult(runId, run.RunStatus, PayrollRunStatuses.Voided, true, actor, DateTime.UtcNow);
@@ -345,7 +381,7 @@ public sealed class PayrollRunLifecycleService(PostgreSqlService db)
     }
 
     private const string SqlUpsertPayout = @"
-INSERT INTO public.claims_master (receipt_date, due_date, project_id, staff_id, claim_type_code, resolved_gl_code, vendor_name, description, receipt_no,
+INSERT INTO claims_master (receipt_date, due_date, project_id, staff_id, claim_type_code, resolved_gl_code, vendor_name, description, receipt_no,
     amount, tax_code, tax_amount, status, review_status, is_approved, reviewed_by, reviewed_at, approved_by, approved_date, submitted_via,
     direction, flow_type, paying_company, payroll_run_id, payroll_payout_key, payroll_pay_code, remarks)
 VALUES (@ReceiptDate, @DueDate, '', @StaffId, @Gl, @Gl, @Vendor, @Description, @ReceiptNo,
@@ -355,7 +391,7 @@ ON CONFLICT (payroll_payout_key) WHERE payroll_payout_key IS NOT NULL DO UPDATE 
     amount = EXCLUDED.amount, description = EXCLUDED.description, vendor_name = EXCLUDED.vendor_name, due_date = EXCLUDED.due_date,
     paying_company = EXCLUDED.paying_company, status = 'Unpaid', review_status = 'Approved', is_approved = TRUE,
     remarks = EXCLUDED.remarks, updated_at = CURRENT_TIMESTAMP
-WHERE public.claims_master.status <> 'Paid'";
+WHERE claims_master.status <> 'Paid'";
 
     private static void GenerateCashOutObligations(IDbConnection conn, IDbTransaction trx, PayrollRunRecord run, string actor)
     {
@@ -366,11 +402,11 @@ WHERE public.claims_master.status <> 'Paid'";
         {
             try
             {
-                conn.Execute(@"ALTER TABLE public.claims_master ADD COLUMN IF NOT EXISTS paying_company VARCHAR(120) NOT NULL DEFAULT '';
-                    ALTER TABLE public.claims_master ADD COLUMN IF NOT EXISTS payroll_run_id BIGINT NULL;
-                    ALTER TABLE public.claims_master ADD COLUMN IF NOT EXISTS payroll_payout_key VARCHAR(64) NULL;
-                    CREATE UNIQUE INDEX IF NOT EXISTS uq_claims_master_payroll_payout_key ON public.claims_master (payroll_payout_key) WHERE payroll_payout_key IS NOT NULL;
-                    CREATE INDEX IF NOT EXISTS ix_claims_master_payroll_run_id ON public.claims_master (payroll_run_id) WHERE payroll_run_id IS NOT NULL;", transaction: trx);
+                conn.Execute(@"ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS paying_company VARCHAR(120) NOT NULL DEFAULT '';
+                    ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS payroll_run_id BIGINT NULL;
+                    ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS payroll_payout_key VARCHAR(64) NULL;
+                    CREATE UNIQUE INDEX IF NOT EXISTS uq_claims_master_payroll_payout_key ON claims_master (payroll_payout_key) WHERE payroll_payout_key IS NOT NULL;
+                    CREATE INDEX IF NOT EXISTS ix_claims_master_payroll_run_id ON claims_master (payroll_run_id) WHERE payroll_run_id IS NOT NULL;", transaction: trx);
             }
             catch (Exception ex)
             {
@@ -382,7 +418,7 @@ WHERE public.claims_master.status <> 'Paid'";
         }
 
         long runId = run.RunId;
-        string shortCompany = conn.Query<string?>(@"SELECT NULLIF(TRIM(short_company_name), '') FROM public.company_master
+        string shortCompany = conn.Query<string?>(@"SELECT NULLIF(TRIM(short_company_name), '') FROM company_master
             WHERE is_internal = TRUE AND (LOWER(TRIM(legal_company_name)) = LOWER(TRIM(@Co)) OR LOWER(TRIM(short_company_name)) = LOWER(TRIM(@Co)))
             ORDER BY company_id LIMIT 1", new { Co = run.Company }, trx).FirstOrDefault() ?? run.Company;
         if (string.IsNullOrWhiteSpace(shortCompany)) shortCompany = run.Company;
@@ -397,7 +433,7 @@ WHERE public.claims_master.status <> 'Paid'";
         try
         {
             if (HasTable(conn, trx, "lookup_sql_claim_types"))
-                glCodes = conn.Query<string>("SELECT gl_code FROM public.lookup_sql_claim_types WHERE is_active = TRUE", transaction: trx).ToList();
+                glCodes = conn.Query<string>("SELECT gl_code FROM lookup_sql_claim_types WHERE is_active = TRUE", transaction: trx).ToList();
         }
         catch { glCodes = new List<string>(); }
         string FindGl(string exact, string? like = null) =>
@@ -413,7 +449,7 @@ WHERE public.claims_master.status <> 'Paid'";
         var items = conn.Query<PayoutItemRow>(@"SELECT pi.staff_id, COALESCE(pi.net_pay, 0) AS net_pay,
                 COALESCE(NULLIF(TRIM(sm.staff_name), ''), NULLIF(TRIM(sm.short_name), ''), 'Staff #' || pi.staff_id) AS staff_name,
                 sm.bank_name, sm.bank_account
-            FROM public.payroll_items pi LEFT JOIN public.staff_master sm ON sm.staff_id = pi.staff_id
+            FROM payroll_items pi LEFT JOIN staff_master sm ON sm.staff_id = pi.staff_id
             WHERE pi.run_id = @RunId AND COALESCE(pi.net_pay, 0) > 0 ORDER BY pi.staff_id", new { RunId = runId }, trx).ToList();
 
         foreach (var item in items)
@@ -465,7 +501,7 @@ WHERE public.claims_master.status <> 'Paid'";
         var rows = db.Query<(long RunId, decimal Paid, decimal Unpaid)>(@"SELECT payroll_run_id AS run_id,
                 COALESCE(SUM(CASE WHEN status = 'Paid' THEN COALESCE(amount, 0) + COALESCE(tax_amount, 0) ELSE 0 END), 0) AS paid,
                 COALESCE(SUM(CASE WHEN status <> 'Paid' THEN COALESCE(amount, 0) + COALESCE(tax_amount, 0) ELSE 0 END), 0) AS unpaid
-            FROM public.claims_master WHERE payroll_run_id = ANY(@Ids) AND status <> 'Rejected' GROUP BY payroll_run_id", new { Ids = ids });
+            FROM claims_master WHERE payroll_run_id = ANY(@Ids) AND status <> 'Rejected' GROUP BY payroll_run_id", new { Ids = ids });
         foreach (var r in rows) result[r.RunId] = (r.Paid, r.Unpaid);
         return result;
     }
@@ -493,14 +529,14 @@ WHERE public.claims_master.status <> 'Paid'";
             var conds = new List<string>();
             if (hasLocked) conds.Add("COALESCE(is_locked, FALSE) = TRUE");
             if (hasStatus) conds.Add("LOWER(COALESCE(status, '')) IN ('locked', 'submitted', 'finalized')");
-            if (conn.ExecuteScalar<int>($"SELECT COUNT(*)::int FROM public.{table} WHERE run_id = @RunId AND ({string.Join(" OR ", conds)})", new { run.RunId }, trx) > 0)
+            if (conn.ExecuteScalar<int>($"SELECT COUNT(*)::int FROM {table} WHERE run_id = @RunId AND ({string.Join(" OR ", conds)})", new { run.RunId }, trx) > 0)
                 return true;
         }
         return false;
     }
 
     private static void InsertAudit(IDbConnection conn, IDbTransaction trx, long runId, string action, string actor, string reason, string snapshotJson) =>
-        conn.Execute(@"INSERT INTO public.payroll_run_audit_log (run_id, action, actor, reason, snapshot_totals)
+        conn.Execute(@"INSERT INTO payroll_run_audit_log (run_id, action, actor, reason, snapshot_totals)
             VALUES (@RunId, @Action, @Actor, @Reason, @Snapshot::jsonb)", new { RunId = runId, Action = action, Actor = actor, Reason = reason, Snapshot = snapshotJson }, trx);
 
     internal static string BuildSnapshotTotalsJson(PayrollRunRecord run, string status) => JsonSerializer.Serialize(new Dictionary<string, object?>

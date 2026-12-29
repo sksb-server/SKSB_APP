@@ -1109,7 +1109,7 @@ public static class ServerSyncCommands
                 {
                     var claimRows = db.Query<dynamic>(
                         @"SELECT receipt_date, COALESCE(project_id, '') AS project_id, COALESCE(amount, 0) + COALESCE(tax_amount, 0) AS total_amount
-                          FROM public.claims_master
+                          FROM claims_master
                           WHERE staff_id = @StaffId
                             AND direction = 'Out'
                             AND status <> 'Rejected'
@@ -1209,14 +1209,14 @@ public static class ServerSyncCommands
     {
         try
         {
-            if (!db.ExecuteScalar<bool>("SELECT to_regclass('public.staff_employment_history') IS NOT NULL")) return;
+            if (!db.ExecuteScalar<bool>("SELECT to_regclass('staff_employment_history') IS NOT NULL")) return;
             var spells = db.Query<dynamic>(
                 @"SELECT h.company, h.effective_from, h.effective_to, h.source_file_id, COALESCE(h.review_status, '') AS review_status,
-                         EXISTS (SELECT 1 FROM public.staff_employment_history o
+                         EXISTS (SELECT 1 FROM staff_employment_history o
                                   WHERE o.staff_id = h.staff_id AND o.employment_id <> h.employment_id AND o.company <> h.company
                                     AND o.effective_from <= COALESCE(h.effective_to, DATE '9999-12-31')
                                     AND h.effective_from <= COALESCE(o.effective_to, DATE '9999-12-31')) AS dual_overlap
-                    FROM public.staff_employment_history h
+                    FROM staff_employment_history h
                    WHERE h.staff_id = @StaffId
                    ORDER BY h.effective_from DESC;",
                 new { StaffId = staffId }).ToList();
@@ -1245,7 +1245,7 @@ public static class ServerSyncCommands
     }
 
     // =========================================================================
-    // ALLOWANCE TYPES (AllowanceTypesTable <-> public.payroll_allowance_types) + STAFF ALLOWANCE SYNC
+    // ALLOWANCE TYPES (AllowanceTypesTable <-> payroll_allowance_types) + STAFF ALLOWANCE SYNC
     // =========================================================================
     /// <summary>Active + inactive allowance catalog from PostgreSQL; empty when offline or the table is missing.</summary>
     public static List<AllowanceType> FetchAllowanceTypesFromDb()
@@ -1255,9 +1255,9 @@ public static class ServerSyncCommands
         try
         {
             var db = new PostgreSqlService();
-            if (!db.ExecuteScalar<bool>("SELECT to_regclass('public.payroll_allowance_types') IS NOT NULL")) return result;
+            if (!db.ExecuteScalar<bool>("SELECT to_regclass('payroll_allowance_types') IS NOT NULL")) return result;
             foreach (var r in db.Query<dynamic>(
-                "SELECT allowance_type_id, allowance_name, pay_code, default_amount, is_recurring, is_active, remarks FROM public.payroll_allowance_types ORDER BY allowance_name;"))
+                "SELECT allowance_type_id, allowance_name, pay_code, default_amount, is_recurring, is_active, remarks FROM payroll_allowance_types ORDER BY allowance_name;"))
             {
                 result.Add(new AllowanceType
                 {
@@ -1283,13 +1283,13 @@ public static class ServerSyncCommands
     {
         if (types == null || types.Count == 0 || !ServerEnvironment.IsOnline) return;
         var db = new PostgreSqlService();
-        if (!db.ExecuteScalar<bool>("SELECT to_regclass('public.payroll_allowance_types') IS NOT NULL")) return;
+        if (!db.ExecuteScalar<bool>("SELECT to_regclass('payroll_allowance_types') IS NOT NULL")) return;
         db.ExecuteInTransaction((conn, trans) =>
         {
             foreach (var t in types.Where(t => !string.IsNullOrWhiteSpace(t.AllowanceName)))
             {
                 Dapper.SqlMapper.Execute(conn,
-                    @"INSERT INTO public.payroll_allowance_types (allowance_name, pay_code, default_amount, is_recurring, is_active, remarks)
+                    @"INSERT INTO payroll_allowance_types (allowance_name, pay_code, default_amount, is_recurring, is_active, remarks)
                       VALUES (@Name, @PayCode, @Amount, @Recurring, @Active, @Remarks)
                       ON CONFLICT (allowance_name) DO UPDATE SET pay_code = EXCLUDED.pay_code, default_amount = EXCLUDED.default_amount,
                           is_recurring = EXCLUDED.is_recurring, is_active = EXCLUDED.is_active, remarks = EXCLUDED.remarks, updated_at = CURRENT_TIMESTAMP;",
@@ -1314,7 +1314,7 @@ public static class ServerSyncCommands
     {
         if (staffRecords == null || staffRecords.Count == 0 || !ServerEnvironment.IsOnline) return;
         var db = new PostgreSqlService();
-        if (!db.ExecuteScalar<bool>("SELECT to_regclass('public.payroll_allowance_types') IS NOT NULL AND to_regclass('public.payroll_adjustments') IS NOT NULL")) return;
+        if (!db.ExecuteScalar<bool>("SELECT to_regclass('payroll_allowance_types') IS NOT NULL AND to_regclass('payroll_adjustments') IS NOT NULL")) return;
         const string reason = "No Source (AllStaffsTable multi-select)";
         db.ExecuteInTransaction((conn, trans) =>
         {
@@ -1327,25 +1327,25 @@ public static class ServerSyncCommands
 
                 // Soft-deactivate deselected Pending / No Source rows created by this sheet flow.
                 Dapper.SqlMapper.Execute(conn,
-                    @"UPDATE public.payroll_adjustments a SET review_status = 'Rejected', review_reason = 'Deselected in AllStaffsTable', updated_at = CURRENT_TIMESTAMP
+                    @"UPDATE payroll_adjustments a SET review_status = 'Rejected', review_reason = 'Deselected in AllStaffsTable', updated_at = CURRENT_TIMESTAMP
                        WHERE a.staff_id = @StaffId AND a.is_recurring = TRUE AND a.allowance_type_id IS NOT NULL
                          AND a.source_file_id IS NULL AND a.review_status = 'Pending' AND a.review_reason = @Reason
-                         AND NOT EXISTS (SELECT 1 FROM public.payroll_allowance_types t
+                         AND NOT EXISTS (SELECT 1 FROM payroll_allowance_types t
                                           WHERE t.allowance_type_id = a.allowance_type_id AND lower(t.allowance_name) = ANY(@Names));", p, trans);
 
                 if (names.Length == 0) continue;
                 Dapper.SqlMapper.Execute(conn,
-                    @"INSERT INTO public.payroll_adjustments
+                    @"INSERT INTO payroll_adjustments
                           (staff_id, employment_id, company, pay_code, description, units, rate, amount, is_recurring, effective_from,
                            source_file_id, review_status, review_reason, allowance_type_id, created_by)
                       SELECT @StaffId, h.employment_id, h.company, t.pay_code, t.allowance_name, 1, t.default_amount, t.default_amount, TRUE,
                              COALESCE(h.effective_from, DATE '2025-01-01'), NULL, 'Pending', @Reason, t.allowance_type_id, 'AllStaffsTable'
-                        FROM public.payroll_allowance_types t
-                        CROSS JOIN LATERAL (SELECT employment_id, company, effective_from FROM public.staff_employment_history
+                        FROM payroll_allowance_types t
+                        CROSS JOIN LATERAL (SELECT employment_id, company, effective_from FROM staff_employment_history
                                              WHERE staff_id = @StaffId AND (effective_to IS NULL OR effective_to >= CURRENT_DATE)
                                              ORDER BY effective_from DESC LIMIT 1) h
                        WHERE t.is_active = TRUE AND lower(t.allowance_name) = ANY(@Names)
-                         AND NOT EXISTS (SELECT 1 FROM public.payroll_adjustments x
+                         AND NOT EXISTS (SELECT 1 FROM payroll_adjustments x
                                           WHERE x.staff_id = @StaffId AND x.allowance_type_id = t.allowance_type_id AND x.is_recurring = TRUE
                                             AND x.review_status <> 'Rejected' AND (x.effective_to IS NULL OR x.effective_to >= CURRENT_DATE));", p, trans);
             }
