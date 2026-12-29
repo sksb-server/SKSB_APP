@@ -290,7 +290,7 @@ internal static class PayrollLifecycle
             }
             txtDetail.Text = sb.ToString();
 
-            btnApprove.Enabled = !r.IsLocked && r.RunStatus is PayrollRunStatuses.Shadow or PayrollRunStatuses.Draft;
+            btnApprove.Enabled = !r.IsLocked && PayrollRunStatuses.IsPendingReview(r.RunStatus);
             btnFinalize.Enabled = !r.IsLocked && r.RunStatus == PayrollRunStatuses.Approved;
             btnVoid.Enabled = r.RunStatus != PayrollRunStatuses.Voided;
         }

@@ -659,7 +659,7 @@ public record PayrollRunSheetRow
 
     [ExcelColumn("Run Status")]
     [ColumnRule("PayrollRunStatusList", IsRequired = true)]
-    public string RunStatus { get; set; } = "Shadow";
+    public string RunStatus { get; set; } = "Pending Review";
 
     [ExcelColumn("Reason / Remarks")]
     [ColumnRule(IsRequired = false)]

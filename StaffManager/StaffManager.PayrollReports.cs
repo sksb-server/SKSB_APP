@@ -54,7 +54,7 @@ internal static class PayrollReports
 
             if (runs.Count == 0)
             {
-                MessageBox.Show(T("noRuns", "No payroll runs found. Generate a shadow or live payroll run first."), Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(T("noRuns", "No payroll runs found. Calculate a payroll run first."), Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
@@ -101,7 +101,7 @@ internal static class PayrollReports
         foreach (var p in write.PdfPaths) rows.Add((p, F("pdf")));
         var warnings = batch.Warnings.Concat(write.Warnings).ToList();
         string header = string.Join(Environment.NewLine,
-            F("hdrPayslips", batch.RunId, batch.Company, $"{batch.PayYear:0000}-{batch.PayMonth:00}", batch.RunStatus, batch.IsShadowRun ? F("shadowTag") : ""),
+            F("hdrPayslips", batch.RunId, batch.Company, $"{batch.PayYear:0000}-{batch.PayMonth:00}", batch.RunStatus, batch.IsShadowRun && !string.Equals(batch.RunStatus, SKSB_App.Core.Integration.Payroll.PayrollRunStatuses.Finalized, StringComparison.OrdinalIgnoreCase) ? F("shadowTag") : ""),
             F("outFolder", dir));
         ShowSummary(header, rows, warnings, dir);
     }
@@ -117,7 +117,7 @@ internal static class PayrollReports
         {
             Cursor.Current = Cursors.Default;
             var answer = MessageBox.Show(ex.Message + Environment.NewLine + Environment.NewLine +
-                T("previewPrompt", "Re-run in Preview Mode using Draft/Shadow data? (Output will be marked DRAFT — do not submit to LHDN.)"),
+                T("previewPrompt", "Re-run in Preview Mode using Pending Review / Draft data? (Output will be marked DRAFT — do not submit to LHDN.)"),
                 Title, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
             if (answer != DialogResult.Yes) return;
             Cursor.Current = Cursors.WaitCursor;
@@ -182,12 +182,12 @@ internal static class PayrollReports
         var lblRun = new Label { Text = T("lblRun", "Payroll run:"), AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
         var cboRun = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
         foreach (var r in runs)
-            cboRun.Items.Add($"#{r.RunId} | {r.PayYear:0000}-{r.PayMonth:00} | {r.Company} | {r.RunType}{(r.IsShadowRun ? F("shadowTag") : "")} | {r.Status} {F("runItem", r.Headcount, r.TotalNet.ToString("#,##0.00"))}");
+            cboRun.Items.Add($"#{r.RunId} | {r.PayYear:0000}-{r.PayMonth:00} | {r.Company} | {r.RunType}{(r.IsShadowRun && !string.Equals(r.Status, SKSB_App.Core.Integration.Payroll.PayrollRunStatuses.Finalized, StringComparison.OrdinalIgnoreCase) ? F("shadowTag") : "")} | {r.Status} {F("runItem", r.Headcount, r.TotalNet.ToString("#,##0.00"))}");
         cboRun.SelectedIndex = 0;
 
         var chkMask = new CheckBox { Text = T("chkMask", "Mask bank account numbers (****1234)"), Checked = true, AutoSize = false };
         var chkYtd = new CheckBox { Text = T("chkYtd", "Include YTD summary"), Checked = true, AutoSize = false };
-        var chkDraftYtd = new CheckBox { Text = T("chkDraftYtd", "Include Draft/Shadow prior months in YTD"), AutoSize = false };
+        var chkDraftYtd = new CheckBox { Text = T("chkDraftYtd", "Include Pending Review / Draft prior months in YTD"), AutoSize = false };
         var chkEdge = new CheckBox { Text = T("chkEdge", "Also render PDF via Microsoft Edge headless (if installed)"), Checked = true, AutoSize = false };
 
         var lblCompany = new Label { Text = T("lblCompany", "Company:"), AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
@@ -196,7 +196,7 @@ internal static class PayrollReports
         if (cboCompany.Items.Count > 0) cboCompany.SelectedIndex = Math.Max(0, cboCompany.Items.IndexOf(runs[0].Company));
         var lblYear = new Label { Text = T("lblYear", "Tax year:"), AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
         var nudYear = new NumericUpDown { Minimum = 2010, Maximum = 2100, Value = Math.Clamp(runs[0].PayYear, 2010, 2100) };
-        var chkPreview = new CheckBox { Text = T("chkPreview", "Preview Mode: include Draft/Shadow runs if no Finalized/Approved runs exist"), AutoSize = false };
+        var chkPreview = new CheckBox { Text = T("chkPreview", "Preview Mode: include Pending Review / Draft runs if no Finalized/Approved runs exist"), AutoSize = false };
 
         var lblDocNo = new Label { Text = T("lblDocNo", "DocNo override (optional):"), AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
         var txtDocNo = new TextBox();

@@ -15,7 +15,7 @@ using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
 using SKSB_App.Core.WorkbookSave.Validation;
 
-/// <summary>"Payroll Runs" sheet: lifecycle view of payroll_runs (Shadow -> Approved -> Finalized -> Voided) driven from the Status column.</summary>
+/// <summary>"Payroll Runs" sheet: lifecycle view of payroll_runs (Pending Review -> Approved -> Finalized -> Voided) driven from the Status column.</summary>
 internal static partial class SheetMapper
 {
     // =========================================================================
@@ -33,7 +33,9 @@ internal static partial class SheetMapper
     private static string CanonStatus(string? s)
     {
         string t = (s ?? string.Empty).Trim();
-        return string.Equals(t, PayrollRunStatuses.Draft, StringComparison.OrdinalIgnoreCase) ? PayrollRunStatuses.Shadow : t;
+        return string.Equals(t, PayrollRunStatuses.Draft, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(t, PayrollRunStatuses.Shadow, StringComparison.OrdinalIgnoreCase)
+            ? PayrollRunStatuses.PendingReview : t;
     }
 
     // =========================================================================
@@ -179,9 +181,9 @@ internal static partial class SheetMapper
                     Issue(ValidationSeverity.Error, id, $"Finalized run #{id} is locked; it can only be Voided with a reason.");
                     continue;
                 }
-                if (IsStatus(from, PayrollRunStatuses.Approved) && IsStatus(to, PayrollRunStatuses.Shadow))
+                if (IsStatus(from, PayrollRunStatuses.Approved) && PayrollRunStatuses.IsPendingReview(to))
                 {
-                    Issue(ValidationSeverity.Error, id, $"Approved run #{id} cannot go back to Shadow; Finalize or Void it.");
+                    Issue(ValidationSeverity.Error, id, $"Approved run #{id} cannot go back to Pending Review; Finalize or Void it.");
                     continue;
                 }
                 if (IsStatus(to, PayrollRunStatuses.Voided))
@@ -317,7 +319,7 @@ internal static partial class SheetMapper
             }
 
             MessageBox.Show(
-                $"Shadow run #{summary.RunId} created for {summary.Company} {summary.PayYear:0000}-{summary.PayMonth:00}: {summary.Headcount} staff, net RM {summary.TotalNet:N2}." +
+                $"Payroll run #{summary.RunId} (Pending Review) calculated for {summary.Company} {summary.PayYear:0000}-{summary.PayMonth:00}: {summary.Headcount} staff, net RM {summary.TotalNet:N2}." +
                 (summary.Warnings.Count > 0 ? $"\n\n{summary.Warnings.Count} warning(s) — review the payslip items before approving." : string.Empty) +
                 "\n\nReview it on the Payroll Runs sheet, change 'Run Status' to Approved / Finalized, then press Save (Ctrl+S).",
                 title, MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -469,7 +471,7 @@ internal static partial class SheetMapper
             var layout = NewPayrollLayout();
             var cboRun = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, MinimumSize = new Size(480, 0) };
             foreach (var r in runs)
-                cboRun.Items.Add($"#{r.RunId} | {r.PayYear:0000}-{r.PayMonth:00} | {r.Company} | {r.Status}{(r.IsShadowRun ? " (shadow)" : string.Empty)} | {r.Headcount} staff, net RM {r.TotalNet:N2}");
+                cboRun.Items.Add($"#{r.RunId} | {r.PayYear:0000}-{r.PayMonth:00} | {r.Company} | {r.Status}{(r.IsShadowRun && !string.Equals(r.Status, PayrollRunStatuses.Finalized, StringComparison.OrdinalIgnoreCase) ? " [Draft]" : string.Empty)} | {r.Headcount} staff, net RM {r.TotalNet:N2}");
             cboRun.SelectedIndex = 0;
             var formats = new[] { BankIbgFormatConfig.HongLeongBank, BankIbgFormatConfig.GenericIbg };
             var cboBank = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };

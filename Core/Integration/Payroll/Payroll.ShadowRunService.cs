@@ -11,7 +11,7 @@ public sealed record PayrollShadowRunRequest(string Company, int PayYear, int Pa
 public sealed record PayrollShadowRunSummary(long RunId, string Company, int PayYear, int PayMonth, int Headcount,
     decimal TotalGross, decimal TotalDeductions, decimal TotalNet,
     decimal TotalEpfEmp, decimal TotalEpfEmpr, decimal TotalSocsoEmp, decimal TotalSocsoEmpr,
-    decimal TotalEisEmp, decimal TotalEisEmpr, decimal TotalPcb, IReadOnlyList<string> Warnings, decimal TotalHrdf = 0m, string RunStatus = "Shadow");
+    decimal TotalEisEmp, decimal TotalEisEmpr, decimal TotalPcb, IReadOnlyList<string> Warnings, decimal TotalHrdf = 0m, string RunStatus = "Pending Review");
 
 /// <summary>Phase 3: generates non-authoritative shadow payroll runs from live attendance/leave/salary data.</summary>
 public sealed class PayrollShadowRunService(PostgreSqlService db)
@@ -253,13 +253,14 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
             // Immutability guardrail: never generate over a Finalized period.
             if (hasLifecycleCols)
             {
+                PayrollRunLifecycleService.EnsurePendingReviewConstraint(conn, trx);
                 var finalizedId = conn.Query<long?>(@"SELECT run_id FROM public.payroll_runs WHERE company = @Company AND pay_year = @PayYear AND pay_month = @PayMonth
                     AND (run_status = 'Finalized' OR status = 'Finalized') ORDER BY run_id DESC LIMIT 1", key, trx).FirstOrDefault();
                 if (finalizedId.HasValue)
                     throw new InvalidOperationException($"A Finalized payroll run (#{finalizedId.Value}) already exists for {request.Company} {request.PayYear:0000}-{request.PayMonth:00}. Void the finalized run before generating a new run.");
             }
             else if (conn.ExecuteScalar<long>($"SELECT COUNT(*) FROM public.payroll_runs WHERE {where} AND COALESCE(is_shadow_run, FALSE) = FALSE", key, trx) > 0)
-                throw new InvalidOperationException($"A live (non-shadow) {request.RunType} payroll run already exists for {request.Company} {request.PayYear}-{request.PayMonth:00}; shadow run not saved.");
+                throw new InvalidOperationException($"A live {request.RunType} payroll run already exists for {request.Company} {request.PayYear}-{request.PayMonth:00}; new run not saved.");
 
             long? replacesRunId = hasLifecycleCols
                 ? conn.Query<long?>($"SELECT run_id FROM public.payroll_runs WHERE {where} ORDER BY run_id DESC LIMIT 1", key, trx).FirstOrDefault()
@@ -269,7 +270,7 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
             if (!hasLifecycleCols || hasLegacyUniqueIdx)
             {
                 var mutable = $"{where} AND is_shadow_run = TRUE AND COALESCE(status, 'Draft') NOT IN ('Finalized', 'Void', 'Verified')"
-                    + (hasLifecycleCols ? " AND run_status IN ('Shadow', 'Draft') AND COALESCE(is_locked, FALSE) = FALSE" : "")
+                    + (hasLifecycleCols ? " AND run_status IN ('Pending Review', 'Shadow', 'Draft') AND COALESCE(is_locked, FALSE) = FALSE" : "")
                     + (hasAuditTable ? " AND NOT EXISTS (SELECT 1 FROM public.payroll_run_audit_log a WHERE a.run_id = public.payroll_runs.run_id)" : "");
                 var shadowIds = $"SELECT run_id FROM public.payroll_runs WHERE {mutable}";
                 conn.Execute($"DELETE FROM public.payroll_item_lines WHERE item_id IN (SELECT item_id FROM public.payroll_items WHERE run_id IN ({shadowIds}))", key, trx);
@@ -277,7 +278,7 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
                 conn.Execute($"DELETE FROM public.payroll_runs WHERE {mutable}", key, trx);
             }
 
-            string runStatus = request.IsShadowRun ? PayrollRunStatuses.Shadow : PayrollRunStatuses.Draft;
+            string runStatus = PayrollRunStatuses.PendingReview;
             runId = conn.ExecuteScalar<long>($@"INSERT INTO public.payroll_runs
                 (company, pay_year, pay_month, run_type, period_start, period_end, status, is_shadow_run, {(hasLifecycleCols ? "run_status, is_locked, replaces_run_id, " : "")}headcount, total_gross, total_deductions, total_net,
                  total_epf_emp, total_epf_empr, total_socso_emp, total_socso_empr, total_eis_emp, total_eis_empr, {(hasRunHrdf ? "total_hrdf, " : "")}total_pcb, remarks, created_by, updated_at)
@@ -286,7 +287,7 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
                 new { request.Company, request.PayYear, request.PayMonth, request.RunType, PeriodStart = periodStart, PeriodEnd = periodEnd, Headcount = items.Count,
                       Gross = gross, Ded = ded, Net = net, EpfEe = epfEe, EpfEr = epfEr, SocEe = socEe, SocEr = socEr, EisEe = eisEe, EisEr = eisEr, Hrdf = hrdf, Pcb = pcb, request.CreatedBy,
                       IsShadow = request.IsShadowRun, RunStatus = runStatus, ReplacesRunId = replacesRunId,
-                      Remarks = request.IsShadowRun ? "Shadow run (generated)" : "Draft run (generated)" }, trx);
+                      Remarks = "Calculated (Pending Review)" }, trx);
 
             if (hasAuditTable)
             {
@@ -299,7 +300,7 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
                 });
                 conn.Execute(@"INSERT INTO public.payroll_run_audit_log (run_id, action, actor, reason, snapshot_totals) VALUES (@RunId, 'CREATE', @Actor, @Reason, @Snapshot::jsonb)",
                     new { RunId = runId, Actor = string.IsNullOrWhiteSpace(request.CreatedBy) ? "SYSTEM" : request.CreatedBy,
-                          Reason = request.IsShadowRun ? "Shadow run generated" : "Draft run generated", Snapshot = snapshot }, trx);
+                          Reason = "Payroll run calculated (Pending Review)", Snapshot = snapshot }, trx);
             }
 
             foreach (var it in items)
@@ -321,7 +322,7 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
         });
 
         return new PayrollShadowRunSummary(runId, request.Company, request.PayYear, request.PayMonth, items.Count, gross, ded, net,
-            epfEe, epfEr, socEe, socEr, eisEe, eisEr, pcb, warnings, hrdf, request.IsShadowRun ? PayrollRunStatuses.Shadow : PayrollRunStatuses.Draft);
+            epfEe, epfEr, socEe, socEr, eisEe, eisEr, pcb, warnings, hrdf, PayrollRunStatuses.PendingReview);
     }
 
     /// <summary>Derives age from a Malaysian NRIC (YYMMDD prefix); returns null when not parseable.</summary>

@@ -140,8 +140,8 @@ WHERE table_schema = 'public' AND ((table_name = 'payroll_runs' AND column_name 
 
         string effStatus = db.Query<string>($"SELECT {effExpr} FROM payroll_runs r WHERE r.run_id = @RunId", new { RunId = runId }).FirstOrDefault() ?? run.Status;
         var (address, phone) = PayrollReportCommon.LoadCompanyContact(db, run.CompanyProfile.CompanyId);
-        bool isDraft = run.IsShadowRun || effStatus.Equals("Shadow", StringComparison.OrdinalIgnoreCase) || effStatus.Equals("Draft", StringComparison.OrdinalIgnoreCase);
-        if (isDraft) warnings.Add($"Run #{runId} is '{effStatus}' (non-final): payslips are watermarked DRAFT — SHADOW RUN.");
+        bool isDraft = run.IsShadowRun || effStatus.Equals("Pending Review", StringComparison.OrdinalIgnoreCase) || effStatus.Equals("Shadow", StringComparison.OrdinalIgnoreCase) || effStatus.Equals("Draft", StringComparison.OrdinalIgnoreCase);
+        if (isDraft) warnings.Add($"Run #{runId} is '{effStatus}' (non-final): payslips are watermarked DRAFT — PENDING REVIEW.");
 
         // Items.
         string hrdfExpr = hasHrdf ? "COALESCE(i.hrdf_empr, 0)" : "0";
@@ -226,9 +226,9 @@ GROUP BY yi.staff_id";
                     int nonFinal = db.ExecuteScalar<int>($@"
 SELECT COUNT(*)::int FROM payroll_runs yr
 WHERE yr.company = @Company AND yr.pay_year = @PayYear AND yr.pay_month <= @PayMonth AND yr.run_id <> @RunId
-  AND LOWER({yrEff}) IN ('draft','shadow')", new { Company = run.Company, PayYear = run.PayYear, PayMonth = run.PayMonth, RunId = runId });
+  AND LOWER({yrEff}) IN ('pending review','draft','shadow')", new { Company = run.Company, PayYear = run.PayYear, PayMonth = run.PayMonth, RunId = runId });
                     if (nonFinal > 0)
-                        warnings.Add($"Info: YTD excludes {nonFinal} prior non-finalized (Draft/Shadow) run(s) in {run.PayYear}.");
+                        warnings.Add($"Info: YTD excludes {nonFinal} prior non-finalized (Pending Review / Draft) run(s) in {run.PayYear}.");
                 }
             }
             catch (Exception ex)
@@ -436,7 +436,7 @@ table { border-collapse: collapse; width: 100%; }
         string period = new DateTime(c.PayYear, c.PayMonth, 1).ToString("MMMM yyyy", CultureInfo.InvariantCulture);
 
         sb.Append("<section class=\"slip\">");
-        if (c.IsDraft) sb.Append("<div class=\"wm\">DRAFT — SHADOW RUN</div>");
+        if (c.IsDraft) sb.Append("<div class=\"wm\">DRAFT — PENDING REVIEW</div>");
 
         // Header
         sb.Append("<div class=\"hdr\"><div><h1>").Append(E(co.LegalCompanyName)).Append("</h1><div class=\"meta\">");
@@ -450,7 +450,7 @@ table { border-collapse: collapse; width: 100%; }
         if (!string.IsNullOrWhiteSpace(c.Phone)) sb.Append("Tel: ").Append(E(c.Phone));
         sb.Append("</div></div><div class=\"title\"><h2>PAYSLIP</h2><div class=\"meta\">Pay Period: <b>").Append(E(period))
           .Append("</b><br>Run ID: ").Append(c.RunId).Append("<br><span class=\"badge")
-          .Append(c.IsDraft ? " draft\">DRAFT — SHADOW RUN" : "\">" + E(c.StatusLabel)).Append("</span></div></div></div>");
+          .Append(c.IsDraft ? " draft\">DRAFT — PENDING REVIEW" : "\">" + E(c.StatusLabel)).Append("</span></div></div></div>");
 
         // Employee info
         sb.Append("<table class=\"info\">");

@@ -1118,7 +1118,7 @@ _lastSaveOutcome = new SaveOutcome(null, touched, false);
             DataList.SyncValues("ClaimOutFlowTypeList", ClaimFlowTypes.OutTypes.ToList());
             DataList.SyncValues("ClaimInFlowTypeList", ClaimFlowTypes.InTypes.ToList());
             DataList.SyncValues("StaffClaimFlowTypeList", ClaimFlowTypes.StaffClaimTypes.ToList());
-            DataList.SyncValues("PayrollRunStatusList", new List<string> { "Shadow", "Approved", "Finalized", "Voided" });
+            DataList.SyncValues("PayrollRunStatusList", new List<string> { SKSB_App.Core.Integration.Payroll.PayrollRunStatuses.PendingReview, SKSB_App.Core.Integration.Payroll.PayrollRunStatuses.Approved, SKSB_App.Core.Integration.Payroll.PayrollRunStatuses.Finalized, SKSB_App.Core.Integration.Payroll.PayrollRunStatuses.Voided });
             var companies = InternalCompanyNames.Where(n => n.Length > 0).ToList();
             if (companies.Count > 0) DataList.SyncValues("InternalCompanyList", companies);
             DataList.SyncValues("ClaimOutStatusList", new List<string>

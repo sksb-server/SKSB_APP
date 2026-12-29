@@ -39,7 +39,7 @@ internal static class PayrollExports
             Cursor.Current = previous;
             if (runs.Count == 0)
             {
-                MessageBox.Show(T("noRuns", "No payroll runs found. Generate a shadow or live payroll run first."), Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(T("noRuns", "No payroll runs found. Calculate a payroll run first."), Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
 
@@ -91,7 +91,7 @@ internal static class PayrollExports
         var lblRun = new Label { Text = T("lblRun", "Payroll run:"), AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
         var cboRun = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList };
         foreach (var r in runs)
-            cboRun.Items.Add($"#{r.RunId} | {r.PayYear:0000}-{r.PayMonth:00} | {r.Company} | {r.RunType}{(r.IsShadowRun ? Loc.T("staff.payrollExport.shadowTag") : "")} {Loc.T("staff.payrollExport.runStaffNet", r.Headcount, r.TotalNet.ToString("#,##0.00"))}");
+            cboRun.Items.Add($"#{r.RunId} | {r.PayYear:0000}-{r.PayMonth:00} | {r.Company} | {r.RunType}{(r.IsShadowRun && !string.Equals(r.Status, SKSB_App.Core.Integration.Payroll.PayrollRunStatuses.Finalized, StringComparison.OrdinalIgnoreCase) ? Loc.T("staff.payrollExport.shadowTag") : "")} {Loc.T("staff.payrollExport.runStaffNet", r.Headcount, r.TotalNet.ToString("#,##0.00"))}");
         cboRun.SelectedIndex = 0;
 
         var lblBank = new Label { Text = T("lblBank", "Bank format:"), AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };

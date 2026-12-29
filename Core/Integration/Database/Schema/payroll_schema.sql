@@ -247,9 +247,10 @@ UPDATE public.payroll_pay_codes SET is_epf_applicable = FALSE WHERE pay_code = '
 
 -- =========================================================================
 -- 7. Payroll Run Lifecycle & Audit Log
---    Shadow/Draft -> Approved -> Finalized -> Voided
+--    Pending Review -> Approved -> Finalized -> Voided
 -- =========================================================================
-ALTER TABLE public.payroll_runs ADD COLUMN IF NOT EXISTS run_status varchar(20) NOT NULL DEFAULT 'Shadow';
+ALTER TABLE public.payroll_runs ADD COLUMN IF NOT EXISTS run_status varchar(20) NOT NULL DEFAULT 'Pending Review';
+ALTER TABLE public.payroll_runs ALTER COLUMN run_status SET DEFAULT 'Pending Review';
 ALTER TABLE public.payroll_runs ADD COLUMN IF NOT EXISTS is_locked boolean NOT NULL DEFAULT false;
 ALTER TABLE public.payroll_runs ADD COLUMN IF NOT EXISTS finalized_by text NULL;
 ALTER TABLE public.payroll_runs ADD COLUMN IF NOT EXISTS finalized_at timestamptz NULL;
@@ -259,24 +260,33 @@ ALTER TABLE public.payroll_runs ADD COLUMN IF NOT EXISTS void_reason text NULL;
 ALTER TABLE public.payroll_runs ADD COLUMN IF NOT EXISTS replaces_run_id bigint NULL REFERENCES public.payroll_runs(run_id) ON DELETE SET NULL;
 ALTER TABLE public.payroll_runs ADD COLUMN IF NOT EXISTS statutory_export_locked boolean NOT NULL DEFAULT false;
 
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM pg_constraint
+         WHERE conrelid = 'public.payroll_runs'::regclass
+           AND conname = 'ck_payroll_runs_run_status'
+           AND pg_get_constraintdef(oid) NOT LIKE '%Pending Review%'
+    ) THEN
+        ALTER TABLE public.payroll_runs DROP CONSTRAINT ck_payroll_runs_run_status;
+    END IF;
+
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'public.payroll_runs'::regclass AND conname = 'ck_payroll_runs_run_status') THEN
+        ALTER TABLE public.payroll_runs
+            ADD CONSTRAINT ck_payroll_runs_run_status
+            CHECK (run_status IN ('Pending Review', 'Shadow', 'Draft', 'Approved', 'Finalized', 'Voided'));
+    END IF;
+END $$;
+
 -- Idempotent backfill from legacy status / is_shadow_run
 UPDATE public.payroll_runs SET run_status = 'Finalized', is_locked = true
  WHERE status = 'Finalized' AND (run_status <> 'Finalized' OR is_locked = false);
 UPDATE public.payroll_runs SET run_status = 'Voided', is_locked = true
  WHERE status = 'Void' AND (run_status <> 'Voided' OR is_locked = false);
 UPDATE public.payroll_runs SET run_status = 'Approved'
- WHERE status = 'Verified' AND run_status IN ('Shadow', 'Draft');
-UPDATE public.payroll_runs SET run_status = 'Draft'
- WHERE status = 'Draft' AND COALESCE(is_shadow_run, false) = false AND run_status = 'Shadow';
-
-DO $$
-BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'ck_payroll_runs_run_status') THEN
-        ALTER TABLE public.payroll_runs
-            ADD CONSTRAINT ck_payroll_runs_run_status
-            CHECK (run_status IN ('Shadow', 'Draft', 'Approved', 'Finalized', 'Voided'));
-    END IF;
-END $$;
+ WHERE status = 'Verified' AND run_status IN ('Pending Review', 'Shadow', 'Draft');
+UPDATE public.payroll_runs SET run_status = 'Pending Review'
+ WHERE run_status IN ('Shadow', 'Draft');
 
 -- Voided/historical runs must never block replacement runs
 DROP INDEX IF EXISTS public.uq_payroll_runs_period;

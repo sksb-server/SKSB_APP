@@ -99,7 +99,7 @@ ALTER TABLE public.payroll_gl_account_mappings OWNER TO sksb_server;
 
         bool hasRunStatus = PayrollReportCommon.ColumnSet(db, "payroll_runs", "run_status").Contains("run_status");
         string status = db.Query<string>($"SELECT {PayrollReportCommon.EffStatusExpr(hasRunStatus, "r")} FROM payroll_runs r WHERE r.run_id = @RunId", new { RunId = runId }).FirstOrDefault() ?? run.Status;
-        bool shadow = run.IsShadowRun || status.Equals("Shadow", StringComparison.OrdinalIgnoreCase) || status.Equals("Draft", StringComparison.OrdinalIgnoreCase);
+        bool shadow = run.IsShadowRun || status.Equals("Pending Review", StringComparison.OrdinalIgnoreCase) || status.Equals("Shadow", StringComparison.OrdinalIgnoreCase) || status.Equals("Draft", StringComparison.OrdinalIgnoreCase);
         if (shadow) warnings.Add($"Run #{runId} is '{status}' (non-final); the journal is for review only — do not post to SQL Accounting until finalized.");
 
         // Default project.

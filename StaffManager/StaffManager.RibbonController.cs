@@ -113,7 +113,7 @@ public class RibbonController : ManagerRibbonBase
             () => ExcelAsyncUtil.QueueAsMacro(() => OnPushStaffToTerminalClicked(null!)), requireOnline: true),
         AiCommand("staff.send_telegram_invite", "Send Telegram Invite", "staff", AiCommandTier.HighImpact, "Send Telegram bot invites to the selected staff.", ManagerAccessLevel.Edit,
             () => ExcelAsyncUtil.QueueAsMacro(() => OnSendTelegramInviteClicked(null!)), requireOnline: true),
-        AiCommand("staff.run_shadow_payroll", "Run Shadow Payroll", "staff", AiCommandTier.HighImpact, "Generate a non-authoritative shadow payroll run for a company and month.", ManagerAccessLevel.Edit,
+        AiCommand("staff.run_shadow_payroll", "Calculate Payroll", "staff", AiCommandTier.HighImpact, "Calculate a monthly payroll run (Pending Review) for a company and month.", ManagerAccessLevel.Edit,
             () => ExcelAsyncUtil.QueueAsMacro(() => OnRunShadowPayrollClicked(null!)), requireOnline: true),
         AiCommand("staff.export_payroll_files", "Export Payroll Files", "staff", AiCommandTier.Confirm, "Export KWSP, PERKESO, EIS, HRDF, LHDN and bank IBG files for a selected payroll run (read-only).", ManagerAccessLevel.ReadOnly,
             () => ExcelAsyncUtil.QueueAsMacro(() => OnExportPayrollFilesClicked(null!)), requireOnline: true),

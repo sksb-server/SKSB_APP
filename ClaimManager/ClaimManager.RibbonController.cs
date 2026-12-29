@@ -55,7 +55,7 @@ public class RibbonController : ManagerRibbonBase
                           imageMso='Calculator'
                           label='Calculate Payroll'
                           screentip='Calculate Monthly Payroll'
-                          supertip='Calculates a new Shadow payroll run for a company and month and shows it on the Payroll Runs sheet.'
+                          supertip='Calculates a monthly payroll run (Pending Review) for a company and month and shows it on the Payroll Runs sheet.'
                           onAction='OnCalculatePayrollClicked' />
                   <button id='btnExportClaimPayroll'
                           size='large'
@@ -78,7 +78,7 @@ public class RibbonController : ManagerRibbonBase
     protected override void RegisterCustomAiCommands() => AiCommandRegistry.RegisterRange(new[]
     {
         AiCommand("claim.split_claim", "Split Claim", "claim", AiCommandTier.Confirm, "Split the selected claim.", ManagerAccessLevel.Edit, () => OnSplitClaimClicked(null!)),
-        AiCommand("claim.calculate_payroll", "Calculate Payroll", "claim", AiCommandTier.Confirm, "Calculate a new Shadow payroll run.", ManagerAccessLevel.Edit, () => OnCalculatePayrollClicked(null!)),
+        AiCommand("claim.calculate_payroll", "Calculate Payroll", "claim", AiCommandTier.Confirm, "Calculate a monthly payroll run (Pending Review).", ManagerAccessLevel.Edit, () => OnCalculatePayrollClicked(null!)),
         AiCommand("claim.export_payroll", "Export Payroll Files", "claim", AiCommandTier.Confirm, "Export statutory and bank payroll files for a run.", ManagerAccessLevel.Edit, () => OnExportClaimPayrollClicked(null!)),
     });
     protected override string FileTreeManagerKey => "claim";

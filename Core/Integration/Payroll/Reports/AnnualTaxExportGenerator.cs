@@ -146,7 +146,7 @@ public static class AnnualTaxExportGenerator
         {
             "finalized" => 0,
             "approved" or "verified" => 1,
-            "draft" or "shadow" => 2,
+            "pending review" or "draft" or "shadow" => 2,
             _ => 3
         };
     }
@@ -176,13 +176,13 @@ FROM payroll_runs r WHERE r.company = @Company AND r.pay_year = @Year ORDER BY r
             candidates = runs.Where(r => Rank(r.Status) == 2).ToList();
             usedFallback = candidates.Count > 0;
             if (usedFallback)
-                warnings.Add("WARNING: No Finalized/Approved payroll runs exist — this export uses DRAFT/SHADOW data (Preview Mode). Do NOT submit to LHDN.");
+                warnings.Add("WARNING: No Finalized/Approved payroll runs exist — this export uses DRAFT / PENDING REVIEW data (Preview Mode). Do NOT submit to LHDN.");
         }
         if (candidates.Count == 0)
         {
             int drafts = runs.Count(r => Rank(r.Status) == 2);
             throw new InvalidOperationException(drafts > 0
-                ? $"No Finalized{(options.IncludeApproved ? "/Approved" : "")} payroll runs found for '{company}' in {taxYear}, but {drafts} Draft/Shadow run(s) exist. Finalize them or enable Preview Mode."
+                ? $"No Finalized{(options.IncludeApproved ? "/Approved" : "")} payroll runs found for '{company}' in {taxYear}, but {drafts} Pending Review / Draft run(s) exist. Finalize them or enable Preview Mode."
                 : $"No payroll runs found for '{company}' in {taxYear}.");
         }
 

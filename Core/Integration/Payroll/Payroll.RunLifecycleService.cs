@@ -7,11 +7,17 @@ using System.Text.Json;
 
 public static class PayrollRunStatuses
 {
+    public const string PendingReview = "Pending Review";
+    /// <summary>Legacy; read-compatible alias of <see cref="PendingReview"/>.</summary>
     public const string Shadow = "Shadow";
+    /// <summary>Legacy; read-compatible alias of <see cref="PendingReview"/>.</summary>
     public const string Draft = "Draft";
     public const string Approved = "Approved";
     public const string Finalized = "Finalized";
     public const string Voided = "Voided";
+
+    public static bool IsPendingReview(string? status) =>
+        (status ?? "").Trim().ToLowerInvariant() is "pending review" or "shadow" or "draft";
 }
 
 public sealed record PayrollRunRecord(long RunId, string Company, int PayYear, int PayMonth, string RunType, DateTime PeriodStart, DateTime PeriodEnd,
@@ -25,7 +31,7 @@ public sealed record PayrollRunBlockingIssue(long? StaffId, string StaffName, st
 
 public sealed record PayrollLifecycleResult(long RunId, string PreviousStatus, string NewStatus, bool IsLocked, string Actor, DateTime TimestampUtc);
 
-/// <summary>Payroll run lifecycle: Shadow/Draft -> Approved -> Finalized -> Voided, with append-only audit trail.</summary>
+/// <summary>Payroll run lifecycle: Pending Review -> Approved -> Finalized -> Voided, with append-only audit trail.</summary>
 public sealed class PayrollRunLifecycleService(PostgreSqlService db)
 {
     private sealed class RunRow
@@ -103,6 +109,26 @@ public sealed class PayrollRunLifecycleService(PostgreSqlService db)
             ok = ok && HasColumn("payroll_runs", col);
         if (!ok)
             throw new InvalidOperationException("Payroll lifecycle schema migration has not been applied yet. Please run Core/Integration/Database/Schema/payroll_schema.sql.");
+        try { db.ExecuteInTransaction((conn, trx) => EnsurePendingReviewConstraint(conn, trx)); }
+        catch { /* best-effort upgrade */ }
+    }
+
+    /// <summary>Idempotently upgrades the run_status CHECK constraint/default to include 'Pending Review' and backfills legacy rows.</summary>
+    internal static void EnsurePendingReviewConstraint(IDbConnection conn, IDbTransaction? trx = null)
+    {
+        try
+        {
+            bool needs = conn.ExecuteScalar<int>(@"SELECT COUNT(*)::int FROM pg_constraint
+                WHERE conrelid = 'public.payroll_runs'::regclass AND conname = 'ck_payroll_runs_run_status'
+                  AND pg_get_constraintdef(oid) NOT LIKE '%Pending Review%'", transaction: trx) > 0;
+            if (!needs) return;
+            conn.Execute("ALTER TABLE public.payroll_runs DROP CONSTRAINT ck_payroll_runs_run_status", transaction: trx);
+            conn.Execute(@"ALTER TABLE public.payroll_runs ADD CONSTRAINT ck_payroll_runs_run_status
+                CHECK (run_status IN ('Pending Review', 'Shadow', 'Draft', 'Approved', 'Finalized', 'Voided'))", transaction: trx);
+            conn.Execute("ALTER TABLE public.payroll_runs ALTER COLUMN run_status SET DEFAULT 'Pending Review'", transaction: trx);
+            conn.Execute("UPDATE public.payroll_runs SET run_status = 'Pending Review' WHERE run_status IN ('Shadow', 'Draft')", transaction: trx);
+        }
+        catch { /* read-only or non-owner role; skip */ }
     }
 
     // =========================================================================
@@ -111,8 +137,8 @@ public sealed class PayrollRunLifecycleService(PostgreSqlService db)
     private static string BuildRunSelect(Func<string, bool> hasCol)
     {
         string runStatus = hasCol("run_status")
-            ? "COALESCE(run_status, 'Shadow')"
-            : "CASE WHEN status = 'Finalized' THEN 'Finalized' WHEN status = 'Void' THEN 'Voided' WHEN status = 'Verified' THEN 'Approved' WHEN COALESCE(is_shadow_run, FALSE) THEN 'Shadow' ELSE 'Draft' END";
+            ? "CASE WHEN run_status IN ('Shadow', 'Draft') OR run_status IS NULL THEN 'Pending Review' ELSE run_status END"
+            : "CASE WHEN status = 'Finalized' THEN 'Finalized' WHEN status = 'Void' THEN 'Voided' WHEN status = 'Verified' THEN 'Approved' ELSE 'Pending Review' END";
         string isLocked = hasCol("is_locked") ? "COALESCE(is_locked, FALSE)" : "(status IN ('Finalized', 'Void'))";
         string exportLocked = hasCol("statutory_export_locked") ? "COALESCE(statutory_export_locked, FALSE)" : "FALSE";
         string hrdf = hasCol("total_hrdf") ? "COALESCE(total_hrdf, 0)" : "0::numeric";
@@ -227,8 +253,8 @@ public sealed class PayrollRunLifecycleService(PostgreSqlService db)
             var run = GetRunForUpdate(conn, trx, runId) ?? throw new InvalidOperationException($"Payroll run #{runId} was not found.");
             if (run.IsLocked || run.RunStatus is PayrollRunStatuses.Finalized or PayrollRunStatuses.Voided)
                 throw new InvalidOperationException($"Run #{runId} is '{run.RunStatus}' and locked; it cannot be approved.");
-            if (run.RunStatus is not (PayrollRunStatuses.Shadow or PayrollRunStatuses.Draft))
-                throw new InvalidOperationException($"Run #{runId} is currently '{run.RunStatus}'; only Shadow or Draft runs can be approved.");
+            if (!PayrollRunStatuses.IsPendingReview(run.RunStatus))
+                throw new InvalidOperationException($"Run #{runId} is currently '{run.RunStatus}'; only Pending Review runs can be approved.");
 
             conn.Execute(@"UPDATE public.payroll_runs SET run_status = 'Approved', status = 'Verified', updated_at = CURRENT_TIMESTAMP WHERE run_id = @RunId", new { RunId = runId }, trx);
             InsertAudit(conn, trx, runId, "APPROVE", actor, reason?.Trim() ?? "", BuildSnapshotTotalsJson(run, PayrollRunStatuses.Approved));
