@@ -391,6 +391,9 @@ internal static class ExcelPopupWatcher
         if (Has(title, "Microsoft Visual Basic") || Has(body, "Run-time error")) return "Excel-VBA-Error";
 
         // c) Ordinary Excel/Windows dialogs and user prompts.
+        // File-save pickers with custom captions (e.g. "Save Error List As") are not errors.
+        if (!hasIcon && title.StartsWith("Save ", StringComparison.OrdinalIgnoreCase) && title.EndsWith(" As", StringComparison.OrdinalIgnoreCase) &&
+            buttons.Contains("Save", StringComparer.OrdinalIgnoreCase)) return null;
         foreach (string ignored in IgnoredTitles)
             if (title.StartsWith(ignored, StringComparison.OrdinalIgnoreCase)) return null;
         foreach (string phrase in IgnoredTitlePhrases)
