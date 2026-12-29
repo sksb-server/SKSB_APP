@@ -1,0 +1,12 @@
+[Unit]
+Description=Run SKSB statutory regulation watcher twice monthly
+
+[Timer]
+# 1st and 15th of each month at 09:00
+OnCalendar=*-*-01,15 09:00:00
+# Oct-Dec weekly Budget tabling checks (uncomment to enable seasonal cadence)
+# OnCalendar=*-10,11,12-01,08,15,22 09:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

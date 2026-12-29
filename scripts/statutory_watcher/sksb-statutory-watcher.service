@@ -1,0 +1,12 @@
+[Unit]
+Description=SKSB statutory regulation watcher (drafts PENDING proposals only)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=sksb-server
+WorkingDirectory=/home/sksb-server/statutory_watcher
+EnvironmentFile=-/home/sksb-server/statutory_watcher/.env
+ExecStart=/home/sksb-server/statutory_watcher/venv/bin/python /home/sksb-server/statutory_watcher/watcher.py --sources /home/sksb-server/statutory_watcher/sources.json --state-file /home/sksb-server/statutory_watcher/state.json --schema public
+TimeoutStartSec=300

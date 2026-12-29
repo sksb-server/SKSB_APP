@@ -1,0 +1,47 @@
+[
+  {
+    "id": "kwsp_epf_rates",
+    "scheme": "EPF",
+    "residency_group": "LOCAL_UNDER_60",
+    "url": "https://www.kwsp.gov.my/employer/responsibilities/mandatory-contribution",
+    "change_type": "CODE_OR_FORMAT_CHANGE",
+    "enabled": true,
+    "notes": "Official EPF (KWSP) employer contribution entry page. URLs are official entry pages; change_type defaults to CODE_OR_FORMAT_CHANGE until structured JSON feeds are verified."
+  },
+  {
+    "id": "perkeso_socso_rates",
+    "scheme": "SOCSO",
+    "residency_group": "LOCAL_UNDER_60",
+    "url": "https://www.perkeso.gov.my/en/rate-of-contribution.html",
+    "change_type": "CODE_OR_FORMAT_CHANGE",
+    "enabled": true,
+    "notes": "Official PERKESO SOCSO rate-of-contribution entry page. URLs are official entry pages; change_type defaults to CODE_OR_FORMAT_CHANGE until structured JSON feeds are verified."
+  },
+  {
+    "id": "perkeso_eis_rates",
+    "scheme": "EIS",
+    "residency_group": "LOCAL_UNDER_60",
+    "url": "https://www.perkeso.gov.my/en/employment-insurance-system-eis/contribution-rate.html",
+    "change_type": "CODE_OR_FORMAT_CHANGE",
+    "enabled": true,
+    "notes": "Official PERKESO EIS contribution-rate entry page. URLs are official entry pages; change_type defaults to CODE_OR_FORMAT_CHANGE until structured JSON feeds are verified."
+  },
+  {
+    "id": "hrdcorp_levy",
+    "scheme": "HRDF",
+    "residency_group": "LOCAL_UNDER_60",
+    "url": "https://hrdcorp.gov.my/levy-collection/",
+    "change_type": "CODE_OR_FORMAT_CHANGE",
+    "enabled": true,
+    "notes": "Official HRD Corp levy-collection entry page. URLs are official entry pages; change_type defaults to CODE_OR_FORMAT_CHANGE until structured JSON feeds are verified."
+  },
+  {
+    "id": "lhdn_pcb_mtd",
+    "scheme": "PCB",
+    "residency_group": "RESIDENT",
+    "url": "https://www.hasil.gov.my/en/individual/individual-life-cycle/how-to-declare-income/monthly-tax-deduction-mtd/",
+    "change_type": "CODE_OR_FORMAT_CHANGE",
+    "enabled": true,
+    "notes": "Official LHDN MTD/PCB entry page. URLs are official entry pages; change_type defaults to CODE_OR_FORMAT_CHANGE until structured JSON feeds are verified."
+  }
+]
