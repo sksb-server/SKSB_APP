@@ -210,6 +210,7 @@ public static partial class SheetMapper
 
         WriteTopBar(ws, staff);
         TableMapper.PopulateTableSafe<StaffSummaryRow>((object)ws, ServerSyncCommands.FetchStaffSummaryRows(staff), SummaryTableFallbackNames);
+        WriteSummaryKpis(ws, ServerSyncCommands.FetchStaffSummaryKpis(staff));
     }
 
     private static void WriteTopBar(dynamic ws, StaffRecord staff)
@@ -226,5 +227,66 @@ public static partial class SheetMapper
         if (clearName) { try { ws.Range[SummaryStaffNameCell].ClearContents(); } catch { } }
         if (clearDepartment) { try { ws.Range[SummaryDepartmentCell].ClearContents(); } catch { } }
         TableMapper.PopulateTableSafe<StaffSummaryRow>((object)ws, new List<StaffSummaryRow>(), SummaryTableFallbackNames);
+        ClearSummaryKpis(ws);
+    }
+
+    // =========================================================================
+    // 6. KPI STRIP (A5:E5)
+    // =========================================================================
+    private const string KpiTotalCountCell = "A5";
+    private const string KpiTotalClaimedCell = "B5";
+    private const string KpiPendingReviewCell = "C5";
+    private const string KpiStillOwedCell = "D5";
+    private const string KpiActuallyPaidCell = "E5";
+    private static bool _kpiTemplateWarned;
+
+    /// <summary>False (with a single warning) when the summary table header sits on row &lt;= 5, i.e. an old template.</summary>
+    private static bool IsKpiStripSafe(dynamic ws)
+    {
+        try
+        {
+            foreach (string name in SummaryTableFallbackNames)
+            {
+                dynamic? lo = null;
+                try { lo = ws.ListObjects[name]; } catch { }
+                if (lo == null) continue;
+                int headerRow = (int)lo.HeaderRowRange.Row;
+                if (headerRow > 5) return true;
+                if (!_kpiTemplateWarned)
+                {
+                    _kpiTemplateWarned = true;
+                    AppLogger.Warn($"[StaffManager] Staff_Manager_Template.xltx still has StaffSummaryTable header at row {headerRow} (<= 5); KPI strip A5:E5 skipped.");
+                }
+                return false;
+            }
+        }
+        catch { }
+        return true;
+    }
+
+    private static void WriteSummaryKpis(dynamic ws, StaffSummaryKpis kpis)
+    {
+        if (!IsKpiStripSafe(ws)) return;
+        try { ws.Range[KpiTotalCountCell].Value2 = (double)kpis.TotalCount; } catch { }
+        try { ws.Range[KpiTotalClaimedCell].Value2 = (double)kpis.TotalClaimed; } catch { }
+        try { ws.Range[KpiPendingReviewCell].Value2 = (double)kpis.PendingReview; } catch { }
+        try { ws.Range[KpiStillOwedCell].Value2 = (double)kpis.StillOwed; } catch { }
+        try { ws.Range[KpiActuallyPaidCell].Value2 = (double)kpis.ActuallyPaid; } catch { }
+    }
+
+    private static void ClearSummaryKpis(dynamic ws)
+    {
+        if (!IsKpiStripSafe(ws)) return;
+        foreach (string cell in new[] { KpiTotalCountCell, KpiTotalClaimedCell, KpiPendingReviewCell, KpiStillOwedCell, KpiActuallyPaidCell })
+        {
+            try { ws.Range[cell].Value2 = 0.0; } catch { }
+        }
     }
 }
+
+public sealed record StaffSummaryKpis(
+    int TotalCount,
+    decimal TotalClaimed,
+    decimal PendingReview,
+    decimal StillOwed,
+    decimal ActuallyPaid);

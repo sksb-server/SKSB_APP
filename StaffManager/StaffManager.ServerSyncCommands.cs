@@ -1212,6 +1212,71 @@ public static class ServerSyncCommands
         return offlineRows;
     }
 
+    // =========================================================================
+    // STAFF SUMMARY: KPI STRIP (A5:E5) — what SKSB still owes the staff
+    // =========================================================================
+    public static StaffSummaryKpis FetchStaffSummaryKpis(StaffRecord staff)
+    {
+        var zero = new StaffSummaryKpis(0, 0m, 0m, 0m, 0m);
+        if (staff.StaffID <= 0) return zero;
+        try
+        {
+            var items = new List<(decimal Total, bool IsPayroll, string Status, string Review, bool Settled)>();
+            if (ServerEnvironment.IsOnline)
+            {
+                var db = new PostgreSqlService();
+                bool hasSettled = db.ExecuteScalar<bool>(
+                    "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'claims_master' AND column_name = 'settled_payroll_run_id')");
+                string settledSql = hasSettled ? "settled_payroll_run_id" : "NULL::bigint AS settled_payroll_run_id";
+                var rows = db.Query<dynamic>(
+                    $@"SELECT COALESCE(amount, 0) + COALESCE(tax_amount, 0) AS total_amount,
+                              COALESCE(flow_type, '') AS flow_type, COALESCE(status, '') AS status,
+                              COALESCE(review_status, '') AS review_status, {settledSql}
+                       FROM claims_master
+                       WHERE staff_id = @StaffId AND direction = 'Out'
+                         AND status <> 'Rejected' AND COALESCE(review_status, '') <> 'Rejected'
+                         AND COALESCE(flow_type, '') <> 'Statutory Payout';",
+                    new { StaffId = staff.StaffID });
+                foreach (var r in rows)
+                    items.Add((Convert.ToDecimal((object?)r.total_amount ?? 0m),
+                        string.Equals((string)r.flow_type, ClaimFlowTypes.PayrollPayout, StringComparison.OrdinalIgnoreCase),
+                        (string)r.status, (string)r.review_status, (object?)r.settled_payroll_run_id != null));
+            }
+            else
+            {
+                foreach (var c in (OfflineSnapshot.Load<List<ClaimRecord>>() ?? new List<ClaimRecord>())
+                    .Where(c => c.StaffId == staff.StaffID
+                                && string.Equals(c.Direction, ClaimDirections.Out, StringComparison.OrdinalIgnoreCase)
+                                && c.Status != ClaimStatus.Rejected && c.ReviewStatus != ReviewStatus.Rejected
+                                && !string.Equals(c.FlowType, ClaimFlowTypes.StatutoryPayout, StringComparison.OrdinalIgnoreCase)))
+                    items.Add((c.Amount + c.TaxAmount,
+                        string.Equals(c.FlowType, ClaimFlowTypes.PayrollPayout, StringComparison.OrdinalIgnoreCase),
+                        c.Status.ToString(), c.ReviewStatus.ToString(), c.SettledPayrollRunId is > 0));
+            }
+
+            int count = 0; decimal claimed = 0m, pending = 0m, owed = 0m, paid = 0m;
+            foreach (var (total, isPayroll, status, review, settled) in items)
+            {
+                bool inPayroll = status.Equals("In_Payroll", StringComparison.OrdinalIgnoreCase);
+                if (!isPayroll && inPayroll && settled) continue; // already folded into the Payroll Payout row
+                bool isPaid = status.Equals("Paid", StringComparison.OrdinalIgnoreCase) || status.Equals("Settled", StringComparison.OrdinalIgnoreCase);
+                count++; claimed += total;
+                if (isPaid) paid += total;
+                if (!isPayroll && status.Equals("Pending_Approval", StringComparison.OrdinalIgnoreCase)
+                    && review.Equals("Pending_Review", StringComparison.OrdinalIgnoreCase)) pending += total;
+                if (isPayroll ? !isPaid
+                    : status.Equals("Unpaid", StringComparison.OrdinalIgnoreCase) || inPayroll
+                      || (review.Equals("Approved", StringComparison.OrdinalIgnoreCase) && !isPaid)) owed += total;
+            }
+            return new StaffSummaryKpis(count, claimed, pending, owed, paid);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[StaffManager] Staff summary KPIs skipped: {ex.Message}");
+            return zero;
+        }
+    }
+
     /// <summary>Sets Claim Made on attendance dates with claims and adds a "Claim" row per claim-only date; re-sorted newest first.</summary>
     private static List<StaffSummaryRow> MergeClaimRows(List<StaffSummaryRow> rows, IEnumerable<(DateOnly Date, string Project, decimal Total)> claims)
     {
