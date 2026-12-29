@@ -378,16 +378,18 @@ public record ProjectDetails
     public int? PremixHoles { get; set; }
 
     /// <summary>
-    /// Optional crew column (GeneralProjectsTable only; ignored when absent). Not stored on project_master: loaded
-    /// from / synced to daily_project_schedules (Row 1 = Team Leader) for single-day projects.
+    /// Optional crew column (GeneralProjectsTable only; ignored when absent). Read-only: derived from
+    /// daily_project_schedules (edited in Schedule Manager, not Project Manager).
     /// </summary>
     [ExcelColumn("Workers", isRequired: false)]
-    [ColumnRule("StaffShortNameList", IsRequired = false, IsMultiSelect = true, IsWarningOnly = true)]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Schedule Manager (daily_project_schedules)", AllowManualOverride = false)]
     public List<string> Workers { get; set; } = new();
 
-    /// <summary>Optional vehicle column (GeneralProjectsTable only); synced like <see cref="Workers"/>.</summary>
+    /// <summary>Optional vehicle column (GeneralProjectsTable only); read-only, derived like <see cref="Workers"/>.</summary>
     [ExcelColumn("Vehicles", isRequired: false)]
-    [ColumnRule("VehiclePlateList", IsRequired = false, IsMultiSelect = true, IsWarningOnly = true)]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Schedule Manager (daily_project_schedules)", AllowManualOverride = false)]
     public List<string> Vehicles { get; set; } = new();
 
     // ---- Work / cost totals (plain columns; Actual Project Cost and Profit / Margin are calculated below) ----
@@ -436,8 +438,23 @@ public record ProjectDetails
     [ColumnOrigin(DataOriginKind.Derived, Detail = "Inventory tool issue rollup", AllowManualOverride = false)]
     public decimal? ToolCost { get; set; }
 
+    [ExcelColumn("Parts Used", isRequired: false)]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Inventory parts check-out rollup", AllowManualOverride = false)]
+    public string? PartsUsed { get; set; }
+
+    [ExcelColumn("Materials Cost", isRequired: false)]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Inventory materials check-out rollup", AllowManualOverride = false)]
+    public decimal? MaterialsCost { get; set; }
+
+    [ExcelColumn("Materials Used", isRequired: false)]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Inventory materials check-out rollup", AllowManualOverride = false)]
+    public string? MaterialsUsed { get; set; }
+
     // ---- Excel formula columns (Z:AA): never written by PopulateTableSafe; mirrored in C# for the database ----
-    [ColumnCalculate("[Fuel Cost] + [Labour Cost] + [Claim Cost] + [Parts Cost] + [Tool Cost]")]
+    [ColumnCalculate("[Fuel Cost] + [Labour Cost] + [Claim Cost] + [Parts Cost] + [Materials Cost] + [Tool Cost]")]
     [ExcelColumn("Actual Project Cost")]
     public decimal? ActualProjectCost { get; set; }
 

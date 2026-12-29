@@ -1182,6 +1182,7 @@ public static class ServerSyncCommands
                 rows.Add(new StaffSummaryRow
                 {
                     Date = from,
+                    Status = null,
                     Time = $"{from:yyyy-MM-dd} -> {(to == default ? "Present" : to.ToString("yyyy-MM-dd"))}",
                     Projects = $"Employment: {((string?)(s.company ?? string.Empty))?.Trim()}" + (flags.Count > 0 ? " | " + string.Join("; ", flags) : string.Empty)
                 });

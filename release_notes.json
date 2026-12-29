@@ -1,6 +1,17 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.7.2",
+        "date":  "2026-12-29",
+        "notes":  [
+                      "Inventory items now support Part/Material types and Tax Code tracking",
+                      "Project Manager shows Parts Used, Materials Cost, and Materials Used rollups",
+                      "Project Manager Workers and Vehicles are now read-only (edit in Schedule Manager)",
+                      "Actual Project Cost now includes Materials Cost",
+                      "Fixed Staff Manager employment history rows showing a wrong default status"
+                  ]
+    },
+    {
         "version":  "1.7.1",
         "date":  "2026-12-28",
         "notes":  [

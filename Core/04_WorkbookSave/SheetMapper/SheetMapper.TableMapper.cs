@@ -412,6 +412,7 @@ public static class TableMapper
     /// <summary>String properties holding a time of day, stored in Excel as a day fraction formatted "hh:mm".</summary>
     private static bool IsTimeProperty(PropertyInfo prop) =>
         prop.PropertyType == typeof(string) &&
+        prop.GetCustomAttribute<ColumnFormatAttribute>()?.Kind != ColumnFormatKind.Text &&
         (prop.Name.Equals("Time", StringComparison.OrdinalIgnoreCase) ||
          prop.Name.Equals("TimeStart", StringComparison.OrdinalIgnoreCase) ||
          prop.Name.Equals("TimeEnd", StringComparison.OrdinalIgnoreCase));

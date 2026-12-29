@@ -71,7 +71,7 @@ internal static class ServerSyncCommands
 
         foreach (var x in d.Items.Where(x => !string.IsNullOrWhiteSpace(x.ItemCode)))
             map[$"{SheetMapper.MasterTableName}|{U(x.ItemCode)}"] = RowDelta.JoinFields(
-                RowDelta.Norm(x.ItemName), RowDelta.Norm(x.Category), RowDelta.Norm(x.Uom), RowDelta.Norm(x.StandardCost),
+                RowDelta.Norm(x.ItemName), RowDelta.Norm(x.Category), RowDelta.Norm(x.ItemType), RowDelta.Norm(x.TaxCode), RowDelta.Norm(x.Uom), RowDelta.Norm(x.StandardCost),
                 RowDelta.Norm(x.ReorderLevel), U(x.DefaultLocationCode), RowDelta.Norm(x.SqlItemCode),
                 RowDelta.Norm(x.IsActive), RowDelta.Norm(x.Remarks));
 

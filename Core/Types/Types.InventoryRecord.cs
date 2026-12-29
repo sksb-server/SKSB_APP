@@ -16,6 +16,14 @@ public static class InventoryLocationTypes
     public static readonly string[] All = [Store, Yard, Site, Vehicle];
 }
 
+public static class InventoryItemTypes
+{
+    public const string Part = "Part";
+    public const string Material = "Material";
+
+    public static readonly string[] All = [Part, Material];
+}
+
 public static class InventoryItemCategories
 {
     public const string Pipes = "Pipes";
@@ -160,6 +168,7 @@ public class InventoryItemRecord
 {
     [ExcelColumn("Item Code", isRequired: true)] public string ItemCode { get; set; } = string.Empty;
     [ExcelColumn("Item Name", isRequired: true)] public string ItemName { get; set; } = string.Empty;
+    [ExcelColumn("Item Type", isRequired: false)] public string ItemType { get; set; } = InventoryItemTypes.Part;
     [ExcelColumn("Category")] public string Category { get; set; } = InventoryItemCategories.Other;
     [ExcelColumn("UOM")] public string Uom { get; set; } = "PCS";
     [ExcelColumn("Standard Cost")] public decimal StandardCost { get; set; }
@@ -170,6 +179,7 @@ public class InventoryItemRecord
     [ExcelColumn("Row")] public string ShelfRow { get; set; } = string.Empty;
     [ExcelColumn("Col")] public string ShelfCol { get; set; } = string.Empty;
     [ExcelColumn("SQL Item Code")] public string SqlItemCode { get; set; } = string.Empty;
+    [ExcelColumn("Tax Code", isRequired: false)] public string TaxCode { get; set; } = string.Empty;
     [ExcelColumn("Active")] public bool IsActive { get; set; } = true;
     /// <summary>Display-only file summary (from public.inventory_files); never persisted on the entity table.</summary>
     [ExcelColumn("Photo")] public string Photo { get; set; } = string.Empty;

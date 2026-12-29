@@ -70,35 +70,72 @@ internal static class PayrollShadowRun
             FormBorderStyle = FormBorderStyle.FixedDialog,
             MaximizeBox = false,
             MinimizeBox = false,
-            ClientSize = new Size(420, 210),
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            AutoScaleMode = AutoScaleMode.Font,
+            Padding = new Padding(12),
             Font = new Font("Segoe UI", 9F)
         };
+
+        var layout = new TableLayoutPanel
+        {
+            ColumnCount = 2,
+            RowCount = 5,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Dock = DockStyle.Fill
+        };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
 
         var note = new Label
         {
             Text = "Saves a DRAFT shadow run (is_shadow_run = true, Pending / No Source) to public.payroll_runs. Re-running the same company & month replaces the previous shadow run.",
-            Location = new Point(12, 10),
-            Size = new Size(396, 54)
+            AutoSize = true,
+            MaximumSize = new Size(440, 0),
+            Margin = new Padding(0, 0, 0, 12)
         };
-        var lblCompany = new Label { Text = "Company", Location = new Point(12, 77), AutoSize = true };
-        var cboCompany = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Location = new Point(90, 73), Width = 318 };
+        layout.Controls.Add(note, 0, 0);
+        layout.SetColumnSpan(note, 2);
+
+        var lblCompany = new Label { Text = "Company", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 12, 8) };
+        var cboCompany = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Anchor = AnchorStyles.Left | AnchorStyles.Right, MinimumSize = new Size(280, 0), Margin = new Padding(0, 0, 0, 8) };
         cboCompany.Items.AddRange(companies);
         int defaultIdx = Array.IndexOf(companies, DefaultCompany);
         cboCompany.SelectedIndex = defaultIdx >= 0 ? defaultIdx : 0;
+        layout.Controls.Add(lblCompany, 0, 1);
+        layout.Controls.Add(cboCompany, 1, 1);
 
-        var lblYear = new Label { Text = "Year", Location = new Point(12, 110), AutoSize = true };
-        var numYear = new NumericUpDown { Minimum = 2020, Maximum = 2035, Value = 2026, Location = new Point(90, 106), Width = 80 };
+        var lblYear = new Label { Text = "Year", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 12, 8) };
+        var numYear = new NumericUpDown { Minimum = 2020, Maximum = 2035, Value = 2026, Width = 96, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 0, 8) };
+        layout.Controls.Add(lblYear, 0, 2);
+        layout.Controls.Add(numYear, 1, 2);
 
-        var lblMonth = new Label { Text = "Month", Location = new Point(12, 143), AutoSize = true };
-        var cboMonth = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Location = new Point(90, 139), Width = 120 };
+        var lblMonth = new Label { Text = "Month", AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 12, 12) };
+        var cboMonth = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 140, Anchor = AnchorStyles.Left, Margin = new Padding(0, 0, 0, 12) };
         for (int m = 1; m <= 12; m++)
             cboMonth.Items.Add($"{m:00} - {new DateTime(2000, m, 1):MMM}");
         cboMonth.SelectedIndex = 10;
+        layout.Controls.Add(lblMonth, 0, 3);
+        layout.Controls.Add(cboMonth, 1, 3);
 
-        var btnOk = new Button { Text = "Run Shadow", DialogResult = DialogResult.OK, Location = new Point(232, 172), Size = new Size(95, 28) };
-        var btnCancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Location = new Point(333, 172), Size = new Size(75, 28) };
+        var buttons = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.RightToLeft,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Anchor = AnchorStyles.Right,
+            WrapContents = false,
+            Margin = new Padding(0, 4, 0, 0)
+        };
+        var btnCancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(12, 3, 12, 3), Margin = new Padding(6, 0, 0, 0) };
+        var btnOk = new Button { Text = "Run Shadow", DialogResult = DialogResult.OK, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(12, 3, 12, 3), Margin = new Padding(0) };
+        buttons.Controls.Add(btnCancel);
+        buttons.Controls.Add(btnOk);
+        layout.Controls.Add(buttons, 0, 4);
+        layout.SetColumnSpan(buttons, 2);
 
-        form.Controls.AddRange(new Control[] { note, lblCompany, cboCompany, lblYear, numYear, lblMonth, cboMonth, btnOk, btnCancel });
+        form.Controls.Add(layout);
         form.AcceptButton = btnOk;
         form.CancelButton = btnCancel;
 

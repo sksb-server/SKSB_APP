@@ -45,6 +45,8 @@ CREATE TABLE IF NOT EXISTS inventory_items (
     item_code             VARCHAR(60)   PRIMARY KEY,
     item_name             VARCHAR(240)  NOT NULL,
     category              VARCHAR(40)   NOT NULL DEFAULT 'Other',
+    item_type             VARCHAR(20)   NOT NULL DEFAULT 'Part',
+    tax_code              VARCHAR(32)   NOT NULL DEFAULT '',
     uom                   VARCHAR(24)   NOT NULL DEFAULT 'PCS',
     standard_cost         NUMERIC(14,4) NOT NULL DEFAULT 0,
     reorder_level         NUMERIC(14,4) NOT NULL DEFAULT 0,
@@ -100,6 +102,8 @@ CREATE INDEX IF NOT EXISTS ix_inventory_transactions_tx_date       ON inventory_
 CREATE INDEX IF NOT EXISTS ix_inventory_transactions_project_id    ON inventory_transactions (project_id);
 CREATE INDEX IF NOT EXISTS ix_inventory_transactions_tool_asset    ON inventory_transactions (tool_asset_code);
 CREATE INDEX IF NOT EXISTS ix_inventory_transactions_claim_id      ON inventory_transactions (claim_id) WHERE claim_id IS NOT NULL;
+ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS item_type    VARCHAR(20) NOT NULL DEFAULT 'Part';
+ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS tax_code     VARCHAR(32) NOT NULL DEFAULT '';
 ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS storage_room VARCHAR(60) NOT NULL DEFAULT '';
 ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS shelf_code   VARCHAR(40) NOT NULL DEFAULT '';
 ALTER TABLE inventory_items ADD COLUMN IF NOT EXISTS shelf_row    VARCHAR(20) NOT NULL DEFAULT '';
@@ -180,6 +184,8 @@ ALTER TABLE inventory_tools ADD COLUMN IF NOT EXISTS shelf_col    VARCHAR(20) NO
                     ds.Items.Add(new InventoryItemRecord
                     {
                         ItemCode = InvStr(m["item_code"]), ItemName = InvStr(m["item_name"]), Category = InvStr(m["category"]),
+                        ItemType = m.ContainsKey("item_type") && !string.IsNullOrWhiteSpace(InvStr(m["item_type"])) ? InvStr(m["item_type"]) : InventoryItemTypes.Part,
+                        TaxCode = m.ContainsKey("tax_code") ? InvStr(m["tax_code"]) : string.Empty,
                         Uom = InvStr(m["uom"]), StandardCost = InvDec(m["standard_cost"]), ReorderLevel = InvDec(m["reorder_level"]),
                         DefaultLocationCode = InvStrN(m["default_location_code"]),
                         StorageRoom = InvStr(m["storage_room"]), ShelfCode = InvStr(m["shelf_code"]),
@@ -335,17 +341,19 @@ ON CONFLICT (location_code) DO UPDATE SET
                 var items = dataset.Items.Where(x => !string.IsNullOrWhiteSpace(x.ItemCode)).Select(x => new
                 {
                     ItemCode = InvKey(x.ItemCode), ItemName = (x.ItemName ?? "").Trim(), Category = string.IsNullOrWhiteSpace(x.Category) ? "Other" : x.Category.Trim(),
+                    ItemType = string.Equals((x.ItemType ?? "").Trim(), "Material", StringComparison.OrdinalIgnoreCase) ? "Material" : "Part",
+                    TaxCode = (x.TaxCode ?? "").Trim().ToUpperInvariant(),
                     Uom = string.IsNullOrWhiteSpace(x.Uom) ? "PCS" : x.Uom.Trim(), x.StandardCost, x.ReorderLevel,
                     DefaultLocationCode = InvKey(x.DefaultLocationCode),
                     StorageRoom = (x.StorageRoom ?? "").Trim(), ShelfCode = (x.ShelfCode ?? "").Trim(),
                     ShelfRow = (x.ShelfRow ?? "").Trim(), ShelfCol = (x.ShelfCol ?? "").Trim(), SqlItemCode = x.SqlItemCode ?? "", x.IsActive, Remarks = x.Remarks ?? ""
                 }).ToList();
                 if (items.Count > 0) conn.Execute(@"
-INSERT INTO inventory_items (item_code, item_name, category, uom, standard_cost, reorder_level, default_location_code, storage_room, shelf_code, shelf_row, shelf_col, sql_item_code, is_active, remarks)
-VALUES (@ItemCode, @ItemName, @Category, @Uom, @StandardCost, @ReorderLevel, @DefaultLocationCode, @StorageRoom, @ShelfCode, @ShelfRow, @ShelfCol, @SqlItemCode, @IsActive, @Remarks)
+INSERT INTO inventory_items (item_code, item_name, category, item_type, tax_code, uom, standard_cost, reorder_level, default_location_code, storage_room, shelf_code, shelf_row, shelf_col, sql_item_code, is_active, remarks)
+VALUES (@ItemCode, @ItemName, @Category, @ItemType, @TaxCode, @Uom, @StandardCost, @ReorderLevel, @DefaultLocationCode, @StorageRoom, @ShelfCode, @ShelfRow, @ShelfCol, @SqlItemCode, @IsActive, @Remarks)
 ON CONFLICT (item_code) DO UPDATE SET
     storage_room = EXCLUDED.storage_room, shelf_code = EXCLUDED.shelf_code, shelf_row = EXCLUDED.shelf_row, shelf_col = EXCLUDED.shelf_col,
-    item_name = EXCLUDED.item_name, category = EXCLUDED.category, uom = EXCLUDED.uom, standard_cost = EXCLUDED.standard_cost,
+    item_name = EXCLUDED.item_name, category = EXCLUDED.category, item_type = EXCLUDED.item_type, tax_code = EXCLUDED.tax_code, uom = EXCLUDED.uom, standard_cost = EXCLUDED.standard_cost,
     reorder_level = EXCLUDED.reorder_level, default_location_code = EXCLUDED.default_location_code,
     sql_item_code = EXCLUDED.sql_item_code, is_active = EXCLUDED.is_active, remarks = EXCLUDED.remarks,
     updated_at = CURRENT_TIMESTAMP;", items, trans);
@@ -441,33 +449,84 @@ ON CONFLICT (tx_id) DO UPDATE SET
         return false;
     }
 
-    /// <summary>Per-project inventory consumption (parts vs tools) from inventory_transactions; empty when schema is not applied.</summary>
-    public static Dictionary<string, (decimal PartsCost, decimal ToolCost)> FetchProjectInventoryCosts()
+    /// <summary>Per-project inventory consumption (parts, materials, tools) from inventory_transactions; empty when schema is not applied.</summary>
+    public static Dictionary<string, (decimal PartsCost, decimal MaterialsCost, decimal ToolCost, string PartsUsed, string MaterialsUsed)> FetchProjectInventoryCosts()
     {
-        var result = new Dictionary<string, (decimal PartsCost, decimal ToolCost)>(StringComparer.OrdinalIgnoreCase);
+        var result = new Dictionary<string, (decimal PartsCost, decimal MaterialsCost, decimal ToolCost, string PartsUsed, string MaterialsUsed)>(StringComparer.OrdinalIgnoreCase);
         Db.ExecuteInTransaction((conn, trans) =>
         {
             var reg = conn.ExecuteScalar<string?>("SELECT to_regclass('public.inventory_transactions')::text", transaction: trans);
             if (string.IsNullOrWhiteSpace(reg)) return;
-            foreach (var r in conn.Query(@"
-SELECT UPPER(TRIM(project_id)) AS project_id,
+            var itemsReg = conn.ExecuteScalar<string?>("SELECT to_regclass('public.inventory_items')::text", transaction: trans);
+            string itemJoin = string.IsNullOrWhiteSpace(itemsReg)
+                ? "LEFT JOIN (SELECT NULL::text AS item_code, NULL::text AS item_name, NULL::text AS uom, 'Part'::text AS item_type WHERE false) i ON false"
+                : "LEFT JOIN public.inventory_items i ON UPPER(TRIM(i.item_code)) = UPPER(TRIM(t.item_code))";
+            foreach (var r in conn.Query($@"
+SELECT UPPER(TRIM(t.project_id)) AS project_id,
        COALESCE(SUM(CASE
-           WHEN (tool_asset_code IS NULL OR TRIM(tool_asset_code) = '')
-                AND item_code IS NOT NULL AND TRIM(item_code) <> ''
-                AND tx_type IN ('OUT', 'DISPOSE', 'ADJUST_OUT')
-           THEN total_cost ELSE 0 END), 0) AS parts_cost,
+           WHEN (t.tool_asset_code IS NULL OR TRIM(t.tool_asset_code) = '')
+                AND t.item_code IS NOT NULL AND TRIM(t.item_code) <> ''
+                AND t.tx_type IN ('OUT', 'DISPOSE', 'ADJUST_OUT')
+                AND UPPER(TRIM(COALESCE(i.item_type, ''))) <> 'MATERIAL'
+           THEN t.total_cost ELSE 0 END), 0) AS parts_cost,
        COALESCE(SUM(CASE
-           WHEN tool_asset_code IS NOT NULL AND TRIM(tool_asset_code) <> ''
-                AND tx_type IN ('ISSUE_TOOL', 'OUT', 'DISPOSE', 'ADJUST_OUT')
-           THEN total_cost ELSE 0 END), 0) AS tool_cost
-FROM inventory_transactions
-WHERE project_id IS NOT NULL AND TRIM(project_id) <> ''
-GROUP BY UPPER(TRIM(project_id));", transaction: trans))
+           WHEN (t.tool_asset_code IS NULL OR TRIM(t.tool_asset_code) = '')
+                AND t.item_code IS NOT NULL AND TRIM(t.item_code) <> ''
+                AND t.tx_type IN ('OUT', 'DISPOSE', 'ADJUST_OUT')
+                AND UPPER(TRIM(COALESCE(i.item_type, ''))) = 'MATERIAL'
+           THEN t.total_cost ELSE 0 END), 0) AS materials_cost,
+       COALESCE(SUM(CASE
+           WHEN t.tool_asset_code IS NOT NULL AND TRIM(t.tool_asset_code) <> ''
+                AND t.tx_type IN ('ISSUE_TOOL', 'OUT', 'DISPOSE', 'ADJUST_OUT')
+           THEN t.total_cost ELSE 0 END), 0) AS tool_cost
+FROM inventory_transactions t
+{itemJoin}
+WHERE t.project_id IS NOT NULL AND TRIM(t.project_id) <> ''
+GROUP BY UPPER(TRIM(t.project_id));", transaction: trans))
             {
                 string key = ServerSyncHelper.ColumnText((object)r, "project_id");
                 if (key.Length == 0) continue;
                 result[key] = (ServerSyncHelper.Dec(ServerSyncHelper.Col((object)r, "parts_cost")),
-                               ServerSyncHelper.Dec(ServerSyncHelper.Col((object)r, "tool_cost")));
+                               ServerSyncHelper.Dec(ServerSyncHelper.Col((object)r, "materials_cost")),
+                               ServerSyncHelper.Dec(ServerSyncHelper.Col((object)r, "tool_cost")),
+                               string.Empty, string.Empty);
+            }
+
+            var parts = new Dictionary<string, List<(string Name, string Text)>>(StringComparer.OrdinalIgnoreCase);
+            var materials = new Dictionary<string, List<(string Name, string Text)>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var r in conn.Query($@"
+SELECT UPPER(TRIM(t.project_id)) AS project_id,
+       COALESCE(NULLIF(TRIM(i.item_name), ''), TRIM(t.item_code)) AS item_name,
+       TRIM(COALESCE(i.uom, '')) AS uom,
+       (UPPER(TRIM(COALESCE(i.item_type, ''))) = 'MATERIAL') AS is_material,
+       SUM(ABS(COALESCE(t.qty_change, 0))) AS qty
+FROM inventory_transactions t
+{itemJoin}
+WHERE t.project_id IS NOT NULL AND TRIM(t.project_id) <> ''
+  AND (t.tool_asset_code IS NULL OR TRIM(t.tool_asset_code) = '')
+  AND t.item_code IS NOT NULL AND TRIM(t.item_code) <> ''
+  AND t.tx_type IN ('OUT', 'DISPOSE', 'ADJUST_OUT')
+GROUP BY UPPER(TRIM(t.project_id)), COALESCE(NULLIF(TRIM(i.item_name), ''), TRIM(t.item_code)), TRIM(COALESCE(i.uom, '')), (UPPER(TRIM(COALESCE(i.item_type, ''))) = 'MATERIAL');", transaction: trans))
+            {
+                string key = ServerSyncHelper.ColumnText((object)r, "project_id");
+                decimal qty = ServerSyncHelper.Dec(ServerSyncHelper.Col((object)r, "qty"));
+                if (key.Length == 0 || qty <= 0) continue;
+                string name = ServerSyncHelper.ColumnText((object)r, "item_name");
+                string uom = ServerSyncHelper.ColumnText((object)r, "uom");
+                bool isMaterial = ServerSyncHelper.Col((object)r, "is_material") is true;
+                string qtyText = qty.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+                string text = uom.Length > 0 ? $"{name} × {qtyText} {uom}" : $"{name} × {qtyText}";
+                var bucket = isMaterial ? materials : parts;
+                if (!bucket.TryGetValue(key, out var list)) bucket[key] = list = new();
+                list.Add((name, text));
+            }
+            static string JoinUsed(List<(string Name, string Text)> list) =>
+                string.Join(", ", list.OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase).Select(x => x.Text));
+            foreach (var key in parts.Keys.Concat(materials.Keys).Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                string pu = parts.TryGetValue(key, out var pl) ? JoinUsed(pl) : string.Empty;
+                string mu = materials.TryGetValue(key, out var ml) ? JoinUsed(ml) : string.Empty;
+                result[key] = result.TryGetValue(key, out var cur) ? (cur.PartsCost, cur.MaterialsCost, cur.ToolCost, pu, mu) : (0m, 0m, 0m, pu, mu);
             }
         });
         return result;

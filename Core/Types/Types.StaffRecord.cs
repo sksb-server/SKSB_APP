@@ -935,7 +935,7 @@ public record StaffSummaryRow
 
     [ExcelColumn("Status")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
-    public AttendanceStatus Status { get; set; } = AttendanceStatus.Absence;
+    public AttendanceStatus? Status { get; set; } = AttendanceStatus.Absence;
 
     [ExcelColumn("Projects")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]

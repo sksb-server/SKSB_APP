@@ -55,8 +55,8 @@ internal static class ProjectFilesCoordinator
         {
             case "workers":
             case "vehicles":
-                Set(snap, "Schedule Manager", "Synced with Schedule Manager (daily_project_schedules).",
-                    "Crew and vehicle assignments come from Schedule Manager, not uploaded project files.");
+                Set(snap, "Schedule Manager", "Read-only: derived from Schedule Manager (daily_project_schedules); edit in Schedule Manager.",
+                    "Crew and vehicle assignments are edited in Schedule Manager, not uploaded project files.");
                 break;
             case "days worked":
             case "total hours":
@@ -79,8 +79,17 @@ internal static class ProjectFilesCoordinator
                     "Calculated from Claim Manager records — files are not attached to this metric.");
                 break;
             case "parts cost":
+            case "materials cost":
             case "tool cost":
                 Set(snap, "Inventory Manager", "Rolled up from Inventory Manager check-outs linked to this project.",
+                    "Calculated from Inventory Manager records — files are not attached to this metric.");
+                break;
+            case "parts used":
+                Set(snap, "Inventory Manager", "Read-only: rolled up from Inventory Manager parts check-outs linked to this project (Item Name × Qty [UOM]).",
+                    "Calculated from Inventory Manager records — files are not attached to this metric.");
+                break;
+            case "materials used":
+                Set(snap, "Inventory Manager", "Read-only: rolled up from Inventory Manager materials check-outs linked to this project (Item Name × Qty [UOM]).",
                     "Calculated from Inventory Manager records — files are not attached to this metric.");
                 break;
             case "actual project cost":

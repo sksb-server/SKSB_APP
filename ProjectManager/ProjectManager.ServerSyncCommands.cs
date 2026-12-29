@@ -273,7 +273,7 @@ internal static class ServerSyncCommands
         "ProjectCode", "Category", "ProjectName", "ReferenceNo", "ProjectType", "Priority", "Status", "ScheduleMode",
         "CompanyID", "CompanyName", "SqlAccountProjectCode", "StaffID", "PIC", "District", "Address", "StartDate",
         "TargetEndDate", "ActualEndDate", "EstimatedCost", "PromisedReturn", "ActualReturn", "Remarks",
-        "ProjectSpecification", "PremixHoles", "Workers", "Vehicles"
+        "ProjectSpecification", "PremixHoles"
     };
 
     private static void LogProjectDeltaFieldDiffs(IReadOnlyList<ModifiedRow<ProjectRecord>> modified)
@@ -478,15 +478,8 @@ internal static class ServerSyncCommands
             RowDelta.Norm(d.ActualReturn),
             RowDelta.Norm(d.Remarks),
             RowDelta.Norm(d.ProjectSpecification),
-            RowDelta.Norm(d.PremixHoles ?? 0),
-            CrewKey(d.Workers, upper: false),
-            CrewKey(d.Vehicles, upper: true));
+            RowDelta.Norm(d.PremixHoles ?? 0));
     }
-
-    private static string CrewKey(List<string>? values, bool upper) =>
-        string.Join(",", (values ?? new List<string>())
-            .Where(s => !string.IsNullOrWhiteSpace(s))
-            .Select(s => upper ? s.Trim().ToUpperInvariant() : s.Trim()));
 
     // Crew/vehicles last loaded from daily_project_schedules. A sheet row with blank Workers AND Vehicles (column
     // absent on InternalProjectsTable / older templates) inherits these so it never shows up as a spurious delta.
@@ -966,6 +959,9 @@ internal static class ServerSyncCommands
                 totals.TryGetValue(code, out var t);
                 project.ProjectDetails.PartsCost = t.PartsCost != 0m ? decimal.Round(t.PartsCost, 2, MidpointRounding.AwayFromZero) : null;
                 project.ProjectDetails.ToolCost = t.ToolCost != 0m ? decimal.Round(t.ToolCost, 2, MidpointRounding.AwayFromZero) : null;
+                project.ProjectDetails.PartsUsed = string.IsNullOrWhiteSpace(t.PartsUsed) ? null : t.PartsUsed;
+                project.ProjectDetails.MaterialsCost = t.MaterialsCost != 0m ? decimal.Round(t.MaterialsCost, 2, MidpointRounding.AwayFromZero) : null;
+                project.ProjectDetails.MaterialsUsed = string.IsNullOrWhiteSpace(t.MaterialsUsed) ? null : t.MaterialsUsed;
             }
             AppLogger.Info($"[{Module}] Derived inventory cost across {totals.Count} project(s).");
         }
