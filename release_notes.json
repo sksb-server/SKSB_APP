@@ -1,6 +1,18 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.7.3",
+        "date":  "2026-12-29",
+        "notes":  [
+                      "Added Claim Manager Payroll Runs sheet, Cash Out/In, and Staff Claims tracking",
+                      "Added payroll statutory/bank exports, cumulative YTD PCB, and review approvals",
+                      "Added Staff Manager KPI strip, employment-scoped salaries, and 5-language payroll UI",
+                      "Secured server/ERP connections with HTTPS, PostgreSQL TLS, and expiring temp passwords",
+                      "Portal now prompts to trust the SKSB security certificate automatically on startup",
+                      "Company Manager bank proofs now upload to the file vault; Bug Report adds Evaluate Now"
+                  ]
+    },
+    {
         "version":  "1.7.2",
         "date":  "2026-12-29",
         "notes":  [
