@@ -25,7 +25,7 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
     private sealed class LeaveSpanRow { public long StaffId { get; set; } public DateTime LeaveDate { get; set; } public DateTime? LeaveEndDate { get; set; } public decimal LeaveDay { get; set; } }
 
     private sealed class AdjustmentRow { public long AdjustmentId { get; set; } public long StaffId { get; set; } public long? EmploymentId { get; set; } public string PayCode { get; set; } = ""; public string? Description { get; set; } public decimal Units { get; set; } public decimal Rate { get; set; } public decimal Amount { get; set; } public long? SourceClaimId { get; set; } public long? SourceFileId { get; set; } }
-    private sealed class ClaimLinkRow { public long ClaimId { get; set; } public long StaffId { get; set; } public string PayrollPayCode { get; set; } = ""; public string? Description { get; set; } public decimal Amount { get; set; } public long? ReceiptFileId { get; set; } }
+    private sealed class ClaimLinkRow { public long ClaimId { get; set; } public long StaffId { get; set; } public string PayrollPayCode { get; set; } = ""; public string? Description { get; set; } public decimal Amount { get; set; } public long? ReceiptFileId { get; set; } public DateTime? ClaimDate { get; set; } }
 
     private sealed record LineOut(string PayCode, string Description, decimal Units, decimal Rate, decimal Amount, string SourceRef = "SHADOW_GEN", long? SourceFileId = null);
     private sealed record ItemOut(StaffRow Staff, SalaryRow Salary, int DaysWorked, decimal OtHours, decimal UnpaidDays, PayrollCalculationResult Calc, List<LineOut> Lines, string Notes);
@@ -126,7 +126,16 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
         var claimLinks = new List<ClaimLinkRow>();
         bool hasClaimPayCode = HasColumn("claims_master", "payroll_pay_code");
         bool hasTypePayCode = HasColumn("lookup_sql_claim_types", "payroll_pay_code");
-        if (hasClaimPayCode && HasColumn("claims_master", "payroll_period_year") && HasColumn("claims_master", "payroll_period_month"))
+        // Best-effort (own transaction): make sure claims_master.settled_payroll_run_id exists before it is read.
+        try
+        {
+            if (HasTable("claims_master") && !HasColumn("claims_master", "settled_payroll_run_id"))
+                db.ExecuteInTransaction((c2, t2) => c2.Execute(@"ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS settled_payroll_run_id BIGINT NULL;
+                    CREATE INDEX IF NOT EXISTS ix_claims_master_settled_payroll_run_id ON claims_master (settled_payroll_run_id) WHERE settled_payroll_run_id IS NOT NULL;", transaction: t2));
+        }
+        catch { }
+
+        if (hasClaimPayCode)
         {
             var descSel = HasColumn("claims_master", "description") ? "c.description" : "NULL::text AS description";
             var fileSel = HasColumn("claims_master", "receipt_file_id") ? "c.receipt_file_id" : "NULL::bigint AS receipt_file_id";
@@ -134,15 +143,48 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
             var joinSql = "";
             var dateExpr = HasColumn("claims_master", "payout_date") && HasColumn("claims_master", "receipt_date") ? "COALESCE(c.payout_date, c.receipt_date)"
                          : HasColumn("claims_master", "payout_date") ? "c.payout_date" : "c.receipt_date";
-            var yearExpr = $"COALESCE(c.payroll_period_year, EXTRACT(YEAR FROM {dateExpr})::int)";
-            var monthExpr = $"COALESCE(c.payroll_period_month, EXTRACT(MONTH FROM {dateExpr})::int)";
-            claimLinks = db.Query<ClaimLinkRow>($@"SELECT c.claim_id, c.staff_id, {codeExpr} AS payroll_pay_code, {descSel}, c.amount, {fileSel}
+            var amtExpr = HasColumn("claims_master", "tax_amount") ? "COALESCE(c.amount, 0) + COALESCE(c.tax_amount, 0)" : "COALESCE(c.amount, 0)";
+            var periodCond = HasColumn("claims_master", "payroll_period_year") && HasColumn("claims_master", "payroll_period_month")
+                ? "((c.payroll_period_year IS NOT NULL AND c.payroll_period_month IS NOT NULL AND (c.payroll_period_year < @PayYear OR (c.payroll_period_year = @PayYear AND c.payroll_period_month <= @PayMonth))) OR ((c.payroll_period_year IS NULL OR c.payroll_period_month IS NULL) AND (" + dateExpr + " IS NULL OR " + dateExpr + " <= @PeriodEnd)))"
+                : "(" + dateExpr + " IS NULL OR " + dateExpr + " <= @PeriodEnd)";
+            bool hasRunStatus = HasColumn("payroll_runs", "run_status");
+            bool hasReplaces = HasColumn("payroll_runs", "replaces_run_id");
+            string prStatus = hasRunStatus ? "COALESCE(pr.run_status, pr.status, '')" : "COALESCE(pr.status, '')";
+            var extra = new System.Text.StringBuilder();
+            if (HasColumn("claims_master", "payroll_run_id")) extra.Append(" AND c.payroll_run_id IS NULL");
+            if (HasColumn("claims_master", "flow_type")) extra.Append(" AND COALESCE(c.flow_type, '') NOT IN ('Payroll Payout', 'Statutory Payout')");
+            if (HasColumn("claims_master", "status")) extra.Append(" AND COALESCE(c.status, '') <> 'Rejected'");
+            if (HasColumn("claims_master", "review_status")) extra.Append(" AND COALESCE(c.review_status, '') <> 'Rejected'");
+            if (HasColumn("claims_master", "settled_payroll_run_id"))
+            {
+                string pr2 = hasRunStatus ? "COALESCE(pr2.run_status, pr2.status, '')" : "COALESCE(pr2.status, '')";
+                extra.Append($@" AND (c.settled_payroll_run_id IS NULL OR NOT EXISTS (
+                    SELECT 1 FROM payroll_runs pr2 WHERE pr2.run_id = c.settled_payroll_run_id AND {pr2} = 'Finalized'))");
+            }
+            if (HasTable("payroll_item_lines") && HasTable("payroll_items"))
+            {
+                string newerSql = hasReplaces
+                    ? $@" AND NOT EXISTS (SELECT 1 FROM payroll_runs newer WHERE newer.replaces_run_id = pr.run_id
+                        AND {(hasRunStatus ? "COALESCE(newer.run_status, newer.status, '')" : "COALESCE(newer.status, '')")} NOT IN ('Voided', 'Void'))"
+                    : "";
+                extra.Append($@" AND NOT EXISTS (
+                    SELECT 1 FROM payroll_item_lines pil
+                    JOIN payroll_items pi ON pi.item_id = pil.item_id
+                    JOIN payroll_runs pr ON pr.run_id = pi.run_id
+                    WHERE pil.source_ref = 'CLAIM:' || c.claim_id::text
+                      AND {prStatus} NOT IN ('Voided', 'Void'){newerSql}
+                      AND ({prStatus} = 'Finalized'
+                           OR LOWER(TRIM(pr.company)) <> LOWER(TRIM(@Company))
+                           OR (pr.pay_year, pr.pay_month) <> (@PayYear, @PayMonth)))");
+            }
+            claimLinks = db.Query<ClaimLinkRow>($@"SELECT c.claim_id, c.staff_id, {codeExpr} AS payroll_pay_code, {descSel}, {amtExpr} AS amount, {fileSel}, {dateExpr} AS claim_date
                 FROM claims_master c
                 {joinSql}
                 WHERE c.direction = 'Out' AND COALESCE(c.is_approved, FALSE) = TRUE AND c.payroll_pay_code IS NOT NULL AND BTRIM(c.payroll_pay_code) <> ''
-                  AND {yearExpr} = @PayYear AND {monthExpr} = @PayMonth
-                ORDER BY c.claim_id", new { request.PayYear, request.PayMonth }).ToList();
+                  AND {periodCond}{extra}
+                ORDER BY c.claim_id", new { request.Company, request.PayYear, request.PayMonth, PeriodEnd = periodEnd }).ToList();
         }
+        var consumedClaimIds = new HashSet<long>();
 
         var otCode = rules.ContainsKey("OT_15") || !rules.ContainsKey("OT_1_5") ? "OT_15" : "OT_1_5";
         var items = new List<ItemOut>();
@@ -216,7 +258,15 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
             foreach (var adj in adjustments.Where(a => a.StaffId == s.StaffId && (!a.EmploymentId.HasValue || a.EmploymentId.Value == s.EmploymentId)))
                 lines.Add(new(adj.PayCode, string.IsNullOrWhiteSpace(adj.Description) ? adj.PayCode : adj.Description!, adj.Units, adj.Rate, adj.Amount, $"ADJ:{adj.AdjustmentId}", adj.SourceFileId));
             foreach (var c in claimLinks.Where(c => c.StaffId == s.StaffId && !importedClaimIds.Contains(c.ClaimId)))
+            {
                 lines.Add(new(c.PayrollPayCode, string.IsNullOrWhiteSpace(c.Description) ? $"Claim #{c.ClaimId}" : c.Description!, 1m, c.Amount, c.Amount, $"CLAIM:{c.ClaimId}", c.ReceiptFileId));
+                consumedClaimIds.Add(c.ClaimId);
+                if (c.ClaimDate.HasValue && c.ClaimDate.Value.Date < periodStart)
+                {
+                    var cfNote = $"Carried forward Claim #{c.ClaimId} from {c.ClaimDate.Value:yyyy-MM-dd} (RM {c.Amount:N2})";
+                    itemNotes.Add(cfNote);
+                }
+            }
 
             bool foreign = !string.IsNullOrWhiteSpace(s.Nationality) && !string.Equals(s.Nationality!.Trim(), "Malaysian", StringComparison.OrdinalIgnoreCase);
             int? age = foreign ? null : TryDeriveAgeFromNric(s.Nric, periodEnd);
@@ -320,6 +370,38 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
                 conn.Execute(@"INSERT INTO payroll_item_lines (item_id, pay_code, description, units, rate, amount, source_ref, source_file_id, created_at)
                     VALUES (@ItemId, @PayCode, @Description, @Units, @Rate, @Amount, @SourceRef, @SourceFileId, CURRENT_TIMESTAMP)",
                     it.Lines.Select(l => new { ItemId = itemId, l.PayCode, l.Description, l.Units, l.Rate, l.Amount, l.SourceRef, l.SourceFileId }).ToList(), trx);
+            }
+
+            // Staff Claims: release those held by superseded non-finalized runs of this period, then mark the ones consumed now.
+            bool hasClaims = conn.ExecuteScalar<int>(@"SELECT COUNT(*)::int FROM information_schema.columns WHERE table_schema = current_schema()
+                AND table_name = 'claims_master' AND column_name = 'settled_payroll_run_id'", transaction: trx) > 0;
+            if (hasClaims)
+            {
+                const string stripTag = @"\s*\[(Settled in )?Payroll Run #[0-9]+[^\]]*\]";
+                string runStatusExpr = hasLifecycleCols ? "COALESCE(run_status, status, '')" : "COALESCE(status, '')";
+                conn.Execute($@"UPDATE claims_master
+                    SET settled_payroll_run_id = NULL,
+                        status = CASE WHEN COALESCE(is_approved, FALSE) = TRUE THEN 'Unpaid' ELSE 'Pending_Approval' END,
+                        remarks = BTRIM(REGEXP_REPLACE(COALESCE(remarks, ''), '{stripTag}', '', 'g')),
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE payroll_run_id IS NULL
+                      AND status NOT IN ('Paid', 'Rejected')
+                      AND settled_payroll_run_id IN (
+                          SELECT run_id FROM payroll_runs
+                          WHERE {where} AND run_id <> @RunId AND {runStatusExpr} <> 'Finalized')",
+                    new { request.Company, request.PayYear, request.PayMonth, request.RunType, RunId = runId }, trx);
+                if (consumedClaimIds.Count > 0)
+                {
+                    conn.Execute($@"UPDATE claims_master
+                        SET settled_payroll_run_id = @RunId,
+                            status = 'In_Payroll',
+                            remarks = BTRIM(REGEXP_REPLACE(COALESCE(remarks, ''), '{stripTag}', '', 'g') || ' ' || @Tag),
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE claim_id = ANY(@ClaimIds)
+                          AND payroll_run_id IS NULL
+                          AND status NOT IN ('Paid', 'Rejected')",
+                        new { RunId = runId, Tag = $"[Payroll Run #{runId} ({request.PayYear:0000}-{request.PayMonth:00})]", ClaimIds = consumedClaimIds.ToArray() }, trx);
+                }
             }
         });
 

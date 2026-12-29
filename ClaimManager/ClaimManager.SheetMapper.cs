@@ -199,8 +199,11 @@ internal static partial class SheetMapper
                     if (targetCol == 0) { targetCol = pvCol; targetHeader = HdrPvNo; }
                     string changedSummary = string.Join("; ", b.Diffs.Take(3).Select(x => $"{x.ColumnHeader} ('{x.ServerValue}' -> '{x.SheetValue}')"));
                     if (b.Diffs.Count > 3) changedSummary += $" (+{b.Diffs.Count - 3} more)";
-                    errors.Add(new ValidationIssue(ValidationSeverity.Error, sheet.DefaultSheetName, sheet.TableName, excelRow, targetCol, targetHeader,
-                        $"Already synced to SQL Accounting{pv}. Changed: {changedSummary}. Edit directly in SQL Accounting or click 'Load from System' to revert."));
+                    var origBl = ServerSyncCommands.TryGetBaselineClaim(c.ClaimId);
+                    string blockedMsg = ServerSyncCommands.IsClaimLockedByPayroll(origBl)
+                        ? $"Already settled in Finalized Payroll Run #{origBl!.SettledPayrollRunId}{(string.IsNullOrWhiteSpace(origBl.PvNo) ? "" : $" ({origBl.PvNo})")}. Changed: {changedSummary}. Void the run on 'Payroll Runs' first, or click 'Load from System' to revert."
+                        : $"Already synced to SQL Accounting{pv}. Changed: {changedSummary}. Edit directly in SQL Accounting or click 'Load from System' to revert.";
+                    errors.Add(new ValidationIssue(ValidationSeverity.Error, sheet.DefaultSheetName, sheet.TableName, excelRow, targetCol, targetHeader, blockedMsg));
                 }
             }
             // can_approve rules (EditNoApprove / ApproveOnly); may reset edited Approved rows to Pending before validation.
@@ -399,8 +402,16 @@ internal static partial class SheetMapper
                 return (flow + (Is(status, nameof(ClaimStatus.Paid)) ? " — Paid" : " — Still Owed"),
                     "Generated automatically when a Payroll Run was finalized. Set Status to 'Paid' with Payout Date and Payment Account once the money has left the company. Reverse it by voiding the run on the Payroll Runs sheet.");
             if (staffSheet && !Is(status, nameof(ClaimStatus.Rejected)))
+            {
+                if (Is(status, nameof(ClaimStatus.Paid)))
+                    return ("Staff Claim — Settled in Payroll",
+                        "Included in a Finalized Payroll Run. Amounts and dates are locked (Remarks and files can still be added). Void the payroll run on 'Payroll Runs' if you need to adjust or recalculate.");
+                if (Is(status, nameof(ClaimStatus.In_Payroll)))
+                    return ("Staff Claim — In Payroll (Pending Finalize)",
+                        "Picked up by an active Payroll Run (see Remarks for the Run #). Finalizing that run on 'Payroll Runs' will lock this claim and mark it Paid; if you edit this claim now, run 'Calculate Payroll' again so the payroll totals refresh.");
                 return ("Staff Claim (Deferred to Payroll)",
-                    "Approved staff claims are added to the staff's next payroll run (Payroll Pay Code). The cash outflow appears on Cash Out as the staff's net salary once that run is finalized.");
+                    "Approved staff claims are added to the staff's next payroll run (Payroll Pay Code). Late-approved claims automatically carry forward into the next open payroll run.");
+            }
 
             if (Is(status, nameof(ClaimStatus.Rejected)))
                 return ("Rejected", "Excluded from totals and Project Cost (kept for audit history; never deleted).");
@@ -460,7 +471,17 @@ internal static partial class SheetMapper
             // Payroll link fields are not sheet columns: always carried from the server baseline.
             c.PayrollRunId ??= bl.PayrollRunId;
             c.PayrollPayoutKey ??= bl.PayrollPayoutKey;
-            if (c.IsStaffClaim && string.IsNullOrWhiteSpace(c.PayingCompany)) c.PayingCompany = bl.PayingCompany;
+            c.SettledPayrollRunId ??= bl.SettledPayrollRunId;
+            if (!c.IsSettledInFinalizedPayroll) c.IsSettledInFinalizedPayroll = bl.IsSettledInFinalizedPayroll;
+            if (c.IsStaffClaim)
+            {
+                if (string.IsNullOrWhiteSpace(c.PayingCompany)) c.PayingCompany = bl.PayingCompany;
+                if (string.IsNullOrWhiteSpace(c.PvNo)) c.PvNo = bl.PvNo;
+                c.PayoutDate ??= bl.PayoutDate;
+                if (string.IsNullOrWhiteSpace(c.PaymentAccount)) c.PaymentAccount = bl.PaymentAccount;
+                if (string.IsNullOrWhiteSpace(c.PaymentMethodGl)) c.PaymentMethodGl = bl.PaymentMethodGl;
+                c.DueDate ??= bl.DueDate;
+            }
             if (IsInDirection(c.Direction))
             {
                 if (c.StaffId <= 0) c.StaffId = bl.StaffId;
@@ -742,7 +763,8 @@ internal static partial class SheetMapper
             }
             // 'Paid' is managed from SQL Accounting for supplier invoices / ERP rows; payroll payouts, direct expenses and
             // immediate petty cash may be marked Paid manually (track where the money left from and when).
-            if (c.Status == ClaimStatus.Paid)
+            // Staff Claims are marked Paid by payroll Finalize; they are validated in the Staff Claims block below.
+            if (c.Status == ClaimStatus.Paid && !c.IsStaffClaim)
             {
                 var paidBaseline = c.ClaimId > 0 ? ServerSyncCommands.TryGetBaselineClaim(c.ClaimId) : null;
                 bool alreadyPaid = paidBaseline?.Status == ClaimStatus.Paid || ServerSyncCommands.IsClaimSyncedToErp(c);
@@ -839,6 +861,13 @@ internal static partial class SheetMapper
                     AddIssue(ValidationSeverity.Error, HdrStaffId, "'Staff ID' is required.");
                 if (string.IsNullOrWhiteSpace(c.PayrollPayCode) && !Flagged("Payroll Pay Code"))
                     AddIssue(ValidationSeverity.Error, "Payroll Pay Code", "'Payroll Pay Code' is required on Staff Claims.");
+                var staffBl = c.ClaimId > 0 ? ServerSyncCommands.TryGetBaselineClaim(c.ClaimId) : null;
+                if (c.Status == ClaimStatus.Paid && staffBl?.Status != ClaimStatus.Paid && !c.IsSettledInFinalizedPayroll)
+                    AddIssue(ValidationSeverity.Error, HdrStatus,
+                        "Staff Claims are marked 'Paid' automatically when their Payroll Run is Finalized (for immediate payout, enter on 'Cash Out' instead).");
+                else if (c.Status == ClaimStatus.In_Payroll && staffBl?.Status != ClaimStatus.In_Payroll && c.SettledPayrollRunId is not > 0)
+                    AddIssue(ValidationSeverity.Error, HdrStatus,
+                        "Status 'In_Payroll' is set automatically when 'Calculate Payroll' picks up this claim.");
             }
             if (!string.IsNullOrWhiteSpace(c.ProjectId)
                 && string.Equals(ServerSyncCommands.ProjectStatusOf(c.ProjectId), "Pending_Approval", StringComparison.OrdinalIgnoreCase))
@@ -877,7 +906,7 @@ internal static partial class SheetMapper
                 }
             }
 
-            if (c.Status == ClaimStatus.Paid && (string.IsNullOrWhiteSpace(c.PvNo) || c.PayoutDate == null))
+            if (!isStaffSheet && c.Status == ClaimStatus.Paid && (string.IsNullOrWhiteSpace(c.PvNo) || c.PayoutDate == null))
                 AddIssue(ValidationSeverity.Warning, string.IsNullOrWhiteSpace(c.PvNo) ? HdrPvNo : HdrPayoutDate,
                     "Status is 'Paid' but 'PV No' / 'Payout Date' is empty.");
         }
@@ -959,6 +988,7 @@ internal static partial class SheetMapper
         List<ClaimRecord>? summarySource = null;
         object? wbObj = null;
         var syncedEdits = new List<string>();
+        var payrollLockedEdits = new List<string>();
         var syncedRows = new HashSet<int>();
         bool approvedSupplier = false, approvedPetty = false;
         try
@@ -1043,10 +1073,11 @@ internal static partial class SheetMapper
                     bool isSynced = (baseline != null && ServerSyncCommands.IsClaimSyncedToErp(baseline))
                         || string.Equals(source, ClaimSources.SqlAccounting, StringComparison.OrdinalIgnoreCase)
                         || ServerSyncCommands.IsPvSyncedInErp(pvNo);
-                    if (!isSynced) continue;
+                    bool isPayLocked = baseline != null && ServerSyncCommands.IsClaimLockedByPayroll(baseline);
+                    if (!isSynced && !isPayLocked) continue;
 
                     // Open AP_PI invoices: only ERP-owned columns are reverted; Status / Project / Remarks / Claim Type / GL Code stay editable; Approval is auto-set by SQL Accounting and locked.
-                    bool openAp = baseline != null && baseline.IsOpenErpInvoice && !ServerSyncCommands.IsPvSyncedInErp(baseline.PvNo);
+                    bool openAp = !isPayLocked && baseline != null && baseline.IsOpenErpInvoice && !ServerSyncCommands.IsPvSyncedInErp(baseline.PvNo);
                     if (openAp)
                     {
                         var editable = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -1058,7 +1089,10 @@ internal static partial class SheetMapper
                     string pv = !string.IsNullOrWhiteSpace(baseline?.PvNo) ? baseline!.PvNo.Trim() : pvNo;
                     string pvSuffix = pv.Length == 0 ? string.Empty
                         : pv.StartsWith("PV", StringComparison.OrdinalIgnoreCase) ? $" ({pv})" : $" (PV {pv})";
-                    syncedEdits.Add((claimId > 0 ? $"Claim {claimId}" : $"Row {grid.FirstRow + r - 1}") + pvSuffix);
+                    if (isPayLocked)
+                        payrollLockedEdits.Add((claimId > 0 ? $"Claim {claimId}" : $"Row {grid.FirstRow + r - 1}") + $" (Payroll Run #{baseline!.SettledPayrollRunId})");
+                    else
+                        syncedEdits.Add((claimId > 0 ? $"Claim {claimId}" : $"Row {grid.FirstRow + r - 1}") + pvSuffix);
 
                     if (baseline == null || isDuplicateId) continue;
                     void Put(string header, object? value)
@@ -1100,6 +1134,7 @@ internal static partial class SheetMapper
                     Put(HdrSource, TextVal(baseline.SubmittedVia));
                     Put(HdrFlowType, TextVal(baseline.FlowType));
                     Put(HdrDueDate, DateVal(baseline.DueDate));
+                    Put("Payroll Pay Code", TextVal(baseline.PayrollPayCode));
                 }
             }
 
@@ -1322,6 +1357,15 @@ internal static partial class SheetMapper
             IWin32Window? owner = ExcelOwnerWindow.TryCreate();
             if (owner != null) MessageBox.Show(owner, msg, Loc.T("claim.sync.alreadyTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
             else MessageBox.Show(msg, Loc.T("claim.sync.alreadyTitle"), MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+
+        if (payrollLockedEdits.Count > 0)
+        {
+            string plist = string.Join("\n", payrollLockedEdits.Take(15)) + (payrollLockedEdits.Count > 15 ? $"\n... and {payrollLockedEdits.Count - 15} more" : string.Empty);
+            string pmsg = $"These staff claims are already settled in a Finalized Payroll Run and cannot be edited (except Remarks and files):\n\n{plist}\n\nVoid the payroll run on 'Payroll Runs' first if changes are required.";
+            IWin32Window? powner = ExcelOwnerWindow.TryCreate();
+            if (powner != null) MessageBox.Show(powner, pmsg, "Settled in Payroll", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            else MessageBox.Show(pmsg, "Settled in Payroll", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
 
         // ClaimsOutTable / ClaimsInTable edits refresh the Claim Summary sheet (own frozen scope).
@@ -1622,6 +1666,7 @@ internal static partial class SheetMapper
             int dateCol = grid.Col(HdrReceiptDate), projCol = grid.Col(HdrProjectId), staffCol = grid.Col(HdrStaffId);
             int projNameCol = grid.Col(HdrProjectName);
             int companyCol = grid.Col(HdrCompany);
+            int remarksCol = grid.Col(HdrRemarks);
             int typeCol = grid.Col(HdrClaimType), amtCol = grid.Col(HdrAmount), recNoCol = grid.Col("Receipt / Inv No");
 
             // Existing Claim ID -> grid row; blank-ID data rows (in sheet order) with their signatures.
@@ -1712,6 +1757,7 @@ internal static partial class SheetMapper
                 if (statusCol > 0) grid.Set(r, statusCol, claim.Status.ToString());
                 if (pvCol > 0) grid.Set(r, pvCol, TextVal(claim.PvNo));
                 if (payoutCol > 0) grid.Set(r, payoutCol, DateVal(claim.PayoutDate));
+                if (remarksCol > 0 && grid.Text(r, remarksCol) != (claim.Remarks ?? string.Empty)) grid.Set(r, remarksCol, TextVal(claim.Remarks));
                 if (revByCol <= 0 && apprByCol > 0) grid.Set(r, apprByCol, TextVal(claim.ApprovedBy));
                 if (revAtCol <= 0 && apprDateCol > 0) grid.Set(r, apprDateCol, DateVal(claim.ApprovedDate));
                 if (srcCol > 0) grid.Set(r, srcCol, TextVal(claim.SubmittedVia));

@@ -78,6 +78,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_claims_master_payroll_payout_key
     ON claims_master (payroll_payout_key) WHERE payroll_payout_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ix_claims_master_payroll_run_id
     ON claims_master (payroll_run_id) WHERE payroll_run_id IS NOT NULL;
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS settled_payroll_run_id BIGINT NULL;
+CREATE INDEX IF NOT EXISTS ix_claims_master_settled_payroll_run_id
+    ON claims_master (settled_payroll_run_id) WHERE settled_payroll_run_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS lookup_sql_payment_accounts (
     gl_code          VARCHAR(40)  PRIMARY KEY,
     description      VARCHAR(160) NOT NULL DEFAULT '',

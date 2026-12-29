@@ -147,6 +147,8 @@ public sealed class PayrollRunLifecycleService(PostgreSqlService db)
             throw new InvalidOperationException("Payroll lifecycle schema migration has not been applied yet. Please run Core/Integration/Database/Schema/payroll_schema.sql.");
         try { db.ExecuteInTransaction((conn, trx) => EnsurePendingReviewConstraint(conn, trx)); }
         catch { /* best-effort upgrade */ }
+        try { db.ExecuteInTransaction((conn, trx) => EnsureSettledPayrollColumn(conn, trx)); }
+        catch { /* best-effort upgrade */ }
     }
 
     /// <summary>Idempotently upgrades the run_status CHECK constraint/default to include 'Pending Review' and backfills legacy rows.</summary>
@@ -326,6 +328,7 @@ public sealed class PayrollRunLifecycleService(PostgreSqlService db)
                 finalized_by = @Actor, finalized_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE run_id = @RunId", new { RunId = runId, Actor = actor }, trx);
             InsertAudit(conn, trx, runId, "FINALIZE", actor, reason?.Trim() ?? "", BuildSnapshotTotalsJson(run, PayrollRunStatuses.Finalized));
             GenerateCashOutObligations(conn, trx, run, actor);
+            MarkStaffClaimsFinalized(conn, trx, run);
             result = new PayrollLifecycleResult(runId, run.RunStatus, PayrollRunStatuses.Finalized, true, actor, DateTime.UtcNow);
         });
         return result!;
@@ -358,6 +361,27 @@ public sealed class PayrollRunLifecycleService(PostgreSqlService db)
                         review_reason = @VoidNote, updated_at = CURRENT_TIMESTAMP
                     WHERE payroll_run_id = @RunId AND status <> 'Paid'",
                     new { RunId = runId, VoidNote = $"Voided Payroll Run #{runId}: {reason.Trim()}" }, trx);
+
+                // Release Staff Claims consumed by this run (never Rejected) so they carry forward into the next run.
+                EnsureSettledPayrollColumn(conn, trx);
+                if (HasColumn(conn, trx, "claims_master", "settled_payroll_run_id"))
+                    conn.Execute(@"UPDATE claims_master
+                        SET settled_payroll_run_id = NULL,
+                            status = CASE WHEN COALESCE(is_approved, FALSE) = TRUE THEN 'Unpaid' ELSE 'Pending_Approval' END,
+                            payout_date = CASE WHEN pv_no LIKE 'PAY-%' THEN NULL ELSE payout_date END,
+                            pv_no = CASE WHEN pv_no LIKE 'PAY-%' THEN '' ELSE pv_no END,
+                            remarks = BTRIM(REGEXP_REPLACE(COALESCE(remarks, ''), '\s*\[(Settled in )?Payroll Run #[0-9]+[^\]]*\]', '', 'g')),
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE payroll_run_id IS NULL
+                          AND (
+                              settled_payroll_run_id = @RunId
+                              OR (settled_payroll_run_id IS NULL AND claim_id IN (
+                                  SELECT NULLIF(SUBSTRING(pil.source_ref FROM 7), '')::bigint
+                                  FROM payroll_item_lines pil
+                                  JOIN payroll_items pi ON pi.item_id = pil.item_id
+                                  WHERE pi.run_id = @RunId
+                                    AND pil.source_ref ~ '^CLAIM:[0-9]+$'))
+                          )", new { RunId = runId }, trx);
             }
 
             conn.Execute(@"UPDATE payroll_runs SET run_status = 'Voided', status = 'Void', is_locked = TRUE, voided_by = @Actor, voided_at = CURRENT_TIMESTAMP,
@@ -392,6 +416,47 @@ ON CONFLICT (payroll_payout_key) WHERE payroll_payout_key IS NOT NULL DO UPDATE 
     paying_company = EXCLUDED.paying_company, status = 'Unpaid', review_status = 'Approved', is_approved = TRUE,
     remarks = EXCLUDED.remarks, updated_at = CURRENT_TIMESTAMP
 WHERE claims_master.status <> 'Paid'";
+
+    /// <summary>Idempotently adds claims_master.settled_payroll_run_id (Staff Claims consumed by a payroll run). Only issues DDL when missing.</summary>
+    private static void EnsureSettledPayrollColumn(IDbConnection conn, IDbTransaction trx)
+    {
+        if (!HasTable(conn, trx, "claims_master") || HasColumn(conn, trx, "claims_master", "settled_payroll_run_id")) return;
+        conn.Execute(@"ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS settled_payroll_run_id BIGINT NULL;
+            CREATE INDEX IF NOT EXISTS ix_claims_master_settled_payroll_run_id
+                ON claims_master (settled_payroll_run_id) WHERE settled_payroll_run_id IS NOT NULL;", transaction: trx);
+    }
+
+    /// <summary>On Finalize: lock the Staff Claims consumed by this run (Paid + PAY ref + [Settled in Payroll Run #] tag).</summary>
+    private static void MarkStaffClaimsFinalized(IDbConnection conn, IDbTransaction trx, PayrollRunRecord run)
+    {
+        if (!HasTable(conn, trx, "claims_master") || !HasColumn(conn, trx, "claims_master", "settled_payroll_run_id")) return;
+        conn.Execute(@"UPDATE claims_master
+            SET settled_payroll_run_id = @RunId,
+                status = 'Paid',
+                pv_no = CASE WHEN COALESCE(TRIM(pv_no), '') = '' OR pv_no LIKE 'PAY-%' THEN @PayRef ELSE pv_no END,
+                payout_date = COALESCE(payout_date, @PeriodEnd),
+                remarks = BTRIM(REGEXP_REPLACE(COALESCE(remarks, ''), '\s*\[(Settled in )?Payroll Run #[0-9]+[^\]]*\]', '', 'g') || ' ' || @Tag),
+                updated_at = CURRENT_TIMESTAMP
+            WHERE payroll_run_id IS NULL
+              AND status <> 'Rejected'
+              AND (
+                  settled_payroll_run_id = @RunId
+                  OR claim_id IN (
+                      SELECT NULLIF(SUBSTRING(pil.source_ref FROM 7), '')::bigint
+                      FROM payroll_item_lines pil
+                      JOIN payroll_items pi ON pi.item_id = pil.item_id
+                      WHERE pi.run_id = @RunId
+                        AND pil.source_ref ~ '^CLAIM:[0-9]+$'
+                  )
+              )",
+            new
+            {
+                RunId = run.RunId,
+                PayRef = $"PAY-{run.PayYear:0000}{run.PayMonth:00}-R{run.RunId}",
+                PeriodEnd = run.PeriodEnd.Date,
+                Tag = $"[Settled in Payroll Run #{run.RunId} ({run.PayYear:0000}-{run.PayMonth:00})]"
+            }, trx);
+    }
 
     private static void GenerateCashOutObligations(IDbConnection conn, IDbTransaction trx, PayrollRunRecord run, string actor)
     {

@@ -92,6 +92,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_claims_master_payroll_payout_key
     ON claims_master (payroll_payout_key) WHERE payroll_payout_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ix_claims_master_payroll_run_id
     ON claims_master (payroll_run_id) WHERE payroll_run_id IS NOT NULL;
+ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS settled_payroll_run_id BIGINT NULL;
+CREATE INDEX IF NOT EXISTS ix_claims_master_settled_payroll_run_id
+    ON claims_master (settled_payroll_run_id) WHERE settled_payroll_run_id IS NOT NULL;
 ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS item_code VARCHAR(60) NULL;
 ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS tool_asset_code VARCHAR(60) NULL;
 ALTER TABLE claims_master ADD COLUMN IF NOT EXISTS qty NUMERIC(14,4) NULL;
@@ -473,8 +476,9 @@ LEFT JOIN lookup_sql_claim_types t ON t.gl_code = c.claim_type_code";
         Db.ExecuteInTransaction((conn, trans) =>
         {
             EnsureClaimSchemaAndSequences(conn, trans);
+            var finalizedRuns = FetchFinalizedPayrollRunIds(conn, trans);
             list = conn.Query(SqlClaimSelect + " WHERE c.status <> 'Settled' ORDER BY (CASE WHEN c.receipt_date IS NULL THEN 0 WHEN c.submitted_via = 'SKSB App' AND c.status = 'Pending_Approval' THEN 1 ELSE 2 END), c.receipt_date DESC NULLS FIRST, c.claim_id DESC;", transaction: trans)
-                .Select(r => MapClaimRow((object)r, vehicleGl))
+                .Select(r => MapClaimRow((object)r, vehicleGl, finalizedRuns))
                 .ToList();
             AttachFileLinks(conn, trans, list, (long[]?)null);
         });
@@ -585,7 +589,25 @@ ORDER BY c.receipt_date DESC, c.claim_id DESC;", transaction: trans)
         }
     }
 
-    private static ClaimRecord MapClaimRow(object row, IReadOnlyList<VehicleGlAccountRecord> vehicleGl)
+    /// <summary>Finalized payroll run ids; empty when payroll tables do not exist yet.</summary>
+    private static HashSet<long> FetchFinalizedPayrollRunIds(IDbConnection conn, IDbTransaction trans)
+    {
+        try
+        {
+            // Probe columns first: a failing statement would abort the surrounding PostgreSQL transaction.
+            var cols = conn.Query<string>(
+                "SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'payroll_runs' AND column_name IN ('run_id', 'run_status', 'status');",
+                transaction: trans).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (!cols.Contains("run_id")) return new HashSet<long>();
+            string statusExpr = cols.Contains("run_status") && cols.Contains("status") ? "COALESCE(run_status, status, '')"
+                : cols.Contains("run_status") ? "COALESCE(run_status, '')"
+                : cols.Contains("status") ? "COALESCE(status, '')" : "''";
+            return conn.Query<long>($"SELECT run_id FROM payroll_runs WHERE {statusExpr} = 'Finalized';", transaction: trans).ToHashSet();
+        }
+        catch { return new HashSet<long>(); }
+    }
+
+    private static ClaimRecord MapClaimRow(object row, IReadOnlyList<VehicleGlAccountRecord> vehicleGl, IReadOnlySet<long>? finalizedPayrollRunIds = null)
     {
         string code = ServerSyncHelper.ColumnText(row, "claim_type_code").Trim();
         string typeDesc = ServerSyncHelper.ColumnText(row, "claim_type_description").Trim();
@@ -635,8 +657,12 @@ ORDER BY c.receipt_date DESC, c.claim_id DESC;", transaction: trans)
             PayrollPayCode = ServerSyncHelper.ColumnText(row, "payroll_pay_code").Trim().ToUpperInvariant(),
             PayingCompany = ServerSyncHelper.ColumnText(row, "paying_company").Trim(),
             PayrollRunId = ReadReceiptFileId(ServerSyncHelper.Col(row, "payroll_run_id")),
-            PayrollPayoutKey = ServerSyncHelper.ColumnText(row, "payroll_payout_key").Trim() is { Length: > 0 } pk ? pk : null
+            PayrollPayoutKey = ServerSyncHelper.ColumnText(row, "payroll_payout_key").Trim() is { Length: > 0 } pk ? pk : null,
+            SettledPayrollRunId = ReadReceiptFileId(ServerSyncHelper.Col(row, "settled_payroll_run_id"))
         };
+        claim.IsSettledInFinalizedPayroll = claim.SettledPayrollRunId is > 0
+            && finalizedPayrollRunIds != null
+            && finalizedPayrollRunIds.Contains(claim.SettledPayrollRunId.Value);
         // Telegram / AI receipt uploads of staff expenses land on "Staff Claims" for month-end payroll.
         string rawSubmittedVia = ServerSyncHelper.ColumnText(row, "submitted_via").Trim();
         string rawFlow = ServerSyncHelper.ColumnText(row, "flow_type").Trim();
@@ -682,11 +708,11 @@ ORDER BY c.receipt_date DESC, c.claim_id DESC;", transaction: trans)
 INSERT INTO claims_master (claim_id, receipt_date, project_id, sql_account_project_code, staff_id, other_staffs, claim_type_code, vehicle_plate,
     resolved_gl_code, description, vendor_name, receipt_no, amount, tax_code, tax_amount, status, pv_no, payout_date,
     remarks, receipt_file_id, receipt_file_name, is_approved, approved_by, approved_date, review_status, review_reason, reviewed_by, reviewed_at, submitted_via,
-    direction, flow_type, due_date, erp_source_table, company_code, payment_method_gl, payroll_pay_code, item_code, tool_asset_code, qty, location_code, paying_company, payroll_run_id, payroll_payout_key, created_at, updated_at)
+    direction, flow_type, due_date, erp_source_table, company_code, payment_method_gl, payroll_pay_code, item_code, tool_asset_code, qty, location_code, paying_company, payroll_run_id, payroll_payout_key, settled_payroll_run_id, created_at, updated_at)
 VALUES (@ClaimId, @ReceiptDate, @ProjectId, @SqlAccountProjectCode, @StaffId, @OtherStaffs, @ClaimTypeCode, @VehiclePlate,
     @ResolvedGlCode, @Description, @VendorName, @ReceiptNo, @Amount, @TaxCode, @TaxAmount, @Status, @PvNo, @PayoutDate,
     @Remarks, @ReceiptFileId, @ReceiptFileName, @IsApproved, @ApprovedBy, @ApprovedDate, @ReviewStatus, @ReviewReason, @ReviewedBy, @ReviewedAt, @SubmittedVia,
-    @Direction, @FlowType, @DueDate, @ErpSourceTable, @CompanyCode, @PaymentMethodGl, @PayrollPayCode, @ItemCode, @ToolAssetCode, @Qty, @LocationCode, @PayingCompany, @PayrollRunId, @PayrollPayoutKey, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)";
+    @Direction, @FlowType, @DueDate, @ErpSourceTable, @CompanyCode, @PaymentMethodGl, @PayrollPayCode, @ItemCode, @ToolAssetCode, @Qty, @LocationCode, @PayingCompany, @PayrollRunId, @PayrollPayoutKey, @SettledPayrollRunId, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)";
 
     private const string SqlClaimSetColumns = @"
     receipt_date     = @ReceiptDate,
@@ -725,6 +751,7 @@ VALUES (@ClaimId, @ReceiptDate, @ProjectId, @SqlAccountProjectCode, @StaffId, @O
     due_date         = @DueDate,
     paying_company   = @PayingCompany,
     -- payroll_run_id / payroll_payout_key are generated by payroll finalize and preserved on update.
+    -- settled_payroll_run_id is managed by payroll calculate/finalize/void and preserved on update.
     -- submitted_via / erp_source_table / company_code are creation-time facts (set on INSERT only; sheet rows do not carry them).
     -- Receipt file is attached via UpdateClaimReceiptFile; a row without one (sheet / offline snapshot) never clears it.
     receipt_file_id   = COALESCE(@ReceiptFileId, claims_master.receipt_file_id),
@@ -805,6 +832,7 @@ WHERE claim_id = @ClaimId
             PayingCompany = Truncate(RowDelta.Norm(c.PayingCompany), 120),
             PayrollRunId = c.PayrollRunId is > 0 ? c.PayrollRunId : null,
             PayrollPayoutKey = string.IsNullOrWhiteSpace(c.PayrollPayoutKey) ? null : Truncate(c.PayrollPayoutKey.Trim(), 64),
+            SettledPayrollRunId = c.SettledPayrollRunId is > 0 ? c.SettledPayrollRunId : null,
             ExpectedUpdatedAt = expectedUpdatedAt
         };
     }
@@ -961,7 +989,7 @@ WHERE claim_id = @ClaimId
             void AddClaimConflict(ClaimRecord c, string what, DateTime? expected)
             {
                 var serverRow = conn.QueryFirstOrDefault(SqlClaimSelect + " WHERE c.claim_id = @ClaimId;", new { c.ClaimId }, trans);
-                ClaimRecord? server = serverRow == null ? null : MapClaimRow((object)serverRow, vehicleGl);
+                ClaimRecord? server = serverRow == null ? null : MapClaimRow((object)serverRow, vehicleGl, FetchFinalizedPayrollRunIds(conn, trans));
                 string key = c.ClaimId.ToString(CultureInfo.InvariantCulture);
                 conflicts.Add(new ConcurrencyConflict(ClaimsTableName, $"Claim {key}",
                     $"Claim {key} {what}",
@@ -1023,6 +1051,26 @@ WHERE claim_id = @ClaimId
 
             if (conflicts.Count > 0) throw new ConcurrencyConflictException(conflicts);
 
+            // d2. Payroll Payout transfer date/status flows back to the Staff Claims settled by that run.
+            foreach (var item in delta.Modified)
+            {
+                var c = item.Record;
+                if (c.PayrollRunId is > 0 && c.StaffId > 0
+                    && string.Equals(c.FlowType, ClaimFlowTypes.PayrollPayout, StringComparison.OrdinalIgnoreCase)
+                    && c.Status == ClaimStatus.Paid && c.PayoutDate.HasValue)
+                {
+                    int affected = conn.Execute(@"
+UPDATE claims_master
+SET payout_date = @PayoutDate, status = 'Paid', updated_at = CURRENT_TIMESTAMP
+WHERE settled_payroll_run_id = @RunId
+  AND staff_id = @StaffId
+  AND payroll_run_id IS NULL
+  AND (payout_date IS DISTINCT FROM @PayoutDate OR status <> 'Paid');",
+                        new { PayoutDate = ToDbDateN(ValidExpiry(c.PayoutDate)), RunId = c.PayrollRunId.Value, c.StaffId }, trans);
+                    if (affected > 0) canSurgical = false;
+                }
+            }
+
             // e. Surgical fast path: nobody else inserted / deleted / updated claims since the last load.
             if (!canSurgical) return;
             long[] touchedIdsArray = touchedIds.ToArray();
@@ -1038,9 +1086,10 @@ WHERE claim_id = @ClaimId
             var rows = new List<ClaimRecord>();
             if (touchedIdsArray.Length > 0)
             {
+                var finalizedRuns = FetchFinalizedPayrollRunIds(conn, trans);
                 rows = conn.Query(SqlClaimSelect + " WHERE c.claim_id = ANY(@Ids) ORDER BY c.receipt_date DESC, c.claim_id DESC;",
                         new { Ids = touchedIdsArray }, trans)
-                    .Select(r => MapClaimRow((object)r, vehicleGl))
+                    .Select(r => MapClaimRow((object)r, vehicleGl, finalizedRuns))
                     .ToList();
                 AttachFileLinks(conn, trans, rows, touchedIdsArray);
             }
@@ -1198,7 +1247,7 @@ LEFT JOIN LATERAL (SELECT file_id, file_name FROM claim_files WHERE claim_id = k
 WHERE c.claim_id = k.claim_id;", new { ClaimId = claimId }, trans);
             var row = conn.QueryFirstOrDefault(SqlClaimSelect + " WHERE c.claim_id = @ClaimId;", new { ClaimId = claimId }, trans);
             if (row == null) return;
-            var claim = MapClaimRow((object)row, vehicleGl);
+            var claim = MapClaimRow((object)row, vehicleGl, FetchFinalizedPayrollRunIds(conn, trans));
             AttachFileLinks(conn, trans, new List<ClaimRecord> { claim }, claimId);
             fresh = claim;
         });
@@ -1284,8 +1333,9 @@ RETURNING claim_id;",
             }
             long[] updatedIds = updated.ToArray();
             if (updatedIds.Length == 0) return;
+            var finalizedRuns = FetchFinalizedPayrollRunIds(conn, trans);
             rows = conn.Query(SqlClaimSelect + " WHERE c.claim_id = ANY(@Ids) ORDER BY c.receipt_date, c.claim_id;", new { Ids = updatedIds }, trans)
-                .Select(r => MapClaimRow((object)r, vehicleGl))
+                .Select(r => MapClaimRow((object)r, vehicleGl, finalizedRuns))
                 .ToList();
             LinkStoredPaymentVouchers(conn, trans);
             AttachFileLinks(conn, trans, rows, updatedIds);

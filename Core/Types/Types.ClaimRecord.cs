@@ -12,6 +12,7 @@ public enum ClaimStatus
     Draft,
     Pending_Approval,
     Unpaid,
+    In_Payroll,
     Approved,
     Paid,
     Rejected,
@@ -314,7 +315,7 @@ public record ClaimRecord : IReviewableRow
     [ExcelColumn("Status", isRequired: true)]
     [ColumnRule("ClaimOutStatusList", IsRequired = true, TableName = "ClaimsOutTable")]
     [ColumnRule("ClaimInStatusList", IsRequired = true, TableName = "ClaimsInTable")]
-    [ColumnRule("ClaimOutStatusList", IsRequired = true, TableName = "StaffClaimsTable")]
+    [ColumnRule("StaffClaimStatusList", IsRequired = true, TableName = "StaffClaimsTable")]
     [ColumnRule("ClaimStatusList", IsRequired = true)]
     [ColumnDefault(DefaultKind.Literal, literalValue: "Pending_Approval")]
     public ClaimStatus Status { get; set; } = ClaimStatus.Pending_Approval;
@@ -346,6 +347,10 @@ public record ClaimRecord : IReviewableRow
 
     [JsonIgnore]
     public string? PayrollPayoutKey { get; set; }
+
+    public long? SettledPayrollRunId { get; set; }
+
+    public bool IsSettledInFinalizedPayroll { get; set; }
 
     [JsonIgnore]
     public bool IsPayrollObligation =>

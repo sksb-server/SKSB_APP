@@ -44,7 +44,7 @@ internal static partial class SheetMapper
     private const string StatusAllActive = "All (excl. Rejected)";
     private const string StatusUnpaid = "Unpaid (Draft + Approved)";
     private static readonly string[] StatusOptions =
-        { StatusAllActive, StatusUnpaid, nameof(ClaimStatus.Draft), nameof(ClaimStatus.Pending_Approval), nameof(ClaimStatus.Unpaid), nameof(ClaimStatus.Approved), nameof(ClaimStatus.Paid), nameof(ClaimStatus.Rejected), nameof(ClaimStatus.Receivable) };
+        { StatusAllActive, StatusUnpaid, nameof(ClaimStatus.Draft), nameof(ClaimStatus.Pending_Approval), nameof(ClaimStatus.Unpaid), nameof(ClaimStatus.In_Payroll), nameof(ClaimStatus.Approved), nameof(ClaimStatus.Paid), nameof(ClaimStatus.Rejected), nameof(ClaimStatus.Receivable) };
 
     private const string ScopeAll = "All Cashflow (Out + In)";
     private const string ScopeCashOut = "Cash Out";
@@ -782,7 +782,7 @@ internal static partial class SheetMapper
         try
         {
             ws.Range[KpiApprovedTotalCell].Value2 = (double)Sum(scoped.Where(c =>
-                c.Status is ClaimStatus.Unpaid or ClaimStatus.Receivable
+                c.Status is ClaimStatus.Unpaid or ClaimStatus.In_Payroll or ClaimStatus.Receivable
                 || (c.ReviewStatus == ReviewStatus.Approved && c.Status is not (ClaimStatus.Paid or ClaimStatus.Settled or ClaimStatus.Rejected))));
         }
         catch { }
@@ -798,7 +798,7 @@ internal static partial class SheetMapper
         if (statusFilter.Length == 0 || string.Equals(statusFilter, StatusAllActive, StringComparison.OrdinalIgnoreCase))
             return c.Status != ClaimStatus.Rejected;
         if (string.Equals(statusFilter, StatusUnpaid, StringComparison.OrdinalIgnoreCase))
-            return c.Status is ClaimStatus.Draft or ClaimStatus.Pending_Approval or ClaimStatus.Unpaid or ClaimStatus.Approved;
+            return c.Status is ClaimStatus.Draft or ClaimStatus.Pending_Approval or ClaimStatus.Unpaid or ClaimStatus.In_Payroll or ClaimStatus.Approved;
         if (string.Equals(statusFilter, nameof(ClaimStatus.Approved), StringComparison.OrdinalIgnoreCase))
             return (c.ReviewStatus == ReviewStatus.Approved || c.Status == ClaimStatus.Approved) && c.ReviewStatus != ReviewStatus.Rejected && c.Status is not (ClaimStatus.Paid or ClaimStatus.Rejected);
         return Enum.TryParse<ClaimStatus>(statusFilter, ignoreCase: true, out var s) ? c.Status == s : c.Status != ClaimStatus.Rejected;

@@ -104,6 +104,10 @@ internal static class ServerSyncCommands
     internal static bool IsClaimSyncedToErp(ClaimRecord c) =>
         c != null && ((c.IsFromSqlAccounting && !c.IsOpenErpInvoice) || IsPvSyncedInErp(c.PvNo));
 
+    /// <summary>Staff claims already settled in a Finalized payroll run (locked except Remarks / files).</summary>
+    internal static bool IsClaimLockedByPayroll(ClaimRecord? c) =>
+        c != null && c.IsStaffClaim && c.SettledPayrollRunId is > 0 && c.IsSettledInFinalizedPayroll;
+
     internal static bool IsOpenApInvoice(ClaimRecord c) =>
         c != null && string.Equals(c.ErpSourceTable, ClaimErpSources.ApPi, StringComparison.OrdinalIgnoreCase);
 
@@ -629,10 +633,20 @@ internal static class ServerSyncCommands
 
             if (blocked.Count > 0)
             {
-                string list = string.Join("\n", blocked.Take(10).Select(b => $"• Claim {b.Record.ClaimId.ToString(CultureInfo.InvariantCulture)}{FormatPvSuffix(b.Record.PvNo)} — {string.Join(", ", b.Diffs.Select(x => x.ColumnHeader))}"));
+                bool isPayLocked = blocked.Any(b => IsClaimLockedByPayroll(TryGetBaselineClaim(b.Record.ClaimId)));
+                string list = string.Join("\n", blocked.Take(10).Select(b =>
+                {
+                    var orig = TryGetBaselineClaim(b.Record.ClaimId);
+                    string idText = b.Record.ClaimId.ToString(CultureInfo.InvariantCulture);
+                    string tag = IsClaimLockedByPayroll(orig) ? $" (Payroll Run #{orig!.SettledPayrollRunId})" : FormatPvSuffix(b.Record.PvNo);
+                    return $"• Claim {idText}{tag} — {string.Join(", ", b.Diffs.Select(x => x.ColumnHeader))}";
+                }));
                 if (blocked.Count > 10) list += $"\n... and {blocked.Count - 10} more";
-                setError($"Cannot save edits to {blocked.Count} claim(s) already synced to SQL Accounting:\n\n{list}\n\n" +
-                         "Edit these records directly in SQL Accounting instead (or click 'Load from System' to revert your sheet changes).");
+                setError(isPayLocked
+                    ? $"Cannot save edits to {blocked.Count} claim(s) locked by a Finalized Payroll Run (or synced to SQL Accounting):\n\n{list}\n\n" +
+                      "Void the payroll run on 'Payroll Runs' first (staff claims), or edit ERP-synced records directly in SQL Accounting. You can also click 'Load from System' to revert your sheet changes."
+                    : $"Cannot save edits to {blocked.Count} claim(s) already synced to SQL Accounting:\n\n{list}\n\n" +
+                      "Edit these records directly in SQL Accounting instead (or click 'Load from System' to revert your sheet changes).");
                 return false;
             }
 
@@ -823,6 +837,15 @@ _lastSaveOutcome = new SaveOutcome(null, touched, false);
                     var c = m.Record;
                     if (!origs.TryGetValue(c.ClaimId, out var orig)) continue;
                     if (IsClaimSyncedToErp(orig))
+                    {
+                        var diffs = DiffNonRemarksFields(orig, c);
+                        if (diffs.Count > 0)
+                        {
+                            LogBlocked(c, diffs);
+                            blocked.Add(new BlockedSyncedEdit(c, diffs));
+                        }
+                    }
+                    else if (IsClaimLockedByPayroll(orig))
                     {
                         var diffs = DiffNonRemarksFields(orig, c);
                         if (diffs.Count > 0)
@@ -1114,8 +1137,13 @@ _lastSaveOutcome = new SaveOutcome(null, touched, false);
             DataList.SyncValues("ClaimFlowTypeList", ClaimFlowTypes.All.Where(c => c.Length > 0).ToList());
             DataList.SyncValues("ClaimStatusList", new List<string>
             {
-                nameof(ClaimStatus.Draft), nameof(ClaimStatus.Pending_Approval), nameof(ClaimStatus.Unpaid), nameof(ClaimStatus.Approved), nameof(ClaimStatus.Paid),
+                nameof(ClaimStatus.Draft), nameof(ClaimStatus.Pending_Approval), nameof(ClaimStatus.Unpaid), nameof(ClaimStatus.In_Payroll), nameof(ClaimStatus.Approved), nameof(ClaimStatus.Paid),
                 nameof(ClaimStatus.Rejected), nameof(ClaimStatus.Receivable)
+            });
+            DataList.SyncValues("StaffClaimStatusList", new List<string>
+            {
+                nameof(ClaimStatus.Draft), nameof(ClaimStatus.Pending_Approval), nameof(ClaimStatus.Unpaid),
+                nameof(ClaimStatus.In_Payroll), nameof(ClaimStatus.Paid), nameof(ClaimStatus.Rejected)
             });
             // Per-sheet lists: "Claims Out" (ClaimsOutTable) / "Claims In" (ClaimsInTable).
             DataList.SyncValues("ClaimOutFlowTypeList", ClaimFlowTypes.OutTypes.ToList());

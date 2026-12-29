@@ -314,13 +314,24 @@ internal static partial class SheetMapper
             object? wb = xlApp.ActiveWorkbook;
             if (wb != null)
             {
-                PopulatePayrollRunsTable(wb);
+                try
+                {
+                    // Refreshes claims + baseline (also repopulates Payroll Runs) so Staff Claims show In_Payroll and the run tag in Remarks.
+                    var freshClaims = ServerSyncCommands.FetchClaimRecords();
+                    PopulateWorksheet(freshClaims);
+                }
+                catch (Exception rx)
+                {
+                    AppLogger.Warn($"[ClaimManager] Post-calculate claims refresh failed, refreshing Payroll Runs only: {rx.Message}");
+                    PopulatePayrollRunsTable(wb);
+                }
                 SelectPayrollRun(wb, summary.RunId);
             }
 
             MessageBox.Show(
                 $"Payroll run #{summary.RunId} (Pending Review) calculated for {summary.Company} {summary.PayYear:0000}-{summary.PayMonth:00}: {summary.Headcount} staff, net RM {summary.TotalNet:N2}." +
                 (summary.Warnings.Count > 0 ? $"\n\n{summary.Warnings.Count} warning(s) — review the payslip items before approving." : string.Empty) +
+                "\n\nApproved staff claims included in this run are now marked 'In_Payroll' on Staff Claims." +
                 "\n\nReview it on the Payroll Runs sheet, change 'Run Status' to Approved / Finalized, then press Save (Ctrl+S).",
                 title, MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
