@@ -246,7 +246,9 @@ public sealed class BugReportInboxDialog : Form
         DataGridViewTextBoxColumn Col(string name, string header, DataGridViewAutoSizeColumnMode mode)
             => new() { Name = name, HeaderText = header, AutoSizeMode = mode, SortMode = DataGridViewColumnSortMode.NotSortable };
 
-        grid.Columns.Add(Col("colId", "#", DataGridViewAutoSizeColumnMode.AllCells));
+        var idCol = Col("colId", "#", DataGridViewAutoSizeColumnMode.AllCells);
+        idCol.MinimumWidth = 92; // room for bold group headers like "▸ #205 ×4"
+        grid.Columns.Add(idCol);
         grid.Columns.Add(Col("colAutoFix", "Auto-Fix", DataGridViewAutoSizeColumnMode.AllCells));
         var title = Col("colTitle", "Title", DataGridViewAutoSizeColumnMode.Fill);
         title.MinimumWidth = 180;
@@ -812,6 +814,20 @@ public sealed class BugReportInboxDialog : Form
         _btnViewDiff.Enabled = !_busy && validBranch;
         _btnMergeFix.Enabled = !_busy && validBranch && drafted;
         _btnRejectFix.Enabled = !_busy && validBranch && drafted;
+
+        // FlatStyle.Flat keeps BackColor when disabled, so grey the buttons out explicitly.
+        if (_btnMergeFix.Enabled)
+        {
+            _btnMergeFix.BackColor = Indigo600;
+            _btnMergeFix.ForeColor = Color.White;
+        }
+        else
+        {
+            _btnMergeFix.BackColor = Slate200;
+            _btnMergeFix.ForeColor = Slate500;
+        }
+        _btnViewDiff.ForeColor = _btnViewDiff.Enabled ? Slate800 : Slate500;
+        _btnRejectFix.ForeColor = _btnRejectFix.Enabled ? RedRejected : Slate500;
     }
 
     private async Task UpdatePreviewAsync()

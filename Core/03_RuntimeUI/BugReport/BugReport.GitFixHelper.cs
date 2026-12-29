@@ -15,7 +15,11 @@ internal static class BugReportGitFixHelper
 
     public static bool IsValidBranch(string? branch) => !string.IsNullOrEmpty(branch) && BranchPattern.IsMatch(branch);
 
-    /// <summary>Walks up from the app / working directory looking for a <c>.git</c> entry; null if none.</summary>
+    /// <summary>
+    /// Walks up from the app / working directory looking for a <c>.git</c> entry. Falls back to
+    /// <c>SKSB_REPO_ROOT</c> and <c>~/Documents/Codes/SKSB_App</c> (when running from %LOCALAPPDATA%\AddIns);
+    /// a fallback is accepted only if it has <c>.git</c> and <c>SKSB_App.slnx</c>. Null if none.
+    /// </summary>
     public static string? FindRepoRoot()
     {
         foreach (string start in new[] { AppContext.BaseDirectory, Environment.CurrentDirectory })
@@ -29,6 +33,27 @@ internal static class BugReportGitFixHelper
                     if (Directory.Exists(git) || File.Exists(git)) return dir.FullName;
                     dir = dir.Parent;
                 }
+            }
+            catch { }
+        }
+
+        string? userProfile = null;
+        try { userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile); } catch { }
+
+        string?[] fallbacks =
+        {
+            Environment.GetEnvironmentVariable("SKSB_REPO_ROOT"),
+            string.IsNullOrWhiteSpace(userProfile) ? null : Path.Combine(userProfile, "Documents", "Codes", "SKSB_App")
+        };
+        foreach (string? candidate in fallbacks)
+        {
+            if (string.IsNullOrWhiteSpace(candidate)) continue;
+            try
+            {
+                string root = Path.GetFullPath(candidate.Trim());
+                if (!Directory.Exists(root)) continue;
+                bool hasGit = Directory.Exists(Path.Combine(root, ".git")) || File.Exists(Path.Combine(root, ".git"));
+                if (hasGit && File.Exists(Path.Combine(root, "SKSB_App.slnx"))) return root;
             }
             catch { }
         }
