@@ -833,9 +833,10 @@ public sealed class BugReportInboxDialog : Form
         _btnRejectFix.ForeColor = _btnRejectFix.Enabled ? RedRejected : Slate500;
 
         var evalSrc = EvaluateTarget();
-        _btnEvaluate.Enabled = !_busy && evalSrc != null
-            && evalSrc.Status != BugReportStatus.Resolved && evalSrc.Status != BugReportStatus.Closed
-            && (string.IsNullOrEmpty(evalSrc.AutoFixStatus) || evalSrc.AutoFixStatus == BugReportAutoFixStatus.Skipped);
+        bool canEval = evalSrc != null && evalSrc.Status != BugReportStatus.Resolved && evalSrc.Status != BugReportStatus.Closed;
+        bool isReeval = evalSrc != null && !string.IsNullOrEmpty(evalSrc.AutoFixStatus);
+        _btnEvaluate.Enabled = !_busy && canEval;
+        if (!_busy) _btnEvaluate.Text = isReeval ? "Re-evaluate" : "Evaluate Now";
         _btnEvaluate.ForeColor = _btnEvaluate.Enabled ? Indigo600 : Slate500;
     }
 
@@ -846,16 +847,23 @@ public sealed class BugReportInboxDialog : Form
     {
         var src = EvaluateTarget();
         if (src == null || _busy) return;
-        var answer = MessageBox.Show(this,
-            $"Run auto-debugger on #{src.BugId} on sksb-server?\n\nThis may take 1-2 minutes if Claude drafts a fix branch.",
-            "Evaluate Now", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1);
+        bool isReeval = !string.IsNullOrEmpty(src.AutoFixStatus);
+        string actionTitle = isReeval ? "Re-evaluate" : "Evaluate Now";
+        string confirmText = $"Run auto-debugger on #{src.BugId} on sksb-server?\n\nThis may take 1-2 minutes if Claude drafts a fix branch.";
+        if (isReeval && src.AutoFixStatus == BugReportAutoFixStatus.Drafted && BugReportGitFixHelper.IsValidBranch(src.FixBranch))
+        {
+            confirmText += "\n\nNote: An existing fix branch is still on origin (" + src.FixBranch
+                + "). The server watcher skips bugs while that branch exists — reject/delete it first if you want a fresh branch.";
+        }
+        var answer = MessageBox.Show(this, confirmText,
+            actionTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1);
         if (answer != DialogResult.Yes) return;
 
         long reselect = src.BugId;
         bool ok;
         string message;
-        SetBusy(true, "Evaluating bug on sksb-server...");
-        _btnEvaluate.Text = "Evaluating...";
+        SetBusy(true, isReeval ? "Re-evaluating bug on sksb-server..." : "Evaluating bug on sksb-server...");
+        _btnEvaluate.Text = isReeval ? "Re-evaluating..." : "Evaluating...";
         try
         {
             (ok, message) = await Task.Run(() => BugReportGitFixHelper.EvaluateBugAsync(reselect));
@@ -866,12 +874,11 @@ public sealed class BugReportInboxDialog : Form
         }
         finally
         {
-            _btnEvaluate.Text = "Evaluate Now";
             SetBusy(false, null);
             UpdateAutoFixButtons();
         }
 
-        MessageBox.Show(this, message, "Evaluate Now", MessageBoxButtons.OK,
+        MessageBox.Show(this, message, actionTitle, MessageBoxButtons.OK,
             ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
         _current = null;
         _currentGroup = null;
