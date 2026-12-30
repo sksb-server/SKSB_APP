@@ -21,6 +21,13 @@
   "module.claim.desc": "Klaim kas kecil dengan impor kuitansi AI & sinkronisasi PV SQL Accounting, serta pembayaran mingguan",
   "module.inventory.name": "Manajer Inventaris",
   "module.inventory.desc": "Item, lokasi, buku besar stok, alat dilacak individu & biaya pemakaian mesin",
+  "module.finance.name": "Manajer Keuangan (Pratinjau)",
+  "module.finance.desc": "Pratinjau operasional harian: Ringkasan, Buku Kas, Faktur (AR), Tagihan (AP) & Rekonsiliasi Bank",
+  "module.ledger.name": "Manajer Buku Besar (Pratinjau)",
+  "module.ledger.desc": "Pratinjau GL & kepatuhan: Ringkasan, Jurnal Umum, Bagan Akun, Laporan & Periode",
+  "portal.preview.title": "Segera Hadir — {0}",
+  "portal.preview.finance.body": "Manajer Keuangan adalah modul operasional harian yang akan datang.\n\nLembar: Ringkasan, Buku Kas, Faktur (AR), Tagihan (AP), Rekonsiliasi Bank (tersembunyi: Lookups, Data).\n\nDirencanakan sebelum peralihan akuntansi pada 2027-04-01. Saat ini, sinkronisasi voucher harian masih berjalan melalui SQL Accounting & Manajer Klaim.",
+  "portal.preview.ledger.body": "Manajer Buku Besar adalah modul buku besar & kepatuhan yang akan datang.\n\nLembar: Ringkasan, Jurnal Umum, Bagan Akun, Laporan, Pengaturan & Periode (tersembunyi: Lookups, Data).\n\nDirencanakan sebelum peralihan akuntansi pada 2027-04-01. Saat ini, pembukuan statutori masih berjalan di SQL Accounting.",
 
   "portal.title": "Portal Operasional SKSB - v{0}",
   "portal.titleDebug": "Portal Operasional SKSB (Debug) - v{0}",

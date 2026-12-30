@@ -1092,6 +1092,19 @@ public class PortalForm : Form
             Color.FromArgb(0x8A, 0x99, 0x5B), // Paper Dark 2 - Dark Olive
             () => LaunchModule(ModuleRegistry.InventoryManager, ManagerKeys.Inventory), ManagerKeys.Inventory);
 
+        // Preview-only shells for the future accounting managers (not in ModuleRegistry/Router yet).
+        var btnFinance = CreateModuleButton(
+            () => Loc.T("module.finance.name"),
+            () => Loc.T("module.finance.desc"),
+            Color.FromArgb(0x6E, 0x9E, 0x8F), // Muted sage-teal
+            () => LaunchPreviewModule(ModuleRegistry.FinanceManager, "portal.preview.finance.body", "module.finance.name"), PreviewFinanceKey);
+
+        var btnLedger = CreateModuleButton(
+            () => Loc.T("module.ledger.name"),
+            () => Loc.T("module.ledger.desc"),
+            Color.FromArgb(0x7A, 0x88, 0xA8), // Muted slate-blue
+            () => LaunchPreviewModule(ModuleRegistry.LedgerManager, "portal.preview.ledger.body", "module.ledger.name"), PreviewLedgerKey);
+
         // Utility action row: bug reporting (+ Debug-only inbox)
         var actionRow = new FlowLayoutPanel
         {
@@ -2532,8 +2545,16 @@ public class PortalForm : Form
         // Resources
         ManagerKeys.Staff, ManagerKeys.Vehicle, ManagerKeys.Inventory,
         // Finance & Admin
-        ManagerKeys.Claim, ManagerKeys.Company
+        ManagerKeys.Claim, ManagerKeys.Company,
+        // Preview shells
+        PreviewFinanceKey, PreviewLedgerKey
     };
+
+    private const string PreviewFinanceKey = "Preview.Finance";
+    private const string PreviewLedgerKey = "Preview.Ledger";
+    private static bool IsPreviewKey(string key) =>
+        string.Equals(key, PreviewFinanceKey, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(key, PreviewLedgerKey, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Re-buckets visible cards into Edit &amp; Approve / Approve Only / Editor / View Only sections of a 2-column grid.</summary>
     private void RebuildModuleSections()
@@ -2550,6 +2571,7 @@ public class PortalForm : Form
         }
         foreach (var card in _moduleCards.OrderBy(Rank))
         {
+            if (IsPreviewKey(card.ManagerKey)) { viewOnly.Add(card); continue; }
             var level = AuthContext.GetAccess(card.ManagerKey);
             if (level == ManagerAccessLevel.None) continue;
             if (AuthContext.CanApprove(card.ManagerKey))
@@ -2622,6 +2644,7 @@ public class PortalForm : Form
         {
             var level = AuthContext.GetAccess(card.ManagerKey);
             var btn = card.Button;
+            if (IsPreviewKey(card.ManagerKey)) { btn.Visible = true; btn.BackColor = Color.FromArgb(241, 245, 249); btn.Invalidate(); continue; }
             if (level == ManagerAccessLevel.None) { btn.Visible = false; continue; }
             visible++;
             btn.Visible = true;
@@ -3176,6 +3199,19 @@ public class PortalForm : Form
         _searchDropdown = null;
         try { _searchWindow?.Close(); _searchWindow?.Dispose(); } catch { }
         _searchWindow = null;
+    }
+
+    private void LaunchPreviewModule(TemplateAddInPair pair, string bodyKey, string nameKey)
+    {
+        try
+        {
+            PortalRouter.Launch(pair, editTemplate: false);
+        }
+        catch
+        {
+            MessageBox.Show(this, Loc.T(bodyKey), Loc.T("portal.preview.title", Loc.T(nameKey)),
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
     }
 
     private void LaunchModule(TemplateAddInPair pair, string managerKey)

@@ -21,6 +21,13 @@
   "module.claim.desc": "Petty cash claims dengan AI receipt import & sync PV SQL Accounting, plus weekly payout",
   "module.inventory.name": "Inventory Manager",
   "module.inventory.desc": "Item, location, stock ledger, tool track individu & kos guna machinery",
+  "module.finance.name": "Finance Manager (Preview)",
+  "module.finance.desc": "Preview operasi harian: Summary, Cash Book, Invoices (AR), Bills (AP) & Bank Rec",
+  "module.ledger.name": "Ledger Manager (Preview)",
+  "module.ledger.desc": "Preview GL & compliance: Summary, Journal Entries, Chart of Accounts, Reports & Periods",
+  "portal.preview.title": "Coming Soon — {0}",
+  "portal.preview.finance.body": "Finance Manager ialah module operasi harian yang akan datang.\n\nSheets: Summary, Cash Book, Invoices (AR), Bills (AP), Bank Rec (hidden: Lookups, Data).\n\nDirancang sebelum cutover accounting 2027-04-01. Buat masa ini, sync voucher harian masih melalui SQL Accounting & Claim Manager.",
+  "portal.preview.ledger.body": "Ledger Manager ialah module general ledger & compliance yang akan datang.\n\nSheets: Summary, Journal Entries, Chart of Accounts, Reports, Settings & Periods (hidden: Lookups, Data).\n\nDirancang sebelum cutover accounting 2027-04-01. Buat masa ini, statutory books masih dijalankan dalam SQL Accounting.",
 
   "portal.title": "SKSB Operations Portal - v{0}",
   "portal.titleDebug": "SKSB Operations Portal (Debug) - v{0}",
