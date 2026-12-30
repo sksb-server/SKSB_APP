@@ -68,7 +68,8 @@ public sealed class ChangePasswordDialog : Form
             Dock = DockStyle.Fill,
             Margin = new Padding(0, 6, 0, 0)
         };
-        var btnCancel = new Button { Text = Loc.T("auth.login.cancel"), AutoSize = true, DialogResult = DialogResult.Cancel, Enabled = !forced };
+        bool canCancel = !forced || !hasExistingPassword;
+        var btnCancel = new Button { Text = Loc.T("auth.login.cancel"), AutoSize = true, DialogResult = DialogResult.Cancel, Enabled = canCancel };
         var btnSave = new Button { Text = Loc.T(hasExistingPassword ? "auth.changePw.save" : "auth.changePw.setupSave"), AutoSize = true };
         btnSave.Click += (s, e) => OnSave();
         buttons.Controls.Add(btnCancel);
@@ -77,8 +78,8 @@ public sealed class ChangePasswordDialog : Form
 
         Controls.Add(table);
         AcceptButton = btnSave;
-        if (!forced) CancelButton = btnCancel;
-        ControlBox = !forced;
+        if (canCancel) CancelButton = btnCancel;
+        ControlBox = canCancel;
 
         AutoScaleDimensions = new SizeF(96f, 96f);
         AutoScaleMode = AutoScaleMode.Dpi;

@@ -1562,10 +1562,18 @@ public static class AuthRepository
             bool credentialsOk = user != null && user.IsActive
                 && !string.IsNullOrEmpty(user.PasswordHash)
                 && PasswordHasher.VerifyPassword(password, user.PasswordHash);
-            if (user == null || !credentialsOk)
+            bool isFirstTimeSetup = user != null && user.IsActive && !user.IsAdmin && string.IsNullOrEmpty(user.PasswordHash);
+            if (user == null || (!credentialsOk && !isFirstTimeSetup))
             {
                 LogAuditEvent("login_failed", uname, isSwitchUser, defaultUsername);
                 return AuthLoginResult.Fail("Invalid username or password.");
+            }
+            if (isFirstTimeSetup)
+            {
+                // No password yet: defer last_login/device binding/daily-auth until the user finishes setup.
+                LogAuditEvent("first_login_password_setup", user.Username, isSwitchUser, defaultUsername);
+                var setupSession = BuildSession(user, isSwitchUser, defaultUsername);
+                return new AuthLoginResult { Success = true, Session = setupSession, MustChangePassword = true };
             }
             if (IsPasswordExpired(user.PasswordExpiresAt, DateTime.UtcNow))
             {
