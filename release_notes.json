@@ -1,6 +1,18 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.7.4",
+        "date":  "2026-12-30",
+        "notes":  [
+                      "Schedule Manager: Reworked teams into a dedicated Teams sheet builder with row colours",
+                      "Schedule Manager: Added native Excel dropdown autocomplete and clearer invalid worker errors",
+                      "Schedule Manager: Added daily reminders when today\u0027s schedule is missing",
+                      "Project, Claim \u0026 Company Managers: Unified double-click attach on the Source column",
+                      "Payroll: Added dual-company nominee payee override support",
+                      "Fixed concurrent salary summing, iJob format labels, and missing Type/SQL Project warnings"
+                  ]
+    },
+    {
         "version":  "1.7.3",
         "date":  "2026-12-29",
         "notes":  [
