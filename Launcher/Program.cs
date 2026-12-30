@@ -274,13 +274,51 @@ static class Program
                     throw new OperationCanceledException();
                 }
 
-                if (Process.GetProcessesByName("excel").Length > 0)
+                bool excelStillOpen = true;
+                while (excelStillOpen)
                 {
+                    var visibleTitles = new List<string>();
+                    int visibleCount = 0;
+                    var hidden = new List<Process>();
+                    foreach (var p in Process.GetProcessesByName("excel"))
+                    {
+                        bool isVisible = false;
+                        try
+                        {
+                            p.Refresh();
+                            isVisible = p.MainWindowHandle != IntPtr.Zero;
+                            if (isVisible)
+                            {
+                                visibleCount++;
+                                string t = p.MainWindowTitle?.Trim() ?? "";
+                                if (t.Length > 0 && visibleTitles.Count < 3)
+                                    visibleTitles.Add(t.Length > 60 ? t.Substring(0, 57) + "..." : t);
+                            }
+                        }
+                        catch { }
+                        if (isVisible) p.Dispose(); else hidden.Add(p);
+                    }
+
+                    if (visibleCount == 0)
+                    {
+                        foreach (var p in hidden)
+                        {
+                            try { p.Kill(); p.WaitForExit(2000); } catch { }
+                            finally { p.Dispose(); }
+                        }
+                        if (hidden.Count > 0)
+                            form.AppendLog($"Closed {hidden.Count} hidden background Excel process(es).");
+                        excelStillOpen = false;
+                        break;
+                    }
+                    foreach (var p in hidden) p.Dispose();
+
                     form.AppendLog("Excel is currently open — awaiting confirmation...");
+                    string titleInfo = visibleTitles.Count > 0 ? "\n\nOpen: " + string.Join("; ", visibleTitles) : "";
                     var excelAction = await form.ShowPromptAsync("System Update - Excel Open",
-                        $"A new system update (v{remoteVersion.Version}) is ready.\n\nExcel is still open (you may have other spreadsheets open). Please save and close Excel and click Retry, or click \"Kill Excel & Continue\" to close Excel immediately (unsaved work will be lost).",
+                        $"A new system update (v{remoteVersion.Version}) is ready.\n\n{visibleCount} Excel window(s) are still open.{titleInfo}\n\nPlease save and close Excel, then click \"Check Again\", or click \"Kill Excel & Continue\" to close Excel immediately (unsaved work will be lost).",
                         false, true, "Close", StartupPromptAction.Close,
-                        primaryText: "Retry", tertiaryText: "Kill Excel & Continue", tertiaryAction: StartupPromptAction.KillExcel);
+                        primaryText: "Check Again", tertiaryText: "Kill Excel & Continue", tertiaryAction: StartupPromptAction.KillExcel);
                     if (excelAction == StartupPromptAction.Retry)
                     {
                         form.SetIndeterminate();
@@ -295,12 +333,11 @@ static class Program
                             finally { p.Dispose(); }
                         }
                         form.SetIndeterminate();
-                        continue;
+                        excelStillOpen = false;
+                        break;
                     }
-                    {
-                        form.AppendLog("Update skipped (Excel open).");
-                        throw new OperationCanceledException();
-                    }
+                    form.AppendLog("Update skipped (Excel open).");
+                    throw new OperationCanceledException();
                 }
 
                 try
@@ -501,6 +538,15 @@ static class Program
         FolderRegistry.Templates.EnsureExists();
         FolderRegistry.AddIns.EnsureExists();
         FolderRegistry.Data.EnsureExists();
+
+        try
+        {
+            foreach (string f in Directory.GetFiles(RootPath, "*.old", SearchOption.TopDirectoryOnly))
+            {
+                try { File.Delete(f); } catch { }
+            }
+        }
+        catch { }
     }
 
     /// <summary>Registers Portal to start in the background at Windows logon (Release only). Never throws.</summary>
@@ -803,6 +849,24 @@ static class Program
 
             string? destDir = Path.GetDirectoryName(destinationPath);
             if (!string.IsNullOrEmpty(destDir)) Directory.CreateDirectory(destDir);
+
+            bool isSelf = false;
+            try
+            {
+                string? self = Environment.ProcessPath;
+                isSelf = !string.IsNullOrEmpty(self)
+                    && string.Equals(Path.GetFullPath(destinationPath), Path.GetFullPath(self), StringComparison.OrdinalIgnoreCase);
+            }
+            catch { }
+
+            if (isSelf && File.Exists(destinationPath))
+            {
+                string oldPath = destinationPath + ".old";
+                try { if (File.Exists(oldPath)) File.Delete(oldPath); } catch { }
+                if (File.Exists(oldPath)) oldPath = $"{destinationPath}.{DateTime.UtcNow.Ticks}.old";
+                File.Move(destinationPath, oldPath);
+                LogLauncher($"[Dispatch] Renamed running {fileName} aside to {Path.GetFileName(oldPath)}.");
+            }
 
             for (int i = 0; i < 3; i++)
             {

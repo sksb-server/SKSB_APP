@@ -166,7 +166,9 @@ public static class ClientVersionGuard
 
     public static string? TryFindLauncherExe()
     {
-        var candidates = new List<string?> { _registeredLauncherPath };
+        bool registeredIsUpdater = !string.IsNullOrWhiteSpace(_registeredLauncherPath)
+            && Path.GetFileName(_registeredLauncherPath).Equals("SKSB_App_Update.exe", StringComparison.OrdinalIgnoreCase);
+        var candidates = new List<string?> { registeredIsUpdater ? null : _registeredLauncherPath };
         string? appDir = null;
         try { appDir = FolderRegistry.SKSB_App.GetPath(); } catch { }
         try { candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "SKSB_App.exe")); } catch { }
@@ -174,6 +176,7 @@ public static class ClientVersionGuard
         if (appDir != null) candidates.Add(Path.Combine(appDir, "SKSB_App.exe"));
         try { candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "SKSB_App.exe")); } catch { }
         try { candidates.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "SKSB_App.exe")); } catch { }
+        if (registeredIsUpdater) candidates.Add(_registeredLauncherPath);
         if (appDir != null) candidates.Add(Path.Combine(appDir, "SKSB_App_Update.exe"));
 
         foreach (var c in candidates)
@@ -194,6 +197,20 @@ public static class ClientVersionGuard
         }
         try
         {
+            if (Path.GetFileName(path).Equals("SKSB_App_Update.exe", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    string dir = Path.GetDirectoryName(path) ?? "";
+                    string copy = Path.Combine(dir, "SKSB_App.exe");
+                    File.Copy(path, copy, overwrite: true);
+                    path = copy;
+                }
+                catch (Exception copyEx)
+                {
+                    AppLogger.Warn($"[ClientVersionGuard] Could not copy updater to SKSB_App.exe, launching original: {copyEx.Message}");
+                }
+            }
             Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
             return true;
         }
