@@ -45,7 +45,7 @@ public class RibbonController : ExcelRibbon
                   <button id='btnNewBrktForm'
                           label='New BRKT Form'
                           size='large'
-                          imageMso='DocumentProperties'
+                          imageMso='ReviewNewComment'
                           screentip='Open the BRKT form to submit directly into the database and optionally fill the active sheet'
                           onAction='OnNewBrktFormClicked' />
                 </group>
