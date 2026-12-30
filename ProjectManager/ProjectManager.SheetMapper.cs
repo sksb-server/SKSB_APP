@@ -104,6 +104,11 @@ internal static partial class SheetMapper
             try { WarnResetScheduleMode(data, warnings); }
             catch (Exception ex) { AppLogger.Warn($"[ProjectManager] Schedule Mode check skipped: {ex.Message}"); }
         }
+        if (data != null)
+        {
+            try { WarnMissingTypeOrSqlAccount(data, warnings); }
+            catch (Exception ex) { AppLogger.Warn($"[ProjectManager] Missing Type / SQL Account Project check skipped: {ex.Message}"); }
+        }
         return result;
     }
 
@@ -171,6 +176,38 @@ internal static partial class SheetMapper
 
             warnings.Add(new ValidationIssue(ValidationSeverity.Warning, sheetName, sheet.TableName, row, col, "Schedule Mode",
                 $"Project '{p.ProjectCode}' has Status '{p.ProjectDetails.Status.ToString().Replace('_', ' ')}' — Schedule Mode '{p.ProjectDetails.ScheduleMode}' will be reset to Off on save. Change Status first (e.g. Active or Pending Schedule) if it needs scheduling."));
+        }
+    }
+
+    private static void WarnMissingTypeOrSqlAccount(List<ProjectRecord> data, List<ValidationIssue> warnings)
+    {
+        dynamic xlApp = ExcelDnaUtil.Application;
+        object? wb = xlApp.ActiveWorkbook;
+        foreach (var p in data)
+        {
+            if (string.IsNullOrWhiteSpace(p.ProjectCode)) continue;
+            var sheet = p.Category == ProjectCategory.Internal ? InternalSheet : GeneralSheet;
+
+            if (p.ProjectDetails.ProjectType == null || p.ProjectDetails.ProjectType.Count == 0
+                || p.ProjectDetails.ProjectType.All(t => t == ProjectType.None))
+            {
+                int row = 0, col = 0;
+                string sheetName = sheet.DefaultSheetName;
+                if (wb != null && FindProjectCell(wb, sheet, p.ProjectCode, "Type", out string foundSheet, out row, out col))
+                    sheetName = foundSheet;
+                warnings.Add(new ValidationIssue(ValidationSeverity.Warning, sheetName, sheet.TableName, row, col, "Type",
+                    $"Project '{p.ProjectCode}' has no Type selected."));
+            }
+
+            if (p.Category != ProjectCategory.Internal && string.IsNullOrWhiteSpace(p.ProjectDetails.SqlAccountProjectCode))
+            {
+                int row = 0, col = 0;
+                string sheetName = sheet.DefaultSheetName;
+                if (wb != null && FindProjectCell(wb, sheet, p.ProjectCode, HdrSqlAccount, out string foundSheet, out row, out col))
+                    sheetName = foundSheet;
+                warnings.Add(new ValidationIssue(ValidationSeverity.Warning, sheetName, sheet.TableName, row, col, HdrSqlAccount,
+                    $"Project '{p.ProjectCode}' has no SQL Account Project code."));
+            }
         }
     }
 

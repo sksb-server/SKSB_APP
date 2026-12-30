@@ -271,10 +271,10 @@ public record ProjectDetails
     public string VehiclePlate { get; set; } = string.Empty;
 
     /// <summary>Multi-select; stored in Excel and PostgreSQL as "Pipe_Repair, Road_Reinstatement".</summary>
-    [ExcelColumn("Type", isRequired: true)]
-    [ColumnRule("GeneralProjectTypeList", IsRequired = true, IsMultiSelect = true, TableName = "GeneralProjectsTable")]
-    [ColumnRule("InternalProjectTypeList", IsRequired = true, IsMultiSelect = true, TableName = "InternalProjectsTable")]
-    [ColumnRule("ProjectTypeList", IsRequired = true, IsMultiSelect = true)]
+    [ExcelColumn("Type", isRequired: false)]
+    [ColumnRule("GeneralProjectTypeList", IsRequired = false, IsMultiSelect = true, TableName = "GeneralProjectsTable")]
+    [ColumnRule("InternalProjectTypeList", IsRequired = false, IsMultiSelect = true, TableName = "InternalProjectsTable")]
+    [ColumnRule("ProjectTypeList", IsRequired = false, IsMultiSelect = true)]
     public List<ProjectType> ProjectType { get; set; } = new();
 
     [ExcelColumn("Priority", isRequired: true)]
@@ -325,7 +325,7 @@ public record ProjectDetails
     public string CompanyName { get; set; } = string.Empty;
 
     [ExcelColumn("SQL Account Project", isRequired: false)]
-    [ColumnRule("SqlAccountProjectList", IsRequired = true)]
+    [ColumnRule("SqlAccountProjectList", IsRequired = false)]
     public string SqlAccountProjectCode { get; set; } = string.Empty;
 
     [ExcelColumn("Staff ID")]
