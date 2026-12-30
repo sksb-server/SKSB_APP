@@ -1148,6 +1148,8 @@
   "portal.update.noNotes": "Release notes are not available right now.",
   "portal.update.btnUpdateNow": "Update Now",
   "portal.update.btnLater": "Later",
+  "portal.update.autoUpdateSilently": "Auto-update silently in the background",
+  "portal.tray.autoUpdateSilently": "Auto-update silently",
   "save.update.breakingTitle": "Update Required Before Saving",
   "save.update.breakingHeading": "A required update (v{0}) was published while you were editing",
   "save.update.breakingBody": "Your current version (v{0}) is no longer compatible with the server (minimum required: v{1}).\n\nSave your edits locally now, then run the updater — your saved changes will be recovered automatically when you reopen this workbook in the new version.",

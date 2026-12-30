@@ -8,7 +8,7 @@ using System.Windows.Forms;
 /// <summary>Compact "Update Available" prompt with on-demand (lazy) remote release notes.</summary>
 public sealed class UpdateAvailableDialog : Form
 {
-    private const int CompactHeight = 204;
+    private const int CompactHeight = 234;
     private const int NotesExtra = 190;
     private const int AnimStep = 28;
 
@@ -16,6 +16,7 @@ public sealed class UpdateAvailableDialog : Form
     private readonly string _latestVersion;
     private readonly LinkLabel _toggle;
     private readonly TextBox _notesBox;
+    private readonly CheckBox _chkAutoUpdate;
     private readonly System.Windows.Forms.Timer _anim;
     private bool _expanded;
     private bool _fetched;
@@ -79,10 +80,23 @@ public sealed class UpdateAvailableDialog : Form
             BorderStyle = BorderStyle.FixedSingle,
             BackColor = Color.FromArgb(248, 250, 252),
             Location = new Point(20, 140),
-            Size = new Size(390, NotesExtra - 56),
+            Size = new Size(390, NotesExtra - 6),
             Visible = false,
-            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom
+            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
         };
+
+        // Sits just above the buttons; bottom-anchored so it follows them when the notes expand.
+        _chkAutoUpdate = new CheckBox
+        {
+            Text = Loc.T("portal.update.autoUpdateSilently"),
+            Checked = ClientVersionGuard.IsAutoUpdateSilentlyEnabled(),
+            AutoSize = false,
+            Size = new Size(390, 24),
+            Location = new Point(20, CompactHeight - 36 - 14 - 32),
+            ForeColor = Color.FromArgb(51, 65, 85),
+            Anchor = AnchorStyles.Bottom | AnchorStyles.Left
+        };
+        _chkAutoUpdate.CheckedChanged += (_, _) => ClientVersionGuard.SetAutoUpdateSilentlyEnabled(_chkAutoUpdate.Checked);
 
         var btnUpdate = new Button
         {
@@ -122,7 +136,7 @@ public sealed class UpdateAvailableDialog : Form
         btnUpdate.Location = new Point(430 - 20 - btnUpdate.Width, y);
         btnLater.Location = new Point(btnUpdate.Left - 10 - btnLater.Width, y);
 
-        Controls.AddRange(new Control[] { heading, body, _toggle, _notesBox, btnUpdate, btnLater });
+        Controls.AddRange(new Control[] { heading, body, _toggle, _notesBox, _chkAutoUpdate, btnUpdate, btnLater });
         AcceptButton = btnUpdate;
         CancelButton = btnLater;
 

@@ -86,6 +86,8 @@ public class PortalForm : Form
     private UncoveredLeaveSummary? _uncoveredLeave;
     private int _leaveNudgeVersion;
     private int _notificationPollTick;
+    private string? _lastSilentUpdateLaunchVersion;
+    private DateTime _lastSilentUpdateLaunchUtc;
     private int _notificationRefreshBusy;
     private DateTime _lastNotificationRefreshUtc = DateTime.MinValue;
 #if !DEBUG
@@ -1753,7 +1755,7 @@ public class PortalForm : Form
         bool canReplaceSession = session == null || session.IsSoftLogin;
         bool visibleNow = Visible;
 #if !DEBUG
-        bool checkVersion = online && (_versionCheckResult == null || _notificationPollTick % 6 == 0);
+        bool checkVersion = online && (_versionCheckResult == null || _versionCheckResult.LatestVersion == null || _notificationPollTick % 6 == 0);
         const bool includeDebug = false;
 #else
         bool fetchLatestVersion = online && (_debugLatestReleaseVersion == null || _notificationPollTick % 10 == 0);
@@ -1859,11 +1861,28 @@ public class PortalForm : Form
                 {
                     var vr = ClientVersionGuard.CheckForOnlineTransition();
                     _versionCheckResult = vr;
-                    if (vr.Status != VersionGateStatus.UpToDate && !IsDisposed && IsHandleCreated)
-                        BeginInvoke(new Action(() =>
+                    if (vr.Status != VersionGateStatus.UpToDate)
+                    {
+                        string target = vr.LatestVersion ?? vr.MinCompatibleVersion ?? "";
+                        if (ClientVersionGuard.IsAutoUpdateSilentlyEnabled() && !ClientVersionGuard.HasVisibleExcelWindows())
                         {
-                            if (!IsDisposed) ShowUpdateAvailablePrompt(vr, fromManualCheck: false);
-                        }));
+                            bool recent = string.Equals(_lastSilentUpdateLaunchVersion, target, StringComparison.OrdinalIgnoreCase)
+                                && DateTime.UtcNow - _lastSilentUpdateLaunchUtc < TimeSpan.FromMinutes(10);
+                            if (!recent)
+                            {
+                                _lastSilentUpdateLaunchVersion = target;
+                                _lastSilentUpdateLaunchUtc = DateTime.UtcNow;
+                                ClientVersionGuard.TryLaunchUpdater(out _, silent: true);
+                            }
+                        }
+                        else if (!IsDisposed && IsHandleCreated)
+                        {
+                            BeginInvoke(new Action(() =>
+                            {
+                                if (!IsDisposed) ShowUpdateAvailablePrompt(vr, fromManualCheck: false);
+                            }));
+                        }
+                    }
                 }
                 catch { }
             }
@@ -2379,6 +2398,10 @@ public class PortalForm : Form
             var update = new ToolStripMenuItem(Loc.T("portal.tray.checkUpdates"));
             update.Click += (s, e) => CheckForUpdatesFromTrayAsync();
             _trayContextMenu.Items.Add(update);
+
+            var autoUpdate = new ToolStripMenuItem(Loc.T("portal.tray.autoUpdateSilently")) { Checked = ClientVersionGuard.IsAutoUpdateSilentlyEnabled() };
+            autoUpdate.Click += (s, e) => ClientVersionGuard.SetAutoUpdateSilentlyEnabled(!ClientVersionGuard.IsAutoUpdateSilentlyEnabled());
+            _trayContextMenu.Items.Add(autoUpdate);
 
             _trayContextMenu.Items.Add(new ToolStripSeparator());
 

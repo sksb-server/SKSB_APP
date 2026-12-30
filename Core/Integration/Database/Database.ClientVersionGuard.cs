@@ -186,7 +186,27 @@ public static class ClientVersionGuard
         return null;
     }
 
-    public static bool TryLaunchUpdater(out string? errorMessage)
+    /// <summary>True when any Excel process owns a visible main window. Never throws.</summary>
+    public static bool HasVisibleExcelWindows()
+    {
+        bool any = false;
+        Process[] procs;
+        try { procs = Process.GetProcessesByName("excel"); }
+        catch { return false; }
+        foreach (var p in procs)
+        {
+            try
+            {
+                p.Refresh();
+                if (p.MainWindowHandle != IntPtr.Zero) any = true;
+            }
+            catch { }
+            finally { p.Dispose(); }
+        }
+        return any;
+    }
+
+    public static bool TryLaunchUpdater(out string? errorMessage, bool silent = false)
     {
         errorMessage = null;
         string? path = TryFindLauncherExe();
@@ -211,7 +231,9 @@ public static class ClientVersionGuard
                     AppLogger.Warn($"[ClientVersionGuard] Could not copy updater to SKSB_App.exe, launching original: {copyEx.Message}");
                 }
             }
-            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+            var psi = new ProcessStartInfo(path) { UseShellExecute = true };
+            if (silent) psi.Arguments = "--silent";
+            Process.Start(psi);
             return true;
         }
         catch (Exception ex)
@@ -225,6 +247,31 @@ public static class ClientVersionGuard
     private const string UpdatePromptMutexName = @"Local\SKSB_UpdatePromptOpen";
 
     private static string LastPromptedUpdatePath() => Path.Combine(FolderRegistry.SKSB_App.GetPath(), "last_prompted_update.txt");
+
+    private static string AutoUpdateSilentlyPath() => Path.Combine(FolderRegistry.SKSB_App.GetPath(), "auto_update_silently.txt");
+
+    public static bool IsAutoUpdateSilentlyEnabled()
+    {
+        try
+        {
+            string path = AutoUpdateSilentlyPath();
+            if (!File.Exists(path)) return false;
+            string s = File.ReadAllText(path).Trim();
+            return s == "1" || s.Equals("true", StringComparison.OrdinalIgnoreCase);
+        }
+        catch { return false; }
+    }
+
+    public static void SetAutoUpdateSilentlyEnabled(bool enabled)
+    {
+        try
+        {
+            string path = AutoUpdateSilentlyPath();
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, enabled ? "1" : "0");
+        }
+        catch (Exception ex) { AppLogger.Warn($"[ClientVersionGuard] Could not persist auto-update preference: {ex.Message}"); }
+    }
 
     public static bool IsUpdateDismissedToday(string version)
     {

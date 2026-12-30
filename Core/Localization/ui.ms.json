@@ -1143,6 +1143,8 @@
   "portal.update.noNotes": "Nota keluaran tidak tersedia buat masa ini.",
   "portal.update.btnUpdateNow": "Kemas Kini Sekarang",
   "portal.update.btnLater": "Kemudian",
+  "portal.update.autoUpdateSilently": "Kemas kini secara automatik di latar belakang",
+  "portal.tray.autoUpdateSilently": "Kemas kini automatik senyap",
   "save.update.breakingTitle": "Kemas Kini Diperlukan Sebelum Menyimpan",
   "save.update.breakingHeading": "Kemas kini wajib (v{0}) telah diterbitkan semasa anda menyunting",
   "save.update.breakingBody": "Versi semasa anda (v{0}) tidak lagi serasi dengan pelayan (minimum diperlukan: v{1}).\n\nSimpan suntingan anda secara setempat sekarang, kemudian jalankan pengemas kini — perubahan yang disimpan akan dipulihkan secara automatik apabila anda membuka semula buku kerja ini dalam versi baharu.",

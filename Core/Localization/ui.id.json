@@ -1143,6 +1143,8 @@
   "portal.update.noNotes": "Catatan rilis tidak tersedia saat ini.",
   "portal.update.btnUpdateNow": "Perbarui Sekarang",
   "portal.update.btnLater": "Nanti",
+  "portal.update.autoUpdateSilently": "Perbarui otomatis di latar belakang",
+  "portal.tray.autoUpdateSilently": "Perbarui otomatis senyap",
   "save.update.breakingTitle": "Pembaruan Diperlukan Sebelum Menyimpan",
   "save.update.breakingHeading": "Pembaruan wajib (v{0}) dirilis saat Anda sedang mengedit",
   "save.update.breakingBody": "Versi Anda saat ini (v{0}) tidak lagi kompatibel dengan server (minimum yang diperlukan: v{1}).\n\nSimpan hasil edit Anda secara lokal sekarang, lalu jalankan updater — perubahan yang tersimpan akan dipulihkan otomatis saat Anda membuka kembali workbook ini di versi baru.",

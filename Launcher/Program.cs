@@ -69,11 +69,20 @@ static class Program
     private const string LauncherMutexName = "Global\\SKSB_App_SingleGateway_Mutex";
 
     [STAThread]
-    static void Main()
+    static void Main(string[] args)
     {
+        bool silent = args.Any(a => string.Equals(a, "--silent", StringComparison.OrdinalIgnoreCase));
+
         // 1. Guard against duplicate running launcher processes
         using var mutex = new Mutex(true, LauncherMutexName, out bool isInitialInstance);
         if (!isInitialInstance) return;
+
+        if (silent)
+        {
+            try { RunSilentUpdateAsync().GetAwaiter().GetResult(); }
+            catch (Exception ex) { LogLauncher($"[Silent] Fatal: {ex}"); }
+            return;
+        }
 
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
@@ -131,10 +140,100 @@ static class Program
 
     private sealed class InstallServerOfflineException(string message) : Exception(message);
 
-    private static void Log(InstallationProgressForm form, string message)
+    private static void Log(InstallationProgressForm? form, string message)
     {
-        form.AppendLog(message);
+        form?.AppendLog(message);
         LogLauncher(message);
+    }
+
+    /// <summary>
+    /// Headless background update (--silent): no UI, never kills Excel/Portal unless an update is
+    /// actually going to be applied with no visible Excel windows. Always leaves Portal running.
+    /// </summary>
+    private static async Task RunSilentUpdateAsync()
+    {
+        Log(null, "[Silent] Background update started.");
+        EnsureDirectoryHierarchy();
+        EnsureWindowsStartupRegistration();
+        EnsureExcelTrustedLocation();
+        RemoveLegacyPhotoReportAddInRegistration();
+
+        bool isFirstInstall = !File.Exists(PortalExePath) || !File.Exists(VersionFilePath);
+        if (isFirstInstall)
+        {
+            Log(null, "[Silent] First install detected; silent mode only updates existing installs. Exiting.");
+            return;
+        }
+
+        var localVersion = ReadVersionManifest();
+        string localVer = localVersion?.Version ?? "unknown";
+
+        LauncherPackageManifest? remoteVersion;
+        try
+        {
+            using var cts = new CancellationTokenSource(VersionCheckTimeout);
+            string manifestJson = await Http.GetStringAsync($"{ServerHost}/api/update/version", cts.Token);
+            remoteVersion = JsonSerializer.Deserialize<LauncherPackageManifest>(manifestJson, new JsonSerializerOptions
+            {
+                PropertyNameCaseInsensitive = true
+            });
+        }
+        catch (Exception ex)
+        {
+            Log(null, $"[Silent] Version check failed ({(IsServerUnreachable(ex) ? "server offline" : "error")}): {ex.Message}");
+            return;
+        }
+
+        if (remoteVersion == null || localVersion == null || !IsNewerVersion(remoteVersion.Version, localVersion.Version))
+        {
+            Log(null, $"[Silent] Up to date (v{localVer}).");
+            return;
+        }
+
+        int visibleCount = 0;
+        var hidden = new List<Process>();
+        foreach (var p in Process.GetProcessesByName("excel"))
+        {
+            bool isVisible = false;
+            try { p.Refresh(); isVisible = p.MainWindowHandle != IntPtr.Zero; } catch { }
+            if (isVisible) { visibleCount++; p.Dispose(); } else hidden.Add(p);
+        }
+        if (visibleCount > 0)
+        {
+            foreach (var p in hidden) p.Dispose();
+            Log(null, $"[Silent] Update to v{remoteVersion.Version} deferred: {visibleCount} Excel window(s) open.");
+            return;
+        }
+
+        foreach (var p in hidden)
+        {
+            try { p.Kill(); p.WaitForExit(2000); } catch { }
+            finally { p.Dispose(); }
+        }
+
+        try
+        {
+            KillExistingProcesses();
+            Log(null, $"[Silent] Updating v{localVer} -> v{remoteVersion.Version}...");
+            var (applied, err) = await DownloadAndExtractFromServerAsync(null);
+            if (applied)
+            {
+                WriteVersionManifest(remoteVersion);
+                Log(null, $"[Silent] Update to v{remoteVersion.Version} applied successfully.");
+            }
+            else
+            {
+                Log(null, $"[Silent] Update to v{remoteVersion.Version} failed: {err}");
+            }
+        }
+        catch (Exception ex)
+        {
+            LogLauncher($"[Silent] Update exception: {ex}");
+        }
+
+        EnsureReportGeneratorAutoOpenRegistration();
+        try { LaunchOperationsPortal(background: true); }
+        catch (Exception ex) { LogLauncher($"[Silent] Portal relaunch failed: {ex.Message}"); }
     }
 
     private static async Task<(string Title, string Body)> OfflinePrompt(string? installedVersion)
@@ -919,7 +1018,7 @@ static class Program
         catch { }
     }
 
-    private static void LaunchOperationsPortal(IWin32Window? owner = null)
+    private static void LaunchOperationsPortal(IWin32Window? owner = null, bool background = false)
     {
 #if DEBUG
         string localDebugPortal = Path.GetFullPath(Path.Combine(
@@ -942,6 +1041,11 @@ static class Program
 
         if (!File.Exists(portalExe))
         {
+            if (background)
+            {
+                LogLauncher($"[Silent] Portal not found at: {portalExe}");
+                return;
+            }
             MessageBox.Show(
                 owner,
                 $"Operations Portal was not found at:\n{portalExe}\n\n" +
@@ -960,8 +1064,11 @@ static class Program
             UseShellExecute = true
         };
         string? launcherPath = System.Environment.ProcessPath;
+        string bgArg = background ? "--background " : "";
         if (!string.IsNullOrWhiteSpace(launcherPath))
-            portalStart.Arguments = $"--launcher-path \"{launcherPath}\"";
+            portalStart.Arguments = $"{bgArg}--launcher-path \"{launcherPath}\"";
+        else if (background)
+            portalStart.Arguments = "--background";
         Process.Start(portalStart);
     }
 

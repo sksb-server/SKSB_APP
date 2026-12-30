@@ -1143,6 +1143,8 @@
   "portal.update.noNotes": "Release notes tak available buat masa ni.",
   "portal.update.btnUpdateNow": "Update Now",
   "portal.update.btnLater": "Later",
+  "portal.update.autoUpdateSilently": "Auto-update silently in the background",
+  "portal.tray.autoUpdateSilently": "Auto-update silently",
   "save.update.breakingTitle": "Kena Update Sebelum Save",
   "save.update.breakingHeading": "Update wajib (v{0}) keluar masa anda tengah edit",
   "save.update.breakingBody": "Version anda (v{0}) dah tak serasi dengan server (minimum: v{1}).\n\nSave edit anda secara local dulu, lepas tu run updater — perubahan yang disave akan auto dipulihkan bila anda buka balik workbook ni dalam version baru.",
