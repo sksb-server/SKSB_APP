@@ -144,6 +144,28 @@ public static class PayrollExportWriter
     public static string DigitsOnly(string? value) =>
         new string((value ?? string.Empty).Where(c => c is >= '0' and <= '9').ToArray());
 
+    public static string PadRightTrunc(string? value, int width)
+    {
+        string v = (value ?? string.Empty).Replace("\r", " ").Replace("\n", " ").Replace("\t", " ").Trim();
+        if (v.Length > width) v = v.Substring(0, width);
+        return v.PadRight(width, ' ');
+    }
+
+    public static string PadLeftZero(string? value, int width)
+    {
+        string d = DigitsOnly(value);
+        if (d.Length > width) d = d.Substring(d.Length - width);
+        return d.PadLeft(width, '0');
+    }
+
+    public static string FmtSen(decimal amount, int width)
+    {
+        long sen = (long)decimal.Round(Math.Max(0m, amount) * 100m, 0, MidpointRounding.AwayFromZero);
+        string s = sen.ToString(CultureInfo.InvariantCulture);
+        if (s.Length > width) s = s.Substring(s.Length - width);
+        return s.PadLeft(width, '0');
+    }
+
     public static string PipeCell(string? value) =>
         (value ?? string.Empty).Replace("|", "").Replace("\r", "").Replace("\n", "").Trim();
 
@@ -516,10 +538,11 @@ public static class PayrollExportSuite
     {
         var outputs = new List<PayrollExportOutput>
         {
-            EpfFormAExporter.Generate(run),
-            SocsoEisExporter.GenerateForm8ACsv(run),
-            SocsoEisExporter.GenerateEisCsv(run)
+            EpfFormAExporter.Generate(run)
         };
+        if (includeTxtVariants) outputs.Add(EpfFormAExporter.GenerateFormATxt(run));
+        outputs.Add(SocsoEisExporter.GenerateForm8ACsv(run));
+        outputs.Add(SocsoEisExporter.GenerateEisCsv(run));
         if (includeTxtVariants) outputs.Add(SocsoEisExporter.GenerateAssistTxt(run));
         outputs.Add(HrdfExporter.Generate(run));
         outputs.Add(LhdnPcbExporter.GenerateCsv(run));

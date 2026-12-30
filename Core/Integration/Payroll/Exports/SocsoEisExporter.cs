@@ -136,19 +136,30 @@ public sealed class SocsoEisExporter : IPayrollExporter
             if (string.IsNullOrWhiteSpace(l.PrimaryId)) warnings.Add($"{l.StaffName} (#{l.StaffId}): missing IC/passport.");
         }
 
+        if (string.IsNullOrWhiteSpace(p.Brn))
+            warnings.Add("Company BRN/MyCoID (company_master.brn) is blank; the optional SSM column in the PERKESO .txt will be empty.");
+
         decimal socso = rowsData.Sum(r => r.L.SocsoEmp + r.L.SocsoEmpr);
         decimal eis = rowsData.Sum(r => r.EisEe + r.EisEr);
-        var lines = new List<string>
-        {
-            $"H|{PayrollExportWriter.PipeCell(p.SocsoEmployerNo)}|{run.PayMonth:00}{run.PayYear:0000}|{rowsData.Count}|{Fmt(socso)}|{Fmt(eis)}",
-            "SOCSO No|IC|Name|Residency|Status|Wages|SOCSO_EE|SOCSO_ER|EIS_EE|EIS_ER"
-        };
+        var lines = new List<string>();
         foreach (var (l, eisEe, eisEr) in rowsData)
         {
             decimal wage = Math.Max(l.SocsoWage, l.EisWage);
-            lines.Add(string.Join("|",
-                PayrollExportWriter.PipeCell(l.SocsoNo), PayrollExportWriter.PipeCell(l.PrimaryId), PayrollExportWriter.PipeCell(l.StaffName),
-                l.ResidencyGroup, GetEmploymentStatus(l, run), Fmt(wage), Fmt(l.SocsoEmp), Fmt(l.SocsoEmpr), Fmt(eisEe), Fmt(eisEr)));
+            string idClean = !l.IsForeign && !string.IsNullOrWhiteSpace(l.Nric)
+                ? PayrollExportWriter.DigitsOnly(l.Nric)
+                : (l.PrimaryId ?? string.Empty).Trim();
+            lines.Add(PayrollExportWriter.PadRightTrunc(p.SocsoEmployerNo, 12)
+                + PayrollExportWriter.PadRightTrunc(p.Brn, 20)
+                + PayrollExportWriter.PadRightTrunc(idClean, 12)
+                + PayrollExportWriter.PadRightTrunc(l.StaffName, 60)
+                + $"{run.PayMonth:00}{run.PayYear:0000}"
+                + PayrollExportWriter.FmtSen(wage, 14)
+                + PayrollExportWriter.FmtSen(l.SocsoEmpr, 14)
+                + PayrollExportWriter.FmtSen(l.SocsoEmp, 14)
+                + PayrollExportWriter.FmtSen(eisEr, 14)
+                + PayrollExportWriter.FmtSen(eisEe, 14)
+                + PayrollExportWriter.FmtSen(0m, 14)
+                + GetEmploymentStatus(l, run));
         }
 
         return new PayrollExportOutput($"PERKESO_Assist_{Stamp(run)}.txt", PayrollExportWriter.JoinLines(lines),

@@ -1,5 +1,7 @@
 namespace SKSB_App.Core.Integration.Payroll.Exports;
 
+using System.Globalization;
+
 public sealed class LhdnPcbExporter : IPayrollExporter
 {
     IReadOnlyList<PayrollExportOutput> IPayrollExporter.Generate(PayrollExportRun run) => GenerateAll(run);
@@ -62,14 +64,30 @@ public sealed class LhdnPcbExporter : IPayrollExporter
         decimal sumPcb = included.Sum(l => l.Pcb);
         decimal sumCp38 = included.Sum(l => l.Cp38);
 
+        string empDigits = PayrollExportWriter.PadLeftZero(p.EffectiveLhdnEmployerNo, 10);
+        bool hasEmpDigits = PayrollExportWriter.DigitsOnly(p.EffectiveLhdnEmployerNo).Length > 0;
+        int pcbCount = included.Count(l => l.Pcb > 0m);
+        int cp38Count = included.Count(l => l.Cp38 > 0m);
+
         var lines = new List<string>
         {
-            $"H|{PayrollExportWriter.PipeCell(p.EffectiveLhdnEmployerNo)}|{run.PayYear:0000}|{run.PayMonth:00}|{included.Count}|{Fmt(sumPcb)}|{Fmt(sumCp38)}|{Fmt(sumPcb + sumCp38)}"
+            "H" + empDigits + empDigits + $"{run.PayYear:0000}" + $"{run.PayMonth:00}"
+                + PayrollExportWriter.FmtSen(sumPcb, 10) + pcbCount.ToString(CultureInfo.InvariantCulture).PadLeft(5, '0')
+                + PayrollExportWriter.FmtSen(sumCp38, 10) + cp38Count.ToString(CultureInfo.InvariantCulture).PadLeft(5, '0')
         };
         foreach (var l in included)
-            lines.Add($"D|{PayrollExportWriter.PipeCell(NormalizeTaxNo(l.TaxNo))}|{PayrollExportWriter.PipeCell(l.StaffName)}|{PayrollExportWriter.PipeCell(l.Nric)}|{PayrollExportWriter.PipeCell(l.Passport)}|{Fmt(l.Pcb)}|{Fmt(l.Cp38)}");
+            lines.Add("D" + PayrollExportWriter.PadLeftZero(NormalizeTaxNo(l.TaxNo), 10) + "0"
+                + PayrollExportWriter.PadRightTrunc(l.StaffName, 60)
+                + PayrollExportWriter.PadRightTrunc("", 12)
+                + PayrollExportWriter.PadRightTrunc(PayrollExportWriter.DigitsOnly(l.Nric), 12)
+                + PayrollExportWriter.PadRightTrunc(l.Passport, 12)
+                + PayrollExportWriter.PadRightTrunc("", 2)
+                + PayrollExportWriter.FmtSen(l.Pcb, 9) + PayrollExportWriter.FmtSen(l.Cp38, 9));
 
-        return new PayrollExportOutput($"LHDN_ePCB_{Stamp(run)}.txt", PayrollExportWriter.JoinLines(lines),
+        string fileName = hasEmpDigits
+            ? $"{empDigits}{run.PayMonth:00}_{run.PayYear:0000}.txt"
+            : $"LHDN_ePCB_{Stamp(run)}.txt";
+        return new PayrollExportOutput(fileName, PayrollExportWriter.JoinLines(lines),
             included.Count, sumPcb + sumCp38, warnings, "LHDN_EPCB");
     }
 }
