@@ -897,7 +897,7 @@ public static class SkillCatalog
         // Vehicles & traffic
         "🛻", "🚌", "⛽", "🚦", "🛑",
         // Safety & inspection
-        "🧯", "🩹", "⚠", "🛡", "🔍", "✅", "🪪",
+        "🧯", "🩹", "⚠", "🛡", "🔍", "✅", "🆔",
         // Site, utilities & materials
         "🧱", "🪨", "🪵", "🌲", "🌊", "📦", "🗑", "🏭", "📡",
         // Admin & general
@@ -905,15 +905,17 @@ public static class SkillCatalog
     };
 
     public const string Driver = "Driver";
+    public const string LorryDriver = "Lorry Driver";
     public const string ExcavatorOperator = "Excavator Operator";
     public const string ForkliftOperator = "Forklift Operator";
     public const string MotorcycleRider = "Motorcycle Rider";
 
     public static string? RoleSkillFor(VehicleLicenseClass licenseClass) => licenseClass switch
     {
-        VehicleLicenseClass.D or VehicleLicenseClass.DA or VehicleLicenseClass.E or VehicleLicenseClass.E1
-            or VehicleLicenseClass.E2 or VehicleLicenseClass.GDL_D or VehicleLicenseClass.GDL_E
-            or VehicleLicenseClass.GDL_E_Full or VehicleLicenseClass.GDL or VehicleLicenseClass.PSV => Driver,
+        VehicleLicenseClass.D or VehicleLicenseClass.DA => Driver,
+        VehicleLicenseClass.E or VehicleLicenseClass.E1 or VehicleLicenseClass.E2 or VehicleLicenseClass.GDL_D
+            or VehicleLicenseClass.GDL_E or VehicleLicenseClass.GDL_E_Full or VehicleLicenseClass.GDL
+            or VehicleLicenseClass.PSV => LorryDriver,
         VehicleLicenseClass.H or VehicleLicenseClass.I => ExcavatorOperator,
         VehicleLicenseClass.Forklift => ForkliftOperator,
         VehicleLicenseClass.B or VehicleLicenseClass.B2 => MotorcycleRider,
@@ -924,13 +926,14 @@ public static class SkillCatalog
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             [Driver] = "🚗",
+            [LorryDriver] = "🚚",
             [ExcavatorOperator] = "🚜",
             [ForkliftOperator] = "🏗",
             [MotorcycleRider] = "🏍"
         };
 
     public static IReadOnlyList<string> VehicleLicenseRoleSkills { get; } =
-        new[] { Driver, ExcavatorOperator, ForkliftOperator, MotorcycleRider };
+        new[] { Driver, LorryDriver, ExcavatorOperator, ForkliftOperator, MotorcycleRider };
 }
 
 // =========================================================================

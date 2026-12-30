@@ -158,7 +158,8 @@ internal static class BoardContext
     {
         if (string.IsNullOrWhiteSpace(skill)) return false;
         string s = skill.Trim();
-        return LicensedSkillNames().Contains(s) || s.StartsWith("License ", StringComparison.OrdinalIgnoreCase);
+        var names = LicensedSkillNames();
+        return names.Contains(s) || names.Contains(s.Replace('_', ' ')) || s.StartsWith("License ", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -337,7 +338,8 @@ internal static class BoardContext
     {
         if (string.IsNullOrWhiteSpace(key)) return string.Empty;
         string k = key.Trim();
-        if (_icons.TryGetValue(k, out var icon) || _icons.TryGetValue(k.Replace(' ', '_'), out icon)) return icon;
+        if (_icons.TryGetValue(k, out var icon) || _icons.TryGetValue(k.Replace(' ', '_'), out icon)
+            || _icons.TryGetValue(k.Replace('_', ' '), out icon)) return icon;
         return k.Length <= 4 ? k : k[..4];
     }
 
