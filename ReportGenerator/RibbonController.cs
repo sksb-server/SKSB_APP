@@ -30,19 +30,21 @@ public class RibbonController : ExcelRibbon
           <ribbon>
             <tabs>
               <tab id='tabPhotoReport' label='{L("report.ribbon.tab")}'>
-                <group id='grpPhoto' label='{L("report.ribbon.grpPhoto")}'>
-                  <button id='btnInsertPhoto'
-                          label='{L("report.ribbon.btnInsertPhoto")}'
+                <group id='grpTemplates' label='{L("report.ribbon.grpTemplates")}'>
+                  <button id='btnNewIJobReport'
+                          label='{L("report.ribbon.btnNewIJobReport")}'
                           size='large'
-                          imageMso='PictureInsertFromFile'
-                          screentip='Insert photo(s) into the selected cell(s)'
-                          onAction='OnInsertPhotoClicked' />
+                          imageMso='FileNew'
+                          screentip='Create a new workbook from the legacy iJob Report template'
+                          onAction='OnNewIJobReportClicked' />
                   <button id='btnFillFromBrkt'
                           label='Fill from BRKT'
                           size='large'
-                          imageMso='FormControlEditBox'
+                          imageMso='ImportSharePointList'
                           screentip='Auto-fill case ID, team, date, times, and address from a submitted Telegram BRKT form'
                           onAction='OnFillFromBrktClicked' />
+                </group>
+                <group id='grpPhoto' label='{L("report.ribbon.grpPhoto")}'>
                   <toggleButton id='btnDropPanel'
                                 label='{L("report.ribbon.btnDropPanel")}'
                                 size='large'
@@ -50,17 +52,20 @@ public class RibbonController : ExcelRibbon
                                 screentip='Open the photo staging &amp; bulk insert panel'
                                 getPressed='GetDropPanelPressed'
                                 onAction='OnToggleDropPanel' />
-                  <toggleButton id='btnAutoFit'
-                                label='{L("report.ribbon.btnAutoFit")}'
-                                imageMso='PictureReset'
-                                screentip='Snap images dropped straight onto the worksheet into the cell'
-                                getPressed='GetAutoFitPressed'
-                                onAction='OnToggleAutoFit' />
+                  <button id='btnInsertPhoto'
+                          label='{L("report.ribbon.btnInsertPhoto")}'
+                          size='large'
+                          imageMso='PictureInsertFromFile'
+                          screentip='Insert photo(s) into the selected cell(s)'
+                          onAction='OnInsertPhotoClicked' />
                   <button id='btnClearPhoto'
                           label='{L("report.ribbon.btnClearPhoto")}'
+                          size='large'
                           imageMso='Delete'
                           screentip='Remove the photo in the selected cell(s) only'
                           onAction='OnClearPhotoClicked' />
+                </group>
+                <group id='grpPhotoCells' label='Photo Cells'>
                   <button id='btnMakePhotoCell'
                           label='{L("report.ribbon.btnMakePhotoCell")}'
                           imageMso='TableInsert'
@@ -77,32 +82,20 @@ public class RibbonController : ExcelRibbon
                           screentip='Reset the selected Photo cell(s) to Normal and remove their + button'
                           onAction='OnRemovePhotoCellClicked' />
                 </group>
-                <group id='grpHistory' label='{L("report.ribbon.grpHistory")}'>
-                  <button id='btnUndo'
-                          label='{L("report.ribbon.btnUndo")}'
-                          size='large'
-                          imageMso='Undo'
-                          getEnabled='GetUndoEnabled'
-                          getScreentip='GetUndoScreentip'
-                          onAction='OnUndoClicked' />
-                  <button id='btnRedo'
-                          label='{L("report.ribbon.btnRedo")}'
-                          size='large'
-                          imageMso='Redo'
-                          getEnabled='GetRedoEnabled'
-                          getScreentip='GetRedoScreentip'
-                          onAction='OnRedoClicked' />
-                </group>
-                <group id='grpMeta' label='{L("report.ribbon.grpMeta")}'>
+                <group id='grpOptions' label='Options'>
+                  <toggleButton id='btnAutoFit'
+                                label='{L("report.ribbon.btnAutoFit")}'
+                                imageMso='PictureReset'
+                                screentip='Snap images dropped straight onto the worksheet into the cell'
+                                getPressed='GetAutoFitPressed'
+                                onAction='OnToggleAutoFit' />
                   <toggleButton id='btnTimestamp'
                                 label='{L("report.ribbon.btnTimestamp")}'
-                                size='large'
                                 imageMso='DateAndTimeInsert'
                                 getPressed='GetTimestampPressed'
                                 onAction='OnToggleTimestamp' />
                   <toggleButton id='btnLocation'
                                 label='{L("report.ribbon.btnLocation")}'
-                                size='large'
                                 imageMso='HyperlinkInsert'
                                 getPressed='GetLocationPressed'
                                 onAction='OnToggleLocation' />
@@ -121,13 +114,21 @@ public class RibbonController : ExcelRibbon
                           screentip='Remove annotations on the selected cell(s) only'
                           onAction='OnClearAnnotationsClicked' />
                 </group>
-                <group id='grpTemplates' label='{L("report.ribbon.grpTemplates")}'>
-                  <button id='btnNewIJobReport'
-                          label='{L("report.ribbon.btnNewIJobReport")}'
+                <group id='grpHistory' label='{L("report.ribbon.grpHistory")}'>
+                  <button id='btnUndo'
+                          label='{L("report.ribbon.btnUndo")}'
                           size='large'
-                          imageMso='FileNew'
-                          screentip='Create a new workbook from the legacy iJob Report template'
-                          onAction='OnNewIJobReportClicked' />
+                          imageMso='Undo'
+                          getEnabled='GetUndoEnabled'
+                          getScreentip='GetUndoScreentip'
+                          onAction='OnUndoClicked' />
+                  <button id='btnRedo'
+                          label='{L("report.ribbon.btnRedo")}'
+                          size='large'
+                          imageMso='Redo'
+                          getEnabled='GetRedoEnabled'
+                          getScreentip='GetRedoScreentip'
+                          onAction='OnRedoClicked' />
                 </group>
                 <group id='grpDiag' getLabel='GetDiagnosticsLabel'>
                   <button id='btnViewLogs'
