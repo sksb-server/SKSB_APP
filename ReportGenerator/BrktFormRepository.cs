@@ -48,6 +48,29 @@ public sealed class BrktFormRecord
     }
 }
 
+public sealed class BrktFormFullRecord
+{
+    public long Id { get; set; }
+    public string Rujukan { get; set; } = string.Empty;
+    public int Versi { get; set; }
+    public string SubmissionKind { get; set; } = string.Empty;
+    public string AktivitiId { get; set; } = string.Empty;
+    public string? ProjectId { get; set; }
+    public string Team { get; set; } = string.Empty;
+    public string Lokasi { get; set; } = string.Empty;
+    public string JenisAduan { get; set; } = string.Empty;
+    public DateTime? TarikhAduan { get; set; }
+    public DateTime? TarikhKerja { get; set; }
+    public string MasaTiba { get; set; } = string.Empty;
+    public string MasaMulaKerja { get; set; } = string.Empty;
+    public string MasaSiapKerja { get; set; } = string.Empty;
+    public string NamaPengisi { get; set; } = string.Empty;
+    public string Catatan { get; set; } = string.Empty;
+    public string ParsedPayloadJson { get; set; } = "{}";
+    public string RawText { get; set; } = string.Empty;
+    public DateTime CreatedAt { get; set; }
+}
+
 public sealed class BrktFormUsage
 {
     public string UsedBy { get; set; } = string.Empty;
@@ -112,6 +135,51 @@ public static class BrktFormRepository
             LastError = ex.Message;
             Logger.LogException("BrktFormRepository.LoadSubmissions", ex);
             return new List<BrktFormRecord>();
+        }
+    }
+
+    public static BrktFormFullRecord? LoadFullSubmission(long id)
+    {
+        LastError = null;
+        try
+        {
+            using var conn = OpenConnection();
+            using var cmd = new NpgsqlCommand(
+                "SELECT id, rujukan, versi, submission_kind, aktiviti_id, project_id, team, lokasi, jenis_aduan, " +
+                "tarikh_aduan, tarikh_kerja, masa_tiba, masa_mula_kerja, masa_siap_kerja, nama_pengisi, catatan, " +
+                $"parsed_payload::text, raw_text, created_at FROM {TableName} WHERE id = @id", conn);
+            cmd.Parameters.AddWithValue("id", id);
+            using var r = cmd.ExecuteReader();
+            if (!r.Read()) { LastError = "BRKT submission not found."; return null; }
+            var json = Str(r, 16);
+            return new BrktFormFullRecord
+            {
+                Id = r.GetInt64(0),
+                Rujukan = Str(r, 1),
+                Versi = r.IsDBNull(2) ? 0 : Convert.ToInt32(r.GetValue(2)),
+                SubmissionKind = Str(r, 3),
+                AktivitiId = Str(r, 4),
+                ProjectId = r.IsDBNull(5) ? null : r.GetValue(5).ToString(),
+                Team = Str(r, 6),
+                Lokasi = Str(r, 7),
+                JenisAduan = Str(r, 8),
+                TarikhAduan = r.IsDBNull(9) ? null : Convert.ToDateTime(r.GetValue(9)),
+                TarikhKerja = r.IsDBNull(10) ? null : Convert.ToDateTime(r.GetValue(10)),
+                MasaTiba = Str(r, 11),
+                MasaMulaKerja = Str(r, 12),
+                MasaSiapKerja = Str(r, 13),
+                NamaPengisi = Str(r, 14),
+                Catatan = Str(r, 15),
+                ParsedPayloadJson = string.IsNullOrWhiteSpace(json) ? "{}" : json,
+                RawText = Str(r, 17),
+                CreatedAt = r.IsDBNull(18) ? default : Convert.ToDateTime(r.GetValue(18))
+            };
+        }
+        catch (Exception ex)
+        {
+            LastError = ex.Message;
+            Logger.LogException("BrktFormRepository.LoadFullSubmission", ex);
+            return null;
         }
     }
 

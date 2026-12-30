@@ -1,5 +1,6 @@
 namespace SKSB_App.ReportGenerator;
 
+using System.Diagnostics;
 using System.Text;
 using Timer = System.Windows.Forms.Timer;
 
@@ -37,6 +38,7 @@ public sealed class BrktFormPickerDialog : Form
     private Label _lblRujukan = null!;
     private TableLayoutPanel _fields = null!;
     private Button _btnCopy = null!;
+    private Button _btnExport = null!;
     private Button _btnCancel = null!;
     private Button _btnFill = null!;
     private Timer? _copyTimer;
@@ -138,9 +140,10 @@ public sealed class BrktFormPickerDialog : Form
         // Footer
         var footer = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 4, RowCount = 1,
+            Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 5, RowCount = 1,
             Margin = new Padding(0, 10, 0, 0)
         };
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -148,14 +151,19 @@ public sealed class BrktFormPickerDialog : Form
         _btnCopy = MakeButton("Copy Details", false);
         _btnCopy.Width = 110;
         _btnCopy.Click += (_, _) => CopyDetails();
+        _btnExport = MakeButton("Export BRKT Form", false);
+        _btnExport.Width = 140;
+        _btnExport.Margin = new Padding(8, 0, 0, 0);
+        _btnExport.Click += (_, _) => ExportSelectedForm();
         _btnCancel = MakeButton("Cancel", false);
         _btnCancel.DialogResult = DialogResult.Cancel;
         _btnFill = MakeButton("Fill Active Sheet", true);
         _btnFill.Width = 140;
         _btnFill.Click += (_, _) => ConfirmAndAccept(CurrentRecord());
         footer.Controls.Add(_btnCopy, 0, 0);
-        footer.Controls.Add(_btnCancel, 2, 0);
-        footer.Controls.Add(_btnFill, 3, 0);
+        footer.Controls.Add(_btnExport, 1, 0);
+        footer.Controls.Add(_btnCancel, 3, 0);
+        footer.Controls.Add(_btnFill, 4, 0);
         root.Controls.Add(footer, 0, 2);
 
         Controls.Add(root);
@@ -423,6 +431,7 @@ public sealed class BrktFormPickerDialog : Form
         SelectedRecord = r;
         _btnFill.Enabled = r != null;
         _btnCopy.Enabled = r != null;
+        if (_btnExport.Text == "Export BRKT Form") _btnExport.Enabled = r != null;
         AcceptButton = r != null ? _btnFill : null;
         _detail.Visible = r != null;
         _lblEmpty.Visible = r == null;
@@ -545,6 +554,66 @@ public sealed class BrktFormPickerDialog : Form
         {
             Logger.LogException("BrktFormPickerDialog.Copy", ex);
             _btnCopy.Text = "Copy failed";
+        }
+    }
+
+    private async void ExportSelectedForm()
+    {
+        var r = CurrentRecord();
+        if (r == null) return;
+
+        using var sfd = new SaveFileDialog
+        {
+            Title = "Export BRKT Form",
+            Filter = "PDF Document (*.pdf)|*.pdf|HTML Document (*.html)|*.html",
+            DefaultExt = "pdf",
+            AddExtension = true,
+            FileName = BrktFormPdfExporter.BuildDefaultFileName(r)
+        };
+        if (sfd.ShowDialog(this) != DialogResult.OK) return;
+
+        var oldCursor = Cursor;
+        _btnExport.Enabled = false;
+        _btnExport.Text = "Exporting...";
+        Cursor = Cursors.WaitCursor;
+        try
+        {
+            var full = await Task.Run(() => BrktFormRepository.LoadFullSubmission(r.Id));
+            if (full == null)
+            {
+                MessageBox.Show(this, BrktFormRepository.LastError ?? "Could not load full BRKT form details.",
+                    "Export BRKT Form", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            string html = BrktFormHtmlRenderer.Render(full);
+            var ext = Path.GetExtension(sfd.FileName);
+            if (ext.Equals(".html", StringComparison.OrdinalIgnoreCase) || ext.Equals(".htm", StringComparison.OrdinalIgnoreCase))
+                File.WriteAllText(sfd.FileName, html, new UTF8Encoding(false));
+            else
+                await BrktFormPdfExporter.ExportToPdfAsync(html, sfd.FileName, this);
+
+            if (IsDisposed) return;
+            var ask = MessageBox.Show(this, $"BRKT form exported to:\n{sfd.FileName}\n\nOpen it now?",
+                "Export BRKT Form", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+            if (ask == DialogResult.Yes)
+                Process.Start(new ProcessStartInfo(sfd.FileName) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            Logger.LogException("BrktFormPickerDialog.Export", ex);
+            if (!IsDisposed)
+                MessageBox.Show(this, "Could not export BRKT form:\n" + ex.Message, "Export BRKT Form",
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            if (!IsDisposed)
+            {
+                _btnExport.Text = "Export BRKT Form";
+                _btnExport.Enabled = CurrentRecord() != null;
+                Cursor = oldCursor;
+            }
         }
     }
 
