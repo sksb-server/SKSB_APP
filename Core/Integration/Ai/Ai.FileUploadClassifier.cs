@@ -52,7 +52,7 @@ public static class FileUploadClassifier
     };
 
     private static readonly Regex PlateRegex = new(@"(?<![A-Za-z0-9])[A-Z]{1,3}\s?\d{1,4}\s?[A-Z]?(?![A-Za-z0-9])", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-    private static readonly Regex ProjectCodeRegex = new(@"\b(IJOB|MWO|PVT|INT|OTH|DP)[-_ ]?\d+[A-Za-z0-9\-_/]*", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex ProjectCodeRegex = new(@"\b(iJob-[A-Za-z0-9]+(?:\([A-Za-z0-9]+\))?-(?:\d{2}/\d{2}/\d{2}(?:-\d+)?|(?:SA-)?\d+[A-Za-z0-9\-_]*)|(IJOB|MWO|PVT|INT|OTH|DP)[-_ ]?\d+[A-Za-z0-9\-_/]*)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex DateRegex = new(@"(20\d{2})[-_.]?(0[1-9]|1[0-2])[-_.]?(0[1-9]|[12]\d|3[01])", RegexOptions.Compiled);
 
     public static async Task<FileUploadClassification> ClassifyAsync(string localFilePath, CancellationToken ct = default)

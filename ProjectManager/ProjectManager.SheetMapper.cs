@@ -770,7 +770,7 @@ internal static partial class SheetMapper
             // a. Project Code: saved codes are permanent; unsaved rows follow their category / project name.
             {
                 string prefix = CategoryPrefix(category);
-                string current = grid.Text(r, codeCol).Trim().ToUpperInvariant();
+                string current = grid.Text(r, codeCol).Trim();
                 string projName = projNameCol > 0 ? grid.Text(r, projNameCol) : string.Empty;
                 DateOnly? start = startCol > 0 ? ParseStartDate(grid.Text(r, startCol)) : null;
                 bool saved = current.Length > 0
@@ -784,7 +784,7 @@ internal static partial class SheetMapper
                     else if (idCol > 0 && grid.Text(r, idCol).Trim().Length > 0)
                         compForCode = Companies().FindShortName(grid.Text(r, idCol), compName);
                 }
-                string compTag = ExtractCompanyTag(compForCode);
+                string compTag = category == GeneralProjectCategory.iJob ? FormatIJobCompanyTag(compForCode) : ExtractCompanyTag(compForCode);
                 string expectedPrefix = compTag.Length > 0 ? $"{prefix}{compTag}-" : prefix;
                 if (!saved)
                 {
@@ -1250,7 +1250,7 @@ internal static partial class SheetMapper
     // -------------------------------------------------------------------------
     private static string CategoryPrefix(GeneralProjectCategory c) => c switch
     {
-        GeneralProjectCategory.iJob => "IJOB-",
+        GeneralProjectCategory.iJob => "iJob-",
         GeneralProjectCategory.MWO => "MWO-",
         GeneralProjectCategory.PVT => "PVT-",
         _ => "OTH-"
@@ -1309,10 +1309,23 @@ internal static partial class SheetMapper
         return tag.Length > 10 ? tag[..10] : tag;
     }
 
+    /// <summary>iJob company segment: "SKSB B" -> "SKSB(B)", "CHK SDN BHD" -> "CHK", "CHK SA" -> "CHK(SA)" only when last token is 1 char.</summary>
+    internal static string FormatIJobCompanyTag(string? companyName)
+    {
+        if (string.IsNullOrWhiteSpace(companyName)) return string.Empty;
+        var tokens = Regex.Split(companyName.Trim().ToUpperInvariant(), "[^A-Z0-9]+")
+            .Where(t => t.Length > 0).ToList();
+        if (tokens.Count > 1) tokens = tokens.Where(t => t != "SDN" && t != "BHD").ToList();
+        if (tokens.Count == 0) return string.Empty;
+        if (tokens.Count >= 2 && tokens[^1].Length == 1)
+            return $"{string.Concat(tokens.Take(tokens.Count - 1))}({tokens[^1]})";
+        return string.Concat(tokens);
+    }
+
     private static string NextCode(string prefix, IEnumerable<string> existing, string? projectName = null, DateOnly? startDate = null, string? companyName = null)
     {
         string yymm = (startDate?.ToDateTime(TimeOnly.MinValue) ?? DateTime.Today).ToString("yyMM", CultureInfo.InvariantCulture);
-        string compTag = ExtractCompanyTag(companyName);
+        string compTag = prefix.StartsWith("iJob-", StringComparison.OrdinalIgnoreCase) ? FormatIJobCompanyTag(companyName) : ExtractCompanyTag(companyName);
         string head = compTag.Length > 0 ? $"{prefix}{compTag}-{yymm}-" : $"{prefix}{yymm}-";
         var known = existing as ICollection<string> ?? existing.ToList();
 

@@ -584,7 +584,7 @@ public static partial class ServerDispatcher
         // Lazy Draft iJob: staffed DISPATCH:* placeholders become real Draft projects in this same transaction.
         PromoteDispatchPlaceholders(conn, trans, schedule, promoted, out var dutySlots);
         string SlotProjectId(DailyProjectSchedule p) =>
-            (promoted.TryGetValue(p, out var code) ? code : (p.ProjectID ?? string.Empty)).Trim().ToUpperInvariant();
+            KeepIJobCase(promoted.TryGetValue(p, out var code) ? code : p.ProjectID);
 
         var slots = schedule.Projects
             .Where(p => p.SlotIndex >= 0 &&
@@ -768,6 +768,25 @@ public static partial class ServerDispatcher
     private static string SanitizeCodePart(string? s) =>
         new string((s ?? string.Empty).Where(char.IsLetterOrDigit).ToArray()).ToUpperInvariant();
 
+    /// <summary>iJob company segment: "SKSB B" -> "SKSB(B)", "CHK SDN BHD" -> "CHK".</summary>
+    internal static string FormatIJobCompanyTag(string? companyName)
+    {
+        if (string.IsNullOrWhiteSpace(companyName)) return string.Empty;
+        var tokens = System.Text.RegularExpressions.Regex.Split(companyName.Trim().ToUpperInvariant(), "[^A-Z0-9]+")
+            .Where(t => t.Length > 0).ToList();
+        if (tokens.Count > 1) tokens = tokens.Where(t => t != "SDN" && t != "BHD").ToList();
+        if (tokens.Count == 0) return string.Empty;
+        if (tokens.Count >= 2 && tokens[^1].Length == 1)
+            return $"{string.Concat(tokens.Take(tokens.Count - 1))}({tokens[^1]})";
+        return string.Concat(tokens);
+    }
+
+    private static string KeepIJobCase(string? id)
+    {
+        string t = (id ?? string.Empty).Trim();
+        return t.StartsWith("iJob-", StringComparison.OrdinalIgnoreCase) ? "iJob-" + t[5..] : t.ToUpperInvariant();
+    }
+
     private static string RewritePlaceholders(string text, Dictionary<DailyProjectSchedule, string> promoted)
     {
         if (promoted.Count == 0 || string.IsNullOrEmpty(text)) return text;
@@ -781,7 +800,7 @@ public static partial class ServerDispatcher
 
     /// <summary>
     /// For every staffed <c>DISPATCH:&lt;Company&gt;</c> slot, inserts a <c>Draft</c> project into <c>project_master</c> with the
-    /// next free <c>{CAT}-{COMP}-{yyMM}-{NN}</c> code and records slot -&gt; code in <paramref name="promoted"/>. Unstaffed
+    /// next free <c>{CAT}-{COMP}-{yyMM}-{NN}</c> code (iJobs: <c>iJob-{CompanyTag}-{dd/MM/yy}</c>, then <c>-02</c>, <c>-03</c>...) and records slot -&gt; code in <paramref name="promoted"/>. Unstaffed
     /// placeholders are skipped. The caller applies the codes to <c>slot.ProjectID</c> only after the transaction commits.
     /// </summary>
     private static void PromoteDispatchPlaceholders(
@@ -832,6 +851,31 @@ public static partial class ServerDispatcher
                     WHERE UPPER(TRIM(short_company_name)) = @N OR UPPER(TRIM(legal_company_name)) = @N
                     ORDER BY company_id LIMIT 1;", new { N = companyKey }, trans);
 
+            string newCode;
+            if (category == GeneralProjectCategory.iJob)
+            {
+                string baseCode = $"iJob-{FormatIJobCompanyTag(company)}-{schedule.DailyScheduleDate.ToString("dd/MM/yy", CultureInfo.InvariantCulture)}";
+                conn.Execute("SELECT pg_advisory_xact_lock(hashtext(@Prefix));", new { Prefix = baseCode.ToUpperInvariant() }, trans);
+                var existingIds = conn.Query<string>(
+                    "SELECT project_id FROM project_master WHERE UPPER(project_id) = UPPER(@Base) OR UPPER(project_id) LIKE UPPER(@Like);",
+                    new { Base = baseCode, Like = baseCode.Replace("\\", "\\\\").Replace("_", "\\_").Replace("%", "\\%") + "-%" }, trans)
+                    .Concat(promoted.Values)
+                    .Where(id => id.StartsWith(baseCode, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                if (existingIds.Count == 0) newCode = baseCode;
+                else
+                {
+                    int max = 1;
+                    string sfx = baseCode + "-";
+                    foreach (var id in existingIds)
+                        if (id.StartsWith(sfx, StringComparison.OrdinalIgnoreCase) &&
+                            int.TryParse(id.AsSpan(sfx.Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out int n) && n > max)
+                            max = n;
+                    newCode = $"{baseCode}-{(max + 1).ToString("00", CultureInfo.InvariantCulture)}";
+                }
+            }
+            else
+            {
             string prefix = $"{category.ToString().ToUpperInvariant()}-{SanitizeCodePart(company)}-{yyMM}-";
 
             // Serialize code allocation per prefix across concurrent savers (released at commit / rollback).
@@ -848,7 +892,8 @@ public static partial class ServerDispatcher
                     int.TryParse(code.AsSpan(prefix.Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out int n) && n > max)
                     max = n;
 
-            string newCode = prefix + (max + 1).ToString("00", CultureInfo.InvariantCulture);
+            newCode = prefix + (max + 1).ToString("00", CultureInfo.InvariantCulture);
+            }
             var today = DateOnly.FromDateTime(DateTime.Today);
             var dispatchDate = schedule.DailyScheduleDate;
             string initialStatus = dispatchDate > today ? "Planned" : (dispatchDate == today ? "Active" : "Pending_Proof");
@@ -1551,7 +1596,7 @@ public static partial class ServerDispatcher
                 // Sub-second digits are kept (trimmed when zero) so the conflict key matches what the previous TimeSpan parameter stored.
                 Time: e.Time.ToString("HH:mm:ss.FFFFFF", CultureInfo.InvariantCulture),
                 StaffId: e.StaffID,
-                ProjectId: (e.ProjectID ?? string.Empty).Trim().ToUpperInvariant(),
+                ProjectId: KeepIJobCase(e.ProjectID),
                 EntryType: e.EntryType.ToString(),
                 Source: e.Source.ToString(),
                 OverrideReason: e.OverrideReason ?? string.Empty,

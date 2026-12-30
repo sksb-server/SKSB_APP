@@ -1697,15 +1697,23 @@ WHERE claims_master.receipt_date     IS DISTINCT FROM EXCLUDED.receipt_date
                 || desc.Contains("CLAIM NO", StringComparison.OrdinalIgnoreCase);
             if (ijob)
             {
+                // Matches legacy IJOB-<code> and IJOB-<COMPANYTAG>-<code>.
+                string SuffixMatch(string tok) => tok.Length == 0 ? string.Empty
+                    : SortedProjectsUpper.FirstOrDefault(p => p.StartsWith("IJOB-", StringComparison.Ordinal)
+                        && p.EndsWith("-" + tok, StringComparison.Ordinal)) ?? string.Empty;
                 if (docNo.Any(char.IsDigit))
                 {
                     hit = TryMatchProject("IJOB-" + docNo.TrimStart('0') + " IJOB-" + docNo, SortedProjectsUpper);
+                    if (hit.Length == 0) hit = SuffixMatch(docNo.TrimStart('0'));
+                    if (hit.Length == 0) hit = SuffixMatch(docNo);
                     if (hit.Length > 0) return (hit, string.Empty);
                 }
                 string ref1 = (docRef1 ?? string.Empty).Trim();
                 if (ref1.Any(char.IsDigit))
                 {
                     hit = TryMatchProject("IJOB-" + ref1.TrimStart('0') + " IJOB-" + ref1, SortedProjectsUpper);
+                    if (hit.Length == 0) hit = SuffixMatch(ref1.TrimStart('0'));
+                    if (hit.Length == 0) hit = SuffixMatch(ref1);
                     if (hit.Length > 0) return (hit, string.Empty);
                 }
                 foreach (System.Text.RegularExpressions.Match m in DocTokenRegex.Matches(desc))
@@ -1713,6 +1721,7 @@ WHERE claims_master.receipt_date     IS DISTINCT FROM EXCLUDED.receipt_date
                     foreach (string tok in new[] { m.Value, m.Value.TrimStart('0') }.Where(t => t.Length > 0).Distinct())
                     {
                         hit = TryMatchProject("IJOB-" + tok, SortedProjectsUpper);
+                        if (hit.Length == 0) hit = SuffixMatch(tok);
                         if (hit.Length > 0) return (hit, string.Empty);
                     }
                 }
