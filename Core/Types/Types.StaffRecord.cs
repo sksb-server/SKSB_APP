@@ -147,10 +147,15 @@ public record StaffRecord : IReviewableRow
                 .ThenBy(s => s.SalaryID)
                 .First();
 
-        var groups = positive.GroupBy(s => s.EmploymentID ?? 0L).ToList();
-        if (groups.Count == 1) return Pick(positive, asOf);
+        // Only non-null EmploymentID rows define concurrent employments. Null rows are never summed as a
+        // separate employment (they are legacy/unassigned); with a single non-null group, Pick over all rows
+        // so older null rows still apply and are not double-counted against the newer non-null row.
+        var nonNullGroups = positive.Where(s => s.EmploymentID.HasValue)
+            .GroupBy(s => s.EmploymentID!.Value)
+            .ToList();
+        if (nonNullGroups.Count <= 1) return Pick(positive, asOf);
 
-        var picked = groups.Select(g => Pick(g, asOf)).ToList();
+        var picked = nonNullGroups.Select(g => Pick(g, asOf)).ToList();
         if (picked.Any(p => p.EffectiveDate <= asOf))
             picked = picked.Where(p => p.EffectiveDate <= asOf).ToList();
 
