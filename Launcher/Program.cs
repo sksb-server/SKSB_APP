@@ -190,38 +190,44 @@ static class Program
             return;
         }
 
-        int visibleCount = 0;
-        var hidden = new List<Process>();
-        foreach (var p in Process.GetProcessesByName("excel"))
-        {
-            bool isVisible = false;
-            try { p.Refresh(); isVisible = p.MainWindowHandle != IntPtr.Zero; } catch { }
-            if (isVisible) { visibleCount++; p.Dispose(); } else hidden.Add(p);
-        }
-        if (visibleCount > 0)
-        {
-            foreach (var p in hidden) p.Dispose();
-            Log(null, $"[Silent] Update to v{remoteVersion.Version} deferred: {visibleCount} Excel window(s) open.");
-            return;
-        }
-
-        foreach (var p in hidden)
-        {
-            try { p.Kill(); p.WaitForExit(2000); } catch { }
-            finally { p.Dispose(); }
-        }
-
+        bool killedPortal = false;
         try
         {
-            KillExistingProcesses();
             Log(null, $"[Silent] Updating v{localVer} -> v{remoteVersion.Version}...");
-            var (applied, err) = await DownloadAndExtractFromServerAsync(null);
+            var (applied, err) = await DownloadAndExtractFromServerAsync(null, () =>
+            {
+                int visibleCount = 0;
+                var hidden = new List<Process>();
+                foreach (var p in Process.GetProcessesByName("excel"))
+                {
+                    bool isVisible = false;
+                    try { p.Refresh(); isVisible = p.MainWindowHandle != IntPtr.Zero; } catch { }
+                    if (isVisible) { visibleCount++; p.Dispose(); } else hidden.Add(p);
+                }
+                if (visibleCount > 0)
+                {
+                    foreach (var p in hidden) p.Dispose();
+                    Log(null, $"[Silent] Update to v{remoteVersion.Version} deferred: {visibleCount} Excel window(s) opened during download.");
+                    return false;
+                }
+
+                foreach (var p in hidden)
+                {
+                    try { p.Kill(); p.WaitForExit(2000); } catch { }
+                    finally { p.Dispose(); }
+                }
+
+                killedPortal = true;
+                KillExistingProcesses();
+                return true;
+            });
+
             if (applied)
             {
                 WriteVersionManifest(remoteVersion);
                 Log(null, $"[Silent] Update to v{remoteVersion.Version} applied successfully.");
             }
-            else
+            else if (err != "ABORTED_BEFORE_DISPATCH")
             {
                 Log(null, $"[Silent] Update to v{remoteVersion.Version} failed: {err}");
             }
@@ -230,10 +236,16 @@ static class Program
         {
             LogLauncher($"[Silent] Update exception: {ex}");
         }
-
-        EnsureReportGeneratorAutoOpenRegistration();
-        try { LaunchOperationsPortal(background: true); }
-        catch (Exception ex) { LogLauncher($"[Silent] Portal relaunch failed: {ex.Message}"); }
+        finally
+        {
+            if (killedPortal)
+            {
+                try { EnsureReportGeneratorAutoOpenRegistration(); }
+                catch (Exception ex) { LogLauncher($"[Silent] Auto-open registration failed: {ex.Message}"); }
+                try { LaunchOperationsPortal(background: true); }
+                catch (Exception ex) { LogLauncher($"[Silent] Portal relaunch failed: {ex.Message}"); }
+            }
+        }
     }
 
     private static async Task<(string Title, string Body)> OfflinePrompt(string? installedVersion)
@@ -888,7 +900,7 @@ static class Program
         await Task.Delay(400);
     }
 
-    private static async Task<(bool Success, string Error)> DownloadAndExtractFromServerAsync(InstallationProgressForm? progress)
+    private static async Task<(bool Success, string Error)> DownloadAndExtractFromServerAsync(InstallationProgressForm? progress, Func<bool>? beforeDispatch = null)
     {
         string tempZip = Path.Combine(Path.GetTempPath(), $"SKSB_Setup_{Guid.NewGuid():N}.zip");
         string tempExtract = Path.Combine(Path.GetTempPath(), $"SKSB_Unpack_{Guid.NewGuid():N}");
@@ -903,6 +915,14 @@ static class Program
             progress?.SetIndeterminate();
             progress?.UpdateStatus("Unpacking modules and Excel add-ins...");
             await Task.Run(() => ZipFile.ExtractToDirectory(tempZip, tempExtract, overwriteFiles: true));
+
+            if (beforeDispatch != null)
+            {
+                if (Directory.GetFiles(tempExtract, "Portal.exe", SearchOption.AllDirectories).Length == 0)
+                    return (false, "Downloaded package is invalid (Portal.exe missing).");
+                if (!beforeDispatch())
+                    return (false, "ABORTED_BEFORE_DISPATCH");
+            }
 
             progress?.UpdateStatus("Configuring application environment...");
             await Task.Run(() => DispatchFilesToDestination(tempExtract));
