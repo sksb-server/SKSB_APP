@@ -159,7 +159,8 @@ internal static class TelegramPush
                 var sorted = items
                     .OrderBy(i => i.Shift, ord).ThenBy(i => i.ProjectId, ord)
                     .ThenBy(i => i.IsLeader).ThenBy(i => string.Join(",", i.Vehicles), ord)
-                    .ThenBy(i => i.Remarks, ord).ToList();
+                    .ThenBy(i => i.Remarks, ord)
+                    .ThenBy(i => i.RefProjectId, ord).ToList();
 
                 // Canonical tuple shape must stay unchanged for DMZ_Bots dedup compatibility.
                 // RefProjectId is appended only when non-empty so untagged slots keep their legacy fingerprint.
