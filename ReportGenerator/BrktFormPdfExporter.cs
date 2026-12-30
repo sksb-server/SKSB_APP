@@ -25,7 +25,7 @@ public static class BrktFormPdfExporter
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "SKSB_App", "ReportGenerator", "WebView2");
 
-        using var host = new Form
+        using var host = new HiddenHostForm
         {
             ShowInTaskbar = false,
             FormBorderStyle = FormBorderStyle.None,
@@ -45,7 +45,10 @@ public static class BrktFormPdfExporter
             var nav = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             web.CoreWebView2.NavigationCompleted += (_, e) => nav.TrySetResult(e.IsSuccess);
             web.CoreWebView2.NavigateToString(html);
-            if (!await nav.Task) throw new IOException("Could not render the BRKT form for printing.");
+            bool rendered;
+            try { rendered = await nav.Task.WaitAsync(TimeSpan.FromSeconds(20)); }
+            catch (TimeoutException) { throw new IOException("Timed out rendering the BRKT form for printing."); }
+            if (!rendered) throw new IOException("Could not render the BRKT form for printing.");
 
             var ps = web.CoreWebView2.Environment.CreatePrintSettings();
             ps.Orientation = CoreWebView2PrintOrientation.Portrait;
@@ -56,11 +59,16 @@ public static class BrktFormPdfExporter
             ps.ShouldPrintHeaderAndFooter = false;
 
             bool ok = await web.CoreWebView2.PrintToPdfAsync(outputPath, ps);
-            if (!ok) throw new IOException("WebView2 failed to write the PDF file.");
+            if (!ok) throw new IOException("WebView2 failed to write the PDF file. If the file is already open in a PDF viewer, close it and try again.");
         }
         finally
         {
             try { host.Close(); } catch { }
         }
+    }
+
+    private sealed class HiddenHostForm : Form
+    {
+        protected override bool ShowWithoutActivation => true;
     }
 }

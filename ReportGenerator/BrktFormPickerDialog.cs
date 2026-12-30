@@ -579,6 +579,7 @@ public sealed class BrktFormPickerDialog : Form
         try
         {
             var full = await Task.Run(() => BrktFormRepository.LoadFullSubmission(r.Id));
+            if (IsDisposed) return;
             if (full == null)
             {
                 MessageBox.Show(this, BrktFormRepository.LastError ?? "Could not load full BRKT form details.",

@@ -125,7 +125,7 @@ public static class BrktFormHtmlRenderer
         sb.Append("<!DOCTYPE html><html lang=\"ms\"><head><meta charset=\"utf-8\"><title>BRKT - ")
           .Append(E(string.IsNullOrWhiteSpace(record.AktivitiId) ? record.Rujukan : record.AktivitiId))
           .Append("</title><style>").Append(Css)
-          .Append("body{zoom:").Append(zoom.ToString("0.###", CultureInfo.InvariantCulture)).Append('}')
+          .Append(".page{zoom:").Append(zoom.ToString("0.###", CultureInfo.InvariantCulture)).Append('}')
           .Append("</style></head><body><div class=\"page\">");
 
         sb.Append("<div class=\"banner\">BORANG REKOD KERJA DITAPAK (BRKT)<span class=\"ref\">")
@@ -229,13 +229,21 @@ public static class BrktFormHtmlRenderer
     {
         extraTypes = new List<string>();
         var types = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (Match m in Regex.Matches(p.F("Jenis paip"), @"[A-Za-z][A-Za-z.]*"))
+        foreach (var seg in p.F("Jenis paip rosak", "Jenis paip").Split(new[] { ',', ';', '/' }, StringSplitOptions.RemoveEmptyEntries))
         {
-            var t = m.Value.Replace(".", string.Empty).ToUpperInvariant();
-            if (t == "HDPE") t = "PE";
-            else if (t == "PVC") t = "UPVC";
-            if (Array.IndexOf(PipeTypes, t) >= 0) types.Add(t);
-            else extraTypes.Add(m.Value);
+            var segTrim = seg.Trim();
+            if (segTrim.Length == 0) continue;
+            var found = new List<string>();
+            bool allKnown = true;
+            foreach (Match m in Regex.Matches(segTrim, @"[A-Za-z][A-Za-z.]*"))
+            {
+                var t = m.Value.Replace(".", string.Empty).ToUpperInvariant();
+                if (t == "HDPE") t = "PE";
+                else if (t == "PVC") t = "UPVC";
+                if (Array.IndexOf(PipeTypes, t) >= 0) found.Add(t); else allKnown = false;
+            }
+            if (allKnown && found.Count > 0) foreach (var t in found) types.Add(t);
+            else extraTypes.Add(segTrim); // multi-word non-code values (e.g. "Service Valve") stay intact
         }
         var dmg = new HashSet<string>(
             Regex.Matches(p.F("Jenis kerosakan"), @"[A-Za-z]{2,}").Select(m => m.Value.ToUpperInvariant()),
@@ -436,11 +444,10 @@ public static class BrktFormHtmlRenderer
         else if (W(n, "mild steel", "mild", "ms", "m.s")) mat = "ms";
         else if (W(n, "poly", "hdpe", "pe")) mat = "poly";
         if (mat == null) return null;
-        if (mat == "upvc") return "upvc|Paip";
 
         foreach (var (label, aliases) in Fit[mat])
             if (label != "Paip" && W(n, aliases)) return mat + "|" + label;
-        return mat + "|Paip";
+        return W(n, "paip", "pipe") ? mat + "|Paip" : null;
     }
 
     private static bool W(string text, params string[] aliases)
