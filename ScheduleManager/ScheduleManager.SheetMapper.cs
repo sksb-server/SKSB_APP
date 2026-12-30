@@ -8,6 +8,7 @@ using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.RuntimeUI.DropDown;
 using SKSB_App.Core.RuntimeUI.Progress;
 using SKSB_App.Core.RuntimeUI.RuleEngine;
+using SKSB_App.Core.RuntimeUI.Undo;
 using SKSB_App.Core.ThumbprintSync;
 using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Sheet;
@@ -1419,6 +1420,7 @@ internal static partial class SheetMapper
                 RecomputeDraftCount(date, rendered, entries);
             });
             RibbonController.RefreshWorkingDayDisplay();
+            ResetBoardUndoBaseline();
         }
         catch (Exception ex)
         {
@@ -1467,6 +1469,7 @@ internal static partial class SheetMapper
                 RecomputeDraftCount(record.DailyScheduleDate, rendered, null);
             });
             RibbonController.RefreshWorkingDayDisplay();
+            ResetBoardUndoBaseline();
         }
         catch (Exception ex)
         {
@@ -2020,15 +2023,87 @@ internal static partial class SheetMapper
         string.Join("|", rows.OrderBy(r => r.StaffID).Select(r =>
             $"{r.StaffID}:{r.Department}:{r.AttendanceStatus}:{r.ClockInTime:HH:mm}:{r.ClockOutTime:HH:mm}:{r.ClockInDisplayFormat}:{r.ClockOutDisplayFormat}:{r.ClockInIsFallback}:{r.ClockOutIsFallback}:{r.ProjectCheckIns}:{r.PlannedProjects}:{r.RegularShift}:{r.AdditionalShifts}:{r.OTHours}:{r.AdditionalOTHours}:{r.TotalFlattenedHours}:{r.IsAllocated}"));
 
-    internal static void QueueRefresh(bool reloadContext, bool rollup)
+    private static string? _queuedUndoDescription;
+
+    internal static void QueueRefresh(bool reloadContext, bool rollup, string? undoDescription = null)
     {
+        if (undoDescription != null) _queuedUndoDescription ??= undoDescription;
         if (_refreshQueued) return;
         _refreshQueued = true;
         ExcelAsyncUtil.QueueAsMacro(() =>
         {
             _refreshQueued = false;
+            string? desc = _queuedUndoDescription;
+            _queuedUndoDescription = null;
             RefreshDerived(reloadContext, rollup);
+            if (desc != null) CommitBoardUndo(desc);   // after the mutation + refresh
         });
+    }
+
+    // =========================================================================
+    // 5b. BOARD UNDO / REDO (snapshot based; see UndoManager.PushCustomEntry)
+    // =========================================================================
+    private static ScheduleBoardMapper.BoardUndoSnapshot? _boardUndoBaseline;
+
+    private static ScheduleBoardMapper.BoardUndoSnapshot? CaptureCurrentBoardSnapshot()
+    {
+        try
+        {
+            dynamic xlApp = ExcelDnaUtil.Application;
+            dynamic? wb = xlApp.ActiveWorkbook;
+            if (wb == null) return null;
+            object wbObj = wb!;
+            dynamic? board = SheetMapperHelper.ResolveSheetSafely(wbObj, ScheduleBoardMapper.SheetAliases, ScheduleBoardMapper.DefaultSheetName);
+            if (board == null) return null;
+            DateOnly? date = ScheduleBoardMapper.ReadDate((object)board!);
+            if (date == null) return null;
+            dynamic? dutyBoard = ResolveDutyBoard(wbObj);
+            return ScheduleBoardMapper.CaptureUndoSnapshot((object)board!, (object?)dutyBoard, date.Value);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ScheduleManager] board undo capture failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    /// <summary>Re-baselines the undo snapshot after a clean date load / post-save render (null when no date is loaded).</summary>
+    internal static void ResetBoardUndoBaseline()
+    {
+        try { _boardUndoBaseline = CaptureCurrentBoardSnapshot(); }
+        catch (Exception ex) { AppLogger.Warn($"[ScheduleManager] board undo reset failed: {ex.Message}"); _boardUndoBaseline = null; }
+    }
+
+    /// <summary>Call AFTER a board edit and its RefreshDerived finished. Pushes one undo entry when the board really changed.</summary>
+    internal static void CommitBoardUndo(string description)
+    {
+        try
+        {
+            if (UndoManager.IsApplyingUndoRedo || SheetOperations.IsMasterTemplateFile() || SheetOperations.IsTemplateEditMode) return;
+            var after = CaptureCurrentBoardSnapshot();
+            if (after == null) return;
+            if (_boardUndoBaseline == null || _boardUndoBaseline.Date != after.Date) { _boardUndoBaseline = after; return; }
+            if (ScheduleBoardMapper.SnapshotsEqual(_boardUndoBaseline, after)) return;
+
+            var before = _boardUndoBaseline;
+            _boardUndoBaseline = after;
+
+            dynamic xlApp = ExcelDnaUtil.Application;
+            dynamic? wb = xlApp.ActiveWorkbook;
+            if (wb == null) return;
+            Action undo = () => RestoreBoardUndo(before);
+            Action redo = () => RestoreBoardUndo(after);
+            UndoManager.PushCustomEntry((object)wb!, ScheduleBoardMapper.DefaultSheetName, description, undo, redo);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ScheduleManager] CommitBoardUndo failed: {ex.Message}");
+        }
+    }
+
+    private static void RestoreBoardUndo(ScheduleBoardMapper.BoardUndoSnapshot snap)
+    {
+        if (ScheduleBoardMapper.RestoreUndoSnapshot(snap)) _boardUndoBaseline = snap;
     }
 
     // =========================================================================
@@ -2065,6 +2140,7 @@ internal static partial class SheetMapper
                         try { SheetOperations.RunFrozen(() => ScheduleBoardMapper.ClearLeadCell(boardObj, clearRow, clearCol)); }
                         catch (Exception ex) { AppLogger.Warn($"[ScheduleManager] clearing linked cell failed: {ex.Message}"); }
                         RefreshDerived(reloadContext: false, rollup: true);
+                        CommitBoardUndo("Clear linked cell");
                     });
                     return;
                 }
@@ -2078,6 +2154,7 @@ internal static partial class SheetMapper
                     {
                         ScheduleBoardMapper.CommitManualTimeEdit(timeObj, timeRow, timeCol);
                         RefreshDerived(reloadContext: false, rollup: true);
+                        CommitBoardUndo("Edit project time");
                     });
                     return;
                 }
@@ -2089,6 +2166,7 @@ internal static partial class SheetMapper
                     {
                         string? notice = ScheduleBoardMapper.GetRejectedPremixNotice(premixObj, premixRow, premixCol);
                         RefreshDerived(reloadContext: false, rollup: true);
+                        CommitBoardUndo("Edit premix");
                         if (notice != null) SheetOperations.ShowStatusConfirmation(notice);
                     });
                     return;
@@ -2102,14 +2180,17 @@ internal static partial class SheetMapper
                         try { SheetOperations.RunFrozen(() => ScheduleBoardMapper.TryAutoCompleteWorkerCell(workerObj, workerRow, workerCol)); }
                         catch (Exception ex) { AppLogger.Warn($"[ScheduleManager] worker auto-complete failed: {ex.Message}"); }
                         // Keep the one-way Store auto-pull (it reads the now-completed name and queues its own refresh).
-                        if (!TryQueueStorePull(workerObj, ((dynamic)workerObj).Cells[workerRow, workerCol]))
+                        if (!TryQueueStorePull(workerObj, ((dynamic)workerObj).Cells[workerRow, workerCol], "Edit worker"))
+                        {
                             RefreshDerived(reloadContext: false, rollup: true);
+                            CommitBoardUndo("Edit worker");
+                        }
                     });
                     return;
                 }
 
-                if (cellCount <= MaxPullScanCells && TryQueueStorePull((object)sheet, target)) return;
-                if (ScheduleBoardMapper.IsBoardArea(row, col) || cellCount > 1) QueueRefresh(reloadContext: false, rollup: true);
+                if (cellCount <= MaxPullScanCells && TryQueueStorePull((object)sheet, target, "Edit board")) return;
+                if (ScheduleBoardMapper.IsBoardArea(row, col) || cellCount > 1) QueueRefresh(reloadContext: false, rollup: true, undoDescription: "Edit board");
                 return;
             }
 
@@ -2166,7 +2247,7 @@ internal static partial class SheetMapper
     /// of the same shift (queued on the macro thread, before the refresh). Editing a Store slot itself never pulls.
     /// Returns true when the pull + refresh were queued.
     /// </summary>
-    private static bool TryQueueStorePull(object sheetObj, dynamic target)
+    private static bool TryQueueStorePull(object sheetObj, dynamic target, string? undoDescription = null)
     {
         try
         {
@@ -2191,6 +2272,7 @@ internal static partial class SheetMapper
                 foreach (var kv in byShift)
                     ScheduleBoardMapper.PullWorkersFromStoreStaging(wbObj, kv.Key, kv.Value);
                 RefreshDerived(reloadContext: false, rollup: true);
+                if (undoDescription != null) CommitBoardUndo(undoDescription);
             });
             return true;
         }

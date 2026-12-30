@@ -4,6 +4,7 @@ using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.RuntimeUI.DropDown;
 using SKSB_App.Core.RuntimeUI.RuleEngine;
+using SKSB_App.Core.RuntimeUI.Undo;
 using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Entry;
 using SKSB_App.Core.WorkbookOpen.Sheet;
@@ -145,6 +146,7 @@ public class Events : ManagerEventsBase<ScheduleRecord>
     // Pinned in a static field: ParameterCells keeps a reference but the delegate identity is needed to unregister.
     private static readonly Action<dynamic, dynamic> SheetObserver = SheetMapper.OnSheetChanged;
     private static bool _boardHooked;
+    private static readonly Func<dynamic, bool> BoardUndoGuard = ws => ScheduleBoardMapper.IsBoardSheet((object)ws);
 
     public override void AutoOpen()
     {
@@ -158,12 +160,14 @@ public class Events : ManagerEventsBase<ScheduleRecord>
         ScheduleBoardCellGuide.Register();
         RuleEvaluator.RegisterTodayDefaultProvider(SheetMapper.EntriesTableName, () => SheetMapper.LoadedDate ?? CurrentDate());
         ParameterCells.RegisterChangeObserver(SheetObserver);
+        UndoManager.RegisterCustomSheetGuard(BoardUndoGuard);
         _boardHooked = true;
     }
 
     public override void AutoClose()
     {
         ParameterCells.UnregisterChangeObserver(SheetObserver);
+        UndoManager.UnregisterCustomSheetGuard(BoardUndoGuard);
         ScheduleFileActionOverlay.Unregister();
         ScheduleBoardCellGuide.Unregister();
         ScheduleFilesCoordinator.UnregisterSourceTabProvider();

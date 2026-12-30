@@ -24,6 +24,57 @@ public static class UndoManager
 
     private static PendingSnapshot? _pendingSnapshot;
 
+    private static readonly List<Func<dynamic, bool>> _customSheetGuards = new();
+
+    public static void RegisterCustomSheetGuard(Func<dynamic, bool> isCustomSheet)
+    {
+        if (isCustomSheet != null && !_customSheetGuards.Contains(isCustomSheet))
+            _customSheetGuards.Add(isCustomSheet);
+    }
+
+    public static void UnregisterCustomSheetGuard(Func<dynamic, bool> isCustomSheet) =>
+        _customSheetGuards.Remove(isCustomSheet);
+
+    private static bool IsCustomManagedSheet(dynamic? sh)
+    {
+        if (sh == null) return false;
+        foreach (var g in _customSheetGuards.ToArray())
+        {
+            try { if (g(sh)) return true; }
+            catch (Exception ex) { AppLogger.Warn($"[UndoManager.IsCustomManagedSheet] {ex.Message}"); }
+        }
+        return false;
+    }
+
+    public static void PushCustomEntry(dynamic? wb, string sheetName, string description, Action undoAction, Action redoAction)
+    {
+        try
+        {
+            if (IsApplyingUndoRedo || wb == null || SheetOperations.IsTemplateEditMode) return;
+            string wbKey = GetWorkbookKey(wb);
+            if (string.IsNullOrEmpty(wbKey)) return;
+
+            var entry = new UndoEntry
+            {
+                WorkbookKey = wbKey,
+                SheetName = sheetName ?? string.Empty,
+                Description = description,
+                UndoAction = undoAction,
+                RedoAction = redoAction
+            };
+            var state = GetOrCreateState(wbKey);
+            state.UndoStack.Add(entry);
+            while (state.UndoStack.Count > MaxHistoryDepth)
+                state.UndoStack.RemoveAt(0);
+            state.RedoStack.Clear();
+            ReArmOnUndoIfAvailable();
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[UndoManager.PushCustomEntry] {ex.Message}");
+        }
+    }
+
     private sealed class WorkbookUndoState
     {
         public List<UndoEntry> UndoStack { get; } = new();
@@ -34,14 +85,16 @@ public static class UndoManager
     {
         public required string WorkbookKey { get; init; }
         public required string SheetName { get; init; }
-        public required int TopRow { get; init; }
-        public required int LeftCol { get; init; }
-        public required int RowCount { get; init; }
-        public required int ColCount { get; init; }
-        public required object?[,] BeforeValues { get; init; }
-        public required object?[,] AfterValues { get; init; }
-        public required bool[,] SkipMask { get; init; }
+        public int TopRow { get; init; }
+        public int LeftCol { get; init; }
+        public int RowCount { get; init; }
+        public int ColCount { get; init; }
+        public object?[,] BeforeValues { get; init; } = new object?[1, 1];
+        public object?[,] AfterValues { get; init; } = new object?[1, 1];
+        public bool[,] SkipMask { get; init; } = new bool[1, 1];
         public required string Description { get; init; }
+        public Action? UndoAction { get; init; }
+        public Action? RedoAction { get; init; }
     }
 
     private sealed class PendingSnapshot
@@ -66,6 +119,7 @@ public static class UndoManager
         {
             if (IsApplyingUndoRedo || sh == null || target == null || SheetOperations.IsTemplateEditMode)
                 return;
+            if (IsCustomManagedSheet(sh)) { _pendingSnapshot = null; return; }
 
             int areasCount = 0;
             try { areasCount = (int)target!.Areas.Count; } catch { return; }
@@ -163,6 +217,7 @@ public static class UndoManager
         {
             if (IsApplyingUndoRedo || sh == null || target == null || SheetOperations.IsTemplateEditMode)
                 return;
+            if (IsCustomManagedSheet(sh)) return;
 
             var snap = _pendingSnapshot;
             if (snap == null)
@@ -431,6 +486,34 @@ public static class UndoManager
 
     private static void ApplyEntry(dynamic xlApp, dynamic wb, WorkbookUndoState state, UndoEntry entry, bool isUndo)
     {
+        if (entry.UndoAction != null && entry.RedoAction != null)
+        {
+            IsApplyingUndoRedo = true;
+            try
+            {
+                if (isUndo) entry.UndoAction(); else entry.RedoAction();
+
+                var dest = isUndo ? state.RedoStack : state.UndoStack;
+                dest.Add(entry);
+                while (dest.Count > MaxHistoryDepth)
+                    dest.RemoveAt(0);
+
+                Arrow.HideAll();
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Warn($"[UndoManager.ApplyEntry.Custom] {ex.Message}");
+            }
+            finally
+            {
+                IsApplyingUndoRedo = false;
+            }
+
+            SheetOperations.ShowStatusConfirmation(isUndo ? $"Undone: {entry.Description}" : $"Redone: {entry.Description}");
+            ReArmOnUndoIfAvailable();
+            return;
+        }
+
         dynamic? ws = null;
         try { ws = wb.Worksheets[entry.SheetName]; } catch { }
         if (ws == null) return;

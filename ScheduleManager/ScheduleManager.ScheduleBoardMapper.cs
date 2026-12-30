@@ -1147,6 +1147,119 @@ internal static class ScheduleBoardMapper
         catch (Exception ex) { AppLogger.Warn($"[ScheduleBoard] auto-add unscheduled check-ins failed: {ex.Message}"); }
     }
 
+    // =========================================================================
+    // UNDO / REDO SNAPSHOTS (whole-board, driven by SheetMapper.CommitBoardUndo)
+    // =========================================================================
+    internal sealed record BoardUndoSnapshot(
+        DateOnly Date,
+        List<DailyProjectSchedule> ProjectSlots,
+        List<DailyProjectSchedule> DutySlots,
+        Dictionary<(Shifts Shift, string ProjectId), (TimeOnly? Start, TimeOnly? End)> ManualTimes,
+        List<string> DismissedProjects,
+        Dictionary<(string Sheet, Shifts Shift, string ProjectId, int TeamIndex), int> DrawnSpilloverChunks,
+        List<(Shifts Shift, string ProjectId, string WorkerName)> AutoAddedWorkers,
+        List<(Shifts Shift, string ProjectId)> AutoAddedSlots);
+
+    private static List<DailyProjectSchedule> CloneSlots(IEnumerable<DailyProjectSchedule> src) => src.Select(CloneSlot).ToList();
+
+    /// <summary>Deep snapshot of the live board(s) + the in-memory board state. <paramref name="dutyBoard"/> is null for legacy single-board templates.</summary>
+    internal static BoardUndoSnapshot? CaptureUndoSnapshot(object? projectBoard, object? dutyBoard, DateOnly date)
+    {
+        if (projectBoard == null) return null;
+        try
+        {
+            var projectSlots = CloneSlots(Read(projectBoard, date));
+            var dutySlots = dutyBoard != null ? CloneSlots(Read(dutyBoard, date)) : new List<DailyProjectSchedule>();
+            ExpandTeams(projectSlots, out _);
+            ExpandTeams(dutySlots, out _);
+            return new BoardUndoSnapshot(
+                date, projectSlots, dutySlots,
+                new Dictionary<(Shifts, string), (TimeOnly?, TimeOnly?)>(_manualTimes),
+                _dismissedProjects.ToList(),
+                new Dictionary<(string, Shifts, string, int), int>(_drawnSpilloverChunks),
+                _sessionAutoAddedWorkers.ToList(),
+                _sessionAutoAddedSlots.ToList());
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ScheduleBoard] undo snapshot capture failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    private static bool SlotsEqual(List<DailyProjectSchedule> a, List<DailyProjectSchedule> b)
+    {
+        if (a.Count != b.Count) return false;
+        for (int i = 0; i < a.Count; i++)
+        {
+            var x = a[i]; var y = b[i];
+            if (x.Shift != y.Shift || x.SlotIndex != y.SlotIndex || x.PremixHoles != y.PremixHoles ||
+                !string.Equals(x.ProjectID, y.ProjectID, StringComparison.Ordinal) ||
+                !string.Equals(x.Remarks, y.Remarks, StringComparison.Ordinal) ||
+                x.ActualStartTime != y.ActualStartTime || x.ActualEndTime != y.ActualEndTime ||
+                x.TeamLeaderStaffID != y.TeamLeaderStaffID ||
+                !x.Workers.SequenceEqual(y.Workers) || !x.Vehicles.SequenceEqual(y.Vehicles)) return false;
+        }
+        return true;
+    }
+
+    internal static bool SnapshotsEqual(BoardUndoSnapshot a, BoardUndoSnapshot b) =>
+        a.Date == b.Date &&
+        SlotsEqual(a.ProjectSlots, b.ProjectSlots) && SlotsEqual(a.DutySlots, b.DutySlots) &&
+        a.ManualTimes.Count == b.ManualTimes.Count &&
+        a.ManualTimes.All(kv => b.ManualTimes.TryGetValue(kv.Key, out var v) && v.Start == kv.Value.Start && v.End == kv.Value.End) &&
+        a.DismissedProjects.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(b.DismissedProjects) &&
+        a.DrawnSpilloverChunks.Count == b.DrawnSpilloverChunks.Count &&
+        a.DrawnSpilloverChunks.All(kv => b.DrawnSpilloverChunks.TryGetValue(kv.Key, out int n) && n == kv.Value) &&
+        a.AutoAddedWorkers.ToHashSet().SetEquals(b.AutoAddedWorkers) &&
+        a.AutoAddedSlots.ToHashSet().SetEquals(b.AutoAddedSlots);
+
+    /// <summary>Restores the in-memory board state and re-renders the Project (+ Duty) board(s). Returns false when the board is on another date.</summary>
+    internal static bool RestoreUndoSnapshot(BoardUndoSnapshot snap)
+    {
+        try
+        {
+            dynamic xlApp = ExcelDna.Integration.ExcelDnaUtil.Application;
+            dynamic? wb = xlApp.ActiveWorkbook;
+            if (wb == null) return false;
+            object wbObj = wb!;
+            dynamic? board = SheetMapperHelper.ResolveSheetSafely(wbObj, SheetAliases, DefaultSheetName);
+            dynamic? dutyBoard = SheetMapperHelper.ResolveSheetSafely(wbObj, DutySheetAliases, DutyDefaultSheetName);
+            if (board == null) return false;
+            if (ReadDate((object)board!) != snap.Date)
+            {
+                SheetOperations.ShowStatusConfirmation("Undo skipped: the board is showing a different date.");
+                return false;
+            }
+
+            _manualTimes.Clear();
+            foreach (var kv in snap.ManualTimes) _manualTimes[kv.Key] = kv.Value;
+            _dismissedProjects = new HashSet<string>(snap.DismissedProjects, StringComparer.OrdinalIgnoreCase);
+            _drawnSpilloverChunks.Clear();
+            foreach (var kv in snap.DrawnSpilloverChunks) _drawnSpilloverChunks[kv.Key] = kv.Value;
+            _sessionAutoAddedWorkers.Clear();
+            foreach (var w in snap.AutoAddedWorkers) _sessionAutoAddedWorkers.Add(w);
+            _sessionAutoAddedSlots.Clear();
+            foreach (var s in snap.AutoAddedSlots) _sessionAutoAddedSlots.Add(s);
+
+            var projectSlots = CloneSlots(snap.ProjectSlots);
+            var dutySlots = CloneSlots(snap.DutySlots);
+            SheetOperations.RunFrozen(() =>
+            {
+                Render((object)board!, snap.Date, projectSlots, ReadEntries((object)board!), otherBoardSlots: dutySlots);
+                if (dutyBoard != null)
+                    Render((object)dutyBoard!, snap.Date, dutySlots, ReadEntries((object)dutyBoard!), otherBoardSlots: projectSlots);
+            });
+            SheetMapper.RefreshDerived(reloadContext: false, rollup: true);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ScheduleBoard] undo restore failed: {ex.Message}");
+            return false;
+        }
+    }
+
     internal static void Render(object wsObj, DateOnly date, IReadOnlyList<DailyProjectSchedule> slots, IReadOnlyList<AttendanceEntry> entries,
         bool autoPopulate = false, BoardMode? modeOverride = null, IReadOnlyList<DailyProjectSchedule>? otherBoardSlots = null, bool seedManualTimes = true)
     {
