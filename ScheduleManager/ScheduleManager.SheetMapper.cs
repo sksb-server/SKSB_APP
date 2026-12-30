@@ -761,20 +761,22 @@ internal static partial class SheetMapper
             if (!string.IsNullOrWhiteSpace(p.PrimarySkill))
             {
                 string primary = p.PrimarySkill.Trim();
-                bool held = p.LicensedSkills
-                    .Where(s => !s.StartsWith("License ", StringComparison.OrdinalIgnoreCase))
-                    .Concat(p.OtherSkills)
-                    .Any(s => s.Trim().Equals(primary, StringComparison.OrdinalIgnoreCase));
-                var inactive = held ? null : BoardContext.DescribeInactivePrimarySkillLicense(p, scheduleDate);
-                if (!held && inactive != null)
+                if (BoardContext.IsLicensedSkill(primary))
                 {
-                    if (Roster.IsActiveOn(p.StaffID, scheduleDate))
-                        AddAt(false, tables.Find(PreferenceAliases, PrefSheetDefault, PrefTable, "Staff ID", isPref, "Primary Skill"),
-                            PrefTable, "Primary Skill", $"Staff ID '{p.StaffID}' has Primary Skill '{primary}', but their {inactive.Value.Detail} — they will not count as a qualified {primary} on {scheduleDate:dd/MM/yyyy}.");
+                    bool held = p.LicensedSkills
+                        .Where(s => !s.StartsWith("License ", StringComparison.OrdinalIgnoreCase))
+                        .Any(s => BoardContext.SameSkill(s, primary));
+                    var inactive = held ? null : BoardContext.DescribeInactivePrimarySkillLicense(p, scheduleDate);
+                    if (!held && inactive != null)
+                    {
+                        if (Roster.IsActiveOn(p.StaffID, scheduleDate))
+                            AddAt(false, tables.Find(PreferenceAliases, PrefSheetDefault, PrefTable, "Staff ID", isPref, "Primary Skill"),
+                                PrefTable, "Primary Skill", $"Staff ID '{p.StaffID}' has Primary Skill '{primary}', but their {inactive.Value.Detail} — they will not count as a qualified {primary} on {scheduleDate:dd/MM/yyyy}.");
+                    }
+                    else if (!held)
+                        AddAt(true, tables.Find(PreferenceAliases, PrefSheetDefault, PrefTable, "Staff ID", isPref, "Primary Skill"),
+                            PrefTable, "Primary Skill", $"Staff ID '{p.StaffID}' has Primary Skill '{primary}', which is not in their 'Licensed Skills'.");
                 }
-                else if (!held)
-                    AddAt(true, tables.Find(PreferenceAliases, PrefSheetDefault, PrefTable, "Staff ID", isPref, "Primary Skill"),
-                        PrefTable, "Primary Skill", $"Staff ID '{p.StaffID}' has Primary Skill '{primary}', which is not in their 'Licensed Skills' or 'Other Skills'.");
             }
         }
 

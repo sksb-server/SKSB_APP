@@ -171,8 +171,10 @@ internal static class BoardContext
         if (pref == null || string.IsNullOrWhiteSpace(pref.PrimarySkill)) return null;
         string primary = pref.PrimarySkill.Trim();
         if (!IsLicensedSkill(primary)) return primary;
-        return pref.LicensedSkills.Any(s => s.Trim().Equals(primary, StringComparison.OrdinalIgnoreCase)) ? primary : null;
+        return pref.LicensedSkills.Any(s => SameSkill(s, primary)) ? primary : null;
     }
+
+    internal static bool SameSkill(string? a, string? b) => !string.IsNullOrWhiteSpace(a) && !string.IsNullOrWhiteSpace(b) && a.Trim().Replace('_', ' ').Equals(b.Trim().Replace('_', ' '), StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// When the worker's licensed Primary Skill is inactive on <paramref name="scheduleDate"/> but a historical /
@@ -187,11 +189,11 @@ internal static class BoardContext
         var records = new List<(bool Suspended, DateOnly RenewDate, DateOnly ExpiryDate)>();
         records.AddRange(_vehicleLicenses
             .Where(l => l.StaffID == pref.StaffID && l.VehicleLicenseClass != VehicleLicenseClass.None &&
-                        (SkillCatalog.RoleSkillFor(l.VehicleLicenseClass) ?? SkillCatalog.Driver).Equals(primary, StringComparison.OrdinalIgnoreCase))
+                        SameSkill(SkillCatalog.RoleSkillFor(l.VehicleLicenseClass) ?? SkillCatalog.Driver, primary))
             .Select(l => (l.VehicleLicenseStatus == VehicleLicenseStatus.Suspended, l.RenewDate, l.ExpiryDate)));
         records.AddRange(_skillLicenses
             .Where(l => l.StaffID == pref.StaffID && !string.IsNullOrWhiteSpace(l.SkillLicenseType) &&
-                        l.SkillLicenseType.Trim().Equals(primary, StringComparison.OrdinalIgnoreCase))
+                        SameSkill(l.SkillLicenseType, primary))
             .Select(l => (l.SkillLicenseStatus == SkillLicenseStatus.Suspended, l.RenewDate, l.ExpiryDate)));
         if (records.Count == 0) return null;
 
