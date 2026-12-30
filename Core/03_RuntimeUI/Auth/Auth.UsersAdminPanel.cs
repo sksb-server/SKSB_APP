@@ -1008,7 +1008,7 @@ public sealed class UsersAdminPanel : UserControl
         catch (Exception ex) { SetStatus("Reject failed: " + ex.Message, true); }
     }
 
-    /// <summary>When a Staff ID is present, Display Name (Staff Short Name) and Email (SQL Payroll) are derived and read-only.</summary>
+    /// <summary>When a Staff ID is present, Display Name (Staff Short Name) and Email (All Staffs) are derived and read-only.</summary>
     private void ApplyStaffDerivedFields()
     {
         if (_current == null) return;
@@ -1018,7 +1018,7 @@ public sealed class UsersAdminPanel : UserControl
             _txtEmail.ReadOnly = true;
             _txtDisplay.BackColor = _txtEmail.BackColor = Slate50;
             _tip.SetToolTip(_txtDisplay, "Derived from Staff Short Name");
-            _tip.SetToolTip(_txtEmail, "Synced from SQL Payroll (HR_EMP.EMAIL)");
+            _tip.SetToolTip(_txtEmail, "Derived from All Staffs in Staff Manager");
             if (_staffLookup.TryGetValue(sid, out var sp))
             {
                 if (!string.IsNullOrWhiteSpace(sp.ShortName)) _txtDisplay.Text = sp.ShortName;

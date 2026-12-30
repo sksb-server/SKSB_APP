@@ -81,7 +81,6 @@ internal static class ServerSyncCommands
             //    edits to rows this workbook never touched are still detected on the next save).
             RefreshBaselinesAfterSave(payload, boardWritten);
             UpdateHolidayCacheFromSave(schedule);
-            if (boardWritten) PayrollExporter.QueueAutoSyncMonth(date.Year, date.Month);
             if (boardWritten && date == DateOnly.FromDateTime(DateTime.Today))
             {
                 try { NotificationsRepository.EvaluateScheduleMissingNotification(force: true); } catch { }
@@ -477,11 +476,11 @@ internal static class ServerSyncCommands
         }
         catch (Exception ex)
         {
-            AppLogger.Warn($"[{Module}] Applying SQL Payroll calendar for {date:yyyy-MM-dd} failed: {ex.Message}");
+            AppLogger.Warn($"[{Module}] Applying public holiday calendar for {date:yyyy-MM-dd} failed: {ex.Message}");
         }
     }
 
-    /// <summary>Loads the public holiday cache (SQL Payroll first, PostgreSQL mirror second) when empty or forced.</summary>
+    /// <summary>Loads the public holiday cache from PostgreSQL when empty or forced.</summary>
     private static void EnsurePublicHolidays(bool force)
     {
         lock (_calendarSync)

@@ -382,10 +382,10 @@ internal static class ScheduleBoardMapper
             if (isHoliday)
             {
                 string note = string.IsNullOrWhiteSpace(holidayDescription) ? "Public holiday" : holidayDescription.Trim();
-                try { cell.AddComment($"{note}\n(SQL Payroll calendar)"); } catch { }
+                try { cell.AddComment($"{note}\n(Public holiday calendar)"); } catch { }
             }
 
-            // Read-only: auto-evaluated from SQL Payroll (template locking convention: custom validation "=FALSE").
+            // Read-only: auto-evaluated from public_holidays (template locking convention: custom validation "=FALSE").
             try
             {
                 cell.Validation.Delete();
