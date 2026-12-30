@@ -1,6 +1,15 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.7.5",
+        "date":  "2026-12-30",
+        "notes":  [
+                      "Fixed updater failure when SKSB_App_Update.exe tried to overwrite itself",
+                      "Hidden background Excel processes are now closed automatically during updates",
+                      "Excel prompt now lists open windows and checks again without re-hitting the server"
+                  ]
+    },
+    {
         "version":  "1.7.4",
         "date":  "2026-12-30",
         "notes":  [
