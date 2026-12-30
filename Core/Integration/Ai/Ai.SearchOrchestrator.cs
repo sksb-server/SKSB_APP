@@ -391,6 +391,7 @@ public static class AiSearchOrchestrator
                         _ => "No Access"
                     };
                     sb.Append("- ").Append(ManagerKeys.DisplayName(k)).Append(" (").Append(k).Append("): ").Append(level);
+                    if (!session.IsAdmin && AuthContext.CanApprove(k)) sb.Append(" + Approve");
                     if (session.CoverageGrants != null && session.CoverageGrants.TryGetValue(k, out var grant) && !string.IsNullOrWhiteSpace(grant))
                         sb.Append(" (via ").Append(Clean(grant)).Append(')');
                     sb.Append('\n');

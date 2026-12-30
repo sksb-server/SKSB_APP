@@ -15,6 +15,8 @@ public sealed class AiUserSignature
     public Dictionary<string, string> CoverageGrants { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public List<string> ReadableManagers { get; set; } = new();
     public List<string> EditableManagers { get; set; } = new();
+    public Dictionary<string, bool> ApprovePermissions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<string> ApprovableManagers { get; set; } = new();
     public ProjectFocusConfig? EffectiveProjectFocus { get; set; }
     /// <summary>Gatekeeper-issued <c>X-User-Signature</c> token, when known.</summary>
     public string? SignedToken { get; set; }
@@ -38,12 +40,17 @@ public sealed class AiUserSignature
             var level = AuthContext.GetAccess(k);
             sig.Permissions[k] = level switch
             {
+                ManagerAccessLevel.EditFull => "edit_full",
                 ManagerAccessLevel.Edit => "edit",
+                ManagerAccessLevel.ReadFull => "read_full",
                 ManagerAccessLevel.ReadOnly => "read_only",
                 _ => "none"
             };
             if (level >= ManagerAccessLevel.ReadOnly) sig.ReadableManagers.Add(k);
-            if (level == ManagerAccessLevel.Edit) sig.EditableManagers.Add(k);
+            if (level >= ManagerAccessLevel.Edit) sig.EditableManagers.Add(k);
+            bool canApprove = AuthContext.CanApprove(k);
+            sig.ApprovePermissions[k] = canApprove;
+            if (canApprove) sig.ApprovableManagers.Add(k);
         }
         if (s.CoverageGrants != null)
             foreach (var kv in s.CoverageGrants) sig.CoverageGrants[kv.Key] = kv.Value;
@@ -70,6 +77,7 @@ public sealed class AiUserSignature
           .Append("; admin=").Append(IsAdmin ? "true" : "false")
           .Append("; readable_managers=").Append(Join(ReadableManagers))
           .Append("; editable_managers=").Append(Join(EditableManagers))
+          .Append("; approvable_managers=").Append(Join(ApprovableManagers))
           .Append("; access=").Append(string.Join(",", Permissions.Select(p => $"{Clean(p.Key)}:{Clean(p.Value)}")))
           .Append("; coverage_grants=").Append(string.Join(",", CoverageGrants.Select(p => $"{Clean(p.Key)}:{Clean(p.Value)}")))
           .Append("; project_focus=").Append(focus)
