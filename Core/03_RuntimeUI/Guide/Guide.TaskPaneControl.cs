@@ -921,6 +921,19 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
                     : Loc.T("guide.source.approvedNoWho"))
                 : s.RowHasRequiredFile ? Loc.T("guide.source.pendingApproval") : Loc.T("guide.source.draftNoFile");
             ap.Controls.Add(MakeLabel(statusText, inner, s.IsRowApproved ? TextPrimary : TextMuted));
+            if (!string.IsNullOrWhiteSpace(s.CellTextColorState) && !string.IsNullOrWhiteSpace(s.CellTextColorReason))
+            {
+                Color tc = s.CellTextColorState switch
+                {
+                    "Amber" => ColorTranslator.FromOle(SKSB_App.Core.WorkbookSave.Provenance.ProvenanceApprovalStyler.UnapprovedFileAmberOle),
+                    "Purple" => ColorTranslator.FromOle(SKSB_App.Core.WorkbookSave.Provenance.ProvenanceApprovalStyler.DraftNoFilePurpleOle),
+                    "Grey" => ColorTranslator.FromOle(SKSB_App.Core.WorkbookSave.Provenance.ProvenanceApprovalStyler.RejectedGreyOle),
+                    "Blue" => ColorTranslator.FromOle(SKSB_App.Core.WorkbookSave.Provenance.ProvenanceApprovalStyler.DefaultBlueOle),
+                    _ => TextPrimary
+                };
+                ap.Controls.Add(MakeLabel(Loc.T("guide.source.color.label." + s.CellTextColorState!.ToLowerInvariant()), inner, tc, size: 8.25F, bold: true));
+                ap.Controls.Add(MakeLabel(s.CellTextColorReason!, inner, TextMuted, size: 8.25F));
+            }
             bool approved = s.IsRowApproved;
             var snapCopy = s;
             ap.Controls.Add(MakeActionButton(Loc.T(approved ? "guide.source.btn.unapprove" : "guide.source.btn.approve"), s.CanApproveRow,

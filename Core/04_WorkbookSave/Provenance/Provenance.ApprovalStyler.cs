@@ -16,6 +16,8 @@ using SKSB_App.Core.WorkbookOpen.Sheet;
 // Blue = unconfirmed default | Amber = unapproved from-file / has file awaiting approval
 // Purple = draft without file | Black (automatic) = approved / verified
 // =========================================================================
+public enum CellTextColorState { None, Black, Amber, Purple, Blue, Grey }
+
 public static class ProvenanceApprovalStyler
 {
     public static readonly int DefaultBlueOle = RuleEvaluator.AutoDefaultFontOle;
@@ -72,7 +74,11 @@ public static class ProvenanceApprovalStyler
             for (int i = 1; i <= n; i++) headers[i] = m[m.GetLowerBound(0), lb + i - 1]?.ToString()?.Trim() ?? string.Empty;
         }
         else if (n >= 1) headers[1] = raw?.ToString()?.Trim() ?? string.Empty;
+        return BuildCtxCore(name, headers, n, (int)hdr.Row, (int)hdr.Column);
+    }
 
+    private static Ctx BuildCtxCore(string name, string[] headers, int n, int headerRow, int startCol)
+    {
         var policy = RuleRegistry.GetTablePolicy(name);
         var rules = new PropertyRuleDescriptor?[n + 1];
         string? fileHeader = policy?.RequiredFileHeader;
@@ -96,7 +102,7 @@ public static class ProvenanceApprovalStyler
         int pkRel = string.IsNullOrWhiteSpace(policy?.PrimaryKeyHeader) ? 0 : RuleEvaluator.FindColumnByHeader(headers, policy!.PrimaryKeyHeader!);
         return new Ctx
         {
-            TableName = name, HeaderRow = (int)hdr.Row, StartCol = (int)hdr.Column, ColCount = n,
+            TableName = name, HeaderRow = headerRow, StartCol = startCol, ColCount = n,
             Headers = headers, Rules = rules, PkRel = Math.Max(pkRel, 0), FileRel = Math.Max(fileRel, 0), ApprovalRel = approvalRel, ApprovalIsReview = approvalIsReview,
             TypeRel = Math.Max(RuleEvaluator.FindColumnByHeader(headers, "Type"), 0),
             LeaveTypeRel = Math.Max(RuleEvaluator.FindColumnByHeader(headers, "Leave Type"), 0),
@@ -386,67 +392,104 @@ public static class ProvenanceApprovalStyler
             RowProvenanceRecord? rowProv = null;
             ProvenanceTracker.TryGetRow(ctx.TableName, rk, out rowProv);
 
-            bool rowNeedsFile = fileRequired && !IsRowFileExempt(ctx, v, r);
-            bool rowHasFile = !rowNeedsFile || IsFileAttachedText(v[r, ctx.FileRel]?.ToString());
-            bool sheetApproved, rowRejected = false;
-            if (workflowApproval)
-                sheetApproved =
-                    (ctx.StatusRel >= 1 && string.Equals(v[r, ctx.StatusRel]?.ToString()?.Trim(), "Approved", StringComparison.OrdinalIgnoreCase)) ||
-                    (ctx.ApprovedByRel >= 1 && !string.IsNullOrWhiteSpace(v[r, ctx.ApprovedByRel]?.ToString()));
-            else if (ctx.ApprovalIsReview)
-            {
-                var review = ParseReviewStatus(v[r, ctx.ApprovalRel]);
-                sheetApproved = review == ReviewStatus.Approved;
-                rowRejected = review == ReviewStatus.Rejected;
-            }
-            else
-                sheetApproved = ctx.ApprovalRel >= 1 && IsTrue(v[r, ctx.ApprovalRel]);
-            bool rowApproved = IsRowAutoApproved(ctx, v, r) || !string.IsNullOrWhiteSpace(rowProv?.ApprovedBy) || (sheetApproved && rowHasFile);
+            RowState(ctx, v, r, rowProv, workflowApproval, out bool rowNeedsFile, out bool rowHasFile, out bool rowRejected, out bool rowApproved);
 
             for (int c = 1; c <= ctx.ColCount; c++)
             {
-                colors[r, c] = Skip;
                 var rule = ctx.Rules[c];
-                if (rule == null || c == ctx.ApprovalRel || c == ctx.FileRel || IsApprovalHeader(ctx.Headers[c])) continue;
-                if (rule.IsLocked || rule.Origin.Kind is DataOriginKind.FileSlot or DataOriginKind.Derived or DataOriginKind.SystemId or DataOriginKind.Unspecified) continue;
-                if (RuleRegistry.IsSyntheticApprovalRule(rule)) continue;
-
-                string text = v[r, c]?.ToString() ?? string.Empty;
-                if (string.IsNullOrWhiteSpace(text)) { colors[r, c] = XlColorIndexAutomatic; continue; }
-                if (rowRejected) { colors[r, c] = RejectedGreyOle; continue; } // rejected rows stay visible but muted
-
+                bool skipCol = c == ctx.ApprovalRel || c == ctx.FileRel;
                 FieldProvenanceEntry? entry = null;
                 rowProv?.Fields.TryGetValue(ctx.Headers[c], out entry);
-                bool entryApproved = !string.IsNullOrWhiteSpace(entry?.ApprovedBy);
-
-                int color;
-                switch (entry?.Origin)
-                {
-                    case FieldProvenanceEntry.Default:
-                        color = !entryApproved && !rowApproved ? DefaultBlueOle : XlColorIndexAutomatic;
-                        break;
-                    case FieldProvenanceEntry.File:
-                        color = entryApproved || (rowApproved && rowHasFile) ? XlColorIndexAutomatic : UnapprovedFileAmberOle;
-                        break;
-                    case FieldProvenanceEntry.Manual:
-                        if (rowNeedsFile && !rowHasFile) color = DraftNoFilePurpleOle;
-                        else if (rowNeedsFile && !rowApproved && !entryApproved) color = UnapprovedFileAmberOle;
-                        else color = XlColorIndexAutomatic;
-                        break;
-                    case null:
-                        // Legacy/pre-provenance row: keep evaluator-applied Blue on default columns, otherwise Black unless proof is missing.
-                        if (rowNeedsFile && !rowHasFile) color = DraftNoFilePurpleOle;
-                        else if (rule.Origin.Kind == DataOriginKind.Default) continue;
-                        else color = XlColorIndexAutomatic;
-                        break;
-                    default:
-                        color = XlColorIndexAutomatic;
-                        break;
-                }
-                colors[r, c] = color;
+                var d = DecideCell(rule, skipCol, ctx.Headers[c], v[r, c]?.ToString() ?? string.Empty, rowRejected, rowApproved, rowNeedsFile, rowHasFile,
+                    fileRequired && IsRowFileExempt(ctx, v, r), IsRowAutoApproved(ctx, v, r), entry);
+                colors[r, c] = d.Color;
             }
         }
         WriteColors(ws, ctx, firstExcelRow, rows, colors);
+    }
+
+    /// <summary>Shared per-row approval state used by <see cref="Apply"/> and <see cref="DescribeCellColor"/>.</summary>
+    private static void RowState(Ctx ctx, object?[,] v, int r, RowProvenanceRecord? rowProv, bool workflowApproval,
+        out bool rowNeedsFile, out bool rowHasFile, out bool rowRejected, out bool rowApproved)
+    {
+        rowNeedsFile = ctx.FileRel >= 1 && !IsRowFileExempt(ctx, v, r);
+        rowHasFile = !rowNeedsFile || IsFileAttachedText(v[r, ctx.FileRel]?.ToString());
+        bool sheetApproved;
+        rowRejected = false;
+        if (workflowApproval)
+            sheetApproved =
+                (ctx.StatusRel >= 1 && string.Equals(v[r, ctx.StatusRel]?.ToString()?.Trim(), "Approved", StringComparison.OrdinalIgnoreCase)) ||
+                (ctx.ApprovedByRel >= 1 && !string.IsNullOrWhiteSpace(v[r, ctx.ApprovedByRel]?.ToString()));
+        else if (ctx.ApprovalIsReview)
+        {
+            var review = ParseReviewStatus(v[r, ctx.ApprovalRel]);
+            sheetApproved = review == ReviewStatus.Approved;
+            rowRejected = review == ReviewStatus.Rejected;
+        }
+        else
+            sheetApproved = ctx.ApprovalRel >= 1 && IsTrue(v[r, ctx.ApprovalRel]);
+        rowApproved = IsRowAutoApproved(ctx, v, r) || !string.IsNullOrWhiteSpace(rowProv?.ApprovedBy) || (sheetApproved && rowHasFile);
+    }
+
+    /// <summary>Shared per-cell colour decision. Color == Skip means "leave the cell font untouched" (State None).</summary>
+    private static (int Color, CellTextColorState State, string ReasonKey) DecideCell(PropertyRuleDescriptor? rule, bool skipCol, string header, string text,
+        bool rowRejected, bool rowApproved, bool rowNeedsFile, bool rowHasFile, bool rowExempt, bool rowAutoApproved, FieldProvenanceEntry? entry)
+    {
+        const string none = "";
+        if (rule == null || skipCol || IsApprovalHeader(header)) return (Skip, CellTextColorState.None, none);
+        if (rule.IsLocked || rule.Origin.Kind is DataOriginKind.FileSlot or DataOriginKind.Derived or DataOriginKind.SystemId or DataOriginKind.Unspecified) return (Skip, CellTextColorState.None, none);
+        if (RuleRegistry.IsSyntheticApprovalRule(rule)) return (Skip, CellTextColorState.None, none);
+        if (string.IsNullOrWhiteSpace(text)) return (XlColorIndexAutomatic, CellTextColorState.None, none);
+        if (rowRejected) return (RejectedGreyOle, CellTextColorState.Grey, "guide.source.color.grey.rejected"); // rejected rows stay visible but muted
+
+        bool entryApproved = !string.IsNullOrWhiteSpace(entry?.ApprovedBy);
+        (int, CellTextColorState, string) Black() =>
+            (XlColorIndexAutomatic, CellTextColorState.Black,
+                entryApproved ? "guide.source.color.black.fieldApproved"
+                : rowAutoApproved ? "guide.source.color.black.autoApproved"
+                : rowExempt ? "guide.source.color.black.exempt"
+                : "guide.source.color.black.approved");
+
+        switch (entry?.Origin)
+        {
+            case FieldProvenanceEntry.Default:
+                return !entryApproved && !rowApproved ? (DefaultBlueOle, CellTextColorState.Blue, "guide.source.color.blue.default") : Black();
+            case FieldProvenanceEntry.File:
+                return entryApproved || (rowApproved && rowHasFile) ? Black() : (UnapprovedFileAmberOle, CellTextColorState.Amber, "guide.source.color.amber.file");
+            case FieldProvenanceEntry.Manual:
+                if (rowNeedsFile && !rowHasFile) return (DraftNoFilePurpleOle, CellTextColorState.Purple, "guide.source.color.purple.manualNoFile");
+                if (rowNeedsFile && !rowApproved && !entryApproved) return (UnapprovedFileAmberOle, CellTextColorState.Amber, "guide.source.color.amber.manualWithFile");
+                return Black();
+            case null:
+                // Legacy/pre-provenance row: keep evaluator-applied Blue on default columns, otherwise Black unless proof is missing.
+                if (rowNeedsFile && !rowHasFile) return (DraftNoFilePurpleOle, CellTextColorState.Purple, "guide.source.color.purple.legacyNoFile");
+                if (rule.Origin.Kind == DataOriginKind.Default) return (Skip, CellTextColorState.None, none);
+                return Black();
+            default:
+                return Black();
+        }
+    }
+
+    /// <summary>Cell Guide helper: explains why a cell's text has its colour, using the exact rules of <see cref="Apply"/>. headers/values are 1-based.</summary>
+    public static (CellTextColorState State, string ReasonKey) DescribeCellColor(string tableName, PropertyRuleDescriptor? rule, string[] headers, object?[] values,
+        string headerName, string? cellText, RowProvenanceRecord? rowProv, FieldProvenanceEntry? entry)
+    {
+        try
+        {
+            if (!RequiresRowApproval(tableName)) return (CellTextColorState.None, string.Empty);
+            int n = headers.Length - 1;
+            if (n < 1) return (CellTextColorState.None, string.Empty);
+            var ctx = BuildCtxCore(tableName, headers, n, 0, 0);
+            int c = RuleEvaluator.FindColumnByHeader(headers, headerName);
+            if (c < 1 || c > n) return (CellTextColorState.None, string.Empty);
+            var v = new object?[2, n + 1];
+            for (int i = 1; i <= n && i < values.Length; i++) v[1, i] = values[i];
+            RowState(ctx, v, 1, rowProv, RuleRegistry.UsesWorkflowStatusApproval(tableName), out bool needsFile, out bool hasFile, out bool rejected, out bool approved);
+            var d = DecideCell(rule ?? ctx.Rules[c], c == ctx.ApprovalRel || c == ctx.FileRel, headers[c], cellText ?? v[1, c]?.ToString() ?? string.Empty,
+                rejected, approved, needsFile, hasFile, ctx.FileRel >= 1 && IsRowFileExempt(ctx, v, 1), IsRowAutoApproved(ctx, v, 1), entry);
+            return (d.State, d.ReasonKey);
+        }
+        catch { return (CellTextColorState.None, string.Empty); }
     }
 
     private static string ColLetter(int c)

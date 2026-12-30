@@ -538,6 +538,20 @@ public static class CellContextInspector
         snap.CanApproveRow = snap.SupportsRowApproval && !readOnly && (snap.IsRowApproved || snap.RowHasRequiredFile);
         if (snap.SupportsRowApproval && !snap.RowHasRequiredFile && !snap.IsRowApproved)
             snap.RowProvenanceTags.Add(new ProvenanceTag(Loc.T("guide.prov.tag.noSource"), ProvenanceTagTone.Pending, Loc.T("guide.source.draftNoFile")));
+        if (snap.SupportsRowApproval && headers != null && values != null && !string.IsNullOrWhiteSpace(snap.ColumnHeader))
+        {
+            try
+            {
+                var (colorState, reasonKey) = ProvenanceApprovalStyler.DescribeCellColor(tableName, null, headers, values,
+                    snap.ColumnHeader!, null, rowRec, entry);
+                if (colorState != CellTextColorState.None && !string.IsNullOrEmpty(reasonKey))
+                {
+                    snap.CellTextColorState = colorState.ToString();
+                    snap.CellTextColorReason = Loc.T(reasonKey);
+                }
+            }
+            catch { }
+        }
         snap.RowKeyForApproval = cr?.RowKey;
         // FileTree.FindEntityNode matches: numeric FileId, folder LinkedEntityId, folder name prefix. Prefer FileId, then PK value, then RowKey.
         string? entityId = snap.LinkedFile?.FileId is long lfid ? lfid.ToString() : null;

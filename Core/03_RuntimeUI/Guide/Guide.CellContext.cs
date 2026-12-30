@@ -151,6 +151,10 @@ public sealed class CellGuideSnapshot
     public string? EntityIdForFileTree { get; set; }
     public bool SupportsRowApproval { get; set; }
     public bool IsRowApproved { get; set; }
+    /// <summary>"Black", "Amber", "Purple", "Blue", "Grey" or null (no explanation).</summary>
+    public string? CellTextColorState { get; set; }
+    /// <summary>Localized plain-language reason for <see cref="CellTextColorState"/>.</summary>
+    public string? CellTextColorReason { get; set; }
     public string? RowApprovedBy { get; set; }
     public string? RowApprovedAt { get; set; }
     public bool CanApproveRow { get; set; }
