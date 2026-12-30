@@ -94,6 +94,8 @@ public sealed class BugReportInboxDialog : Form
     private Label _lblBranchCaption = null!;
     private TextBox _txtFixBranch = null!;
     private TextBox _txtAutoFixNote = null!;
+    private TextBox _txtEvalNotes = null!;
+    private long? _lastEvalBugId;
     private Button _btnViewDiff = null!;
     private Button _btnMergeFix = null!;
     private Button _btnRejectFix = null!;
@@ -398,7 +400,7 @@ public sealed class BugReportInboxDialog : Form
             Padding = new Padding(8, 6, 8, 6),
             Margin = new Padding(0, 0, 0, 6)
         };
-        var layout = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1, RowCount = 3, Margin = new Padding(0) };
+        var layout = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1, RowCount = 4, Margin = new Padding(0) };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
 
         var row1 = new FlowLayoutPanel { AutoSize = true, WrapContents = false, FlowDirection = FlowDirection.LeftToRight, Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 4) };
@@ -434,9 +436,31 @@ public sealed class BugReportInboxDialog : Form
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+        var lblNotes = new Label { Text = "Guidance for AI (optional):", ForeColor = Slate500, AutoSize = true, Margin = new Padding(0, 0, 0, 2) };
+        _txtEvalNotes = new TextBox
+        {
+            Multiline = true,
+            ScrollBars = ScrollBars.Vertical,
+            Dock = DockStyle.Fill,
+            Height = 46,
+            BackColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle,
+            PlaceholderText = "Optional hints, repro steps, or instructions to send to the AI...",
+            Margin = new Padding(0, 0, 0, 4)
+        };
+        var rowNotes = new TableLayoutPanel { AutoSize = true, ColumnCount = 1, RowCount = 2, Dock = DockStyle.Fill, Margin = new Padding(0) };
+        rowNotes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        rowNotes.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        rowNotes.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        rowNotes.Controls.Add(lblNotes, 0, 0);
+        rowNotes.Controls.Add(_txtEvalNotes, 0, 1);
+
         layout.Controls.Add(row1, 0, 0);
         layout.Controls.Add(_txtAutoFixNote, 0, 1);
-        layout.Controls.Add(row3, 0, 2);
+        layout.Controls.Add(rowNotes, 0, 2);
+        layout.Controls.Add(row3, 0, 3);
         _autoFixPanel.Controls.Add(layout);
         return _autoFixPanel;
     }
@@ -737,6 +761,8 @@ public sealed class BugReportInboxDialog : Form
     private void ShowDetails(BugReportSummary? r, BugReportGroup? group)
     {
         _current = r;
+        if (_lastEvalBugId != r?.BugId) _txtEvalNotes.Text = string.Empty;
+        _lastEvalBugId = r?.BugId;
         _currentGroup = r != null && group is { Count: > 1 } ? group : null;
         _lstAttachments.Items.Clear();
         _picPreview.Image = null; // cached images are disposed on close, not here
@@ -836,6 +862,7 @@ public sealed class BugReportInboxDialog : Form
         bool canEval = evalSrc != null && evalSrc.Status != BugReportStatus.Resolved && evalSrc.Status != BugReportStatus.Closed;
         bool isReeval = evalSrc != null && !string.IsNullOrEmpty(evalSrc.AutoFixStatus);
         _btnEvaluate.Enabled = !_busy && canEval;
+        _txtEvalNotes.Enabled = !_busy && canEval;
         if (!_busy) _btnEvaluate.Text = isReeval ? "Re-evaluate" : "Evaluate Now";
         _btnEvaluate.ForeColor = _btnEvaluate.Enabled ? Indigo600 : Slate500;
     }
@@ -854,6 +881,8 @@ public sealed class BugReportInboxDialog : Form
         {
             confirmText += "\n\nNote: This will force-update the existing fix branch on origin (" + src.FixBranch + ").";
         }
+        string userNotes = _txtEvalNotes.Text.Trim();
+        if (userNotes.Length > 0) confirmText += "\n\nYour typed guidance will be included in the AI prompt.";
         var answer = MessageBox.Show(this, confirmText,
             actionTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1);
         if (answer != DialogResult.Yes) return;
@@ -865,7 +894,7 @@ public sealed class BugReportInboxDialog : Form
         _btnEvaluate.Text = isReeval ? "Re-evaluating..." : "Evaluating...";
         try
         {
-            (ok, message) = await Task.Run(() => BugReportGitFixHelper.EvaluateBugAsync(reselect, force: isReeval));
+            (ok, message) = await Task.Run(() => BugReportGitFixHelper.EvaluateBugAsync(reselect, force: isReeval, userNotes: userNotes));
         }
         catch (Exception ex)
         {
@@ -877,6 +906,7 @@ public sealed class BugReportInboxDialog : Form
             UpdateAutoFixButtons();
         }
 
+        if (ok) _txtEvalNotes.Text = string.Empty;
         MessageBox.Show(this, message, actionTitle, MessageBoxButtons.OK,
             ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
         _current = null;

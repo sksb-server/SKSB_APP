@@ -163,13 +163,18 @@ internal static class BugReportGitFixHelper
     private static readonly TimeSpan EvaluateTimeout = TimeSpan.FromMinutes(5);
 
     /// <summary>Runs the server-side auto-debugger for a single bug over ssh (args via ArgumentList, no shell interpolation).</summary>
-    public static async Task<(bool Ok, string Message)> EvaluateBugAsync(long bugId, bool force = false)
+    public static async Task<(bool Ok, string Message)> EvaluateBugAsync(long bugId, bool force = false, string? userNotes = null)
     {
         if (bugId <= 0) return (false, "Invalid bug id.");
+
+        string trimmedNotes = userNotes?.Trim() ?? string.Empty;
+        bool hasNotes = !string.IsNullOrWhiteSpace(trimmedNotes);
+        if (hasNotes && trimmedNotes.Length > 4000) trimmedNotes = trimmedNotes[..4000];
 
         var psi = new ProcessStartInfo("ssh")
         {
             UseShellExecute = false,
+            RedirectStandardInput = hasNotes,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             CreateNoWindow = true,
@@ -181,7 +186,7 @@ internal static class BugReportGitFixHelper
         psi.ArgumentList.Add("-o");
         psi.ArgumentList.Add("ConnectTimeout=10");
         psi.ArgumentList.Add("sksb-server");
-        psi.ArgumentList.Add($"python3 /opt/sksb-bug-watcher/watcher.py --bug-id {bugId}{(force ? " --force" : "")}");
+        psi.ArgumentList.Add($"python3 /opt/sksb-bug-watcher/watcher.py --bug-id {bugId}{(force ? " --force" : "")}{(hasNotes ? " --notes-stdin" : "")}");
 
         try
         {
@@ -197,6 +202,21 @@ internal static class BugReportGitFixHelper
 
             var outTask = proc.StandardOutput.ReadToEndAsync();
             var errTask = proc.StandardError.ReadToEndAsync();
+            if (hasNotes)
+            {
+                try
+                {
+                    byte[] bytes = new UTF8Encoding(false).GetBytes(trimmedNotes);
+                    var stdin = proc.StandardInput.BaseStream;
+                    await stdin.WriteAsync(bytes).ConfigureAwait(false);
+                    await stdin.FlushAsync().ConfigureAwait(false);
+                }
+                catch (IOException) { /* ssh exited early; its output/exit code is reported below */ }
+                finally
+                {
+                    try { proc.StandardInput.Close(); } catch (IOException) { }
+                }
+            }
             using var cts = new CancellationTokenSource(EvaluateTimeout);
             try
             {
