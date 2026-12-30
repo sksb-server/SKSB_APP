@@ -37,6 +37,12 @@ public class RibbonController : ExcelRibbon
                           imageMso='PictureInsertFromFile'
                           screentip='Insert photo(s) into the selected cell(s)'
                           onAction='OnInsertPhotoClicked' />
+                  <button id='btnFillFromBrkt'
+                          label='Fill from BRKT'
+                          size='large'
+                          imageMso='FormControlEditBox'
+                          screentip='Auto-fill case ID, team, date, times, and address from a submitted Telegram BRKT form'
+                          onAction='OnFillFromBrktClicked' />
                   <toggleButton id='btnDropPanel'
                                 label='{L("report.ribbon.btnDropPanel")}'
                                 size='large'
@@ -144,6 +150,7 @@ public class RibbonController : ExcelRibbon
 
     // ---- Photo actions
     public void OnInsertPhotoClicked(IRibbonControl control) => PhotoManager.PromptAndInsertPhotos();
+    public void OnFillFromBrktClicked(IRibbonControl control) => BrktAutoFiller.PromptAndFillFromBrkt();
     public void OnClearPhotoClicked(IRibbonControl control) => PhotoManager.ClearSelectedCellPhoto();
     public void OnMakePhotoCellClicked(IRibbonControl control) => PhotoManager.MakeSelectionPhotoCells();
     public void OnMakeDetailPhotoCellClicked(IRibbonControl control) => PhotoManager.MakeSelectionDetailPhotoCells();
