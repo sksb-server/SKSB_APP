@@ -14,6 +14,7 @@ public static class SettingsManager
         public bool IncludeLocation { get; set; } = false;
         public bool AutoFitDroppedImages { get; set; } = true;
         public int ThumbnailSize { get; set; } = 84;
+        public int PreviewHeight { get; set; } = 170;
     }
 
     private static readonly object _lock = new();
@@ -58,8 +59,11 @@ public static class SettingsManager
     public static bool IncludeLocation { get => Current.IncludeLocation; set { Current.IncludeLocation = value; Save(Current); } }
     public static bool AutoFitDroppedImages { get => Current.AutoFitDroppedImages; set { Current.AutoFitDroppedImages = value; Save(Current); } }
 
-    private static int ClampThumbSize(int v) => Math.Clamp(v, 48, 160);
+    private static int ClampThumbSize(int v) => Math.Clamp(v, 48, 252);
     public static int ThumbnailSize { get => ClampThumbSize(Current.ThumbnailSize); set { Current.ThumbnailSize = ClampThumbSize(value); Save(Current); } }
+
+    private static int ClampPreviewHeight(int v) => Math.Clamp(v, 80, 800);
+    public static int PreviewHeight { get => ClampPreviewHeight(Current.PreviewHeight); set { Current.PreviewHeight = ClampPreviewHeight(value); Save(Current); } }
 
     private static void Save(Data data)
     {

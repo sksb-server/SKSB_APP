@@ -1,6 +1,17 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.7.9",
+        "date":  "2026-12-30",
+        "notes":  [
+                      "Embedded BRKT form entry with direct database save from the Report Generator ribbon",
+                      "Photo Drop Zone is now a dockable Excel task pane with thumbnail size slider and resizable preview",
+                      "First-login password setup flow for passwordless non-admin users",
+                      "Optional RefProjectID tag for Duty slots and blank default for new cross-band schedule slots",
+                      "Fixed badge ellipsis text rendering and schedule Telegram push sorting tie-breaker"
+                  ]
+    },
+    {
         "version":  "1.7.8",
         "date":  "2026-12-30",
         "notes":  [

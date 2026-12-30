@@ -75,6 +75,7 @@ public class DropZoneTaskPaneControl : UserControl, IDropZoneTaskPaneControl
     private readonly Panel _stage;
     private readonly Label _hint;
     private readonly Panel _previewPanel;
+    private readonly Splitter _previewSplitter;
     private readonly PictureBox _previewBox;
     private readonly Label _previewCaption;
     private readonly Button _btnPreviewToggle;
@@ -169,9 +170,27 @@ public class DropZoneTaskPaneControl : UserControl, IDropZoneTaskPaneControl
             ForeColor = Color.FromArgb(71, 85, 105),
             Text = Loc.T("report.dropZone.previewHint")
         };
-        _previewPanel = new Panel { Dock = DockStyle.Top, Height = 170, Padding = new Padding(6, 4, 6, 2) };
+        _previewPanel = new Panel { Dock = DockStyle.Top, Height = SettingsManager.PreviewHeight, Padding = new Padding(6, 4, 6, 2) };
         _previewPanel.Controls.Add(_previewBox);
         _previewPanel.Controls.Add(_previewCaption);
+
+        _previewSplitter = new Splitter
+        {
+            Dock = DockStyle.Top,
+            Height = 6,
+            MinSize = 80,
+            MinExtra = 100,
+            BackColor = Color.FromArgb(226, 232, 240),
+            Cursor = Cursors.HSplit
+        };
+        _previewSplitter.MouseEnter += (_, _) => _previewSplitter.BackColor = Color.FromArgb(148, 163, 184);
+        _previewSplitter.MouseLeave += (_, _) => _previewSplitter.BackColor = Color.FromArgb(226, 232, 240);
+        _previewSplitter.SplitterMoved += (_, _) =>
+        {
+            SettingsManager.PreviewHeight = _previewPanel.Height;
+            if (_previewed != null && _previewPanel.Visible)
+                ShowPreview(_previewed);
+        };
 
         // ---------------- Top toolbar
         var toolbar = new FlowLayoutPanel
@@ -254,7 +273,7 @@ public class DropZoneTaskPaneControl : UserControl, IDropZoneTaskPaneControl
         var sizeRow = new TableLayoutPanel
         {
             Dock = DockStyle.Top,
-            Height = 26,
+            Height = 32,
             ColumnCount = 3,
             RowCount = 1,
             Padding = new Padding(8, 0, 8, 0)
@@ -266,12 +285,13 @@ public class DropZoneTaskPaneControl : UserControl, IDropZoneTaskPaneControl
         _slider = new TrackBar
         {
             Minimum = 48,
-            Maximum = 160,
+            Maximum = 252,
             SmallChange = 8,
-            LargeChange = 16,
-            TickStyle = TickStyle.None,
+            LargeChange = 34,
+            TickStyle = TickStyle.BottomRight,
+            TickFrequency = 34,
             AutoSize = false,
-            Height = 24,
+            Height = 28,
             Dock = DockStyle.Fill,
             Value = _thumbSize
         };
@@ -288,6 +308,7 @@ public class DropZoneTaskPaneControl : UserControl, IDropZoneTaskPaneControl
         // Fill first, then edge-docked controls (last added is docked outermost).
         Controls.Add(_stage);
         Controls.Add(bottom);
+        Controls.Add(_previewSplitter);
         Controls.Add(_previewPanel);
         Controls.Add(sizeRow);
         Controls.Add(toolbar);
@@ -330,7 +351,7 @@ public class DropZoneTaskPaneControl : UserControl, IDropZoneTaskPaneControl
     private void ApplyThumbnailSize()
     {
         if (IsDisposed) return;
-        int newSize = Math.Clamp(_slider.Value, 48, 160);
+        int newSize = Math.Clamp(_slider.Value, 48, 252);
         _thumbSize = newSize;
         SettingsManager.ThumbnailSize = _thumbSize;
         int gen = ++_sizeGen;
@@ -649,10 +670,11 @@ public class DropZoneTaskPaneControl : UserControl, IDropZoneTaskPaneControl
         }
 
         string path = sp.FilePath;
+        int previewMaxDim = Math.Clamp(Math.Max(_previewBox.Width, _previewBox.Height), 360, 1200);
         Task.Run(() =>
         {
             Bitmap? bmp = null;
-            try { bmp = ImageProcessor.CreateThumbnail(path, 360); } catch { }
+            try { bmp = ImageProcessor.CreateThumbnail(path, previewMaxDim); } catch { }
             if (IsDisposed || !IsHandleCreated) { bmp?.Dispose(); return; }
             try
             {
@@ -684,6 +706,7 @@ public class DropZoneTaskPaneControl : UserControl, IDropZoneTaskPaneControl
     {
         bool show = !_previewPanel.Visible;
         _previewPanel.Visible = show;
+        _previewSplitter.Visible = show;
         _btnPreviewToggle.Text = show ? Loc.T("report.dropZone.btn.preview") + " \u25BE" : Loc.T("report.dropZone.btn.preview") + " \u25B4";
         if (show) OnSelectionChangedInternal();
     }
