@@ -945,12 +945,45 @@ static class Program
         if (Directory.GetFiles(sourceFolder, "Portal.exe", SearchOption.AllDirectories).Length == 0)
             throw new InvalidDataException("The downloaded package does not contain Portal.exe.");
 
+        static void CopyWithRetry(string src, string dst, string label)
+        {
+            const int maxAttempts = 5;
+            for (int i = 0; i < maxAttempts; i++)
+            {
+                try
+                {
+                    File.Copy(src, dst, overwrite: true);
+                    return;
+                }
+                catch (Exception ex) when (i < maxAttempts - 1)
+                {
+                    int delayMs = 250 * (i + 1);
+                    LogLauncher($"[Dispatch] Retry {i + 1}/{maxAttempts - 1} copying {label} in {delayMs}ms: {ex.Message}");
+                    Thread.Sleep(delayMs);
+                }
+                catch (Exception ex)
+                {
+                    LogLauncher($"[Dispatch] FAILED copying {label} -> {dst}: {ex.Message}");
+                    throw;
+                }
+            }
+        }
+
+        string? deferredVersionSource = null;
+
         foreach (string file in Directory.GetFiles(sourceFolder, "*.*", SearchOption.AllDirectories))
         {
             string fileName = Path.GetFileName(file);
             string ext = Path.GetExtension(file).ToLowerInvariant();
 
             string relative = Path.GetRelativePath(sourceFolder, file);
+            if (string.Equals(relative, "version.json", StringComparison.OrdinalIgnoreCase))
+            {
+                // Commit version.json strictly last so a mid-update failure never stamps a partial install as current.
+                deferredVersionSource = file;
+                continue;
+            }
+
             string topDir = relative.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)[0];
 
             string destinationPath;
@@ -987,24 +1020,14 @@ static class Program
                 LogLauncher($"[Dispatch] Renamed running {fileName} aside to {Path.GetFileName(oldPath)}.");
             }
 
-            for (int i = 0; i < 3; i++)
-            {
-                try
-                {
-                    File.Copy(file, destinationPath, overwrite: true);
-                    break;
-                }
-                catch (Exception ex) when (i < 2)
-                {
-                    LogLauncher($"[Dispatch] Retry {i + 1} copying {fileName}: {ex.Message}");
-                    Thread.Sleep(200);
-                }
-                // Final failure propagates; DownloadAndExtractFromServerAsync reports it.
-            }
+            CopyWithRetry(file, destinationPath, relative);
         }
 
         if (!File.Exists(PortalExePath))
             throw new FileNotFoundException("Portal.exe was not installed after extraction.", PortalExePath);
+
+        if (deferredVersionSource != null)
+            CopyWithRetry(deferredVersionSource, VersionFilePath, "version.json");
     }
 
     private static void CopyLocalFolderArtifacts()
