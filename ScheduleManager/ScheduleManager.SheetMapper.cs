@@ -2094,6 +2094,20 @@ internal static partial class SheetMapper
                     return;
                 }
 
+                if (cellCount == 1 && ScheduleBoardMapper.IsWorkerCell((object)sheet, row, col))
+                {
+                    object workerObj = sheet; int workerRow = row, workerCol = col;
+                    ExcelAsyncUtil.QueueAsMacro(() =>
+                    {
+                        try { SheetOperations.RunFrozen(() => ScheduleBoardMapper.TryAutoCompleteWorkerCell(workerObj, workerRow, workerCol)); }
+                        catch (Exception ex) { AppLogger.Warn($"[ScheduleManager] worker auto-complete failed: {ex.Message}"); }
+                        // Keep the one-way Store auto-pull (it reads the now-completed name and queues its own refresh).
+                        if (!TryQueueStorePull(workerObj, ((dynamic)workerObj).Cells[workerRow, workerCol]))
+                            RefreshDerived(reloadContext: false, rollup: true);
+                    });
+                    return;
+                }
+
                 if (cellCount <= MaxPullScanCells && TryQueueStorePull((object)sheet, target)) return;
                 if (ScheduleBoardMapper.IsBoardArea(row, col) || cellCount > 1) QueueRefresh(reloadContext: false, rollup: true);
                 return;

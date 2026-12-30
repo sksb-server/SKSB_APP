@@ -2726,15 +2726,16 @@ internal static class ScheduleBoardMapper
     private static CustomDropdownResult BuildWorkerDropdown(object wsObj, DateOnly date, CellLocation loc, int row, int col)
     {
         var slot = ReadSlotContext(wsObj, date, loc);
-        var scored = new List<(string Display, string Raw, int Percent, bool Blocked, string SortName)>();
+        var scored = new List<(string Display, string Raw, int Percent, bool Blocked, string SortName, int TextRank)>();
 
         // Pending skill filter: Staff Skills (col + 1) holds a skill while Staff Name is still empty. Workers / teams
         // without that skill are greyed out and sorted last, but remain pickable.
         string? skillFilter = null;
+        string nameText = string.Empty;
         try
         {
             dynamic ws = wsObj;
-            string nameText = ((ws.Cells[row, col].Value2 as object)?.ToString() ?? string.Empty).Trim();
+            nameText = ((ws.Cells[row, col].Value2 as object)?.ToString() ?? string.Empty).Trim();
             string skillText = ((ws.Cells[row, col + 1].Value2 as object)?.ToString() ?? string.Empty).Trim();
             if (nameText.Length == 0 && skillText.Length > 0) skillFilter = skillText;
         }
@@ -2750,7 +2751,9 @@ internal static class ScheduleBoardMapper
             string icon = PrimarySkillIconFor(s, profiles[s.Id].Preference);
             string label = icon.Length > 0 ? $"{icon} {s.ShortName}" : s.ShortName;
             string display = ScheduleMatchEngine.WithPercent(label, r.Percent) + (inactive != null ? $" ({inactive.Value.ShortNote})" : string.Empty);
-            scored.Add((display, StaffPrefix + s.ShortName, r.Percent, blocked, s.ShortName));
+            int textRank = nameText.Length == 0 ? 4 : new[] { s.ShortName, s.FullName, s.DbShortName, s.Nickname }
+                .Where(f => !string.IsNullOrWhiteSpace(f)).Select(f => ComputeTextMatchRank(f!, nameText)).DefaultIfEmpty(4).Min();
+            scored.Add((display, StaffPrefix + s.ShortName, r.Percent, blocked, s.ShortName, textRank));
         }
 
         foreach (var team in BoardContext.Teams.Where(t => !string.IsNullOrWhiteSpace(t.TeamName)))
@@ -2761,13 +2764,17 @@ internal static class ScheduleBoardMapper
                 .Where(wp => wp != null).Select(wp => wp!).ToList();
             var r = ScheduleMatchEngine.ScoreTeam(members, slot);
             bool blocked = r.Blocked || (skillFilter != null && !members.Any(m => MatchesSkillFilter(m.Staff, skillFilter)));
-            scored.Add((ScheduleMatchEngine.WithPercent(team.TeamName.Trim(), r.Percent), TeamPrefix + team.TeamName.Trim(), r.Percent, blocked, team.TeamName.Trim()));
+            scored.Add((ScheduleMatchEngine.WithPercent(team.TeamName.Trim(), r.Percent), TeamPrefix + team.TeamName.Trim(), r.Percent, blocked, team.TeamName.Trim(),
+                nameText.Length == 0 ? 4 : ComputeTextMatchRank(team.TeamName.Trim(), nameText)));
         }
 
-        var ordered = scored
-            .OrderBy(x => x.Blocked ? 1 : 0)
-            .ThenByDescending(x => x.Percent)
-            .ThenBy(x => x.SortName, StringComparer.OrdinalIgnoreCase)
+        IEnumerable<(string Display, string Raw, int Percent, bool Blocked, string SortName, int TextRank)> sorted = nameText.Length > 0
+            ? scored.OrderBy(x => x.TextRank).ThenBy(x => x.Blocked ? 1 : 0).ThenByDescending(x => x.Percent)
+                .ThenBy(x => x.SortName, StringComparer.OrdinalIgnoreCase)
+            : scored.OrderBy(x => x.Blocked ? 1 : 0).ThenByDescending(x => x.Percent)
+                .ThenBy(x => x.SortName, StringComparer.OrdinalIgnoreCase);
+
+        var ordered = sorted
             .Select((x, i) => new DropdownOption { Display = x.Display, Raw = x.Raw, Section = i, IsValid = !x.Blocked })
             .ToList();
 
@@ -2776,6 +2783,86 @@ internal static class ScheduleBoardMapper
             c.Value2 = ScheduleMatchEngine.StripPercent(opt.Raw.StartsWith(TeamPrefix, StringComparison.Ordinal) || opt.Raw.StartsWith(StaffPrefix, StringComparison.Ordinal)
                 ? opt.Raw[2..]
                 : opt.Raw));
+    }
+
+    /// <summary>0 exact, 1 prefix, 2 word-start (after space - _ /), 3 contains, 4 no match.</summary>
+    private static int ComputeTextMatchRank(string candidate, string query)
+    {
+        if (string.IsNullOrEmpty(candidate) || string.IsNullOrEmpty(query)) return 4;
+        if (candidate.Equals(query, StringComparison.OrdinalIgnoreCase)) return 0;
+        if (candidate.StartsWith(query, StringComparison.OrdinalIgnoreCase)) return 1;
+        if (HasWordStart(candidate, query)) return 2;
+        return candidate.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0 ? 3 : 4;
+    }
+
+    private static bool HasWordStart(string candidate, string query)
+    {
+        for (int i = 1; i < candidate.Length; i++)
+            if ((candidate[i - 1] is ' ' or '-' or '_' or '/') &&
+                string.Compare(candidate, i, query, 0, query.Length, StringComparison.OrdinalIgnoreCase) == 0 &&
+                i + query.Length <= candidate.Length)
+                return true;
+        return false;
+    }
+
+    internal static bool IsWorkerCell(object wsObj, int row, int col) => Locate(wsObj, row, col).Kind == CellKind.Worker;
+
+    /// <summary>Completes a typed worker/team name when exactly one active worker or team matches. Returns true when the cell was rewritten.</summary>
+    internal static bool TryAutoCompleteWorkerCell(object wsObj, int row, int col)
+    {
+        var date = ReadDate(wsObj);
+        if (date == null) return false;
+        dynamic ws = wsObj;
+        string text = ((ws.Cells[row, col].Value2 as object)?.ToString() ?? string.Empty).Trim();
+        if (text.Length == 0) return false;
+
+        var workers = Roster.ActiveOn(date.Value).Where(s => s.ShortName.Length > 0).ToList();
+        var teams = BoardContext.Teams.Where(t => !string.IsNullOrWhiteSpace(t.TeamName)).Select(t => t.TeamName.Trim()).ToList();
+
+        if (workers.Any(s => s.ShortName.Equals(text, StringComparison.OrdinalIgnoreCase)) ||
+            teams.Any(t => t.Equals(text, StringComparison.OrdinalIgnoreCase))) return false;
+
+        static IEnumerable<string> Fields(StaffInfo s, bool full, bool db, bool nick)
+        {
+            yield return s.ShortName;
+            if (full) yield return s.FullName;
+            if (db) yield return s.DbShortName;
+            if (nick) yield return s.Nickname;
+        }
+
+        string? Unique(Func<StaffInfo, bool> workerHit, Func<string, bool> teamHit)
+        {
+            var hits = workers.Where(workerHit).Select(s => s.ShortName)
+                .Concat(teams.Where(teamHit))
+                .Distinct(StringComparer.OrdinalIgnoreCase).Take(2).ToList();
+            return hits.Count == 1 ? hits[0] : null;
+        }
+
+        bool Eq(string? f) => !string.IsNullOrWhiteSpace(f) && f.Trim().Equals(text, StringComparison.OrdinalIgnoreCase);
+        bool Pre(string? f) => !string.IsNullOrWhiteSpace(f) && f.Trim().StartsWith(text, StringComparison.OrdinalIgnoreCase);
+        bool Word(string? f) => !string.IsNullOrWhiteSpace(f) && (Pre(f) || HasWordStart(f.Trim(), text));
+        bool Sub(string? f) => !string.IsNullOrWhiteSpace(f) && f.IndexOf(text, StringComparison.OrdinalIgnoreCase) >= 0;
+
+        string? match =
+            Unique(s => Eq(s.DbShortName) || Eq(s.Nickname) || Eq(s.FullName), _ => false)
+            ?? Unique(s => Fields(s, false, true, true).Any(Pre), Pre)
+            ?? Unique(s => Fields(s, true, true, true).Any(Word), Word)
+            ?? Unique(s => Fields(s, true, true, true).Any(Sub), Sub);
+        if (match == null) return false;
+
+        dynamic app = ws.Application;
+        bool prev = true;
+        try { prev = (bool)app.EnableEvents; } catch { }
+        try
+        {
+            try { app.EnableEvents = false; } catch { }
+            ws.Cells[row, col].Value2 = match;
+        }
+        finally
+        {
+            try { app.EnableEvents = prev; } catch { }
+        }
+        return true;
     }
 
     // ---- Staff Skills <-> Staff Name -------------------------------------------------------------
