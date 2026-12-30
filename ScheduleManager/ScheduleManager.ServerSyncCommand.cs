@@ -5,6 +5,7 @@ using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.Integration.Erp;
+using SKSB_App.Core.Integration.Notifications;
 using SKSB_App.Core.Localization;
 using SKSB_App.Core.RuntimeUI.DropDown;
 using SKSB_App.Core.ThumbprintSync;
@@ -81,6 +82,10 @@ internal static class ServerSyncCommands
             RefreshBaselinesAfterSave(payload, boardWritten);
             UpdateHolidayCacheFromSave(schedule);
             if (boardWritten) PayrollExporter.QueueAutoSyncMonth(date.Year, date.Month);
+            if (boardWritten && date == DateOnly.FromDateTime(DateTime.Today))
+            {
+                try { NotificationsRepository.EvaluateScheduleMissingNotification(force: true); } catch { }
+            }
             return true;
         });
     }
