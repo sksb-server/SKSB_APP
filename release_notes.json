@@ -1,6 +1,17 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.7.10",
+        "date":  "2026-12-30",
+        "notes":  [
+                      "Added Export BRKT Form (PDF/HTML) button with improved pipe and fitting mapping",
+                      "Added opt-in silent auto-update and automatic retry when back online",
+                      "Improved updater reliability so version updates wait until all files finish copying",
+                      "Added fixed-width TXT exports for KWSP, PERKESO ASSIST, and LHDN CP39 payroll",
+                      "Fixed AI Search ribbon toggle sync and added AI guidance input for bug review"
+                  ]
+    },
+    {
         "version":  "1.7.9",
         "date":  "2026-12-30",
         "notes":  [
