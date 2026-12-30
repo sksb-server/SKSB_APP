@@ -97,6 +97,8 @@ CREATE TABLE IF NOT EXISTS teams_master (
     team_name            VARCHAR(100) PRIMARY KEY,
     team_leader_staff_id BIGINT,
     default_vehicles     TEXT[]       NOT NULL DEFAULT '{}',
+    team_colour          TEXT         NOT NULL DEFAULT '',
+    member_staff_ids     BIGINT[]     NOT NULL DEFAULT '{}',
     created_at           TIMESTAMPTZ  NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at           TIMESTAMPTZ  NOT NULL DEFAULT CURRENT_TIMESTAMP
 );

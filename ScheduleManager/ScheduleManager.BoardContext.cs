@@ -241,7 +241,8 @@ internal static class BoardContext
             if (prefSheet != null)
             {
                 _prefs = TableMapper.ExtractFromTable<WorkerPreference>((object)prefSheet, "WorkerPreferencesTable");
-                _teams = TableMapper.ExtractFromTable<TeamRecord>((object)prefSheet, "TeamTable");
+                _teams = SheetMapper.ReadTeamRecords((object)(SheetMapper.ResolveTeamsSheet(wbObj) ?? prefSheet));
+                SheetMapper.DerivePreferenceTeams(_prefs, _teams);
                 _skills = TableMapper.ExtractFromTable<ScheduleSkillRecord>((object)prefSheet, "SkillsTable");
                 SetProjectSkillRequirements(TableMapper.ExtractFromTable<ProjectSkillRequirement>((object)prefSheet, "ProjectRequirementsTable"));
             }

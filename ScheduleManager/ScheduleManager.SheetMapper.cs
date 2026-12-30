@@ -421,7 +421,8 @@ internal static partial class SheetMapper
             SheetOperations.RunFrozen(() =>
             {
                 record.Preferences = TableMapper.ExtractFromTable<WorkerPreference>((object)prefSheet!, "WorkerPreferencesTable");
-                record.Teams = TableMapper.ExtractFromTable<TeamRecord>((object)prefSheet!, "TeamTable");
+                record.Teams = ReadTeamRecords((object)(ResolveTeamsSheet(wbObj) ?? prefSheet!));
+                DerivePreferenceTeams(record.Preferences, record.Teams);
                 record.Skills = TableMapper.ExtractFromTable<ScheduleSkillRecord>((object)prefSheet!, "SkillsTable");
                 record.ProjectSkillRequirements = TableMapper.ExtractFromTable<ProjectSkillRequirement>((object)prefSheet!, "ProjectRequirementsTable");
                 record.DailyDispatchRules = ReadDailyDispatchRules(wbObj);
@@ -465,7 +466,6 @@ internal static partial class SheetMapper
             BoardContext.SetPreferences(record.Preferences, record.Teams);
             BoardContext.SetProjectSkillRequirements(record.ProjectSkillRequirements);
             SheetOperations.RunFrozen(() => ServerSyncCommands.SyncSkillList());
-            foreach (var t in record.Teams) t.TeamLeaderStaffID = Roster.FindStaff(t.TeamLeader)?.Id ?? 0;
 
             // Dropdown lists strictly match workers employed on the selected date.
             SheetOperations.RunFrozen(() => ServerSyncCommands.SyncStaffLookupLists(date.Value, synchronous: true));
@@ -799,7 +799,7 @@ internal static partial class SheetMapper
         foreach (var g in record.Preferences.Where(p => p.StaffID > 0).GroupBy(p => p.StaffID).Where(g => g.Count() > 1))
             AddAt(true, tables.Find(PreferenceAliases, PrefSheetDefault, PrefTable, "Staff ID", IsStaff(g.Key), "Staff ID", occurrence: 1), PrefTable, "Staff ID", $"Duplicate Staff ID '{g.Key}' in 'WorkerPreferencesTable'.");
         foreach (var g in record.Teams.Where(t => !string.IsNullOrWhiteSpace(t.TeamName)).GroupBy(t => t.TeamName.Trim(), StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1))
-            AddAt(true, tables.Find(PreferenceAliases, PrefSheetDefault, "TeamTable", "Team Name", v => v.Equals(g.Key, StringComparison.OrdinalIgnoreCase), "Team Name", occurrence: 1), "TeamTable", "Team Name", $"Duplicate team '{g.Key}' in 'TeamTable'.");
+            AddAt(true, tables.Find(TeamsAliases.Concat(PreferenceAliases).ToArray(), "Teams", "TeamTable", "Team Name", v => v.Equals(g.Key, StringComparison.OrdinalIgnoreCase), "Team Name", occurrence: 1), "TeamTable", "Team Name", $"Duplicate team '{g.Key}' in 'TeamTable'.");
         foreach (var g in record.Skills.Where(s => !string.IsNullOrWhiteSpace(s.SkillName)).GroupBy(s => s.SkillName.Trim(), StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1))
             AddAt(true, tables.Find(PreferenceAliases, PrefSheetDefault, "SkillsTable", "Skill Name", v => v.Equals(g.Key, StringComparison.OrdinalIgnoreCase), "Skill Name", occurrence: 1), "SkillsTable", "Skill Name", $"Duplicate skill '{g.Key}' in 'SkillsTable'.");
         foreach (var g in record.ProjectSkillRequirements.Where(r => r.ProjectType != ProjectType.None).GroupBy(r => r.ProjectType).Where(g => g.Count() > 1))
@@ -1028,6 +1028,7 @@ internal static partial class SheetMapper
     {
         CustomDropdowns.Register(IsPrimarySkillCell, BuildPrimarySkillDropdown);
         CustomDropdowns.Register(IsHomeStoreCell, BuildHomeStoreDropdown);
+        CustomDropdowns.Register(IsTeamColourCell, BuildTeamColourDropdown);
     }
 
     private static bool IsHomeStoreCell(dynamic cell) => IsWorkerPreferenceColumn(cell, "Home Store");
@@ -1325,8 +1326,12 @@ internal static partial class SheetMapper
                         TableMapper.PopulateTableSafe<ScheduleSkillRecord>((object)prefSheet!, "SkillsTable", record.Skills);
                     if (writeProjectSkillReqs)
                         TableMapper.PopulateTableSafe<ProjectSkillRequirement>((object)prefSheet!, "ProjectRequirementsTable", record.ProjectSkillRequirements);
-                    TableMapper.PopulateTableSafe<TeamRecord>((object)prefSheet!, "TeamTable", record.Teams);
+                    if (record.Teams.Any(t => t.MemberStaffIDs.Count > 0 || t.TeamLeaderStaffID > 0))
+                        DerivePreferenceTeams(record.Preferences, record.Teams);
+                    dynamic? teamsSheet = ResolveTeamsSheet(wbObj) ?? prefSheet;
+                    TableMapper.PopulateTableSafe<TeamRecord>((object)teamsSheet!, "TeamTable", ToTeamDisplayRows(record.Teams));
                     TableMapper.PopulateTableSafe<WorkerPreference>((object)prefSheet!, "WorkerPreferencesTable", record.Preferences);
+                    ApplyTeamColoursAndDerivedColumn(wbObj, record.Teams, record.Preferences);
                 }
                 PopulateDailyDispatchRules(wbObj, record.DailyDispatchRules);
                 PopulatePublicHolidays(wbObj, record.PublicHolidays);
@@ -1566,18 +1571,16 @@ internal static partial class SheetMapper
             var validTeams = new HashSet<string>(
                 record.Teams.Select(t => (t.TeamName ?? string.Empty).Trim()).Where(n => n.Length > 0),
                 StringComparer.OrdinalIgnoreCase);
-            bool pruneTeams = validTeams.Count > 0;
             var validSkills = new HashSet<string>(BoardContext.AllConfiguredSkills(), StringComparer.OrdinalIgnoreCase);
             var validOtherSkills = new HashSet<string>(BoardContext.UnlicensedSkills(), StringComparer.OrdinalIgnoreCase);
             bool pruneSkills = record.Skills.Any(s => !string.IsNullOrWhiteSpace(s.SkillName));
-            if (!pruneTeams && !pruneSkills) return;
+            if (!pruneSkills) return;
 
             int removed = 0;
 
             // ---- in-memory record ----
             foreach (var p in record.Preferences)
             {
-                if (pruneTeams) removed += p.Team.RemoveAll(s => !validTeams.Contains(s.Trim()));
                 if (pruneSkills)
                 {
                     removed += p.OtherSkills.RemoveAll(s => !validOtherSkills.Contains(s.Trim()));
@@ -1597,7 +1600,6 @@ internal static partial class SheetMapper
             int sheetRemoved = 0;
             SheetOperations.RunFrozen(() =>
             {
-                if (pruneTeams) sheetRemoved += PruneMultiSelectColumn(prefSheet, "WorkerPreferencesTable", "Team", validTeams);
                 if (pruneSkills)
                 {
                     sheetRemoved += PruneMultiSelectColumn(prefSheet, "WorkerPreferencesTable", "Other Skills", validOtherSkills);
@@ -1941,6 +1943,7 @@ internal static partial class SheetMapper
                 {
                     RefreshLicensedSkills(wbObj, date.Value);
                     BoardContext.Reload(wbObj);
+                    ApplyTeamColoursAndDerivedColumn(wbObj, BoardContext.Teams, BoardContext.Preferences);
                     // A SkillsTable edit must show up in the StaffSkillList dropdowns straight away.
                     ServerSyncCommands.SyncSkillList();
                 }
@@ -2140,6 +2143,7 @@ internal static partial class SheetMapper
                 QueueRefresh(reloadContext: false, rollup: true);
             }
             else if (PreferenceAliases.Any(a => a.Equals(name, StringComparison.OrdinalIgnoreCase)) ||
+                     TeamsAliases.Any(a => a.Equals(name, StringComparison.OrdinalIgnoreCase)) ||
                      name.Equals("Lookups", StringComparison.OrdinalIgnoreCase))
             {
                 _hasUnsavedGlobalEdits = true;

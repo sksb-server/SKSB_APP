@@ -707,8 +707,10 @@ public record WorkerPreference
     [ColumnSync("Staff ID", "AllFieldStaffNameList", "AllFieldStaffIDList")]
     public string StaffName { get; set; } = string.Empty;
 
+    /// <summary>Read-only: derived from the Teams sheet (TeamTable) leader / members.</summary>
     [ExcelColumn("Team")]
-    [ColumnRule("TeamTable[Team Name]", IsRequired = false, IsWarningOnly = true, IsMultiSelect = true)]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "Derived from Teams sheet (TeamTable)", AllowManualOverride = false)]
     public List<string> Team { get; set; } = new();
 
     /// <summary>Single dedicated role, e.g. Driver, Excavator Operator, Pipe Fitter, Foreman, General Worker.</summary>
@@ -757,7 +759,7 @@ public record WorkerPreference
 }
 
 // =========================================================================
-// 7. TEAM TABLE ("TeamTable" on the Preference sheet)
+// 7. TEAM TABLE ("TeamTable" on the Teams sheet)
 // =========================================================================
 
 [TablePolicy(PrimaryKeyHeader = "Team Name")]
@@ -779,6 +781,19 @@ public record TeamRecord
     [ExcelColumn("Default Vehicles")]
     [ColumnRule("VehiclePlateList", IsRequired = false, IsWarningOnly = true, IsMultiSelect = true)]
     public List<string> DefaultVehicles { get; set; } = new();
+
+    /// <summary>Pastel preset name in Excel (or raw #RRGGBB); stored as hex #RRGGBB in DB.</summary>
+    [ExcelColumn("Team Colour")]
+    [ColumnRule(IsRequired = false, IsWarningOnly = true)]
+    public string TeamColour { get; set; } = string.Empty;
+
+    /// <summary>Staff short names in Excel (multi-select); resolved to Staff IDs on save.</summary>
+    [ExcelColumn("Team Members")]
+    [ColumnRule("AllFieldStaffNameList", IsRequired = false, IsWarningOnly = true, IsMultiSelect = true)]
+    public List<string> Members { get; set; } = new();
+
+    [JsonIgnore]
+    public List<long> MemberStaffIDs { get; set; } = new();
 
     /// <summary>Server <c>updated_at</c> (optimistic-concurrency token); never written to Excel or JSON.</summary>
     [JsonIgnore]

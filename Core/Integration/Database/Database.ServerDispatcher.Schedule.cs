@@ -41,6 +41,20 @@ public static partial class ServerDispatcher
     /// <summary>SQL Payroll calendar mirror: per-date holiday flag, public holidays and date-scoped leave days.</summary>
     private const string SqlPayrollCalendarSchema = @"
         ALTER TABLE attendance_entries ADD COLUMN IF NOT EXISTS checkin_location TEXT NOT NULL DEFAULT '';
+        ALTER TABLE teams_master ADD COLUMN IF NOT EXISTS team_colour TEXT NOT NULL DEFAULT '';
+        ALTER TABLE teams_master ADD COLUMN IF NOT EXISTS member_staff_ids BIGINT[] NOT NULL DEFAULT '{}';
+        DO $teams_backfill$
+        BEGIN
+            IF NOT EXISTS (SELECT 1 FROM teams_master WHERE COALESCE(array_length(member_staff_ids, 1), 0) > 0) THEN
+                UPDATE teams_master t
+                SET member_staff_ids = COALESCE((
+                    SELECT ARRAY(SELECT DISTINCT wp.staff_id FROM worker_preferences wp
+                                 WHERE LOWER(TRIM(t.team_name)) = ANY(SELECT LOWER(TRIM(u)) FROM unnest(wp.teams) u)
+                                 ORDER BY wp.staff_id)
+                ), '{}');
+            END IF;
+        END
+        $teams_backfill$;
         ALTER TABLE daily_schedule_settings ADD COLUMN IF NOT EXISTS is_holiday BOOLEAN NOT NULL DEFAULT FALSE;
         ALTER TABLE daily_schedule_settings ADD COLUMN IF NOT EXISTS dismissed_projects TEXT[] NOT NULL DEFAULT '{}';
         ALTER TABLE daily_attendances ADD COLUMN IF NOT EXISTS planned_projects TEXT NOT NULL DEFAULT '';
@@ -396,6 +410,8 @@ public static partial class ServerDispatcher
         TeamName = (t.TeamName ?? string.Empty).Trim(),
         TeamLeaderStaffId = t.TeamLeaderStaffID > 0 ? (long?)t.TeamLeaderStaffID : null,
         DefaultVehicles = CleanList(t.DefaultVehicles).Select(v => v.ToUpperInvariant()).ToArray(),
+        TeamColour = (t.TeamColour ?? string.Empty).Trim().ToUpperInvariant(),
+        MemberStaffIds = (t.MemberStaffIDs ?? new List<long>()).Where(i => i > 0).Distinct().OrderBy(i => i).ToArray(),
         ExpectedUpdatedAt = expectedUpdatedAt
     };
 
@@ -460,13 +476,15 @@ public static partial class ServerDispatcher
 
     // ---- teams_master ----
     private const string SqlTeamInsert = @"
-        INSERT INTO teams_master (team_name, team_leader_staff_id, default_vehicles, updated_at)
-        VALUES (@TeamName, @TeamLeaderStaffId, @DefaultVehicles, clock_timestamp())";
+        INSERT INTO teams_master (team_name, team_leader_staff_id, default_vehicles, team_colour, member_staff_ids, updated_at)
+        VALUES (@TeamName, @TeamLeaderStaffId, @DefaultVehicles, @TeamColour, @MemberStaffIds, clock_timestamp())";
 
     private const string SqlTeamUpsert = SqlTeamInsert + @"
         ON CONFLICT (team_name) DO UPDATE SET
             team_leader_staff_id = EXCLUDED.team_leader_staff_id,
             default_vehicles     = EXCLUDED.default_vehicles,
+            team_colour          = EXCLUDED.team_colour,
+            member_staff_ids     = EXCLUDED.member_staff_ids,
             updated_at           = GREATEST(clock_timestamp(), teams_master.updated_at + INTERVAL '1 millisecond');";
 
     private const string SqlTeamInsertIfAbsent = SqlTeamInsert + @"
@@ -476,6 +494,8 @@ public static partial class ServerDispatcher
         UPDATE teams_master SET
             team_leader_staff_id = @TeamLeaderStaffId,
             default_vehicles     = @DefaultVehicles,
+            team_colour          = @TeamColour,
+            member_staff_ids     = @MemberStaffIds,
             updated_at           = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond')
         WHERE LOWER(team_name) = LOWER(@TeamName)
           AND ABS(EXTRACT(EPOCH FROM (updated_at - @ExpectedUpdatedAt))) < 0.001;";
@@ -1397,6 +1417,17 @@ public static partial class ServerDispatcher
             AddList(diffs, "Default Vehicles",
                 Arr(row, "default_vehicles").Select(v => v.ToUpperInvariant()).ToList(),
                 (local.DefaultVehicles ?? new List<string>()).Select(v => (v ?? string.Empty).ToUpperInvariant()).ToList());
+
+            AddText(diffs, "Team Colour", Text(row, "team_colour").Trim().ToUpperInvariant(), (local.TeamColour ?? string.Empty).Trim().ToUpperInvariant());
+
+            var serverIds = Raw(row, "member_staff_ids") switch
+            {
+                IEnumerable<long> e => e.ToList(),
+                _ => new List<long>()
+            };
+            AddList(diffs, "Team Members",
+                serverIds.Where(i => i > 0).Distinct().OrderBy(i => i).Select(i => i.ToString(CultureInfo.InvariantCulture)).ToList(),
+                (local.MemberStaffIDs ?? new List<long>()).Where(i => i > 0).Distinct().OrderBy(i => i).Select(i => i.ToString(CultureInfo.InvariantCulture)).ToList());
             return diffs;
         }
 

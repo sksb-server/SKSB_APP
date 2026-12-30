@@ -207,7 +207,9 @@ internal static class ServerSyncCommands
     private static string TeamFingerprint(TeamRecord t) => RowDelta.JoinFields(
         RowDelta.Norm(t.TeamName),
         t.TeamLeaderStaffID.ToString(CultureInfo.InvariantCulture),
-        NormList(t.DefaultVehicles, upper: true));
+        NormList(t.DefaultVehicles, upper: true),
+        (t.TeamColour ?? string.Empty).Trim().ToUpperInvariant(),
+        string.Join(",", (t.MemberStaffIDs ?? new List<long>()).Where(i => i > 0).Distinct().OrderBy(i => i)));
 
     private static string SkillFingerprint(ScheduleSkillRecord s) => RowDelta.JoinFields(
         RowDelta.Norm(s.SkillName),
@@ -650,6 +652,7 @@ internal static class ServerSyncCommands
         foreach (var t in record.Teams)
         {
             if (t.TeamLeaderStaffID > 0) t.TeamLeader = Roster.NameOf(t.TeamLeaderStaffID, t.TeamLeader);
+            t.Members = t.MemberStaffIDs.Select(id => Roster.NameOf(id, string.Empty)).Where(n => !string.IsNullOrWhiteSpace(n)).ToList();
         }
         // project_master carries no project name, so the label is the project code itself.
         foreach (var slot in record.Projects)
@@ -850,6 +853,10 @@ internal static class ServerSyncCommands
             }
         }
         catch (Exception ex) { AppLogger.Warn($"[{Module}] public_holidays load skipped: {ex.Message}"); }
+
+        // Worker Team column is derived from TeamTable (Teams sheet) leader / members.
+        if (record.Teams.Any(t => t.MemberStaffIDs.Count > 0 || t.TeamLeaderStaffID > 0))
+            SheetMapper.DerivePreferenceTeams(record.Preferences, record.Teams);
 
         // Only reached when the server answered: an empty result is an authoritative (empty) baseline.
         if (captureReferenceBaselines)
@@ -1218,6 +1225,10 @@ internal static class ServerSyncCommands
             TeamName = Text(r.team_name),
             TeamLeaderStaffID = leader != null ? Convert.ToInt64(leader) : 0,
             DefaultVehicles = Arr(r.default_vehicles),
+            TeamColour = (ServerSyncHelper.Col((object)r, "team_colour")?.ToString() ?? string.Empty).Trim().ToUpperInvariant(),
+            MemberStaffIDs = ServerSyncHelper.Col((object)r, "member_staff_ids") is System.Collections.IEnumerable ids and not string
+                ? ids.Cast<object?>().Where(o => o != null && o is not DBNull).Select(o => Convert.ToInt64(o)).Where(i => i > 0).Distinct().OrderBy(i => i).ToList()
+                : new List<long>(),
             ServerUpdatedAt = RowDelta.ToUtcDateTime((object?)r.updated_at)
         };
     }
