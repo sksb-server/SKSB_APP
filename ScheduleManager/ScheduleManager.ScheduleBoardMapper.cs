@@ -2518,7 +2518,11 @@ internal static class ScheduleBoardMapper
         if (otherSlot < 0)
         {
             cell.Value2 = HeaderValueFor(pickedProjectId);
-            RestorePlannedWorkers(ws, band, loc.Slot, pickedProjectId);
+            // Skip auto-restoring Planned Projects workers when the project is already on the other band
+            // (e.g. creating a Night Work slot for a Day Work project), so staff can assign just one team.
+            bool inOtherBand = Bands.Any(b => b.Shift != band.Shift && ProjectSlots(wsObj, b, pickedProjectId).Count > 0);
+            if (!inOtherBand)
+                RestorePlannedWorkers(ws, band, loc.Slot, pickedProjectId);
             return;
         }
 
