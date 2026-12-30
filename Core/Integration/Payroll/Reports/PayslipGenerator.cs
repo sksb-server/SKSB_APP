@@ -33,7 +33,8 @@ public sealed record EmployeePayslipDocument(
     IReadOnlyList<PayslipEarningOrDeductionLine> Earnings, IReadOnlyList<PayslipEarningOrDeductionLine> Deductions,
     decimal GrossPay, decimal TotalDeductions, decimal NetPay,
     decimal EpfEmployer, decimal SocsoEmployer, decimal EisEmployer, decimal HrdfEmployer, decimal Pcb, decimal Cp38,
-    IReadOnlyList<string> CalcNotes, PayslipYtdSummary Ytd, string FileName, string HtmlContent);
+    IReadOnlyList<string> CalcNotes, PayslipYtdSummary Ytd, string FileName, string HtmlContent,
+    string PayeeNameOverride = "", string PayeeNricOverride = "");
 
 public sealed record PayslipBatchResult(
     long RunId, string Company, int PayYear, int PayMonth, string RunStatus, bool IsShadowRun,
@@ -87,6 +88,8 @@ public static class PayslipGenerator
         public string? TaxNo { get; set; }
         public string? StaffBankName { get; set; }
         public string? StaffBankAccount { get; set; }
+        public string? PayeeNameOverride { get; set; }
+        public string? PayeeNricOverride { get; set; }
     }
 
     private sealed class LineRow
@@ -133,7 +136,9 @@ public static class PayslipGenerator
         var present = new HashSet<string>(db.Query<string>(@"
 SELECT table_name || ':' || column_name FROM information_schema.columns
 WHERE table_schema = current_schema() AND ((table_name = 'payroll_runs' AND column_name = 'run_status')
-   OR (table_name = 'payroll_items' AND column_name = 'hrdf_empr'))"), StringComparer.OrdinalIgnoreCase);
+   OR (table_name = 'payroll_items' AND column_name IN ('hrdf_empr', 'payee_name_override', 'payee_nric_override')))"), StringComparer.OrdinalIgnoreCase);
+        string payeeNameExpr = present.Contains("payroll_items:payee_name_override") ? "i.payee_name_override" : "NULL::text";
+        string payeeNricExpr = present.Contains("payroll_items:payee_nric_override") ? "i.payee_nric_override" : "NULL::text";
         bool hasRunStatus = present.Contains("payroll_runs:run_status");
         bool hasHrdf = present.Contains("payroll_items:hrdf_empr");
         string effExpr = PayrollReportCommon.EffStatusExpr(hasRunStatus, "r");
@@ -157,7 +162,8 @@ SELECT i.item_id AS ItemId, i.staff_id AS StaffId, i.salary_basis AS SalaryBasis
        COALESCE(NULLIF(h.payroll_emp_code,''), 'EMP-' || i.staff_id::text) AS EmployeeCode,
        m.staff_name AS StaffName, m.nric::text AS Nric, m.passport AS Passport, m.nationality AS Nationality,
        m.epf_no AS EpfNo, m.socso_no AS SocsoNo, m.tax_no AS TaxNo,
-       m.bank_name AS StaffBankName, m.bank_account AS StaffBankAccount
+       m.bank_name AS StaffBankName, m.bank_account AS StaffBankAccount,
+       {payeeNameExpr} AS PayeeNameOverride, {payeeNricExpr} AS PayeeNricOverride
 FROM payroll_items i
 LEFT JOIN staff_master m ON m.staff_id = i.staff_id
 LEFT JOIN staff_employment_history h ON h.employment_id = i.employment_id
@@ -298,7 +304,8 @@ WHERE yr.company = @Company AND yr.pay_year = @PayYear AND yr.pay_month <= @PayM
                 it.SalaryBasis ?? "", it.SalaryRate, it.DaysWorked, it.OtHours, it.UnpaidLeaveDays,
                 earnings, deductions, it.GrossPay, it.TotalDeductions, it.NetPay,
                 it.EpfEmpr, it.SocsoEmpr, it.EisEmpr, it.HrdfEmpr, it.Pcb, cp38,
-                ParseCalcNotes(it.CalcNotes), ytd, fileName, "");
+                ParseCalcNotes(it.CalcNotes), ytd, fileName, "",
+                (it.PayeeNameOverride ?? "").Trim(), (it.PayeeNricOverride ?? "").Trim());
 
             if (doc.NetPay < 0m) warnings.Add($"{doc.StaffName} (#{doc.StaffId}): negative net pay RM {doc.NetPay:0.00}.");
             docs.Add(doc with { HtmlContent = WrapDocument($"Payslip - {doc.StaffName}", RenderSlip(doc, ctx)) });
@@ -462,6 +469,8 @@ table { border-collapse: collapse; width: 100%; }
         Pair("IC / Passport", Dash(d.PrimaryId), "Department", Dash(d.Department));
         Pair("Job Title", Dash(d.JobTitle), "Payment Bank", Dash(d.BankName));
         Pair("Bank Account", Dash(d.DisplayBankAccount), "EPF No", Dash(d.EpfNo));
+        if (!string.IsNullOrWhiteSpace(d.PayeeNameOverride))
+            Pair("Payee", d.PayeeNameOverride, "Payee IC", Dash(d.PayeeNricOverride));
         Pair("SOCSO No", Dash(d.SocsoNo), "Tax No", Dash(d.TaxNo));
         Pair("Days Worked", d.DaysWorked.ToString("0.##", CultureInfo.InvariantCulture), "OT Hours", d.OtHours.ToString("0.##", CultureInfo.InvariantCulture));
         Pair("Unpaid Leave Days", d.UnpaidLeaveDays.ToString("0.##", CultureInfo.InvariantCulture), "Salary Basis / Rate", $"{Dash(d.SalaryBasis)} @ RM {Rm(d.SalaryRate)}");

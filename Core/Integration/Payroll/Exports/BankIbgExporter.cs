@@ -97,7 +97,8 @@ public sealed class BankIbgExporter : IPayrollExporter
             included.Add(l);
             if (cfg.IncludeBicAndTransferMode && LookupBic(l.BankName, cfg.BicMap) == null)
                 warnings.Add($"{l.StaffName} (#{l.StaffId}): no BIC found for bank '{l.BankName}'.");
-            if (string.IsNullOrWhiteSpace(l.PrimaryId)) warnings.Add($"{l.StaffName} (#{l.StaffId}): missing IC/passport.");
+            string beneId = !string.IsNullOrWhiteSpace(l.PayeeId) ? l.PayeeId : l.PrimaryId;
+            if (string.IsNullOrWhiteSpace(beneId)) warnings.Add($"{l.StaffName} (#{l.StaffId}): missing IC/passport (payee).");
         }
 
         decimal total = included.Sum(l => l.NetPay);
@@ -116,9 +117,11 @@ public sealed class BankIbgExporter : IPayrollExporter
         foreach (var l in included)
         {
             string reference = $"{cfg.ReferencePrefix}-{run.CompanySlug}-{run.PayYear:0000}{run.PayMonth:00}-{l.StaffId:0000}";
+            string beneficiaryName = !string.IsNullOrWhiteSpace(l.PayeeName) ? l.PayeeName : l.StaffName;
+            string beneficiaryId = !string.IsNullOrWhiteSpace(l.PayeeId) ? l.PayeeId : l.PrimaryId;
             var cells = new List<string?>
             {
-                l.BankName, PayrollExportWriter.DigitsOnly(l.BankAccount), l.StaffName, l.PrimaryId,
+                l.BankName, PayrollExportWriter.DigitsOnly(l.BankAccount), beneficiaryName, beneficiaryId,
                 PayrollExportWriter.FmtAmount(l.NetPay), reference
             };
             if (cfg.IncludeBicAndTransferMode)

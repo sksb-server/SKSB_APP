@@ -407,6 +407,7 @@ public sealed class PayrollRunLifecycleService(PostgreSqlService db)
         public long StaffId { get; set; }
         public decimal NetPay { get; set; }
         public string StaffName { get; set; } = "";
+        public string? PayeeName { get; set; }
         public string? BankName { get; set; }
         public string? BankAccount { get; set; }
     }
@@ -518,9 +519,13 @@ WHERE claims_master.status <> 'Paid'";
         string ym = $"{run.PayYear:0000}-{run.PayMonth:00}";
         string Trunc(string s, int n) => s.Length <= n ? s : s[..n];
 
-        var items = conn.Query<PayoutItemRow>(@"SELECT pi.staff_id, COALESCE(pi.net_pay, 0) AS net_pay,
+        bool hasPayeeName = HasColumn(conn, trx, "payroll_items", "payee_name_override");
+        string payeeSel = hasPayeeName ? "NULLIF(TRIM(pi.payee_name_override), '')" : "NULL::text";
+        var items = conn.Query<PayoutItemRow>($@"SELECT pi.staff_id, COALESCE(pi.net_pay, 0) AS net_pay,
                 COALESCE(NULLIF(TRIM(sm.staff_name), ''), NULLIF(TRIM(sm.short_name), ''), 'Staff #' || pi.staff_id) AS staff_name,
-                sm.bank_name, sm.bank_account
+                {payeeSel} AS payee_name,
+                COALESCE(NULLIF(TRIM(pi.bank_name), ''), sm.bank_name) AS bank_name,
+                COALESCE(NULLIF(TRIM(pi.bank_account), ''), sm.bank_account) AS bank_account
             FROM payroll_items pi LEFT JOIN staff_master sm ON sm.staff_id = pi.staff_id
             WHERE pi.run_id = @RunId AND COALESCE(pi.net_pay, 0) > 0 ORDER BY pi.staff_id", new { RunId = runId }, trx).ToList();
 
@@ -528,11 +533,13 @@ WHERE claims_master.status <> 'Paid'";
         {
             string bankRemarks = string.IsNullOrWhiteSpace(item.BankName) && string.IsNullOrWhiteSpace(item.BankAccount)
                 ? "" : $"Bank: {item.BankName} {item.BankAccount}".Trim();
+            bool paidOnBehalf = !string.IsNullOrWhiteSpace(item.PayeeName)
+                && !string.Equals(item.PayeeName!.Trim(), item.StaffName.Trim(), StringComparison.OrdinalIgnoreCase);
             conn.Execute(SqlUpsertPayout, new
             {
                 ReceiptDate = periodEnd, DueDate = salaryDueDate, item.StaffId, Gl = salaryGl,
-                Vendor = Trunc(item.StaffName, 256),
-                Description = $"{ym} Net Salary ({shortCompany} Run #{runId})",
+                Vendor = Trunc(paidOnBehalf ? item.PayeeName!.Trim() : item.StaffName, 256),
+                Description = $"{ym} Net Salary ({shortCompany} Run #{runId})" + (paidOnBehalf ? $" (Paid on behalf of {item.StaffName})" : ""),
                 ReceiptNo = $"PAY-{run.PayYear:0000}{run.PayMonth:00}-R{runId}-S{item.StaffId:0000}",
                 Amount = Math.Round(item.NetPay, 2), Actor = actor, FlowType = ClaimFlowPayroll, Company = shortCompany,
                 RunId = runId, Key = $"RUN:{runId}:STAFF:{item.StaffId}", Remarks = bankRemarks

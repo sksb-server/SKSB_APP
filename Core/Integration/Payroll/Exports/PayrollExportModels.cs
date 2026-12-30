@@ -66,7 +66,9 @@ public sealed record PayrollExportLine(
     decimal HrdfEmpr,
     decimal PcbTaxableWage,
     decimal Pcb,
-    decimal Cp38)
+    decimal Cp38,
+    string PayeeName = "",
+    string PayeeId = "")
 {
     public string PrimaryId => !IsForeign && !string.IsNullOrWhiteSpace(Nric) ? Nric : (!string.IsNullOrWhiteSpace(Passport) ? Passport : Nric);
 }
@@ -241,6 +243,8 @@ public static class PayrollExportLoader
         public string? TaxNo { get; set; }
         public string? StaffBankName { get; set; }
         public string? StaffBankAccount { get; set; }
+        public string? PayeeNameOverride { get; set; }
+        public string? PayeeNricOverride { get; set; }
     }
 
     private sealed class LineRow
@@ -304,7 +308,7 @@ SELECT table_name || ':' || column_name
 FROM information_schema.columns
 WHERE table_schema = current_schema() AND (
       (table_name = 'company_master' AND column_name = ANY(@Cm))
-   OR (table_name = 'payroll_items' AND column_name = 'hrdf_empr')
+   OR (table_name = 'payroll_items' AND column_name IN ('hrdf_empr', 'payee_name_override', 'payee_nric_override'))
    OR (table_name = 'payroll_pay_codes' AND column_name = 'is_hrdf_applicable')
    OR (table_name = 'company_bank_accounts' AND column_name = 'company_id'))",
             new { Cm = new[] { "hrdf_exempt", "epf_employer_no", "socso_employer_no", "eis_employer_no", "lhdn_employer_no", "hrdf_employer_no", "bank_code" } }),
@@ -376,8 +380,11 @@ LIMIT 1", new { CompanyId = companyId }).FirstOrDefault();
 
         // 4. Items + staff.
         string hrdfItemExpr = Has("payroll_items:hrdf_empr") ? "COALESCE(i.hrdf_empr, 0)" : "0";
+        string payeeNameExpr = Has("payroll_items:payee_name_override") ? "i.payee_name_override" : "NULL::text";
+        string payeeNricExpr = Has("payroll_items:payee_nric_override") ? "i.payee_nric_override" : "NULL::text";
         string itemSql = $@"
 SELECT i.item_id AS ItemId, i.staff_id AS StaffId,
+       {payeeNameExpr} AS PayeeNameOverride, {payeeNricExpr} AS PayeeNricOverride,
        COALESCE(i.gross_pay, 0) AS GrossPay, COALESCE(i.total_deductions, 0) AS TotalDeductions, COALESCE(i.net_pay, 0) AS NetPay,
        COALESCE(i.epf_emp, 0) AS EpfEmp, COALESCE(i.epf_empr, 0) AS EpfEmpr,
        COALESCE(i.socso_emp, 0) AS SocsoEmp, COALESCE(i.socso_empr, 0) AS SocsoEmpr,
@@ -470,6 +477,15 @@ FROM payroll_pay_codes WHERE is_active = TRUE"))
             string bankName = !string.IsNullOrWhiteSpace(it.ItemBankName) ? it.ItemBankName! : (it.StaffBankName ?? "");
             string bankAcct = !string.IsNullOrWhiteSpace(it.ItemBankAccount) ? it.ItemBankAccount! : (it.StaffBankAccount ?? "");
 
+            // Payee info is for the bank file only; statutory files keep the employee of record.
+            string payeeName = !string.IsNullOrWhiteSpace(it.PayeeNameOverride) ? it.PayeeNameOverride!.Trim() : (it.StaffName ?? "");
+            string payeeRaw = (it.PayeeNricOverride ?? "").Trim();
+            string payeeId;
+            if (payeeRaw.Length == 0)
+                payeeId = !isForeign && !string.IsNullOrWhiteSpace(nric) ? nric : (!string.IsNullOrWhiteSpace(it.Passport) ? it.Passport!.Trim() : nric);
+            else
+                payeeId = payeeRaw.All(char.IsDigit) ? PayrollExportWriter.NormalizeMalaysianNric(payeeRaw, false) : payeeRaw;
+
             lines.Add(new PayrollExportLine(
                 it.ItemId, it.StaffId, it.StaffName ?? "", nric, it.Passport ?? "", nat,
                 isForeign, age, residency,
@@ -482,7 +498,7 @@ FROM payroll_pay_codes WHERE is_active = TRUE"))
                 socsoW, it.SocsoEmp, it.SocsoEmpr,
                 eisW, it.EisEmp, it.EisEmpr,
                 hrdfW, it.HrdfEmpr,
-                pcbW, it.Pcb, cp38));
+                pcbW, it.Pcb, cp38, payeeName, payeeId));
         }
 
         return new PayrollExportRun(run.RunId, company, run.PayYear, run.PayMonth, run.RunType ?? "",

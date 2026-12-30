@@ -1308,8 +1308,15 @@ public static class ServerSyncCommands
         try
         {
             if (!db.ExecuteScalar<bool>("SELECT to_regclass('staff_employment_history') IS NOT NULL")) return;
+            bool hasNominee = db.ExecuteScalar<bool>(
+                "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'staff_employment_history' AND column_name = 'is_nominee_spell')");
+            bool hasPayeeName = db.ExecuteScalar<bool>(
+                "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'staff_employment_history' AND column_name = 'payee_name_override')");
+            string nomineeSel = hasNominee ? "COALESCE(h.is_nominee_spell, FALSE)" : "FALSE";
+            string payeeSel = hasPayeeName ? "NULLIF(TRIM(h.payee_name_override), '')" : "NULL::text";
             var spells = db.Query<dynamic>(
-                @"SELECT h.company, h.effective_from, h.effective_to, h.source_file_id, COALESCE(h.review_status, '') AS review_status,
+                $@"SELECT h.company, h.effective_from, h.effective_to, h.source_file_id, COALESCE(h.review_status, '') AS review_status,
+                         {nomineeSel} AS is_nominee_spell, {payeeSel} AS payee_name_override,
                          EXISTS (SELECT 1 FROM staff_employment_history o
                                   WHERE o.staff_id = h.staff_id AND o.employment_id <> h.employment_id AND o.company <> h.company
                                     AND o.effective_from <= COALESCE(h.effective_to, DATE '9999-12-31')
@@ -1324,7 +1331,15 @@ public static class ServerSyncCommands
                 DateOnly from = ToDateOnly((object?)s.effective_from);
                 DateOnly to = ToDateOnly((object?)s.effective_to);
                 var flags = new List<string>();
-                if ((bool)(s.dual_overlap ?? false)) flags.Add("DUAL-COMPANY OVERLAP");
+                if ((bool)(s.dual_overlap ?? false))
+                {
+                    if ((bool)(s.is_nominee_spell ?? false))
+                    {
+                        string payee = ((string?)(s.payee_name_override ?? string.Empty))?.Trim() ?? string.Empty;
+                        flags.Add(payee.Length > 0 ? $"DUAL-COMPANY (NOMINEE PAYEE: {payee})" : "DUAL-COMPANY (NOMINEE PAYEE)");
+                    }
+                    else flags.Add("DUAL-COMPANY OVERLAP");
+                }
                 string review = ((string?)(s.review_status ?? string.Empty)).Trim();
                 if (s.source_file_id == null || review.StartsWith("Pending", StringComparison.OrdinalIgnoreCase)) flags.Add("No Source / Pending");
                 rows.Add(new StaffSummaryRow

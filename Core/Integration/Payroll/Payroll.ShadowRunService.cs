@@ -18,7 +18,7 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
 {
     private sealed class PayCodeRow { public string PayCode { get; set; } = ""; public string? Category { get; set; } public bool IsEpfApplicable { get; set; } public bool IsSocsoApplicable { get; set; } public bool IsEisApplicable { get; set; } public bool IsPcbApplicable { get; set; } public bool? IsHrdfApplicable { get; set; } }
     private sealed class ConfigRow { public string Scheme { get; set; } = ""; public string? ResidencyGroup { get; set; } public string? Params { get; set; } }
-    private sealed class StaffRow { public long StaffId { get; set; } public string? StaffName { get; set; } public string? Nric { get; set; } public string? Nationality { get; set; } public string? BankName { get; set; } public string? BankAccount { get; set; } public long EmploymentId { get; set; } public DateTime EffectiveFrom { get; set; } public DateTime? EffectiveTo { get; set; } public DateTime? JoinDate { get; set; } public DateTime? ResignDate { get; set; } public decimal? EpfEeRateOverride { get; set; } }
+    private sealed class StaffRow { public long StaffId { get; set; } public string? StaffName { get; set; } public string? Nric { get; set; } public string? Nationality { get; set; } public string? BankName { get; set; } public string? BankAccount { get; set; } public long EmploymentId { get; set; } public DateTime EffectiveFrom { get; set; } public DateTime? EffectiveTo { get; set; } public DateTime? JoinDate { get; set; } public DateTime? ResignDate { get; set; } public decimal? EpfEeRateOverride { get; set; } public bool IsNomineeSpell { get; set; } public bool SkipAttendanceSync { get; set; } public long? PayeeStaffId { get; set; } public string? PayeeNameOverride { get; set; } public string? PayeeNricOverride { get; set; } public string? EffectiveBankName { get; set; } public string? EffectiveBankAccount { get; set; } }
     private sealed class SalaryRow { public long StaffId { get; set; } public long? EmploymentId { get; set; } public string? SalaryBasis { get; set; } public decimal SalaryRate { get; set; } }
     private sealed class AttRow { public long StaffId { get; set; } public int DaysWorked { get; set; } public decimal OtHours { get; set; } }
     private sealed class OverlapRow { public long StaffId { get; set; } public string Companies { get; set; } = ""; }
@@ -63,12 +63,43 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
         // ---- Optional Phase 3 schema feature detection (safe pre- and post-migration) ----
         bool hasEpfOverrideCol = HasColumn("staff_employment_history", "epf_ee_rate_override");
         bool hasSalaryEmpCol = HasColumn("staff_salaries", "employment_id");
+        bool hasNomineeCol = HasColumn("staff_employment_history", "is_nominee_spell");
+        bool hasSkipAttCol = HasColumn("staff_employment_history", "skip_attendance_sync");
+        bool hasPayeeStaffIdCol = HasColumn("staff_employment_history", "payee_staff_id");
+        bool hasPayeeNameCol = HasColumn("staff_employment_history", "payee_name_override");
+        bool hasPayeeNricCol = HasColumn("staff_employment_history", "payee_nric_override");
+        bool hasPayeeBankNameCol = HasColumn("staff_employment_history", "payee_bank_name_override");
+        bool hasPayeeBankAcctCol = HasColumn("staff_employment_history", "payee_bank_acct_override");
+        bool hasItemPayeeStaffIdCol = HasColumn("payroll_items", "payee_staff_id");
+        bool hasItemPayeeNameCol = HasColumn("payroll_items", "payee_name_override");
+        bool hasItemPayeeNricCol = HasColumn("payroll_items", "payee_nric_override");
 
         // ---- Staff, salary, attendance, leave ----
         var epfOverrideSelect = hasEpfOverrideCol ? "h.epf_ee_rate_override" : "NULL::numeric AS epf_ee_rate_override";
+        var nomineeSel = hasNomineeCol ? "h.is_nominee_spell" : "FALSE AS is_nominee_spell";
+        var skipAttSel = hasSkipAttCol ? "h.skip_attendance_sync" : "FALSE AS skip_attendance_sync";
+        var payeeIdSel = hasPayeeStaffIdCol ? "h.payee_staff_id" : "NULL::bigint AS payee_staff_id";
+        var explicitName = hasPayeeNameCol ? "NULLIF(TRIM(h.payee_name_override), '')" : "NULL::text";
+        var explicitNric = hasPayeeNricCol ? "NULLIF(TRIM(h.payee_nric_override), '')" : "NULL::text";
+        var explicitBank = hasPayeeBankNameCol ? "NULLIF(TRIM(h.payee_bank_name_override), '')" : "NULL::text";
+        var explicitAcct = hasPayeeBankAcctCol ? "NULLIF(TRIM(h.payee_bank_acct_override), '')" : "NULL::text";
+        var payeeNameSel = hasPayeeStaffIdCol
+            ? $"COALESCE({explicitName}, CASE WHEN h.payee_staff_id IS NOT NULL THEN NULLIF(TRIM(pm.staff_name), '') END) AS payee_name_override"
+            : $"{explicitName} AS payee_name_override";
+        var payeeNricSel = hasPayeeStaffIdCol
+            ? $"COALESCE({explicitNric}, CASE WHEN h.payee_staff_id IS NOT NULL THEN NULLIF(TRIM(pm.nric::text), '') END) AS payee_nric_override"
+            : $"{explicitNric} AS payee_nric_override";
+        var effBankSel = hasPayeeStaffIdCol
+            ? $"COALESCE({explicitBank}, CASE WHEN h.payee_staff_id IS NOT NULL THEN NULLIF(TRIM(pm.bank_name), '') END, m.bank_name) AS effective_bank_name"
+            : $"COALESCE({explicitBank}, m.bank_name) AS effective_bank_name";
+        var effAcctSel = hasPayeeStaffIdCol
+            ? $"COALESCE({explicitAcct}, CASE WHEN h.payee_staff_id IS NOT NULL THEN NULLIF(TRIM(pm.bank_account), '') END, m.bank_account) AS effective_bank_account"
+            : $"COALESCE({explicitAcct}, m.bank_account) AS effective_bank_account";
+        var payeeJoin = hasPayeeStaffIdCol ? "LEFT JOIN staff_master pm ON pm.staff_id = h.payee_staff_id" : "";
         var staff = db.Query<StaffRow>($@"SELECT DISTINCT ON (m.staff_id) m.staff_id, m.staff_name, m.nric, m.nationality, m.bank_name, m.bank_account, h.employment_id,
-                h.effective_from, h.effective_to, m.join_date, m.resign_date, {epfOverrideSelect}
-            FROM staff_employment_history h JOIN staff_master m ON m.staff_id = h.staff_id
+                h.effective_from, h.effective_to, m.join_date, m.resign_date, {epfOverrideSelect},
+                {nomineeSel}, {skipAttSel}, {payeeIdSel}, {payeeNameSel}, {payeeNricSel}, {effBankSel}, {effAcctSel}
+            FROM staff_employment_history h JOIN staff_master m ON m.staff_id = h.staff_id {payeeJoin}
             WHERE h.company = @Company AND h.effective_from <= @PeriodEnd AND (h.effective_to IS NULL OR h.effective_to >= @PeriodStart)
               AND (m.join_date IS NULL OR m.join_date <= @PeriodEnd) AND (m.resign_date IS NULL OR m.resign_date >= @PeriodStart)
             ORDER BY m.staff_id, h.employment_id DESC", p).ToList();
@@ -262,7 +293,17 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
             var rate = sal.SalaryRate;
 
             var itemNotes = new List<string>();
-            if (dualCompanyMap.TryGetValue(s.StaffId, out var multiCos))
+            if (s.SkipAttendanceSync)
+            {
+                days = 0; ot = 0m;
+                itemNotes.Add("Attendance/OT/UL skipped (skip_attendance_sync).");
+            }
+            bool isDual = dualCompanyMap.TryGetValue(s.StaffId, out var multiCos);
+            if (isDual && s.IsNomineeSpell)
+            {
+                itemNotes.Add($"Dual-company (nominee/redirected payee: {(string.IsNullOrWhiteSpace(s.PayeeNameOverride) ? "n/a" : s.PayeeNameOverride)}).");
+            }
+            else if (isDual)
             {
                 var dupNote = $"Note: Concurrent active employment in multiple companies ({multiCos}).";
                 itemNotes.Add(dupNote);
@@ -273,8 +314,8 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
             DateTime activeEnd = s.EffectiveTo.HasValue && s.EffectiveTo.Value < periodEnd ? s.EffectiveTo.Value : periodEnd;
             if (s.ResignDate.HasValue && s.ResignDate.Value < activeEnd) activeEnd = s.ResignDate.Value;
             var staffLeaves = leaves[s.StaffId];
-            decimal ul = SumLeaveOverlap(staffLeaves, activeStart, activeEnd);
-            decimal periodUl = SumLeaveOverlap(staffLeaves, periodStart, periodEnd);
+            decimal ul = s.SkipAttendanceSync ? 0m : SumLeaveOverlap(staffLeaves, activeStart, activeEnd);
+            decimal periodUl = s.SkipAttendanceSync ? 0m : SumLeaveOverlap(staffLeaves, periodStart, periodEnd);
             if (periodUl > ul)
             {
                 var ulNote = $"Ignored {periodUl - ul:0.##} unpaid leave day(s) outside active period ({activeStart:yyyy-MM-dd} to {activeEnd:yyyy-MM-dd})";
@@ -437,17 +478,20 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
                           Reason = "Payroll run calculated (Pending Review)", Snapshot = snapshot }, trx);
             }
 
+            var payeeInsCols = (hasItemPayeeStaffIdCol ? "payee_staff_id, " : "") + (hasItemPayeeNameCol ? "payee_name_override, " : "") + (hasItemPayeeNricCol ? "payee_nric_override, " : "");
+            var payeeInsVals = (hasItemPayeeStaffIdCol ? "@PayeeStaffId, " : "") + (hasItemPayeeNameCol ? "@PayeeName, " : "") + (hasItemPayeeNricCol ? "@PayeeNric, " : "");
             foreach (var it in items)
             {
                 var c = it.Calc;
                 var itemId = conn.ExecuteScalar<long>($@"INSERT INTO payroll_items
                     (run_id, staff_id, employment_id, salary_basis, salary_rate, days_worked, ot_hours, unpaid_leave_days, gross_pay, total_deductions, net_pay,
-                     epf_emp, epf_empr, socso_emp, socso_empr, eis_emp, eis_empr, {(hasItemHrdf ? "hrdf_empr, " : "")}pcb, bank_name, bank_account, source_file_id, review_status, review_reason, calc_notes, updated_at)
+                     epf_emp, epf_empr, socso_emp, socso_empr, eis_emp, eis_empr, {(hasItemHrdf ? "hrdf_empr, " : "")}pcb, bank_name, bank_account, {payeeInsCols}source_file_id, review_status, review_reason, calc_notes, updated_at)
                     VALUES (@RunId, @StaffId, @EmploymentId, @Basis, @Rate, @Days, @Ot, @Ul, @Gross, @Ded, @Net,
-                     @EpfEe, @EpfEr, @SocEe, @SocEr, @EisEe, @EisEr, {(hasItemHrdf ? "@Hrdf, " : "")}@Pcb, @BankName, @BankAccount, NULL, 'Pending', 'No Source', @Notes::jsonb, CURRENT_TIMESTAMP) RETURNING item_id",
+                     @EpfEe, @EpfEr, @SocEe, @SocEr, @EisEe, @EisEr, {(hasItemHrdf ? "@Hrdf, " : "")}@Pcb, @BankName, @BankAccount, {payeeInsVals}NULL, 'Pending', 'No Source', @Notes::jsonb, CURRENT_TIMESTAMP) RETURNING item_id",
                     new { RunId = runId, it.Staff.StaffId, it.Staff.EmploymentId, Basis = it.Salary.SalaryBasis ?? "", Rate = it.Salary.SalaryRate, Days = it.DaysWorked, Ot = it.OtHours, Ul = it.UnpaidDays,
                           Gross = c.GrossEarnings, Ded = c.TotalDeductions, Net = c.NetPay, EpfEe = c.EpfEmployee, EpfEr = c.EpfEmployer, SocEe = c.SocsoEmployee, SocEr = c.SocsoEmployer,
-                          EisEe = c.EisEmployee, EisEr = c.EisEmployer, Hrdf = c.HrdfEmployer, Pcb = c.PcbMonthly, BankName = it.Staff.BankName ?? "", BankAccount = it.Staff.BankAccount ?? "", Notes = string.IsNullOrWhiteSpace(it.Notes) ? "[]" : it.Notes }, trx);
+                          EisEe = c.EisEmployee, EisEr = c.EisEmployer, Hrdf = c.HrdfEmployer, Pcb = c.PcbMonthly, BankName = it.Staff.EffectiveBankName ?? it.Staff.BankName ?? "", BankAccount = it.Staff.EffectiveBankAccount ?? it.Staff.BankAccount ?? "",
+                          PayeeStaffId = it.Staff.PayeeStaffId, PayeeName = it.Staff.PayeeNameOverride, PayeeNric = it.Staff.PayeeNricOverride, Notes = string.IsNullOrWhiteSpace(it.Notes) ? "[]" : it.Notes }, trx);
 
                 conn.Execute(@"INSERT INTO payroll_item_lines (item_id, pay_code, description, units, rate, amount, source_ref, source_file_id, created_at)
                     VALUES (@ItemId, @PayCode, @Description, @Units, @Rate, @Amount, @SourceRef, @SourceFileId, CURRENT_TIMESTAMP)",
