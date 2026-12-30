@@ -2093,7 +2093,7 @@ public static class PhotoManager
         catch { }
         float badgeW = (float)Math.Max(20.0, Math.Min(finalW - 6.0, 8 + 4.8 * fullLines.Max(x => x.Length)));
         int maxChars = Math.Max(4, (int)((badgeW - 8f) / 4.8f));
-        var shown = fullLines.Select(x => x.Length > maxChars ? x.Substring(0, maxChars - 1) + "â€¦" : x);
+        var shown = fullLines.Select(x => x.Length > maxChars ? x.Substring(0, maxChars - 1) + "\u2026" : x);
 
         shpTxt.DrawingObject.Text = string.Join("\n", shown);
         shpTxt.DrawingObject.Font.Name = "Consolas";
