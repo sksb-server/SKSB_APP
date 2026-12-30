@@ -8,7 +8,7 @@ public static class WorkflowGuideCatalog
     // =========================================================================
     public static WorkflowGuideSpec Schedule { get; } = new(
         WindowTitle: "Daily Dispatch, Attendance & Payroll Guide",
-        Subtitle: "One-time setup on the Preference & Daily Dispatch sheets (Skills -> Teams -> Worker Preferences -> Project Requirements -> Daily Dispatch), then follow this 5-step daily sequence to dispatch crews, reconcile punches, and auto-stage monthly hours into SQL Payroll.",
+        Subtitle: "One-time setup on the Preference & Daily Dispatch sheets (Skills -> Teams -> Worker Preferences -> Project Requirements -> Daily Dispatch), then follow this 5-step daily sequence to dispatch crews, reconcile punches, and feed monthly hours into SKSB Payroll.",
         Steps: new[]
         {
             new WorkflowGuideStep("Select the Working Day & Load from System",
@@ -19,8 +19,8 @@ public static class WorkflowGuideCatalog
                 "Review Telegram & WhatsApp check-ins in the Photo / Proof column of Attendance Entries (from Daily Attendances, open a cell's Cell Guide → Source tab and press 'Open in Entries'): double-click (or use the ▾ dropdown) to view the photo, approve the entry, or attach a missing proof. The Server Files pane lists date-sorted AttendanceProofs & ScheduleSheets — drop manual schedule sheets or proofs there. Use the Check-In Sites button for geofence coordinates & GPS policy. WhatsApp check-ins start Pending until set to Approved; void bad punches by setting Review Status = Rejected or Cancelled (with a Review Reason). Add an Override Reason on every Manual override."),
             new WorkflowGuideStep("Check the Automatic Attendance Rollup",
                 "Daily Attendances rolls up automatically whenever the board or entries change: shifts, late/early-out half-shifts, overtime (HW1.5), night-shift (I - NW 1.5), Public Holiday multipliers, and extra-project bonuses. Check any blue ⚠ auto-fallback rows and blue auto-fallback times. Staff Nickname is shown across views."),
-            new WorkflowGuideStep("Save (Ctrl+S) to Commit & Stage SQL Payroll",
-                "Click Save (Ctrl+S) to validate and commit the day's schedule and attendance. Every online Save automatically recalculates the full month (1st–last day) and stages Pending Wages (PT_WA), Pending Overtime (PT_OT), and Pending Unpaid Leave (PT_UL) into SQL Payroll in the background. Click Push Schedule if workers must be notified before the automatic push."),
+            new WorkflowGuideStep("Save (Ctrl+S) to Commit Attendance",
+                "Click Save (Ctrl+S) to validate and commit the day's schedule and attendance. Saved attendance rolls up automatically for the monthly payroll calculation in Staff Manager (no external SQL Payroll needed). Click Push Schedule if workers must be notified before the automatic push."),
         },
         RulesHeading: "Quick Attendance & Payroll Rules",
         Rules: new[]
@@ -86,7 +86,7 @@ public static class WorkflowGuideCatalog
     // =========================================================================
     public static WorkflowGuideSpec Staff { get; } = new(
         WindowTitle: "Hours & Monthly Payroll Pipeline",
-        Subtitle: "Follow this sequence to keep staff records, attendance hours, and SQL Payroll in sync.",
+        Subtitle: "Follow this sequence to keep staff records, attendance hours, and monthly SKSB Payroll in sync.",
         Steps: new[]
         {
             new WorkflowGuideStep("Maintain Staff Profiles, Salaries & Leaves in Staff Manager",
@@ -96,11 +96,11 @@ public static class WorkflowGuideCatalog
             new WorkflowGuideStep("Sync Thumbprint Mapping & Telegram Enrollment",
                 "Off-shift, after syncing attendance, click Sync Staff Names to Thumbprint in Staff Manager to map active staff to their thumbprint terminal UIDs and push matching IDs and names. Telegram worker enrollment/linking (for Telegram check-ins and schedule pushes) is managed in Portal (Users & Access / Telegram Enrollment) or via Send Telegram Invite in Staff Manager."),
             new WorkflowGuideStep("Map Umbrella Projects in Project Manager",
-                "Ensure every active SKSB project has its SQL Account Project (DP21, CHK, PVT 428, SK, etc.) filled in Project Manager. SQL Payroll tags worked hours and wages using this umbrella code."),
+                "Ensure every active SKSB project has its SQL Account Project (DP21, CHK, PVT 428, SK, etc.) filled in Project Manager. Payroll and cost reports tag worked hours and wages using this umbrella code."),
             new WorkflowGuideStep("Daily Schedule, Punches & Roll-Up (Schedule Manager)",
-                "In Schedule Manager, Load from System pulls thumbprint terminal punches automatically when reachable. Assign workers on the Daily Schedule (or use Auto-Assign to Store), review/approve Telegram & WhatsApp check-ins via the Photo / Proof cell in Attendance Entries (Daily Attendances rolls up automatically; jump there from its Cell Guide → Source tab), then click Save (Ctrl+S). Every online Save automatically recalculates the full month (1st–last day) and stages Pending Wages (PT_WA), Pending Overtime (PT_OT), and Pending Unpaid Leave (PT_UL) into SQL Payroll in the background."),
-            new WorkflowGuideStep("Review & Process Monthly Salary in SQL Payroll",
-                "Around the 1st of the month, open SQL Payroll → Payroll → Open Pending Payroll to review the auto-staged rows (individual SKSB project codes & dates appear in each row's Description). Click New Payroll → Process so SQL Payroll computes pay rates, EPF, SOCSO, EIS, PCB, HRDF, payslips, and bank GIRO. Once processed, that month is automatically locked against further overwrites."),
+                "In Schedule Manager, Load from System pulls thumbprint terminal punches automatically when reachable. Assign workers on the Daily Schedule (or use Auto-Assign to Store), review/approve Telegram & WhatsApp check-ins via the Photo / Proof cell in Attendance Entries (Daily Attendances rolls up automatically; jump there from its Cell Guide → Source tab), then click Save (Ctrl+S). Every online Save commits the day's attendance to PostgreSQL so Staff Manager can calculate the full month's payroll directly."),
+            new WorkflowGuideStep("Calculate, Approve & Export Monthly Payroll (Staff Manager)",
+                "Around the 1st of the month, open Staff Manager → Calculate Payroll for the company and month to generate a Pending Review run with EPF, SOCSO, EIS, PCB, HRDF, and validation warnings. Use Payroll Lifecycle to review, approve, and finalize/lock the run (or void with a reason), then run Payslips, EA & GL Reports for printable payslips, Borang EA/CP8D/E, and SQL Accounting GL journals, and Export Payroll Files for KWSP, PERKESO, HRD Corp, LHDN, and Bank IBG files."),
         },
         RulesHeading: "Quick Payroll Rules Reference",
         Rules: new[]

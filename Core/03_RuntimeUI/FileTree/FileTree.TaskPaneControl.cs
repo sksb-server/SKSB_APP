@@ -700,7 +700,7 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         else if (IsClaimMode())
             _targetLabel.Text = "Rule: Upload comes first. Rows typed without a receipt stay Draft (uncommitted).";
         else if (string.Equals(_managerKey, "staff", StringComparison.OrdinalIgnoreCase))
-            _targetLabel.Text = "Master profiles sync from SQL Payroll — uploaded permits, licenses & leave docs are auto-parsed by AI.";
+            _targetLabel.Text = "Staff records live in Staff Manager — uploaded permits, licenses & leave docs are auto-parsed by AI.";
         else if (IsScheduleMode())
             _targetLabel.Text = "Auto-filed by date (0 AI tokens) under ScheduleSheets or AttendanceProofs.";
         else
@@ -1191,8 +1191,8 @@ public class FileTreeTaskPaneControl : UserControl, IFileTreeTaskPaneControl
         if (string.Equals(_managerKey, "staff", StringComparison.OrdinalIgnoreCase))
         {
             MessageBox.Show(this,
-                "1. MASTER PROFILES SYNC FROM SQL PAYROLL\n" +
-                "   Staff master records (name, IC, position, company) are synced from SQL Payroll — you do not create staff by uploading.\n\n" +
+                "1. MASTER PROFILES IN STAFF MANAGER\n" +
+                "   Maintain staff master records (name, IC, position, company) directly on All Staffs in Staff Manager — you do not create staff by uploading.\n\n" +
                 "2. AI IMPORT: STAFF DOCUMENTS\n" +
                 "   Drag & drop IC / MyKad, Passport, Work Permit (PLKS / FOMEMA), Driving or Skill Licenses, and MC / Leave forms into the AI Import & Upload drawer above. AI extracts the document number, expiry and details, then links the file under StaffProfiles / <StaffID>/.\n\n" +
                 "3. FAILED FILES\n" +
