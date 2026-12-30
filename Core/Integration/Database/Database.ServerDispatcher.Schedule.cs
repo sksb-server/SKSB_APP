@@ -49,7 +49,7 @@ public static partial class ServerDispatcher
                 UPDATE teams_master t
                 SET member_staff_ids = COALESCE((
                     SELECT ARRAY(SELECT DISTINCT wp.staff_id FROM worker_preferences wp
-                                 WHERE LOWER(TRIM(t.team_name)) = ANY(SELECT LOWER(TRIM(u)) FROM unnest(wp.teams) u)
+                                 WHERE LOWER(TRIM(t.team_name)) = ANY(SELECT LOWER(TRIM(u)) FROM unnest(wp.team) u)
                                  ORDER BY wp.staff_id)
                 ), '{}');
             END IF;
