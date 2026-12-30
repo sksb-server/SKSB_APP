@@ -2091,8 +2091,8 @@ internal static partial class SheetMapper
             dynamic xlApp = ExcelDnaUtil.Application;
             dynamic? wb = xlApp.ActiveWorkbook;
             if (wb == null) return;
-            Action undo = () => RestoreBoardUndo(before);
-            Action redo = () => RestoreBoardUndo(after);
+            Func<bool> undo = () => RestoreBoardUndo(before);
+            Func<bool> redo = () => RestoreBoardUndo(after);
             UndoManager.PushCustomEntry((object)wb!, ScheduleBoardMapper.DefaultSheetName, description, undo, redo);
         }
         catch (Exception ex)
@@ -2101,9 +2101,11 @@ internal static partial class SheetMapper
         }
     }
 
-    private static void RestoreBoardUndo(ScheduleBoardMapper.BoardUndoSnapshot snap)
+    private static bool RestoreBoardUndo(ScheduleBoardMapper.BoardUndoSnapshot snap)
     {
-        if (ScheduleBoardMapper.RestoreUndoSnapshot(snap)) _boardUndoBaseline = snap;
+        if (!ScheduleBoardMapper.RestoreUndoSnapshot(snap)) return false;
+        _boardUndoBaseline = snap;
+        return true;
     }
 
     // =========================================================================

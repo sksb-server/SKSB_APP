@@ -47,6 +47,11 @@ public static class UndoManager
     }
 
     public static void PushCustomEntry(dynamic? wb, string sheetName, string description, Action undoAction, Action redoAction)
+        => PushCustomEntry(wb, sheetName, description,
+            (Func<bool>)(() => { undoAction(); return true; }),
+            (Func<bool>)(() => { redoAction(); return true; }));
+
+    public static void PushCustomEntry(dynamic? wb, string sheetName, string description, Func<bool> undoAction, Func<bool> redoAction)
     {
         try
         {
@@ -93,8 +98,8 @@ public static class UndoManager
         public object?[,] AfterValues { get; init; } = new object?[1, 1];
         public bool[,] SkipMask { get; init; } = new bool[1, 1];
         public required string Description { get; init; }
-        public Action? UndoAction { get; init; }
-        public Action? RedoAction { get; init; }
+        public Func<bool>? UndoAction { get; init; }
+        public Func<bool>? RedoAction { get; init; }
     }
 
     private sealed class PendingSnapshot
@@ -488,17 +493,26 @@ public static class UndoManager
     {
         if (entry.UndoAction != null && entry.RedoAction != null)
         {
+            bool applied = false;
             IsApplyingUndoRedo = true;
             try
             {
-                if (isUndo) entry.UndoAction(); else entry.RedoAction();
+                applied = isUndo ? entry.UndoAction() : entry.RedoAction();
 
-                var dest = isUndo ? state.RedoStack : state.UndoStack;
-                dest.Add(entry);
-                while (dest.Count > MaxHistoryDepth)
-                    dest.RemoveAt(0);
+                if (applied)
+                {
+                    var dest = isUndo ? state.RedoStack : state.UndoStack;
+                    dest.Add(entry);
+                    while (dest.Count > MaxHistoryDepth)
+                        dest.RemoveAt(0);
 
-                Arrow.HideAll();
+                    Arrow.HideAll();
+                }
+                else
+                {
+                    var src = isUndo ? state.UndoStack : state.RedoStack;
+                    src.Add(entry);
+                }
             }
             catch (Exception ex)
             {
@@ -509,7 +523,8 @@ public static class UndoManager
                 IsApplyingUndoRedo = false;
             }
 
-            SheetOperations.ShowStatusConfirmation(isUndo ? $"Undone: {entry.Description}" : $"Redone: {entry.Description}");
+            if (applied)
+                SheetOperations.ShowStatusConfirmation(isUndo ? $"Undone: {entry.Description}" : $"Redone: {entry.Description}");
             ReArmOnUndoIfAvailable();
             return;
         }
