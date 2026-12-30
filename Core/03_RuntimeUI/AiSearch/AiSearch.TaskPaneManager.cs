@@ -100,7 +100,8 @@ public static class AiSearchTaskPaneManager
 
         _visibleStateChangedHandler ??= OnPaneVisibleStateChanged;
         CustomTaskPane pane = CustomTaskPaneFactory.CreateCustomTaskPane(typeof(AiSearchTaskPaneControl), Loc.T("aiSearch.paneTitle"));
-        pane.DockPosition = MsoCTPDockPosition.msoCTPDockPositionRight;
+        try { pane.DockPosition = MsoCTPDockPosition.msoCTPDockPositionRight; }
+        catch (Exception ex) { AppLogger.Error("[AiSearchTaskPane] Setting DockPosition failed", ex); }
         try { pane.Width = DefaultPaneWidth; } catch { }
         pane.VisibleStateChange += _visibleStateChangedHandler;
 
@@ -132,11 +133,27 @@ public static class AiSearchTaskPaneManager
 
             var entry = GetOrCreate(key);
             entry.ModuleName = moduleName ?? string.Empty;
-            entry.Control.RefreshLanguage();
-            entry.Control.SetContext(SnapshotButtons(), DeterministicIndex.SnapshotActiveWorkbookHeaders());
-            entry.Control.SetWorkbookContext(TableSortEngine.BuildAiWorkbookContext(moduleName));
-            entry.Pane.Visible = true;
-            AppLogger.Info($"[{moduleName}] AI Search pane shown.");
+            try { entry.Control.RefreshLanguage(); }
+            catch (Exception ex) { AppLogger.Error($"[{moduleName}] AI Search RefreshLanguage failed", ex); }
+            try { entry.Control.SetContext(SnapshotButtons(), DeterministicIndex.SnapshotActiveWorkbookHeaders()); }
+            catch (Exception ex) { AppLogger.Error($"[{moduleName}] AI Search SetContext failed", ex); }
+            try { entry.Control.SetWorkbookContext(TableSortEngine.BuildAiWorkbookContext(moduleName)); }
+            catch (Exception ex) { AppLogger.Error($"[{moduleName}] AI Search SetWorkbookContext failed", ex); }
+
+            try { entry.Pane.Visible = true; }
+            catch
+            {
+                // Dead COM pane: drop it so the next click creates a fresh one.
+                _panes.Remove(key);
+                DisposeEntry(entry);
+                throw;
+            }
+
+            try
+            {
+                AppLogger.Info($"[{moduleName}] AI Search pane shown (visible={entry.Pane.Visible}, dock={entry.Pane.DockPosition}, width={entry.Pane.Width}, handle={entry.Control.IsHandleCreated}, dpi={entry.Control.DeviceDpi}).");
+            }
+            catch { AppLogger.Info($"[{moduleName}] AI Search pane shown."); }
         }
         catch (Exception ex)
         {

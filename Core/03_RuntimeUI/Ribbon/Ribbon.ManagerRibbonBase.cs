@@ -1175,6 +1175,7 @@ public abstract class ManagerRibbonBase : ExcelRibbon
         try { RibbonUi?.InvalidateControl("btnToggleTotalRow"); } catch { }
         try { RibbonUi?.InvalidateControl("btnToggleGuidePanel"); } catch { }
         try { RibbonUi?.InvalidateControl("btnToggleCommentsPanel"); } catch { }
+        try { RibbonUi?.InvalidateControl("btnAiSearch"); } catch { }
         try { AiSearchTaskPaneManager.RefreshActiveWorkbookContext(); } catch { }
         InvalidateSortControls();
     }
