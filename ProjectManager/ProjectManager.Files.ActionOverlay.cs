@@ -1,8 +1,13 @@
 namespace SKSB_App.ProjectManager;
 
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Auth;
+using SKSB_App.Core.Integration.Database;
+using SKSB_App.Core.Integration.Files;
 using SKSB_App.Core.RuntimeUI.FileButton;
+using SKSB_App.Core.RuntimeUI.FileTree;
 using SKSB_App.Core.RuntimeUI.Ribbon;
+using SKSB_App.Core.Types;
 using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
 
@@ -13,6 +18,7 @@ internal static class ProjectFileActionOverlay
 {
     private static readonly string[] FileTables = { SheetMapper.GeneralTableName, SheetMapper.InternalTableName };
     private const string SummaryTableName = "ProjectSummaryTable";
+    private const string AttachFilter = "Project files|*.pdf;*.jpg;*.jpeg;*.png;*.doc;*.docx;*.xls;*.xlsx;*.ppt;*.pptx|PDF|*.pdf|Images|*.jpg;*.jpeg;*.png|All files|*.*";
 
     // Only react inside the Project Manager workbook.
     private static readonly FileActionOverlayHost OverlayHost = new("ProjectFiles", TryMatchDoubleClick, OnSelectionChange)
@@ -37,7 +43,54 @@ internal static class ProjectFileActionOverlay
     private static Action? TryMatchDoubleClick(dynamic sh, dynamic target)
     {
         if (!TryResolveFileCell(target, out string code, out string? subfolderHint)) return null;
-        return () => OpenInTree(code, subfolderHint, focusTree: true);
+        // Case 1 only (no subfolder hint): an empty, non-pending project row attaches instead of opening the tree.
+        bool attach = subfolderHint == null && code.Length > 0 && !AuthContext.IsCurrentWorkbookReadOnly
+            && ProjectFilesCoordinator.GetTotalCount(code) == 0 && !ProjectFilesCoordinator.HasAnyPendingUpload(code)
+            && TableMapper.TryResolveDataCell((object)target, name => FileTables.Contains(name, StringComparer.OrdinalIgnoreCase), _ => true, out _);
+        return attach ? () => AttachProjectFiles(sh.Parent, code) : () => OpenInTree(code, subfolderHint, focusTree: true);
+    }
+
+    // Macro thread. Online: upload each file as a Letter; offline: queue for 'Save to System'.
+    private static void AttachProjectFiles(dynamic wb, string code)
+    {
+        try
+        {
+            string[] paths = FileShellHelper.PickMultipleFiles("Select project file(s)", AttachFilter);
+            if (paths.Length == 0) return;
+
+            if (ServerEnvironment.IsOffline)
+            {
+                foreach (string p in paths) ProjectFilesCoordinator.QueuePendingUpload(code, p, ProjectFileCategory.Letter, "Manual");
+            }
+            else
+            {
+                var failed = new List<string>();
+                foreach (string p in paths)
+                {
+                    try
+                    {
+                        Task.Run(() => ProjectFileClient.UploadFileAsync(code, ProjectFileCategory.Letter, p, source: "Manual")).GetAwaiter().GetResult();
+                        ProjectFilesCoordinator.IncrementLocalCount(code, ProjectFileCategory.Letter);
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLogger.Warn($"[ProjectFiles] Upload of '{Path.GetFileName(p)}' for '{code}' failed: {ex.Message}");
+                        failed.Add(Path.GetFileName(p));
+                    }
+                }
+                if (failed.Count > 0)
+                {
+                    SheetOperations.UnfreezeForModal();
+                    MessageBox.Show($"Could not upload: {string.Join(", ", failed)}", "Project Files", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+                FileTreeTaskPaneManager.RefreshActiveIfVisible();
+            }
+            ProjectFilesCoordinator.UpdateFileCellLabelsAcrossWorkbook((object)wb, code);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ProjectFiles] Attach failed for '{code}': {ex.Message}");
+        }
     }
 
     /// <summary>

@@ -2,9 +2,11 @@ namespace SKSB_App.ClaimManager;
 
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
 using SKSB_App.Core.RuntimeUI.FileButton;
 using SKSB_App.Core.RuntimeUI.Ribbon;
+using SKSB_App.Core.WorkbookOpen.Sheet;
 using SKSB_App.Core.WorkbookSave.SheetMapper;
 
 // =========================================================================
@@ -12,7 +14,10 @@ using SKSB_App.Core.WorkbookSave.SheetMapper;
 // =========================================================================
 internal static class ClaimFileActionOverlay
 {
-    private static readonly FileActionOverlayHost OverlayHost = new("ClaimFiles", TryMatchDoubleClick, OnSelectionChange);
+    private static readonly FileActionOverlayHost OverlayHost = new("ClaimFiles", TryMatchDoubleClick, OnSelectionChange)
+    {
+        WorkbookGuard = sh => SheetOperations.IsModuleWorkbook((object)sh.Parent, Events.ClaimSyncDescriptor)
+    };
 
     public static void Register() => OverlayHost.Register();
 
@@ -28,7 +33,26 @@ internal static class ClaimFileActionOverlay
     private static Action? TryMatchDoubleClick(dynamic sh, dynamic target)
     {
         if (!TryResolveReceiptCell(target, out long claimId, out string projectId)) return null;
-        return () => OpenInTree(claimId, projectId, focusTree: true);
+        return () => OnDoubleClick(target, claimId, projectId);
+    }
+
+    // Macro thread: linked file -> focus tree; unlinked + not pending + writable -> pick & attach.
+    private static void OnDoubleClick(dynamic target, long claimId, string projectId)
+    {
+        try
+        {
+            bool hasServerFile = claimId > 0 && ClaimFilesCoordinator.GetServerFiles(claimId).Any(f => f.FileId > 0);
+            string text = (Convert.ToString(target.Text) ?? string.Empty).Trim();
+            bool unlinked = !hasServerFile
+                && (claimId > 0 ? !ClaimFilesCoordinator.HasPendingFor(claimId)
+                                : text.Length == 0 || text == FileButtonCellStyler.AttachLabel || text == FileButtonCellStyler.DraftAttachLabel);
+            if (unlinked && !AuthContext.IsCurrentWorkbookReadOnly) SheetMapper.PromptAttachClaimFiles(target);
+            else OpenInTree(claimId, projectId, focusTree: true);
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ClaimFiles] Double-click failed for claim {claimId}: {ex.Message}");
+        }
     }
 
     /// <summary>Opens (and focuses) the Folder Tree for the claim file cell <paramref name="target"/> (used by the Claim Files dropdown).</summary>

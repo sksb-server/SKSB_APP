@@ -79,6 +79,18 @@ public class Events : ManagerEventsBase<CompanyDataset>
     // =========================================================================
     // 3. COMMAND ENTRY POINTS (Excel-DNA only registers commands on non-generic types)
     // =========================================================================
+    public override void AutoOpen()
+    {
+        base.AutoOpen();
+        CompanyFileActionOverlay.Register();
+    }
+
+    public override void AutoClose()
+    {
+        CompanyFileActionOverlay.Unregister();
+        base.AutoClose();
+    }
+
     public static void RunHotKeySave() => ExecuteHotKeySave();
 
     public static void RunDelayedAutoLoad() => ExecuteDelayedAutoLoad();

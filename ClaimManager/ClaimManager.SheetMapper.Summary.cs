@@ -518,6 +518,9 @@ internal static partial class SheetMapper
         return new CustomDropdownResult(options, (cell, opt) => CommitFileDropdown(cell, opt.Raw), AllowOnLockedCell: true);
     }
 
+    /// <summary>Opens the file picker and uploads/queues the chosen file(s) for the claim row of <paramref name="cell"/> (dropdown "Upload" + double-click). Macro thread only.</summary>
+    internal static void PromptAttachClaimFiles(dynamic cell) => CommitFileDropdown(cell, FileActionUpload);
+
     private static void CommitFileDropdown(dynamic cell, string raw)
     {
         try
@@ -571,7 +574,7 @@ internal static partial class SheetMapper
                 return;
             }
 
-            if (raw != FileActionUpload) return;
+            if (raw != FileActionUpload || SKSB_App.Core.Integration.Auth.AuthContext.IsCurrentWorkbookReadOnly) return;
 
             decimal amount = 0m;
             try { amount = Convert.ToDecimal(ReadValue(HdrAmount) ?? 0m, CultureInfo.InvariantCulture); } catch { }
