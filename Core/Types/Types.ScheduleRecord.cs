@@ -627,6 +627,9 @@ public record DailyProjectSchedule
 
     /// <summary>Row 1 of the slot (Workers[0]) = Team Leader / primary Telegram contact; null when unassigned.</summary>
     public long? TeamLeaderStaffID { get; set; }
+
+    /// <summary>Optional linked project code for Duty slots (e.g. <c>DP30</c> while <see cref="ProjectID"/> stays <c>DISPATCH:STOR PJ</c>).</summary>
+    public string RefProjectID { get; set; } = string.Empty;
 }
 
 // =========================================================================

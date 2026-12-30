@@ -142,6 +142,9 @@ internal static class ScheduleBoardMapper
     private const string AddSpilloverDisplay = "+ Add Spillover Slot";
     private const string AddTeamSlotToken = "__ADD_TEAM_SLOT__";
     private const string AddTeamSlotDisplay = "+ Add Team Slot";
+    private const string SetRefPrefix = "__SET_REF__:";
+    private const string ClearRefToken = "__CLEAR_REF__";
+    private const string ClearRefDisplay = "Clear Project Tag";
 
     /// <summary>
     /// Auto-scheduled projects removed from the shown date's board ("✕ Remove Slot"). Persisted per date as
@@ -461,11 +464,51 @@ internal static class ScheduleBoardMapper
         teamCount <= 1 || teamIndex < 1 ? baseHeader : $"{baseHeader} (Team {teamIndex})";
 
     /// <summary>Project code plus team (T) and spillover chunk (k/n) of a header cell; each is 0 when absent. Grammar: [ (Team T)][ (k/n)].</summary>
-    internal static string ParseHeaderParts(string raw, out int teamIndex, out int chunkIndex, out int chunkTotal)
+    internal static string ParseHeaderParts(string raw, out int teamIndex, out int chunkIndex, out int chunkTotal) =>
+        ParseHeaderParts(raw, out _, out teamIndex, out chunkIndex, out chunkTotal);
+
+    /// <summary>Trailing " [REF]" linked-project tag of a Duty header ("Duty — STOR PJ [DP30]"). Written header cells only.</summary>
+    private static readonly Regex RefProjectSuffix = new(@"\s*\[([A-Za-z0-9\-_/.]+)\]\s*$", RegexOptions.Compiled);
+
+    /// <summary>True when the header text is a Daily Dispatch placeholder ("DISPATCH:X" or "Duty — X").</summary>
+    private static bool IsPlaceholderHeaderText(string text)
+    {
+        string t = (text ?? string.Empty).Trim().TrimEnd('⚠').Trim();
+        return t.Length > 0 && (DailyDispatchTokens.IsPlaceholder(t) || DispatchHeader.IsMatch(t));
+    }
+
+    /// <summary>Strips a trailing " [REF]" tag when the remaining base is a placeholder header; refProjectId is upper-cased, else empty.</summary>
+    private static string StripRefProjectSuffix(string raw, out string refProjectId)
+    {
+        refProjectId = string.Empty;
+        if (string.IsNullOrEmpty(raw)) return raw ?? string.Empty;
+        var m = RefProjectSuffix.Match(raw);
+        if (!m.Success) return raw;
+        string baseText = raw[..m.Index];
+        if (!IsPlaceholderHeaderText(baseText)) return raw;
+        refProjectId = m.Groups[1].Value.Trim().ToUpperInvariant();
+        return baseText;
+    }
+
+    /// <summary>"<paramref name="baseHeader"/> [REF]" when a linked project is set, else the base header.</summary>
+    internal static string FormatRefProjectHeader(string baseHeader, string? refProjectId) =>
+        string.IsNullOrWhiteSpace(refProjectId) ? baseHeader : $"{baseHeader} [{refProjectId.Trim().ToUpperInvariant()}]";
+
+    /// <summary>Project code plus linked ref, team (T) and spillover chunk (k/n). Grammar: base[ [REF]][ (Team T)][ (k/n)].</summary>
+    internal static string ParseHeaderParts(string raw, out string refProjectId, out int teamIndex, out int chunkIndex, out int chunkTotal)
     {
         string stripped = StripSpilloverSuffix(raw ?? string.Empty, out chunkIndex, out chunkTotal);   // (k/n) first
         stripped = StripTeamSuffix(stripped, out teamIndex);                                           // then (Team T)
+        stripped = StripRefProjectSuffix(stripped, out refProjectId);                                  // then [REF]
         return ParseProjectCode(stripped);
+    }
+
+    /// <summary>Key part identifying a logical slot: project code plus its optional linked ref (distinct refs never merge).</summary>
+    private static string SlotKeyOf(string? projectId, string? refProjectId)
+    {
+        string p = (projectId ?? string.Empty).Trim().ToUpperInvariant();
+        string r = (refProjectId ?? string.Empty).Trim().ToUpperInvariant();
+        return r.Length == 0 ? p : $"{p}\u0001{r}";
     }
 
     /// <summary>"<paramref name="baseHeader"/> (k/n)" when the project spans more than one slot, else the base header.</summary>
@@ -481,7 +524,7 @@ internal static class ScheduleBoardMapper
     internal static string ParseProjectCode(string headerText)
     {
         if (string.IsNullOrWhiteSpace(headerText) || headerText.StartsWith("Project Code", StringComparison.OrdinalIgnoreCase)) return string.Empty;
-        headerText = StripTeamSuffix(StripSpilloverSuffix(headerText, out _, out _), out _);
+        headerText = StripRefProjectSuffix(StripTeamSuffix(StripSpilloverSuffix(headerText, out _, out _), out _), out _);
         if (string.IsNullOrWhiteSpace(headerText)) return string.Empty;
 
         // Daily Dispatch placeholders: raw "DISPATCH:<Company>" or the rendered "iJob — <Company>" header.
@@ -546,13 +589,14 @@ internal static class ScheduleBoardMapper
             for (int slot = 0; slot < slotCountNow; slot++)
             {
                 int col = SlotColumn(slot);
-                string projectId = ParseHeaderParts(Text(grid, band.HeaderRow, col), out int teamIndex, out int chunkIndex, out int chunkTotal);
+                string projectId = ParseHeaderParts(Text(grid, band.HeaderRow, col), out string refProjectId, out int teamIndex, out int chunkIndex, out int chunkTotal);
                 var record = new DailyProjectSchedule
                 {
                     DailyScheduleDate = date,
                     Shift = band.Shift,
                     SlotIndex = slot,
                     ProjectID = projectId,
+                    RefProjectID = refProjectId,
                     PremixHoles = Roster.SupportsPremixHoles(projectId) ? ParsePremixHoles(Text(grid, band.HeaderRow, col + 1)) : 0
                 };
                 if (projectId.Length > 0)
@@ -576,10 +620,11 @@ internal static class ScheduleBoardMapper
 
                 if (chunkTotal > 1 && projectId.Length > 0)
                 {
-                    var drawnKey = (sheetKey, band.Shift, projectId.Trim().ToUpperInvariant(), teamIndex);
+                    string slotKey = SlotKeyOf(projectId, refProjectId);
+                    var drawnKey = (sheetKey, band.Shift, slotKey, teamIndex);
                     _drawnSpilloverChunks[drawnKey] = _drawnSpilloverChunks.GetValueOrDefault(drawnKey) + 1;
 
-                    var pkey = (projectId.Trim().ToUpperInvariant(), teamIndex);
+                    var pkey = (slotKey, teamIndex);
                     if (primaries.TryGetValue(pkey, out var primary))
                     {
                         MergeSpilloverChunk(primary.Record, record, prepend: chunkIndex == 1 && primary.Chunk != 1);
@@ -660,13 +705,13 @@ internal static class ScheduleBoardMapper
 
         // Several logical slots of one project are team slots: "(Team 1)", "(Team 2)", ... in layout (SlotIndex) order.
         var teamCounts = layout.Where(x => x.ProjectID.Trim().Length > 0)
-            .GroupBy(x => x.ProjectID.Trim().ToUpperInvariant()).ToDictionary(g => g.Key, g => g.Count());
+            .GroupBy(x => SlotKeyOf(x.ProjectID, x.RefProjectID)).ToDictionary(g => g.Key, g => g.Count());
         var teamSeen = new Dictionary<string, int>();
 
         for (int li = 0; li < layout.Count; li++)
         {
             var s = layout[li];
-            string pkey = s.ProjectID.Trim().ToUpperInvariant();
+            string pkey = s.ProjectID.Trim().Length > 0 ? SlotKeyOf(s.ProjectID, s.RefProjectID) : string.Empty;
             int teamCount = pkey.Length > 0 ? teamCounts[pkey] : 1;
             int teamIndex = 1;
             if (pkey.Length > 0) teamIndex = teamSeen[pkey] = teamSeen.GetValueOrDefault(pkey) + 1;
@@ -1196,6 +1241,7 @@ internal static class ScheduleBoardMapper
             if (x.Shift != y.Shift || x.SlotIndex != y.SlotIndex || x.PremixHoles != y.PremixHoles ||
                 !string.Equals(x.ProjectID, y.ProjectID, StringComparison.Ordinal) ||
                 !string.Equals(x.Remarks, y.Remarks, StringComparison.Ordinal) ||
+                !string.Equals(x.RefProjectID, y.RefProjectID, StringComparison.OrdinalIgnoreCase) ||
                 x.ActualStartTime != y.ActualStartTime || x.ActualEndTime != y.ActualEndTime ||
                 x.TeamLeaderStaffID != y.TeamLeaderStaffID ||
                 !x.Workers.SequenceEqual(y.Workers) || !x.Vehicles.SequenceEqual(y.Vehicles)) return false;
@@ -1904,9 +1950,11 @@ internal static class ScheduleBoardMapper
             if (Roster.IsDutyPlaceholder(data.ProjectID))
             {
                 // Duty slots never convert into an iJob on Save: staffed = normal, unstaffed = placeholder.
+                string baseText = FormatRefProjectHeader(HeaderValueFor(data.ProjectID), data.RefProjectID);
+                string forRef = string.IsNullOrWhiteSpace(data.RefProjectID) ? string.Empty : $" — for {data.RefProjectID.Trim().ToUpperInvariant()}";
                 return data.Workers.Count > 0 || data.Vehicles.Count > 0
-                    ? (HeaderValueFor(data.ProjectID), $"Duty slot ({company})", HeaderStyle.Normal)
-                    : (HeaderValueFor(data.ProjectID), $"Duty slot ({company}) — assign staff or vehicles.", HeaderStyle.Placeholder);
+                    ? (baseText, $"Duty slot ({company}){forRef}", HeaderStyle.Normal)
+                    : (baseText, $"Duty slot ({company}){forRef} — assign staff or vehicles.", HeaderStyle.Placeholder);
             }
             return (HeaderValueFor(data.ProjectID),
                 $"Daily Dispatch slot ({company}) — assign staff to create an iJob on Save.",
@@ -2336,7 +2384,7 @@ internal static class ScheduleBoardMapper
                 // Collapse emptied spillover columns of the pulled Store slots (no blank continuation chunk is kept).
                 string sheetKey = SheetKey(wsObj);
                 foreach (var key in pulledStores)
-                    foreach (var dk in _drawnSpilloverChunks.Keys.Where(k => k.Sheet == sheetKey && k.Shift == shift && k.ProjectId == key).ToList())
+                    foreach (var dk in _drawnSpilloverChunks.Keys.Where(k => k.Sheet == sheetKey && k.Shift == shift && (k.ProjectId == key || k.ProjectId.StartsWith(key + "\u0001", StringComparison.Ordinal))).ToList())
                         _drawnSpilloverChunks.Remove(dk);
 
                 var sibling = SiblingBoard(wsObj) is { } sib ? Read(sib, date.Value) : null;
@@ -2407,8 +2455,8 @@ internal static class ScheduleBoardMapper
         var options = new List<DropdownOption>();
         int rank = 0;
 
-        string currentCode = string.Empty;
-        try { currentCode = ParseProjectCode((cell.Value2 as object)?.ToString() ?? string.Empty); } catch { }
+        string currentCode = string.Empty, currentRef = string.Empty;
+        try { currentCode = ParseHeaderParts((cell.Value2 as object)?.ToString() ?? string.Empty, out currentRef, out _, out _, out _); } catch { }
         if (currentCode.Length > 0)
         {
             options.Add(new DropdownOption { Display = RemoveSlotDisplay, Raw = RemoveSlotToken, Section = rank++, IsValid = true });
@@ -2417,6 +2465,18 @@ internal static class ScheduleBoardMapper
         }
 
         BoardMode mode = ResolveBoardMode((object)cell.Worksheet);
+
+        // Duty slots can carry an optional linked project tag ("Duty — STOR PJ [DP30]"); ProjectID stays "DISPATCH:STOR PJ".
+        if (currentCode.Length > 0 && Roster.IsDutyPlaceholder(currentCode))
+        {
+            if (currentRef.Length > 0)
+                options.Add(new DropdownOption { Display = ClearRefDisplay, Raw = ClearRefToken, Section = rank++, IsValid = true });
+            var tagged = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var p in Roster.SchedulableReadyProjectsOn(date)
+                         .Concat(Roster.ActiveManualProjectsOn(date).Where(p => p.Category != ProjectCategory.Internal)))
+                if (tagged.Add(p.Id))
+                    options.Add(new DropdownOption { Display = $"Tag Project: {FormatProjectDisplay(p)}", Raw = SetRefPrefix + p.Id, Section = rank++, IsValid = true });
+        }
 
         // "New Daily Dispatch (Draft)": one "+ New iJob — <Company>" placeholder per active rule of this band.
         foreach (var rule in Roster.ActiveDailyDispatchRules(loc.Shift).Where(r => mode switch
@@ -2494,6 +2554,15 @@ internal static class ScheduleBoardMapper
             return;
         }
 
+        // Linked project tag: rewrite only the header text (workers / vehicles stay), keeping (Team T) / (k/n) suffixes.
+        if (pickedProjectId == ClearRefToken || pickedProjectId.StartsWith(SetRefPrefix, StringComparison.Ordinal))
+        {
+            if (band != null && currentCode.Length > 0)
+                RetagHeaders(cell, band, loc, currentCode,
+                    pickedProjectId == ClearRefToken ? string.Empty : pickedProjectId[SetRefPrefix.Length..].Trim().ToUpperInvariant());
+            return;
+        }
+
         pickedProjectId = pickedProjectId.Trim();
         _dismissedProjects.Remove(pickedProjectId);
         if (band == null) { cell.Value2 = HeaderValueFor(pickedProjectId); return; }
@@ -2509,8 +2578,10 @@ internal static class ScheduleBoardMapper
             for (int s = 0; s < slotCountNow && otherSlot < 0; s++)
             {
                 if (s == loc.Slot) continue;
-                string code = ParseProjectCode(headers[1, (s * SlotWidth) + 1]?.ToString() ?? string.Empty);
-                if (code.Equals(pickedProjectId.Trim(), StringComparison.OrdinalIgnoreCase)) otherSlot = s;
+                string code = ParseHeaderParts(headers[1, (s * SlotWidth) + 1]?.ToString() ?? string.Empty, out string otherRef, out _, out _, out _);
+                // A fresh pick is un-tagged: it never swaps with a "[REF]"-tagged slot of the same duty.
+                if (code.Equals(pickedProjectId.Trim(), StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(otherRef, string.Empty, StringComparison.OrdinalIgnoreCase)) otherSlot = s;
             }
         }
         catch (Exception ex) { AppLogger.Warn($"[ScheduleBoard] duplicate project lookup failed: {ex.Message}"); }
@@ -2573,9 +2644,9 @@ internal static class ScheduleBoardMapper
 
             // A spillover chunk whose project keeps other chunks in this band: remove only this chunk (never dismissed).
             ParseHeaderWithSpillover(Cell(band.HeaderRow, 1), out _, out int removedChunkTotal);
-            ParseHeaderParts(Cell(band.HeaderRow, 1), out int removedTeam, out _, out _);
+            ParseHeaderParts(Cell(band.HeaderRow, 1), out string removedRef, out int removedTeam, out _, out _);
             bool spilloverChunkOnly = currentCode.Length > 0 && removedChunkTotal > 0 &&
-                SpilloverChunkSlots((object)ws, band, currentCode, removedTeam).Any(s => s != loc.Slot);
+                SpilloverChunkSlots((object)ws, band, currentCode, removedTeam, removedRef).Any(s => s != loc.Slot);
             // Another team slot of the same project stays in the band: remove only this slot (project not dismissed).
             bool otherTeamRemains = currentCode.Length > 0 && !spilloverChunkOnly &&
                 ProjectSlots((object)ws, band, currentCode).Any(p => p.Slot != loc.Slot);
@@ -2591,12 +2662,12 @@ internal static class ScheduleBoardMapper
 
             if (spilloverChunkOnly)
             {
-                RenumberSpilloverHeaders((object)ws, band, currentCode, removedTeam);
+                RenumberSpilloverHeaders((object)ws, band, currentCode, removedTeam, removedRef);
                 SheetOperations.ShowStatusConfirmation($"Removed a spillover slot of {currentCode} from {band.Label}.");
                 return;
             }
 
-            if (otherTeamRemains) RenumberTeamHeaders((object)ws, band, currentCode);
+            if (otherTeamRemains) RenumberTeamHeaders((object)ws, band, currentCode, removedRef);
 
             SheetOperations.ShowStatusConfirmation(currentCode.Length > 0 && !otherTeamRemains
                 ? $"Removed {currentCode} from {band.Label} for this date."
@@ -2609,7 +2680,7 @@ internal static class ScheduleBoardMapper
     }
 
     /// <summary>Every slot of <paramref name="projectId"/> in the band (all teams / chunks), left to right, with its parsed header parts.</summary>
-    private static List<(int Slot, int Team, int Chunk, int Total)> ProjectSlots(object wsObj, Band band, string projectId)
+    private static List<(int Slot, int Team, int Chunk, int Total)> ProjectSlots(object wsObj, Band band, string projectId, string? refProjectId = null)
     {
         var result = new List<(int, int, int, int)>();
         try
@@ -2621,8 +2692,10 @@ internal static class ScheduleBoardMapper
             object[,] headers = TableMapper.GetRange2DValues(headerRange, 1, cols);
             for (int s = 0; s < slotCountNow; s++)
             {
-                string code = ParseHeaderParts(headers[1, (s * SlotWidth) + 1]?.ToString() ?? string.Empty, out int team, out int k, out int n);
-                if (code.Equals(projectId.Trim(), StringComparison.OrdinalIgnoreCase)) result.Add((s, team, k, n));
+                string code = ParseHeaderParts(headers[1, (s * SlotWidth) + 1]?.ToString() ?? string.Empty, out string slotRef, out int team, out int k, out int n);
+                if (code.Equals(projectId.Trim(), StringComparison.OrdinalIgnoreCase) &&
+                    (refProjectId == null || string.Equals(slotRef, refProjectId.Trim(), StringComparison.OrdinalIgnoreCase)))
+                    result.Add((s, team, k, n));
             }
         }
         catch (Exception ex) { AppLogger.Warn($"[ScheduleBoard] project slot lookup failed: {ex.Message}"); }
@@ -2630,14 +2703,38 @@ internal static class ScheduleBoardMapper
     }
 
     /// <summary>Slot indexes of the band whose header is a "(k/n)" spillover chunk of <paramref name="projectId"/> (and team <paramref name="teamIndex"/>), left to right.</summary>
-    private static List<int> SpilloverChunkSlots(object wsObj, Band band, string projectId, int teamIndex) =>
-        ProjectSlots(wsObj, band, projectId).Where(p => p.Total > 0 && p.Team == teamIndex).Select(p => p.Slot).ToList();
+    private static List<int> SpilloverChunkSlots(object wsObj, Band band, string projectId, int teamIndex, string? refProjectId = null) =>
+        ProjectSlots(wsObj, band, projectId, refProjectId).Where(p => p.Total > 0 && p.Team == teamIndex).Select(p => p.Slot).ToList();
 
-    /// <summary>Rewrites the "(k/n)" suffixes of every spillover chunk of one (project, team) in the band (a single chunk loses its suffix); "(Team T)" is kept.</summary>
-    private static void RenumberSpilloverHeaders(object wsObj, Band band, string projectId, int teamIndex)
+    /// <summary>
+    /// Sets (or clears, when <paramref name="newRef"/> is empty) the " [REF]" tag of a Duty slot header, preserving its
+    /// "(Team T)" / "(k/n)" suffixes; every spillover chunk of the same (project, ref, team) is retagged together.
+    /// Workers / vehicles are untouched.
+    /// </summary>
+    private static void RetagHeaders(dynamic cell, Band band, CellLocation loc, string currentCode, string newRef)
+    {
+        try
+        {
+            dynamic ws = cell.Worksheet;
+            ParseHeaderParts((cell.Value2 as object)?.ToString() ?? string.Empty, out string oldRef, out int team, out _, out int total);
+            var slots = total > 0 ? SpilloverChunkSlots((object)ws, band, currentCode, team, oldRef) : new List<int>();
+            if (!slots.Contains(loc.Slot)) slots.Add(loc.Slot);
+            foreach (int s in slots)
+            {
+                dynamic hc = s == loc.Slot ? cell : ws.Cells[band.HeaderRow, SlotColumn(s)];
+                ParseHeaderParts((hc.Value2 as object)?.ToString() ?? string.Empty, out _, out int t, out int k, out int n);
+                string text = FormatRefProjectHeader(HeaderValueFor(currentCode), newRef);
+                hc.Value2 = FormatSpilloverHeader(FormatTeamHeader(text, t, t > 0 ? 2 : 1), k, n);
+            }
+        }
+        catch (Exception ex) { AppLogger.Warn($"[ScheduleBoard] retag header failed: {ex.Message}"); }
+    }
+
+    /// <summary>Rewrites the "(k/n)" suffixes of every spillover chunk of one (project, ref, team) in the band (a single chunk loses its suffix); "(Team T)" is kept.</summary>
+    private static void RenumberSpilloverHeaders(object wsObj, Band band, string projectId, int teamIndex, string? refProjectId = null)
     {
         dynamic ws = wsObj;
-        var chunkSlots = SpilloverChunkSlots(wsObj, band, projectId, teamIndex);
+        var chunkSlots = SpilloverChunkSlots(wsObj, band, projectId, teamIndex, refProjectId);
         for (int k = 0; k < chunkSlots.Count; k++)
         {
             try
@@ -2655,10 +2752,10 @@ internal static class ScheduleBoardMapper
     /// Renumbers the "(Team T)" suffixes of every slot of <paramref name="projectId"/> in the band by team order of appearance
     /// (the (k/n) chunk suffix of each slot is preserved). A single remaining team loses its suffix.
     /// </summary>
-    private static void RenumberTeamHeaders(object wsObj, Band band, string projectId)
+    private static void RenumberTeamHeaders(object wsObj, Band band, string projectId, string? refProjectId = null)
     {
         dynamic ws = wsObj;
-        var slots = ProjectSlots(wsObj, band, projectId);
+        var slots = ProjectSlots(wsObj, band, projectId, refProjectId);
         var teamOrder = slots.Select(p => p.Team).Distinct().ToList();
         foreach (var p in slots)
         {
@@ -2713,15 +2810,16 @@ internal static class ScheduleBoardMapper
             string rawMine = (mineHeader.Value2 as object)?.ToString() ?? string.Empty;
             string baseHeader = StripTeamSuffix(StripSpilloverSuffix(rawMine, out _, out int mineTotal), out int teamIndex).TrimEnd();
             if (baseHeader.Length == 0) baseHeader = HeaderValueFor(currentCode);
+            ParseHeaderParts(rawMine, out string mineRef, out _, out _, out _);   // "[REF]" stays inside baseHeader
             string teamBase = FormatTeamHeader(baseHeader, teamIndex, teamIndex > 0 ? 2 : 1);
             if (mineTotal == 0) mineHeader.Value2 = FormatSpilloverHeader(teamBase, 1, 2);
 
-            var chunkSlots = SpilloverChunkSlots(wsObj, band, currentCode, teamIndex);
+            var chunkSlots = SpilloverChunkSlots(wsObj, band, currentCode, teamIndex, mineRef);
             int lastSlot = chunkSlots.Count > 0 ? chunkSlots.Max() : loc.Slot;
 
             InsertBlankSlot(ws, band, slotCountNow, lastSlot + 1, FormatSpilloverHeader(teamBase, chunkSlots.Count + 1, chunkSlots.Count + 1));
 
-            RenumberSpilloverHeaders(wsObj, band, currentCode, teamIndex);
+            RenumberSpilloverHeaders(wsObj, band, currentCode, teamIndex, mineRef);
             SheetOperations.ShowStatusConfirmation($"Added a spillover slot for {currentCode} in {band.Label}.");
         }
         catch (Exception ex)
@@ -2743,18 +2841,20 @@ internal static class ScheduleBoardMapper
             int slotCountNow = Math.Max(GetSlotCount(wsObj), DetectSlotCount(wsObj));
             SetSlotCount(wsObj, slotCountNow);
 
-            var slots = ProjectSlots(wsObj, band, currentCode);
+            dynamic mineHeader = ws.Cells[band.HeaderRow, SlotColumn(loc.Slot)];
+            string rawMine = (mineHeader.Value2 as object)?.ToString() ?? string.Empty;
+            ParseHeaderParts(rawMine, out string mineRef, out _, out _, out _);   // "[REF]" stays inside baseHeader
+
+            var slots = ProjectSlots(wsObj, band, currentCode, mineRef);
             int lastSlot = slots.Count > 0 ? slots.Max(p => p.Slot) : loc.Slot;
             int nextTeamIndex = Math.Max(1, slots.Select(p => p.Team).Distinct().Count()) + 1;
 
-            dynamic mineHeader = ws.Cells[band.HeaderRow, SlotColumn(loc.Slot)];
-            string rawMine = (mineHeader.Value2 as object)?.ToString() ?? string.Empty;
             string baseHeader = StripTeamSuffix(StripSpilloverSuffix(rawMine, out _, out _), out _).TrimEnd();
             if (baseHeader.Length == 0) baseHeader = HeaderValueFor(currentCode);
 
             // The new slot gets "(Team N)" (a distinct team value); RenumberTeamHeaders then normalises every team header.
             InsertBlankSlot(ws, band, slotCountNow, lastSlot + 1, FormatTeamHeader(baseHeader, nextTeamIndex, nextTeamIndex));
-            RenumberTeamHeaders(wsObj, band, currentCode);
+            RenumberTeamHeaders(wsObj, band, currentCode, mineRef);
             SheetOperations.ShowStatusConfirmation($"Added team slot {nextTeamIndex} for {currentCode} in {band.Label}.");
         }
         catch (Exception ex)

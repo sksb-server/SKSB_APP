@@ -64,6 +64,7 @@ internal static partial class SheetMapper
         string.Join("|",
             s.Shift,
             NormalizePid(s.ProjectID),
+            NormalizePid(s.RefProjectID),
             string.Join(",", s.Workers.Select(w => w.Trim()).Where(w => w.Length > 0).OrderBy(w => w, StringComparer.OrdinalIgnoreCase)).ToUpperInvariant(),
             string.Join(",", s.Vehicles.Select(v => v.Trim()).Where(v => v.Length > 0).OrderBy(v => v, StringComparer.OrdinalIgnoreCase)).ToUpperInvariant(),
             s.PremixHoles.ToString(CultureInfo.InvariantCulture),

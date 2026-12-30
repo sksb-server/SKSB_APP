@@ -26,6 +26,7 @@ internal static class TelegramPush
         public string? Remarks { get; set; }
         public string? Project_Name { get; set; }
         public string? Project_Address { get; set; }
+        public string? Ref_Project_Id { get; set; }
     }
 
     private sealed class LinkRow
@@ -36,7 +37,7 @@ internal static class TelegramPush
     }
 
     private sealed record Item(string Shift, string ProjectId, bool IsLeader, string[] Vehicles, string Remarks,
-        string ProjectName, string ProjectAddress, string[] Workers);
+        string ProjectName, string ProjectAddress, string[] Workers, string RefProjectId = "");
 
     private sealed record PendingMsg(long StaffId, string Name, string Title, string Body, string DedupKey, bool AlreadyPushed);
 
@@ -66,7 +67,10 @@ internal static class TelegramPush
             {
                 if (!firstItem) sb.Append('\n');
                 firstItem = false;
-                sb.Append("▪ <b>").Append(WebUtility.HtmlEncode(i.ProjectId)).Append("</b>");
+                sb.Append("▪ <b>").Append(WebUtility.HtmlEncode(i.ProjectId));
+                if (!string.IsNullOrWhiteSpace(i.RefProjectId))
+                    sb.Append(" [").Append(WebUtility.HtmlEncode(i.RefProjectId.Trim())).Append(']');
+                sb.Append("</b>");
                 if (!string.IsNullOrWhiteSpace(i.ProjectName) &&
                     !i.ProjectName.Trim().Equals(i.ProjectId, StringComparison.OrdinalIgnoreCase))
                     sb.Append(" — ").Append(WebUtility.HtmlEncode(i.ProjectName.Trim()));
@@ -106,7 +110,7 @@ internal static class TelegramPush
             var d = targetDate.ToDateTime(TimeOnly.MinValue);
 
             var slots = db.Query<SlotRow>(
-                @"SELECT d.shift, d.project_id, d.team_leader_staff_id, d.workers, d.vehicles, d.remarks,
+                @"SELECT d.shift, d.project_id, d.team_leader_staff_id, d.ref_project_id, d.workers, d.vehicles, d.remarks,
                          COALESCE(pm.project_name, '') AS project_name,
                          COALESCE(pm.address, '') AS project_address
                   FROM public.daily_project_schedules d
@@ -148,7 +152,7 @@ internal static class TelegramPush
                     items.Add(new Item(s.Shift ?? "", (s.Project_Id ?? "").Trim(), leader,
                         s.Vehicles ?? Array.Empty<string>(), s.Remarks ?? "",
                         s.Project_Name ?? "", s.Project_Address ?? "",
-                        ws.Where(w => !IsSelf(w)).ToArray()));
+                        ws.Where(w => !IsSelf(w)).ToArray(), (s.Ref_Project_Id ?? "").Trim().ToUpperInvariant()));
                 }
                 if (items.Count == 0) continue;
 
@@ -158,7 +162,10 @@ internal static class TelegramPush
                     .ThenBy(i => i.Remarks, ord).ToList();
 
                 // Canonical tuple shape must stay unchanged for DMZ_Bots dedup compatibility.
-                var canon = sorted.Select(i => new object[] { i.Shift, i.ProjectId, i.IsLeader, i.Vehicles, i.Remarks }).ToArray();
+                // RefProjectId is appended only when non-empty so untagged slots keep their legacy fingerprint.
+                var canon = sorted.Select(i => i.RefProjectId.Length == 0
+                    ? new object[] { i.Shift, i.ProjectId, i.IsLeader, i.Vehicles, i.Remarks }
+                    : new object[] { i.Shift, i.ProjectId, i.IsLeader, i.Vehicles, i.Remarks, i.RefProjectId }).ToArray();
                 string json = JsonSerializer.Serialize(canon, new JsonSerializerOptions
                 {
                     Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping

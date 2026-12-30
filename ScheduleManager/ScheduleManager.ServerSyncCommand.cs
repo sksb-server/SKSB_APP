@@ -245,7 +245,8 @@ internal static class ServerSyncCommands
                 RowDelta.NormUpperKey(p.ProjectID), Math.Max(0, p.PremixHoles).ToString(CultureInfo.InvariantCulture),
                 NormList(p.Workers), NormList(p.Vehicles, upper: true), RowDelta.Norm(p.Remarks),
                 NormTime(p.ActualStartTime), NormTime(p.ActualEndTime),
-                p.TeamLeaderStaffID is > 0 ? p.TeamLeaderStaffID.Value.ToString(CultureInfo.InvariantCulture) : string.Empty));
+                p.TeamLeaderStaffID is > 0 ? p.TeamLeaderStaffID.Value.ToString(CultureInfo.InvariantCulture) : string.Empty,
+                RowDelta.NormUpperKey(p.RefProjectID)));
         }
 
         foreach (var a in s.WorkerAttendance.Where(a => a.StaffID > 0).OrderBy(a => a.StaffID))
@@ -695,6 +696,7 @@ internal static class ServerSyncCommands
         foreach (var r in db.Query<dynamic>("SELECT * FROM daily_project_schedules WHERE schedule_date = @D ORDER BY shift, slot_index;", new { D = d }))
         {
             object? leaderRaw = ServerSyncHelper.Col((object)r, "team_leader_staff_id");
+            object? refRaw = ServerSyncHelper.Col((object)r, "ref_project_id");
             record.Projects.Add(new DailyProjectSchedule
             {
                 DailyScheduleDate = date,
@@ -707,7 +709,8 @@ internal static class ServerSyncCommands
                 Remarks = Text(r.remarks),
                 ActualStartTime = Time((object?)r.actual_start_time),
                 ActualEndTime = Time((object?)r.actual_end_time),
-                TeamLeaderStaffID = leaderRaw is null or DBNull ? null : Convert.ToInt64(leaderRaw)
+                TeamLeaderStaffID = leaderRaw is null or DBNull ? null : Convert.ToInt64(leaderRaw),
+                RefProjectID = refRaw is null or DBNull ? string.Empty : Convert.ToString(refRaw)!.Trim().ToUpperInvariant()
             });
         }
 

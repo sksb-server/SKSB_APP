@@ -134,6 +134,7 @@ public static partial class ServerDispatcher
         CREATE INDEX IF NOT EXISTS ix_staff_leaves_leave_end_date ON staff_leaves (leave_end_date);
 
         ALTER TABLE daily_project_schedules ADD COLUMN IF NOT EXISTS team_leader_staff_id BIGINT;
+        ALTER TABLE daily_project_schedules ADD COLUMN IF NOT EXISTS ref_project_id VARCHAR(64);
         ALTER TABLE worker_preferences ADD COLUMN IF NOT EXISTS home_store VARCHAR(50) NOT NULL DEFAULT 'Auto';
 
         CREATE TABLE IF NOT EXISTS daily_dispatch_templates (
@@ -544,10 +545,11 @@ public static partial class ServerDispatcher
 
     // ---- date-scoped board / settings / daily attendance ----
     private const string SqlSlotUpsert = @"
-        INSERT INTO daily_project_schedules (schedule_date, shift, slot_index, project_id, premix_holes, workers, vehicles, remarks, actual_start_time, actual_end_time, team_leader_staff_id, updated_at)
-        VALUES (@ScheduleDate, @Shift, @SlotIndex, @ProjectId, @PremixHoles, @Workers, @Vehicles, @Remarks, @ActualStartTime, @ActualEndTime, @TeamLeaderStaffId, clock_timestamp())
+        INSERT INTO daily_project_schedules (schedule_date, shift, slot_index, project_id, premix_holes, workers, vehicles, remarks, actual_start_time, actual_end_time, team_leader_staff_id, ref_project_id, updated_at)
+        VALUES (@ScheduleDate, @Shift, @SlotIndex, @ProjectId, @PremixHoles, @Workers, @Vehicles, @Remarks, @ActualStartTime, @ActualEndTime, @TeamLeaderStaffId, @RefProjectId, clock_timestamp())
         ON CONFLICT (schedule_date, shift, slot_index) DO UPDATE SET
             project_id        = EXCLUDED.project_id,
+            ref_project_id    = EXCLUDED.ref_project_id,
             team_leader_staff_id = EXCLUDED.team_leader_staff_id,
             premix_holes      = EXCLUDED.premix_holes,
             workers           = EXCLUDED.workers,
@@ -618,6 +620,7 @@ public static partial class ServerDispatcher
                 p.SlotIndex,
                 ProjectId = SlotProjectId(p),
                 TeamLeaderStaffId = p.TeamLeaderStaffID is > 0 ? p.TeamLeaderStaffID : null,
+                RefProjectId = string.IsNullOrWhiteSpace(p.RefProjectID) ? null : p.RefProjectID.Trim().ToUpperInvariant(),
                 PremixHoles = Math.Max(0, p.PremixHoles),
                 Workers = CleanList(p.Workers),
                 Vehicles = CleanList(p.Vehicles).Select(v => v.ToUpperInvariant()).ToArray(),
