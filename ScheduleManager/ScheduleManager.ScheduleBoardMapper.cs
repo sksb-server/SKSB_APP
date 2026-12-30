@@ -1219,6 +1219,7 @@ internal static class ScheduleBoardMapper
 
         int cols = slotCount * SlotWidth;
         var autoAddedWorkerCells = new HashSet<(int Row, int Col)>();
+        var invalidWorkerCells = new HashSet<(int Row, int Col)>();
         var autoAddedHeaderCells = new HashSet<(int Row, int Col)>();
         foreach (var band in Bands)
         {
@@ -1284,6 +1285,18 @@ internal static class ScheduleBoardMapper
                         workerComments[i, slot] = string.IsNullOrEmpty(workerComments[i, slot])
                             ? AutoAddedNote
                             : AutoAddedNote + "\n\n" + workerComments[i, slot];
+                    }
+
+                    if (name.Length > 0)
+                    {
+                        string? invalidMsg = DescribeInvalidWorker(name, date);
+                        if (invalidMsg != null)
+                        {
+                            invalidWorkerCells.Add((band.FirstWorkerRow + i, SlotColumn(slot)));
+                            workerComments[i, slot] = string.IsNullOrEmpty(workerComments[i, slot])
+                                ? $"⚠ {invalidMsg}"
+                                : $"⚠ {invalidMsg}\n\n{workerComments[i, slot]}";
+                        }
                     }
 
                     workers[i, c0] = name;
@@ -1503,7 +1516,95 @@ internal static class ScheduleBoardMapper
         var headerCells = new HashSet<(int Row, int Col)>(DuplicateProjectSlots(board.Where(b => !continuationSlots.Contains((b.Shift, b.SlotIndex))))
             .Select(d => (Bands.First(b => b.Shift == d.Shift).HeaderRow, SlotColumn(d.Slot))));
 
-        EnsureConditionalFormats(ws, slotCount, workerCells, headerCells, autoAddedWorkerCells, autoAddedHeaderCells);
+        EnsureConditionalFormats(ws, slotCount, workerCells, headerCells, autoAddedWorkerCells, autoAddedHeaderCells, invalidWorkerCells);
+        EnsureWorkerListValidation(ws, date, slotCount);
+    }
+
+    /// <summary>Returns a user-facing error message when <paramref name="worker"/> cannot be assigned on <paramref name="date"/>, or null if valid.</summary>
+    internal static string? DescribeInvalidWorker(string worker, DateOnly date)
+    {
+        var staff = Roster.FindAttendanceStaff(worker, date);
+        if (staff == null)
+        {
+            bool isTeam = BoardContext.Teams.Any(t => t.TeamName.Trim().Equals(worker.Trim(), StringComparison.OrdinalIgnoreCase));
+            return isTeam
+                ? $"team '{worker}' has not been expanded into workers yet."
+                : $"'{worker}' does not match any field worker or team. Check the spelling or pick a worker from the dropdown.";
+        }
+        if (!Roster.IsFieldDepartment(staff.Department))
+            return $"'{worker}' is {staff.Department} staff and cannot be assigned to Project Schedule (only field workers can be scheduled).";
+        if (!Roster.IsActiveOn(staff, date))
+            return $"'{worker}' was not employed on {date:yyyy-MM-dd} ({Roster.DescribeInactive(staff, date)}).";
+        return null;
+    }
+
+    /// <summary>One shared very-hidden list sheet + workbook name feeding a non-blocking list validation on every worker-name column (Excel 365 AutoComplete).</summary>
+    private static void EnsureWorkerListValidation(dynamic ws, DateOnly date, int slotCount)
+    {
+        try
+        {
+            var names = Roster.ActiveOn(date)
+                .Where(s => s.ShortName.Length > 0 && Roster.IsFieldDepartment(s.Department))
+                .Select(s => s.ShortName)
+                .Concat(BoardContext.Teams.Where(t => !string.IsNullOrWhiteSpace(t.TeamName)).Select(t => t.TeamName.Trim()))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            int count = names.Count;
+
+            dynamic wb = ws.Parent;
+            dynamic? listWs = null;
+            foreach (dynamic s in wb.Worksheets)
+                if (string.Equals((string)s.Name, "_ScheduleWorkerList", StringComparison.OrdinalIgnoreCase)) { listWs = s; break; }
+
+            if (count > 0 && listWs == null)
+            {
+                dynamic? active = null;
+                try { active = wb.ActiveSheet; } catch { }
+                listWs = wb.Worksheets.Add(Type.Missing, wb.Worksheets[wb.Worksheets.Count]);
+                listWs.Name = "_ScheduleWorkerList";
+                listWs.Visible = 2; // xlSheetVeryHidden
+                try { if (active != null) active.Activate(); } catch { }
+            }
+
+            if (listWs != null) listWs.Columns[1].ClearContents();
+
+            if (count == 0)
+            {
+                foreach (var band in Bands)
+                    for (int slot = 0; slot < slotCount; slot++)
+                    {
+                        try
+                        {
+                            string c = ColumnLetter(SlotColumn(slot));
+                            ws.Range[$"{c}{band.FirstWorkerRow}:{c}{band.LastWorkerRow}"].Validation.Delete();
+                        }
+                        catch { }
+                    }
+                return;
+            }
+
+            var arr = new object[count, 1];
+            for (int i = 0; i < count; i++) arr[i, 0] = names[i];
+            listWs!.Range[listWs.Cells[1, 1], listWs.Cells[count, 1]].Value2 = arr;
+            wb.Names.Add("SKSB_BoardWorkers", $"='_ScheduleWorkerList'!$A$1:$A${count}");
+
+            foreach (var band in Bands)
+            {
+                for (int slot = 0; slot < slotCount; slot++)
+                {
+                    string nameCol = ColumnLetter(SlotColumn(slot));
+                    dynamic range = ws.Range[$"{nameCol}{band.FirstWorkerRow}:{nameCol}{band.LastWorkerRow}"];
+                    range.Validation.Delete();
+                    range.Validation.Add(3 /* xlValidateList */, 3 /* xlValidAlertInformation */, 1 /* xlBetween */, "=SKSB_BoardWorkers");
+                    range.Validation.IgnoreBlank = true;
+                    range.Validation.InCellDropdown = true;
+                    range.Validation.ShowInput = false;
+                    range.Validation.ShowError = false;
+                }
+            }
+        }
+        catch (Exception ex) { AppLogger.Warn($"[ScheduleBoard] worker list validation failed: {ex.Message}"); }
     }
 
     /// <summary>Applies a time NumberFormat; if a custom (icon) format throws, retries plain "hh:mm" then NumberFormatLocal. Logs failures.</summary>
@@ -1784,7 +1885,8 @@ internal static class ScheduleBoardMapper
 
     private static void EnsureConditionalFormats(dynamic ws, int slotCount,
         HashSet<(int Row, int Col)> workerCells, HashSet<(int Row, int Col)> headerCells,
-        HashSet<(int Row, int Col)> autoAddedWorkerCells, HashSet<(int Row, int Col)> autoAddedHeaderCells)
+        HashSet<(int Row, int Col)> autoAddedWorkerCells, HashSet<(int Row, int Col)> autoAddedHeaderCells,
+        HashSet<(int Row, int Col)> invalidWorkerCells)
     {
         const int xlExpression = 2;
         var cutOff = BoardContext.LateCutOff;
@@ -1819,7 +1921,7 @@ internal static class ScheduleBoardMapper
                 catch (Exception ex) { AppLogger.Warn($"[ScheduleBoard] clearing duplicate rules failed: {ex.Message}"); }
                 for (int r = band.FirstWorkerRow; r <= band.LastWorkerRow; r++)
                 {
-                    if (workerCells.Contains((r, SlotColumn(slot)))) AddDuplicateHighlight(ws, r, SlotColumn(slot));
+                    if (workerCells.Contains((r, SlotColumn(slot))) || invalidWorkerCells.Contains((r, SlotColumn(slot)))) AddDuplicateHighlight(ws, r, SlotColumn(slot));
                     else if (autoAddedWorkerCells.Contains((r, SlotColumn(slot)))) AddUnscheduledHighlight(ws, r, SlotColumn(slot));
                 }
 

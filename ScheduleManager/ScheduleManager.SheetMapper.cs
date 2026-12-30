@@ -724,13 +724,8 @@ internal static partial class SheetMapper
             // workers employed on this date pass.
             foreach (var worker in slot.Workers.Distinct(StringComparer.OrdinalIgnoreCase))
             {
-                var staff = Roster.FindAttendanceStaff(worker, scheduleDate);
-                if (staff == null)
-                    WorkerIssue(worker, $"{label}: '{worker}' is not a known field worker (a team name must be expanded first).");
-                else if (!Roster.IsFieldDepartment(staff.Department))
-                    WorkerIssue(worker, $"{label}: '{worker}' is {staff.Department} staff and cannot be assigned to Project Schedule (only field workers can be scheduled).");
-                else if (!Roster.IsActiveOn(staff, scheduleDate))
-                    WorkerIssue(worker, $"{label}: '{worker}' was not employed on {scheduleDate:yyyy-MM-dd} ({Roster.DescribeInactive(staff, scheduleDate)}).");
+                string? invalidMsg = ScheduleBoardMapper.DescribeInvalidWorker(worker, scheduleDate);
+                if (invalidMsg != null) WorkerIssue(worker, $"{label}: {invalidMsg}");
             }
             foreach (var plate in slot.Vehicles.Distinct(StringComparer.OrdinalIgnoreCase))
             {
