@@ -1,6 +1,15 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.7.6",
+        "date":  "2026-12-30",
+        "notes":  [
+                      "Insurance company records are now read solely from Company Manager (company_master).",
+                      "Removed legacy insurance company table sync from Vehicle Manager saves.",
+                      "Fixed a Schedule Manager team backfill error when syncing teams_master."
+                  ]
+    },
+    {
         "version":  "1.7.5",
         "date":  "2026-12-30",
         "notes":  [
