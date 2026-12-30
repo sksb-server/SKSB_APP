@@ -13,6 +13,7 @@ public static class SettingsManager
         public bool IncludeTimestamp { get; set; } = true;
         public bool IncludeLocation { get; set; } = false;
         public bool AutoFitDroppedImages { get; set; } = true;
+        public int ThumbnailSize { get; set; } = 84;
     }
 
     private static readonly object _lock = new();
@@ -56,6 +57,9 @@ public static class SettingsManager
     public static bool IncludeTimestamp { get => Current.IncludeTimestamp; set { Current.IncludeTimestamp = value; Save(Current); } }
     public static bool IncludeLocation { get => Current.IncludeLocation; set { Current.IncludeLocation = value; Save(Current); } }
     public static bool AutoFitDroppedImages { get => Current.AutoFitDroppedImages; set { Current.AutoFitDroppedImages = value; Save(Current); } }
+
+    private static int ClampThumbSize(int v) => Math.Clamp(v, 48, 160);
+    public static int ThumbnailSize { get => ClampThumbSize(Current.ThumbnailSize); set { Current.ThumbnailSize = ClampThumbSize(value); Save(Current); } }
 
     private static void Save(Data data)
     {

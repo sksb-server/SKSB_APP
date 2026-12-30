@@ -31,10 +31,25 @@ public sealed class ExcelWindowOwner : IWin32Window
 /// in bulk into the selection, or into empty "Photo" cells. Files are inserted from their original paths so EXIF
 /// timestamp and GPS survive.
 /// </summary>
-public class DropZoneForm : Form
+[ComVisible(true)]
+[Guid("A3F1C7E2-5B94-4D68-8E2A-7C1D9B04F6A3")]
+public interface IDropZoneTaskPaneControl { }
+
+/// <summary>Task pane content. Must stay public with a parameterless constructor (CustomTaskPaneFactory requirement).</summary>
+[ComVisible(true)]
+[Guid("6D2E8B15-C4A7-49F0-B3D1-2E8A5F7C9140")]
+[ProgId("SKSB_App.ReportGenerator.DropZoneTaskPaneControl")]
+[ClassInterface(ClassInterfaceType.None)]
+[ComDefaultInterface(typeof(IDropZoneTaskPaneControl))]
+public class DropZoneTaskPaneControl : UserControl, IDropZoneTaskPaneControl
 {
-    private const int TileSize = 88;
-    private const int ThumbSize = 84;
+    private int _thumbSize;
+    private int TileSize => _thumbSize + 4;
+    private int _sizeGen;
+    private readonly System.Windows.Forms.Timer _resizeDebounceTimer;
+    private readonly TrackBar _slider;
+    private readonly Label _lblThumbSize;
+    private ImageList _imageList;
 
     private sealed class StagedPhoto
     {
@@ -56,7 +71,6 @@ public class DropZoneForm : Form
 
     private readonly List<StagedPhoto> _items = new();
     private readonly HashSet<string> _paths = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ImageList _imageList;
     private readonly BufferedListView _list;
     private readonly Panel _stage;
     private readonly Label _hint;
@@ -81,22 +95,15 @@ public class DropZoneForm : Form
     private bool _suppressSelection;
     private StagedPhoto? _previewed;
 
-    /// <summary>Raised whenever the form is shown or hidden so the ribbon toggle can resync.</summary>
-    public event Action? VisibilityChangedByUser;
-
-    public DropZoneForm()
+    public DropZoneTaskPaneControl()
     {
-        Text = Loc.T("report.dropZone.title");
-        FormBorderStyle = FormBorderStyle.SizableToolWindow;
-        StartPosition = FormStartPosition.Manual;
-        ShowInTaskbar = false;
+        _thumbSize = SettingsManager.ThumbnailSize;
         AllowDrop = true;
-        ClientSize = new Size(340, 540);
-        MinimumSize = new Size(280, 400);
         BackColor = Color.White;
         Font = new Font("Segoe UI", 9f);
 
         _imageList = new ImageList { ImageSize = new Size(TileSize, TileSize), ColorDepth = ColorDepth.Depth32Bit };
+        _sizeGen = 0;
         // Force native HIMAGELIST creation immediately so Images.Add/set copies pixels right away instead of
         // deferring references to managed Bitmaps that are disposed by 'using'.
         _ = _imageList.Handle;
@@ -240,10 +247,49 @@ public class DropZoneForm : Form
         bottom.Controls.Add(_chkTime, 0, 3);
         bottom.Controls.Add(_chkLoc, 0, 4);
 
+        // ---------------- Thumbnail size slider row
+        _resizeDebounceTimer = new System.Windows.Forms.Timer { Interval = 120 };
+        _resizeDebounceTimer.Tick += (_, _) => { _resizeDebounceTimer.Stop(); ApplyThumbnailSize(); };
+
+        var sizeRow = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 26,
+            ColumnCount = 3,
+            RowCount = 1,
+            Padding = new Padding(8, 0, 8, 0)
+        };
+        sizeRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 34f));
+        sizeRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        sizeRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 48f));
+        sizeRow.Controls.Add(new Label { Text = "Size", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Color.FromArgb(71, 85, 105) }, 0, 0);
+        _slider = new TrackBar
+        {
+            Minimum = 48,
+            Maximum = 160,
+            SmallChange = 8,
+            LargeChange = 16,
+            TickStyle = TickStyle.None,
+            AutoSize = false,
+            Height = 24,
+            Dock = DockStyle.Fill,
+            Value = _thumbSize
+        };
+        _lblThumbSize = new Label { Text = $"{_thumbSize} px", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleRight, ForeColor = Color.FromArgb(71, 85, 105) };
+        _slider.ValueChanged += (_, _) =>
+        {
+            _lblThumbSize.Text = $"{_slider.Value} px";
+            _resizeDebounceTimer.Stop();
+            _resizeDebounceTimer.Start();
+        };
+        sizeRow.Controls.Add(_slider, 1, 0);
+        sizeRow.Controls.Add(_lblThumbSize, 2, 0);
+
         // Fill first, then edge-docked controls (last added is docked outermost).
         Controls.Add(_stage);
         Controls.Add(bottom);
         Controls.Add(_previewPanel);
+        Controls.Add(sizeRow);
         Controls.Add(toolbar);
 
         DragEnter += OnDragEnterInternal;
@@ -253,16 +299,6 @@ public class DropZoneForm : Form
             c.DragEnter += OnDragEnterInternal;
             c.DragDrop += OnDragDropInternal;
         }
-
-        FormClosing += (_, e) =>
-        {
-            if (e.CloseReason == CloseReason.UserClosing)
-            {
-                e.Cancel = true;
-                Hide();
-                VisibilityChangedByUser?.Invoke();
-            }
-        };
 
         UpdateButtons();
     }
@@ -290,20 +326,66 @@ public class DropZoneForm : Form
         }
     }
 
-    /// <summary>Docks near the right edge of the Excel window.</summary>
-    public void PositionNearExcel()
+    /// <summary>Applies the debounced slider value: rebuilds the image list at the new tile size and refreshes crisp thumbs.</summary>
+    private void ApplyThumbnailSize()
     {
+        if (IsDisposed) return;
+        int newSize = Math.Clamp(_slider.Value, 48, 160);
+        _thumbSize = newSize;
+        SettingsManager.ThumbnailSize = _thumbSize;
+        int gen = ++_sizeGen;
+
+        _suppressSelection = true;
+        _list.BeginUpdate();
         try
         {
-            dynamic app = ExcelDnaUtil.Application;
-            var wa = Screen.FromHandle((IntPtr)(int)app.Hwnd).WorkingArea;
-            Location = new Point(wa.Right - Width - 24, wa.Top + 80);
+            var old = _imageList;
+            var fresh = new ImageList { ImageSize = new Size(TileSize, TileSize), ColorDepth = ColorDepth.Depth32Bit };
+            _ = fresh.Handle;
+            foreach (var sp in _items)
+            {
+                sp.ImageIndex = fresh.Images.Count;
+                using (var tile = ComposeTile(sp.RawThumb, sp.IsInserted)) fresh.Images.Add(tile);
+                if (sp.Item != null) sp.Item.ImageIndex = sp.ImageIndex;
+            }
+            _imageList = fresh;
+            _list.LargeImageList = fresh;
+            old.Dispose();
         }
-        catch
+        finally
         {
-            var wa = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1280, 720);
-            Location = new Point(wa.Right - Width - 24, wa.Top + 80);
+            _list.EndUpdate();
+            _suppressSelection = false;
         }
+        _list.Refresh();
+
+        foreach (var sp in _items.ToList())
+        {
+            if (sp.RawThumb == null || Math.Max(sp.RawThumb.Width, sp.RawThumb.Height) < _thumbSize)
+                ReloadThumbAsync(sp, gen, _thumbSize);
+        }
+    }
+
+    private void ReloadThumbAsync(StagedPhoto sp, int gen, int targetSize)
+    {
+        string path = sp.FilePath;
+        Task.Run(() =>
+        {
+            Bitmap? thumb = null;
+            try { thumb = ImageProcessor.CreateThumbnail(path, targetSize); } catch { }
+            if (thumb == null || IsDisposed || !IsHandleCreated) { thumb?.Dispose(); return; }
+            try
+            {
+                BeginInvoke(new Action(() =>
+                {
+                    if (IsDisposed || gen != _sizeGen || !_items.Contains(sp)) { thumb.Dispose(); return; }
+                    sp.RawThumb?.Dispose();
+                    sp.RawThumb = thumb;
+                    RefreshTile(sp);
+                }));
+            }
+            catch { thumb.Dispose(); }
+        });
     }
 
     // ------------------------------------------------------------------ Staging
@@ -325,12 +407,12 @@ public class DropZoneForm : Form
             Filter = Loc.T("report.photo.imageFilter") + " (*.jpg;*.jpeg;*.png;*.bmp;*.webp)|*.jpg;*.jpeg;*.png;*.bmp;*.webp",
             Multiselect = true
         };
-        if (fd.ShowDialog(this) == DialogResult.OK) AddFiles(fd.FileNames);
+        if (fd.ShowDialog(new ExcelWindowOwner()) == DialogResult.OK) AddFiles(fd.FileNames);
     }
 
     private void BrowseFolderAndStage()
     {
-        string? selectedPath = ShowModernFolderDialog(this, Loc.T("report.dropZone.folderTitle"));
+        string? selectedPath = ShowModernFolderDialog(new ExcelWindowOwner(),Loc.T("report.dropZone.folderTitle"));
         if (string.IsNullOrEmpty(selectedPath)) return;
 
         var images = Directory.EnumerateFiles(selectedPath!)
@@ -340,7 +422,7 @@ public class DropZoneForm : Form
 
         if (images.Count == 0)
         {
-            MessageBox.Show(this, Loc.T("report.dropZone.noImages"), Loc.T("report.dropZone.title"), MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(new ExcelWindowOwner(),Loc.T("report.dropZone.noImages"), Loc.T("report.dropZone.title"), MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
 
@@ -384,7 +466,7 @@ public class DropZoneForm : Form
         {
             Bitmap? thumb = null;
             string ts = string.Empty;
-            try { thumb = ImageProcessor.CreateThumbnail(path, ThumbSize); } catch { }
+            try { thumb = ImageProcessor.CreateThumbnail(path, _thumbSize); } catch { }
             try { ts = ImageProcessor.GetPhotoTimestamp(path); } catch { }
 
             if (IsDisposed || !IsHandleCreated) { thumb?.Dispose(); return; }
@@ -423,7 +505,7 @@ public class DropZoneForm : Form
         _list.Invalidate();
     }
 
-    private static Bitmap ComposeTile(Bitmap? thumb, bool inserted)
+    private Bitmap ComposeTile(Bitmap? thumb, bool inserted)
     {
         var tile = new Bitmap(TileSize, TileSize, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
         using var g = Graphics.FromImage(tile);
@@ -432,7 +514,7 @@ public class DropZoneForm : Form
         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
         g.Clear(Color.Transparent);
 
-        Rectangle box = new Rectangle(2, 2, ThumbSize - 2, ThumbSize - 2);
+        Rectangle box = new Rectangle(2, 2, _thumbSize - 2, _thumbSize - 2);
         if (thumb == null)
         {
             using var b = new SolidBrush(Color.FromArgb(241, 245, 249));
@@ -626,7 +708,7 @@ public class DropZoneForm : Form
         lb.Controls.Add(box);
         box.Click += (_, _) => lb.Close();
         lb.KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape) lb.Close(); };
-        try { lb.ShowDialog(this); }
+        try { lb.ShowDialog(new ExcelWindowOwner()); }
         finally { box.Image = null; big.Dispose(); }
     }
 
@@ -675,7 +757,7 @@ public class DropZoneForm : Form
                     ? PhotoManager.InsertPhotosIntoEmptyPhotoCells(paths)
                     : PhotoManager.InsertPhotosIntoSelectionWithResult(paths);
             }
-            catch (Exception ex) { Logger.LogException("DropZoneForm insert", ex); }
+            catch (Exception ex) { Logger.LogException("DropZoneTaskPaneControl insert", ex); }
 
             string targetDesc = PhotoManager.DescribeCurrentSelection();
 
@@ -804,6 +886,9 @@ public class DropZoneForm : Form
         if (disposing)
         {
             _previewGen++;
+            _sizeGen++;
+            _resizeDebounceTimer.Stop();
+            _resizeDebounceTimer.Dispose();
             foreach (var sp in _items)
             {
                 sp.RawThumb?.Dispose();

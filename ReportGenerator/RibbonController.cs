@@ -14,7 +14,6 @@ using SKSB_App.Core.RuntimeUI.BugReport;
 public class RibbonController : ExcelRibbon
 {
     private static IRibbonUI? _ribbonUi;
-    private static DropZoneForm? _dropForm;
     public static bool IsAnnotationMode { get; private set; } = false;
 
     private static string L(string key) => SecurityElement.Escape(Loc.T(key)) ?? string.Empty;
@@ -177,35 +176,20 @@ public class RibbonController : ExcelRibbon
     // ---- Templates
     public void OnNewIJobReportClicked(IRibbonControl control) => PhotoManager.OpenLegacyIJobTemplate();
 
-    public static bool IsDropPanelVisible => _dropForm != null && !_dropForm.IsDisposed && _dropForm.Visible;
+    public static bool IsDropPanelVisible => DropZoneTaskPaneManager.IsVisible;
 
-    public static void NotifySelectionChanged(string targetText)
-    {
-        if (IsDropPanelVisible) _dropForm!.UpdateTargetLabel(targetText);
-    }
+    public static void NotifySelectionChanged(string targetText) => DropZoneTaskPaneManager.UpdateTargetLabel(targetText);
 
-    public bool GetDropPanelPressed(IRibbonControl control) => _dropForm != null && !_dropForm.IsDisposed && _dropForm.Visible;
+    public static void InvalidateDropPanel() => _ribbonUi?.InvalidateControl("btnDropPanel");
+
+    public bool GetDropPanelPressed(IRibbonControl control) => DropZoneTaskPaneManager.IsVisible;
 
     public void OnToggleDropPanel(IRibbonControl control, bool isPressed)
     {
         try
         {
-            if (isPressed)
-            {
-                if (_dropForm == null || _dropForm.IsDisposed)
-                {
-                    _dropForm = new DropZoneForm();
-                    _dropForm.VisibilityChangedByUser += () => _ribbonUi?.InvalidateControl("btnDropPanel");
-                    _dropForm.PositionNearExcel();
-                }
-                _dropForm.SyncCheckboxes();
-                _dropForm.Show(new ExcelWindowOwner());
-                _dropForm.UpdateTargetLabel(PhotoManager.DescribeCurrentSelection());
-            }
-            else
-            {
-                _dropForm?.Hide();
-            }
+            DropZoneTaskPaneManager.SetVisible(isPressed);
+            if (isPressed) DropZoneTaskPaneManager.UpdateTargetLabel(PhotoManager.DescribeCurrentSelection());
         }
         catch (Exception ex)
         {
@@ -226,9 +210,9 @@ public class RibbonController : ExcelRibbon
 
     // ---- Metadata
     public bool GetTimestampPressed(IRibbonControl control) => SettingsManager.IncludeTimestamp;
-    public void OnToggleTimestamp(IRibbonControl control, bool isPressed) { SettingsManager.IncludeTimestamp = isPressed; _dropForm?.SyncCheckboxes(); }
+    public void OnToggleTimestamp(IRibbonControl control, bool isPressed) { SettingsManager.IncludeTimestamp = isPressed; DropZoneTaskPaneManager.SyncCheckboxes(); }
     public bool GetLocationPressed(IRibbonControl control) => SettingsManager.IncludeLocation;
-    public void OnToggleLocation(IRibbonControl control, bool isPressed) { SettingsManager.IncludeLocation = isPressed; _dropForm?.SyncCheckboxes(); }
+    public void OnToggleLocation(IRibbonControl control, bool isPressed) { SettingsManager.IncludeLocation = isPressed; DropZoneTaskPaneManager.SyncCheckboxes(); }
 
     // ---- Annotations
     public bool GetAnnotationModePressed(IRibbonControl control) => IsAnnotationMode;
