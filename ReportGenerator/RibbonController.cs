@@ -42,6 +42,12 @@ public class RibbonController : ExcelRibbon
                           imageMso='ImportSharePointList'
                           screentip='Auto-fill case ID, team, date, times, and address from a submitted Telegram BRKT form'
                           onAction='OnFillFromBrktClicked' />
+                  <button id='btnNewBrktForm'
+                          label='New BRKT Form'
+                          size='large'
+                          imageMso='DocumentProperties'
+                          screentip='Open the BRKT form to submit directly into the database and optionally fill the active sheet'
+                          onAction='OnNewBrktFormClicked' />
                 </group>
                 <group id='grpPhoto' label='{L("report.ribbon.grpPhoto")}'>
                   <toggleButton id='btnDropPanel'
@@ -151,6 +157,7 @@ public class RibbonController : ExcelRibbon
     // ---- Photo actions
     public void OnInsertPhotoClicked(IRibbonControl control) => PhotoManager.PromptAndInsertPhotos();
     public void OnFillFromBrktClicked(IRibbonControl control) => BrktAutoFiller.PromptAndFillFromBrkt();
+    public void OnNewBrktFormClicked(IRibbonControl control) => BrktFormEntryDialog.ShowEntryDialog();
     public void OnClearPhotoClicked(IRibbonControl control) => PhotoManager.ClearSelectedCellPhoto();
     public void OnMakePhotoCellClicked(IRibbonControl control) => PhotoManager.MakeSelectionPhotoCells();
     public void OnMakeDetailPhotoCellClicked(IRibbonControl control) => PhotoManager.MakeSelectionDetailPhotoCells();

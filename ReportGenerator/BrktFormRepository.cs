@@ -211,6 +211,89 @@ public static class BrktFormRepository
         }
     }
 
+    public static bool SaveSubmission(string rawText, out BrktFormRecord? record, out bool duplicate, out string error)
+    {
+        record = null;
+        duplicate = false;
+        error = string.Empty;
+
+        var (p, perr) = BrktTextParser.Parse(rawText);
+        if (p == null) { error = perr ?? "Invalid form."; return false; }
+
+        try
+        {
+            using var conn = OpenConnection();
+            long id;
+            using (var cmd = new NpgsqlCommand(
+                $"INSERT INTO {TableName} (rujukan, versi, submission_kind, aktiviti_id, project_id, team, lokasi, " +
+                "jenis_aduan, tarikh_aduan, tarikh_kerja, masa_tiba, masa_mula_kerja, masa_siap_kerja, nama_pengisi, " +
+                "catatan, parsed_payload, raw_text, submitted_by_staff_id, submitted_by_telegram_id) VALUES " +
+                "(@rujukan, @versi, @kind, @aktiviti_id, NULL, @team, @lokasi, @jenis_aduan, @tarikh_aduan, @tarikh_kerja, " +
+                "@masa_tiba, @masa_mula, @masa_siap, @nama_pengisi, @catatan, @parsed_payload::jsonb, @raw_text, @staff_id, 0) " +
+                "ON CONFLICT (rujukan, versi, submission_kind) DO NOTHING RETURNING id", conn))
+            {
+                cmd.Parameters.AddWithValue("rujukan", p.Rujukan);
+                cmd.Parameters.AddWithValue("versi", p.Versi);
+                cmd.Parameters.AddWithValue("kind", p.SubmissionKind);
+                cmd.Parameters.AddWithValue("aktiviti_id", p.AktivitiId);
+                cmd.Parameters.AddWithValue("team", p.Team);
+                cmd.Parameters.AddWithValue("lokasi", p.Lokasi);
+                cmd.Parameters.AddWithValue("jenis_aduan", p.JenisAduan);
+                cmd.Parameters.Add(new NpgsqlParameter("tarikh_aduan", NpgsqlTypes.NpgsqlDbType.Date) { Value = (object?)p.TarikhAduan ?? DBNull.Value });
+                cmd.Parameters.Add(new NpgsqlParameter("tarikh_kerja", NpgsqlTypes.NpgsqlDbType.Date) { Value = (object?)p.TarikhKerja ?? DBNull.Value });
+                cmd.Parameters.AddWithValue("masa_tiba", p.MasaTiba);
+                cmd.Parameters.AddWithValue("masa_mula", p.MasaMulaKerja);
+                cmd.Parameters.AddWithValue("masa_siap", p.MasaSiapKerja);
+                cmd.Parameters.AddWithValue("nama_pengisi", p.NamaPengisi);
+                cmd.Parameters.AddWithValue("catatan", p.Catatan);
+                cmd.Parameters.AddWithValue("parsed_payload", p.ParsedPayloadJson);
+                cmd.Parameters.AddWithValue("raw_text", p.RawText);
+                cmd.Parameters.AddWithValue("staff_id", Environment.UserName);
+                var o = cmd.ExecuteScalar();
+                id = o == null || o is DBNull ? 0 : Convert.ToInt64(o);
+            }
+
+            if (id == 0)
+            {
+                duplicate = true;
+                using var sel = new NpgsqlCommand(
+                    $"SELECT id FROM {TableName} WHERE rujukan = @rujukan AND versi = @versi AND submission_kind = @kind", conn);
+                sel.Parameters.AddWithValue("rujukan", p.Rujukan);
+                sel.Parameters.AddWithValue("versi", p.Versi);
+                sel.Parameters.AddWithValue("kind", p.SubmissionKind);
+                var o = sel.ExecuteScalar();
+                id = o == null || o is DBNull ? 0 : Convert.ToInt64(o);
+            }
+
+            record = new BrktFormRecord
+            {
+                Id = id,
+                Rujukan = p.Rujukan,
+                Versi = p.Versi,
+                AktivitiId = p.AktivitiId,
+                Team = p.Team,
+                Lokasi = p.Lokasi,
+                TarikhKerja = p.TarikhKerja,
+                MasaTiba = p.MasaTiba,
+                MasaMulaKerja = p.MasaMulaKerja,
+                MasaSiapKerja = p.MasaSiapKerja,
+                NamaPengisi = p.NamaPengisi,
+                CreatedAt = DateTime.Now
+            };
+            SavedKind = p.SubmissionKind;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            Logger.LogException("BrktFormRepository.SaveSubmission", ex);
+            return false;
+        }
+    }
+
+    /// <summary>Submission kind ("form"/"cancel") of the last successful SaveSubmission.</summary>
+    public static string SavedKind { get; private set; } = "form";
+
     private static string Str(NpgsqlDataReader r, int i) =>
         r.IsDBNull(i) ? string.Empty : Convert.ToString(r.GetValue(i)) ?? string.Empty;
 }

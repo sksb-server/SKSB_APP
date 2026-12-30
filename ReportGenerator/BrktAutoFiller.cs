@@ -76,7 +76,11 @@ public static class BrktAutoFiller
         }
         if (chosen == null) return;
 
-        var record = chosen;
+        FillRecordWithPrompt(chosen);
+    }
+
+    public static void FillRecordWithPrompt(BrktFormRecord record)
+    {
         ExcelAsyncUtil.QueueAsMacro(() =>
         {
             try
