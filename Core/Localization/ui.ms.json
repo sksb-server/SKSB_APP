@@ -21,6 +21,13 @@
   "module.claim.desc": "Tuntutan tunai runcit dengan import resit AI & segerak PV SQL Accounting, serta bayaran mingguan",
   "module.inventory.name": "Pengurus Inventori",
   "module.inventory.desc": "Item, lokasi, lejar stok, alatan dijejak individu & kos penggunaan jentera",
+  "module.finance.name": "Pengurus Kewangan (Pratonton)",
+  "module.finance.desc": "Pratonton operasi harian: Ringkasan, Buku Tunai, Invois (AR), Bil (AP) & Penyesuaian Bank",
+  "module.ledger.name": "Pengurus Lejar (Pratonton)",
+  "module.ledger.desc": "Pratonton GL & pematuhan: Ringkasan, Catatan Jurnal, Carta Akaun, Laporan & Tempoh",
+  "portal.preview.title": "Akan Datang — {0}",
+  "portal.preview.finance.body": "Pengurus Kewangan ialah modul operasi harian yang akan datang.\n\nLembaran: Ringkasan, Buku Tunai, Invois (AR), Bil (AP), Penyesuaian Bank (tersembunyi: Lookups, Data).\n\nDirancang sebelum peralihan perakaunan pada 2027-04-01. Buat masa ini, penyegerakan baucar harian masih melalui SQL Accounting & Pengurus Tuntutan.",
+  "portal.preview.ledger.body": "Pengurus Lejar ialah modul lejar am & pematuhan yang akan datang.\n\nLembaran: Ringkasan, Catatan Jurnal, Carta Akaun, Laporan, Tetapan & Tempoh (tersembunyi: Lookups, Data).\n\nDirancang sebelum peralihan perakaunan pada 2027-04-01. Buat masa ini, buku berkanun masih dijalankan dalam SQL Accounting.",
 
   "portal.title": "Portal Operasi SKSB - v{0}",
   "portal.titleDebug": "Portal Operasi SKSB (Debug) - v{0}",
