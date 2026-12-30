@@ -55,7 +55,6 @@ public static partial class ServerDispatcher
     private static bool IsValidVehicle(VehicleRecord v) => !string.IsNullOrWhiteSpace(v.VehiclePlate);
     private static bool IsValidVehicleChild(VehicleChildRecord c) => !string.IsNullOrWhiteSpace(c.VehiclePlate);
     private static bool IsValidWorkshop(Workshop w) => !string.IsNullOrWhiteSpace(w.WorkshopName);
-    private static bool IsValidInsuranceCompany(InsuranceCompanyRecord c) => !string.IsNullOrWhiteSpace(c.InsuranceCompany);
     private static bool IsValidFuelCard(FuelCardRecord c) => !string.IsNullOrWhiteSpace(c.FuelCardNumber);
 
     // -------------------------------------------------------------------------
@@ -79,7 +78,7 @@ public static partial class ServerDispatcher
     {
         "vehicle_master", "vehicle_maintenance", "vehicle_services", "vehicle_road_taxes", "vehicle_inspections", "vehicle_permits",
         "vehicle_insurances", "vehicle_insurance_claims", "vehicle_odometers",
-        "vehicle_workshops", "vehicle_insurance_companies", "vehicle_fuel_cards"
+        "vehicle_workshops", "vehicle_fuel_cards"
     };
 
     /// <summary>
@@ -406,16 +405,6 @@ ALTER TABLE vehicle_insurance_claims ADD COLUMN IF NOT EXISTS project_code VARCH
         ExpectedUpdatedAt = ToConcurrencyToken(expectedUpdatedAt)
     };
 
-    private static object ToInsuranceCompanyParams(InsuranceCompanyRecord c, DateTime? expectedUpdatedAt = null) => new
-    {
-        InsuranceCompany = (c.InsuranceCompany ?? string.Empty).Trim(),
-        CompanyContactNumber = c.CompanyContactNumber ?? string.Empty,
-        CompanyAddress = c.CompanyAddress ?? string.Empty,
-        InsuranceAgent = c.InsuranceAgent ?? string.Empty,
-        AgentContactNumber = c.AgentContactNumber ?? string.Empty,
-        ExpectedUpdatedAt = ToConcurrencyToken(expectedUpdatedAt)
-    };
-
     private static object ToFuelCardParams(FuelCardRecord c, DateTime? expectedUpdatedAt = null) => new
     {
         FuelCardNumber = (c.FuelCardNumber ?? string.Empty).Trim(),
@@ -568,10 +557,6 @@ WHERE vehicle_plate = @VehiclePlate
         "vehicle_workshops", "workshop_id", "vehicle_workshops_workshop_id_seq",
         "workshop_name", "workshop_address", "workshop_owner", "primary_contact", "secondary_contact");
 
-    private static readonly VehicleTableSql InsuranceCompanySql = BuildVehicleTableSql(
-        "vehicle_insurance_companies", "insurance_company", null,
-        "company_contact_number", "company_address", "insurance_agent", "agent_contact_number");
-
     private static readonly VehicleTableSql FuelCardSql = BuildVehicleTableSql(
         "vehicle_fuel_cards", "fuel_card_number", null,
         "fuel_company_name", "card_owner_id", "card_owner_name", "vehicle_plate", "password");
@@ -684,15 +669,6 @@ WHERE vehicle_plate = @VehiclePlate
         IsValid = IsValidWorkshop, Key = w => w.WorkshopID, ToParams = ToWorkshopParams,
         Describe = w => (w.WorkshopName ?? string.Empty).Trim(),
         Diff = ConflictDiff.ForWorkshop
-    };
-
-    private static readonly VehicleTableSpec<InsuranceCompanyRecord> InsuranceCompanySpec = new()
-    {
-        DbTable = "vehicle_insurance_companies", KeyColumn = "insurance_company", Label = "Insurance Company",
-        ExcelTable = "InsuranceCompaniesTable", KeyHeader = "Insurance Company", Sql = InsuranceCompanySql,
-        IsValid = IsValidInsuranceCompany, Key = c => (c.InsuranceCompany ?? string.Empty).Trim(), ToParams = ToInsuranceCompanyParams,
-        Describe = _ => string.Empty,
-        Diff = ConflictDiff.ForInsuranceCompany
     };
 
     private static readonly VehicleTableSpec<FuelCardRecord> FuelCardSpec = new()
@@ -919,7 +895,7 @@ WHERE COALESCE(project_code, '') = '' OR updated_at >= CURRENT_TIMESTAMP;", tran
             // a. Lookup + auxiliary directories (fuel companies before fuel cards).
             InsertFuelCompanies(conn, trans, fuelCompanies);
             ApplyVehicleTableDelta(conn, trans, WorkshopSpec, delta.Workshops, forceOverwrite, conflicts);
-            ApplyVehicleTableDelta(conn, trans, InsuranceCompanySpec, delta.InsuranceCompanies, forceOverwrite, conflicts);
+            // Insurance companies are owned by CompanyManager via company_master (category = 'Insurance').
             ApplyVehicleTableDelta(conn, trans, FuelCardSpec, delta.FuelCards, forceOverwrite, conflicts);
 
             // b. vehicle_master, then its child tables.
@@ -2853,20 +2829,6 @@ WHERE {idCol} = @Id;", new { FileId = fileId, Id = rowId }, trans);
             AddText(diffs, "Workshop Owner", Text(row, "workshop_owner"), local.WorkshopOwner);
             AddText(diffs, "Workshop Primary Contact", Text(row, "primary_contact"), local.PrimaryContact);
             AddText(diffs, "Workshop Secondary Contact", Text(row, "secondary_contact"), local.SecondaryContact);
-            return diffs;
-        }
-
-        public static List<FieldConflict> ForInsuranceCompany(System.Data.IDbConnection conn, System.Data.IDbTransaction trans, InsuranceCompanyRecord local)
-        {
-            var diffs = new List<FieldConflict>();
-            var row = QueryRow(conn, trans, "SELECT * FROM vehicle_insurance_companies WHERE insurance_company = @Key;",
-                new { Key = (local.InsuranceCompany ?? string.Empty).Trim() });
-            if (row == null) return diffs;
-
-            AddText(diffs, "Company Contact Number", Text(row, "company_contact_number"), local.CompanyContactNumber);
-            AddText(diffs, "Company Address", Text(row, "company_address"), local.CompanyAddress);
-            AddText(diffs, "Insurance Agent", Text(row, "insurance_agent"), local.InsuranceAgent);
-            AddText(diffs, "Agent Contact Number", Text(row, "agent_contact_number"), local.AgentContactNumber);
             return diffs;
         }
 

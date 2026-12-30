@@ -487,15 +487,7 @@ internal static class ServerSyncCommands
             RefreshChild("vehicle_insurance_claims", "claim_id", InsuranceClaimBaseline, MapInsuranceClaimRow, c => c.ClaimID, InsuranceClaimFingerprint);
             RefreshChild("vehicle_odometers", "odometer_id", OdometerBaseline, MapOdometerRow, o => o.OdometerID, OdometerFingerprint, OdometerCoreFingerprint);
 
-            string[] insurers = RowDelta.ConflictKeysFor(conflicts, "vehicle_insurance_companies");
-            if (insurers.Length > 0)
-            {
-                foreach (var c in db.Query<InsuranceCompanyRecord>(SqlSelectInsuranceCompanies + " AND legal_company_name = ANY(@Keys);", new { Keys = insurers }))
-                {
-                    InsuranceCompanyBaseline.UpsertEntry(RowDelta.Norm(c.InsuranceCompany), InsuranceCompanyFingerprint(c), c.ServerUpdatedAt);
-                    refreshed++;
-                }
-            }
+            // Insurance companies are read-only here (sourced from company_master); no conflict refresh needed.
 
             string[] cards = RowDelta.ConflictKeysFor(conflicts, "vehicle_fuel_cards");
             if (cards.Length > 0)
