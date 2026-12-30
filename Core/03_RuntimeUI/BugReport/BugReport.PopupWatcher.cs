@@ -188,7 +188,7 @@ internal static class ExcelPopupWatcher
         "Paste Special", "Insert", "Delete", "Sort", "Filter", "Create Table", "Name Manager", "Data Validation",
         "Protect Sheet", "Unprotect Sheet", "Excel Options", "Options", "Publish", "Export", "About Microsoft Excel",
         "Font", "Color", "Browse", "Select", "Choose", "Report a Bug", "How to Use ", "Invalid date",
-        "Formula Cell", "Locked Calculated Column", "Read-Only Column"
+        "Formula Cell", "Locked Calculated Column", "Read-Only Column", "Add-ins", "COM Add-ins"
     };
 
     private static readonly string[] IgnoredBodyPhrases =
