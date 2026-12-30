@@ -852,8 +852,7 @@ public sealed class BugReportInboxDialog : Form
         string confirmText = $"Run auto-debugger on #{src.BugId} on sksb-server?\n\nThis may take 1-2 minutes if Claude drafts a fix branch.";
         if (isReeval && src.AutoFixStatus == BugReportAutoFixStatus.Drafted && BugReportGitFixHelper.IsValidBranch(src.FixBranch))
         {
-            confirmText += "\n\nNote: An existing fix branch is still on origin (" + src.FixBranch
-                + "). The server watcher skips bugs while that branch exists — reject/delete it first if you want a fresh branch.";
+            confirmText += "\n\nNote: This will force-update the existing fix branch on origin (" + src.FixBranch + ").";
         }
         var answer = MessageBox.Show(this, confirmText,
             actionTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button1);
@@ -866,7 +865,7 @@ public sealed class BugReportInboxDialog : Form
         _btnEvaluate.Text = isReeval ? "Re-evaluating..." : "Evaluating...";
         try
         {
-            (ok, message) = await Task.Run(() => BugReportGitFixHelper.EvaluateBugAsync(reselect));
+            (ok, message) = await Task.Run(() => BugReportGitFixHelper.EvaluateBugAsync(reselect, force: isReeval));
         }
         catch (Exception ex)
         {

@@ -163,7 +163,7 @@ internal static class BugReportGitFixHelper
     private static readonly TimeSpan EvaluateTimeout = TimeSpan.FromMinutes(5);
 
     /// <summary>Runs the server-side auto-debugger for a single bug over ssh (args via ArgumentList, no shell interpolation).</summary>
-    public static async Task<(bool Ok, string Message)> EvaluateBugAsync(long bugId)
+    public static async Task<(bool Ok, string Message)> EvaluateBugAsync(long bugId, bool force = false)
     {
         if (bugId <= 0) return (false, "Invalid bug id.");
 
@@ -181,7 +181,7 @@ internal static class BugReportGitFixHelper
         psi.ArgumentList.Add("-o");
         psi.ArgumentList.Add("ConnectTimeout=10");
         psi.ArgumentList.Add("sksb-server");
-        psi.ArgumentList.Add($"python3 /opt/sksb-bug-watcher/watcher.py --bug-id {bugId}");
+        psi.ArgumentList.Add($"python3 /opt/sksb-bug-watcher/watcher.py --bug-id {bugId}{(force ? " --force" : "")}");
 
         try
         {
