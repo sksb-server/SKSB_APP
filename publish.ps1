@@ -145,7 +145,7 @@ if (Test-Path $LocalizationSource) {
 
 # 6. Collect AddIns strictly from each project's Release output (never Debug/obj)
 $RequiredAddInProjects = @("Core", "StaffManager", "VehicleManager", "CompanyManager", "ReportGenerator")
-$OptionalAddInProjects = @("ProjectManager", "ScheduleManager", "ClaimManager", "InventoryManager")
+$OptionalAddInProjects = @("ProjectManager", "ScheduleManager", "ClaimManager", "InventoryManager", "FinanceManager", "LedgerManager")
 foreach ($proj in ($RequiredAddInProjects + $OptionalAddInProjects)) {
     if ($SkippedModules -contains $proj) { continue }
     $rel = Join-Path $ScriptDir "$proj\bin\Release\net8.0-windows"

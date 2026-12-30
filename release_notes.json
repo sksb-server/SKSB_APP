@@ -1,6 +1,15 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.7.7",
+        "date":  "2026-12-30",
+        "notes":  [
+                      "Added Finance Manager and Ledger Manager preview cards in Portal (read-only UI preview)",
+                      "Added Finance and Ledger Excel workbook templates for future cutover familiarity",
+                      "Added foundational accounting ledger backend (inactive; SQL Accounting remains active)"
+                  ]
+    },
+    {
         "version":  "1.7.6",
         "date":  "2026-12-30",
         "notes":  [
