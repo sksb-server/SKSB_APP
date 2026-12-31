@@ -1,6 +1,14 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.7.12",
+        "date":  "2026-12-31",
+        "notes":  [
+                      "Fixed Schedule Manager showing all worker names as invalid due to a schema startup error (#252).",
+                      "Made project schema initialization safe when dependent database views exist."
+                  ]
+    },
+    {
         "version":  "1.7.11",
         "date":  "2026-12-31",
         "notes":  [
@@ -525,14 +533,6 @@
                       "Portal now updates the launcher automatically and shows all missed update notes.",
                       "Schedule Board now displays clear \u0027No Start Time\u0027 / \u0027No End Time\u0027 labels when times are blank.",
                       "Added automatic office network switching for the server, ERP, and thumbprint terminal, plus updated templates."
-                  ]
-    },
-    {
-        "version":  "1.2.0",
-        "date":  "2026-11-27",
-        "notes":  [
-                      "Added a NEW version badge beside the version number in Portal when updated.",
-                      "Hover over the NEW badge to view the latest update details."
                   ]
     }
 ]
