@@ -4,10 +4,10 @@ public enum PayrollPayCategory { Earning, Deduction, Statutory, Adjustment }
 
 public enum PayrollResidencyGroup { LocalUnder60, Local60Plus, Foreign }
 
-public sealed record PayCodeRule(string PayCode, PayrollPayCategory Category, bool IsEpfApplicable, bool IsSocsoApplicable, bool IsEisApplicable, bool IsPcbApplicable, bool IsHrdfApplicable = true);
+public sealed record PayCodeRule(string PayCode, PayrollPayCategory Category, bool IsEpfApplicable, bool IsSocsoApplicable, bool IsEisApplicable, bool IsPcbApplicable, bool IsHrdfApplicable = true, bool IsAdditionalRemuneration = false);
 
 /// <summary>Amount is always positive; Category determines the sign.</summary>
-public sealed record PayrollLineInput(string PayCode, decimal Amount, string Description = "", bool? EpfOverride = null, bool? SocsoOverride = null, bool? EisOverride = null, bool? PcbOverride = null);
+public sealed record PayrollLineInput(string PayCode, decimal Amount, string Description = "", bool? EpfOverride = null, bool? SocsoOverride = null, bool? EisOverride = null, bool? PcbOverride = null, bool? IsAdditionalRemunerationOverride = null);
 
 public sealed record StaffTaxProfile(string MaritalStatus = "Single", bool SpouseWorking = false, int ChildrenUnder18 = 0, int ChildrenHigherEd = 0, int ChildrenDisabled = 0, bool IsDisabledSelf = false, bool IsDisabledSpouse = false, decimal ZakatMonthly = 0m, decimal AdditionalReliefsAnnual = 0m);
 
@@ -16,7 +16,7 @@ public sealed record PcbYtdContext(int PayMonth = 1, decimal YtdTaxableGross = 0
 public sealed record PcbCalculationBreakdown(decimal PcbMonthly, decimal YtdTaxable, decimal ProjectedAnnual, decimal TotalReliefs, decimal EpfReliefUsed, decimal ChargeableIncome, decimal AnnualTaxBeforeRebate, decimal ZakatRebate, decimal YtdPcbPaid, int RemainingMonths);
 
 public sealed record PayrollEmployeeInput(long StaffId, string Name, bool IsForeign, int AgeYears, decimal? EpfEmployeeRateOverride = null, bool IsMarriedSpouseNotWorking = false, int QualifyingChildren = 0, decimal? MonthlyPcbOverride = null,
-    StaffTaxProfile? TaxProfile = null, PcbYtdContext? YtdContext = null);
+    StaffTaxProfile? TaxProfile = null, PcbYtdContext? YtdContext = null, bool IsTaxNonResident = false);
 
 public sealed record EpfRuleConfig(decimal EeRate, decimal ErRateLow, decimal ErRateHigh, decimal HighThreshold = 5000m, decimal MinWage = 10m, decimal BracketStepLow = 20m, decimal BracketStepHigh = 100m);
 
@@ -28,7 +28,7 @@ public sealed record HrdfRuleConfig(decimal ErRate = 0.01m, bool Exempt = false)
 
 public sealed record PcbBracket(decimal UpperLimit, decimal MarginalRate);
 
-public sealed record PcbRuleConfig(decimal PersonalRelief, decimal EpfReliefCap, decimal SpouseRelief, decimal ChildRelief, decimal RebateThreshold, decimal RebateAmount, IReadOnlyList<PcbBracket> Brackets);
+public sealed record PcbRuleConfig(decimal PersonalRelief, decimal EpfReliefCap, decimal SpouseRelief, decimal ChildRelief, decimal RebateThreshold, decimal RebateAmount, IReadOnlyList<PcbBracket> Brackets, decimal NonResidentFlatRate = 0.30m);
 
 public sealed record PayrollCalculationResult(
     long StaffId, PayrollResidencyGroup ResidencyGroup,

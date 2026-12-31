@@ -16,7 +16,7 @@ public sealed record PayrollShadowRunSummary(long RunId, string Company, int Pay
 /// <summary>Phase 3: generates non-authoritative shadow payroll runs from live attendance/leave/salary data.</summary>
 public sealed class PayrollShadowRunService(PostgreSqlService db)
 {
-    private sealed class PayCodeRow { public string PayCode { get; set; } = ""; public string? Category { get; set; } public bool IsEpfApplicable { get; set; } public bool IsSocsoApplicable { get; set; } public bool IsEisApplicable { get; set; } public bool IsPcbApplicable { get; set; } public bool? IsHrdfApplicable { get; set; } }
+    private sealed class PayCodeRow { public string PayCode { get; set; } = ""; public string? Category { get; set; } public bool IsEpfApplicable { get; set; } public bool IsSocsoApplicable { get; set; } public bool IsEisApplicable { get; set; } public bool IsPcbApplicable { get; set; } public bool? IsHrdfApplicable { get; set; } public bool? IsAdditionalRemuneration { get; set; } }
     private sealed class ConfigRow { public string Scheme { get; set; } = ""; public string? ResidencyGroup { get; set; } public string? Params { get; set; } }
     private sealed class StaffRow { public long StaffId { get; set; } public string? StaffName { get; set; } public string? Nric { get; set; } public string? Nationality { get; set; } public string? BankName { get; set; } public string? BankAccount { get; set; } public long EmploymentId { get; set; } public DateTime EffectiveFrom { get; set; } public DateTime? EffectiveTo { get; set; } public DateTime? JoinDate { get; set; } public DateTime? ResignDate { get; set; } public decimal? EpfEeRateOverride { get; set; } public bool IsNomineeSpell { get; set; } public bool SkipAttendanceSync { get; set; } public long? PayeeStaffId { get; set; } public string? PayeeNameOverride { get; set; } public string? PayeeNricOverride { get; set; } public string? EffectiveBankName { get; set; } public string? EffectiveBankAccount { get; set; } }
     private sealed class SalaryRow { public long StaffId { get; set; } public long? EmploymentId { get; set; } public string? SalaryBasis { get; set; } public decimal SalaryRate { get; set; } }
@@ -27,7 +27,7 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
     private sealed class AdjustmentRow { public long AdjustmentId { get; set; } public long StaffId { get; set; } public long? EmploymentId { get; set; } public string PayCode { get; set; } = ""; public string? Description { get; set; } public decimal Units { get; set; } public decimal Rate { get; set; } public decimal Amount { get; set; } public long? SourceClaimId { get; set; } public long? SourceFileId { get; set; } }
     private sealed class ClaimLinkRow { public long ClaimId { get; set; } public long StaffId { get; set; } public string PayrollPayCode { get; set; } = ""; public string? Description { get; set; } public decimal Amount { get; set; } public long? ReceiptFileId { get; set; } public DateTime? ClaimDate { get; set; } }
 
-    private sealed class TaxProfileRow { public long StaffId { get; set; } public string? MaritalStatus { get; set; } public bool SpouseWorking { get; set; } public int ChildrenUnder18 { get; set; } public int ChildrenHigherEd { get; set; } public int ChildrenDisabled { get; set; } public bool IsDisabledSelf { get; set; } public bool IsDisabledSpouse { get; set; } public decimal ZakatMonthly { get; set; } public string? AdditionalReliefsJson { get; set; } }
+    private sealed class TaxProfileRow { public long StaffId { get; set; } public string? MaritalStatus { get; set; } public bool SpouseWorking { get; set; } public int ChildrenUnder18 { get; set; } public int ChildrenHigherEd { get; set; } public int ChildrenDisabled { get; set; } public bool IsDisabledSelf { get; set; } public bool IsDisabledSpouse { get; set; } public decimal ZakatMonthly { get; set; } public string? AdditionalReliefsJson { get; set; } public bool IsTaxNonResident { get; set; } }
     private sealed class YtdRow { public long StaffId { get; set; } public decimal YtdGross { get; set; } public decimal YtdEpf { get; set; } public decimal YtdPcb { get; set; } public decimal YtdZakat { get; set; } public decimal YtdBik { get; set; } public int MonthsProcessed { get; set; } }
 
     private sealed record LineOut(string PayCode, string Description, decimal Units, decimal Rate, decimal Amount, string SourceRef = "SHADOW_GEN", long? SourceFileId = null);
@@ -44,11 +44,13 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
 
         // ---- Reference data ----
         bool hasPayCodeHrdf = HasColumn("payroll_pay_codes", "is_hrdf_applicable");
-        var payCodes = db.Query<PayCodeRow>($"SELECT pay_code, category, is_epf_applicable, is_socso_applicable, is_eis_applicable, is_pcb_applicable{(hasPayCodeHrdf ? ", is_hrdf_applicable" : "")} FROM payroll_pay_codes WHERE is_active = TRUE")
+        bool hasPayCodeAddRem = HasColumn("payroll_pay_codes", "is_additional_remuneration");
+        var payCodes = db.Query<PayCodeRow>($"SELECT pay_code, category, is_epf_applicable, is_socso_applicable, is_eis_applicable, is_pcb_applicable{(hasPayCodeHrdf ? ", is_hrdf_applicable" : "")}{(hasPayCodeAddRem ? ", COALESCE(is_additional_remuneration, FALSE) AS is_additional_remuneration" : "")} FROM payroll_pay_codes WHERE is_active = TRUE")
             .ToDictionary(r => r.PayCode, r => new PayCodeRule(r.PayCode,
                 Enum.TryParse<PayrollPayCategory>(r.Category, true, out var cat) ? cat : PayrollPayCategory.Earning,
                 r.IsEpfApplicable, r.IsSocsoApplicable, r.IsEisApplicable, r.IsPcbApplicable,
-                hasPayCodeHrdf ? (r.IsHrdfApplicable ?? false) : PayrollStatutoryEngine.GetDefaultPayCodeRule(r.PayCode)?.IsHrdfApplicable ?? false), StringComparer.OrdinalIgnoreCase);
+                hasPayCodeHrdf ? (r.IsHrdfApplicable ?? false) : PayrollStatutoryEngine.GetDefaultPayCodeRule(r.PayCode)?.IsHrdfApplicable ?? false,
+                hasPayCodeAddRem ? (r.IsAdditionalRemuneration ?? false) : PayrollStatutoryEngine.GetDefaultPayCodeRule(r.PayCode)?.IsAdditionalRemuneration ?? false), StringComparer.OrdinalIgnoreCase);
         IReadOnlyDictionary<string, PayCodeRule> rules = payCodes.Count > 0 ? payCodes : PayrollStatutoryEngine.DefaultPayCodeRules;
         if (payCodes.Count == 0) warnings.Add("No active payroll_pay_codes found; using engine defaults.");
 
@@ -223,10 +225,12 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
         // ---- Cumulative YTD PCB inputs (guarded; legacy flat estimate when no supporting tables/history exist) ----
         var staffIds = staff.Select(x => x.StaffId).ToArray();
         var taxProfiles = new Dictionary<long, StaffTaxProfile>();
+        var nonResidentIds = new HashSet<long>();
         if (HasTable("staff_tax_profiles") && staffIds.Length > 0)
         {
-            foreach (var r in db.Query<TaxProfileRow>(@"SELECT staff_id, marital_status, spouse_working, children_under_18, children_higher_ed, children_disabled,
-                    is_disabled_self, is_disabled_spouse, zakat_monthly, additional_reliefs_json::text AS additional_reliefs_json
+            var nonResSel = HasColumn("staff_tax_profiles", "is_tax_non_resident") ? "COALESCE(is_tax_non_resident, FALSE) AS is_tax_non_resident" : "FALSE AS is_tax_non_resident";
+            foreach (var r in db.Query<TaxProfileRow>($@"SELECT staff_id, marital_status, spouse_working, children_under_18, children_higher_ed, children_disabled,
+                    is_disabled_self, is_disabled_spouse, zakat_monthly, additional_reliefs_json::text AS additional_reliefs_json, {nonResSel}
                 FROM staff_tax_profiles WHERE staff_id = ANY(@Ids)", new { Ids = staffIds }))
             {
                 decimal extra = 0m;
@@ -241,6 +245,7 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
                     catch (JsonException) { }
                 taxProfiles[r.StaffId] = new StaffTaxProfile(string.IsNullOrWhiteSpace(r.MaritalStatus) ? "Single" : r.MaritalStatus!, r.SpouseWorking, r.ChildrenUnder18, r.ChildrenHigherEd,
                     r.ChildrenDisabled, r.IsDisabledSelf, r.IsDisabledSpouse, r.ZakatMonthly, extra);
+                if (r.IsTaxNonResident) nonResidentIds.Add(r.StaffId);
             }
         }
 
@@ -382,7 +387,7 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
                 ytdByStaff.TryGetValue(s.StaffId, out var y);
                 ytdCtx = new PcbYtdContext(request.PayMonth, y?.YtdGross ?? 0m, y?.YtdEpf ?? 0m, y?.YtdPcb ?? 0m, y?.YtdZakat ?? 0m, y?.YtdBik ?? 0m, y?.MonthsProcessed ?? 0);
             }
-            var emp = new PayrollEmployeeInput(s.StaffId, name, foreign, age ?? 30, EpfEmployeeRateOverride: s.EpfEeRateOverride, TaxProfile: taxProfile, YtdContext: ytdCtx);
+            var emp = new PayrollEmployeeInput(s.StaffId, name, foreign, age ?? 30, EpfEmployeeRateOverride: s.EpfEeRateOverride, TaxProfile: taxProfile, YtdContext: ytdCtx, IsTaxNonResident: nonResidentIds.Contains(s.StaffId));
             var group = PayrollStatutoryEngine.ResolveResidencyGroup(foreign, emp.AgeYears);
             var calc = PayrollStatutoryEngine.Calculate(emp, lines.Select(l => new PayrollLineInput(l.PayCode, l.Amount, l.Description)).ToList(), rules,
                 BuildEpf(configs, group), BuildSocso(configs, group), BuildEis(configs, group), BuildPcb(configs, group),
@@ -627,7 +632,13 @@ public sealed class PayrollShadowRunService(PostgreSqlService db)
             foreach (var b in arr.EnumerateArray())
                 if (b.ValueKind == JsonValueKind.Array && b.GetArrayLength() >= 2 && b[0].TryGetDecimal(out var up) && b[1].TryGetDecimal(out var rt))
                     bands.Add(new PcbBracket(up, rt));
+        decimal flatRate = 0.30m;
+        var nrRow = cfg.FirstOrDefault(c => string.Equals(c.Scheme, "PCB", StringComparison.OrdinalIgnoreCase) && string.Equals(c.ResidencyGroup, "NON_RESIDENT", StringComparison.OrdinalIgnoreCase));
+        if (nrRow != null && !string.IsNullOrWhiteSpace(nrRow.Params))
+        {
+            try { flatRate = Dec(JsonDocument.Parse(nrRow.Params).RootElement, "flat_rate", 0.30m); } catch (JsonException) { }
+        }
         return new(Dec(e, "personal_relief", d.PersonalRelief), Dec(e, "epf_relief_cap", d.EpfReliefCap), Dec(e, "spouse_relief", d.SpouseRelief), Dec(e, "child_relief", d.ChildRelief),
-            Dec(e, "rebate_threshold", d.RebateThreshold), Dec(e, "rebate_amount", d.RebateAmount), bands.Count > 0 ? bands : d.Brackets);
+            Dec(e, "rebate_threshold", d.RebateThreshold), Dec(e, "rebate_amount", d.RebateAmount), bands.Count > 0 ? bands : d.Brackets, flatRate);
     }
 }
