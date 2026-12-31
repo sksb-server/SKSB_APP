@@ -157,31 +157,31 @@ public sealed class BrktFormPickerDialog : Form
         // Footer
         var footer = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 6, RowCount = 1,
+            Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 5, RowCount = 1,
             Margin = new Padding(0, S(10), 0, 0)
         };
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));      // Copy
-        footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));      // Export BRKT
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));      // Export Penyata
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f)); // spacer
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));      // Cancel
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));      // Fill
         _btnCopy = MakeButton("Copy Details", false);
         _btnCopy.Click += (_, _) => CopyDetails();
+        // Archived: Export BRKT Form button hidden from UI (BRKT form is included inside Export Penyata).
         _btnExport = MakeButton("Export BRKT Form", false);
-        _btnExport.Margin = new Padding(S(8), 0, 0, 0);
+        _btnExport.Visible = false;
         _btnExport.Click += (_, _) => ExportSelectedForm();
         _btnExportPenyata = MakeButton("Export Penyata", false);
+        _btnExportPenyata.Margin = new Padding(S(8), 0, 0, 0);
         _btnExportPenyata.Click += (_, _) => ExportSelectedPenyata();
         _btnCancel = MakeButton("Cancel", false);
         _btnCancel.DialogResult = DialogResult.Cancel;
         _btnFill = MakeButton("Fill Active Sheet", true);
         _btnFill.Click += (_, _) => ConfirmAndAccept(CurrentRecord());
         footer.Controls.Add(_btnCopy, 0, 0);
-        footer.Controls.Add(_btnExport, 1, 0);
-        footer.Controls.Add(_btnExportPenyata, 2, 0);
-        footer.Controls.Add(_btnCancel, 4, 0);
-        footer.Controls.Add(_btnFill, 5, 0);
+        footer.Controls.Add(_btnExportPenyata, 1, 0);
+        footer.Controls.Add(_btnCancel, 3, 0);
+        footer.Controls.Add(_btnFill, 4, 0);
         root.Controls.Add(footer, 0, 2);
 
         Controls.Add(root);
