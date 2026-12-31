@@ -19,13 +19,27 @@ public static partial class ServerDispatcher
     internal const int ClaimSchemaVersion = 1;
     internal const string StaffSchemaKey = "staff";
     internal const int StaffSchemaVersion = 1;
+    internal const string ScheduleSchemaKey = "schedule";
+    internal const int ScheduleSchemaVersion = 1;
+    internal const string InventorySchemaKey = "inventory";
+    internal const int InventorySchemaVersion = 1;
+    internal const string PayrollLifecycleSchemaKey = "payroll_lifecycle";
+    internal const int PayrollLifecycleSchemaVersion = 1;
+    internal const string AuthSchemaKey = "auth";
+    internal const int AuthSchemaVersion = 1;
+    internal const string NotificationsSchemaKey = "notifications";
+    internal const int NotificationsSchemaVersion = 1;
+    internal const string ProvenanceSchemaKey = "provenance";
+    internal const int ProvenanceSchemaVersion = 1;
+    internal const string ProgressSchemaKey = "progress";
+    internal const int ProgressSchemaVersion = 1;
 
     /// <summary>
     /// True when <c>schema_versions</c> already records <paramref name="key"/> at <paramref name="version"/> or newer, so the
     /// idempotent DDL can be skipped (SELECT-only on a normal load). Probes <c>information_schema</c> first so a missing
     /// table never raises an error that would abort the surrounding Postgres transaction.
     /// </summary>
-    private static bool IsSchemaAtVersion(IDbConnection conn, IDbTransaction? trans, string key, int version)
+    internal static bool IsSchemaAtVersion(IDbConnection conn, IDbTransaction? trans, string key, int version)
     {
         bool tableExists = conn.ExecuteScalar<bool>(
             "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = 'schema_versions');",
@@ -37,7 +51,7 @@ public static partial class ServerDispatcher
     }
 
     /// <summary>Records <paramref name="key"/> at <paramref name="version"/>; never downgrades a newer version written by a newer client.</summary>
-    private static void RecordSchemaVersion(IDbConnection conn, IDbTransaction trans, string key, int version)
+    internal static void RecordSchemaVersion(IDbConnection conn, IDbTransaction trans, string key, int version)
     {
         conn.Execute("SELECT pg_advisory_xact_lock(hashtext(current_schema() || '.schema_versions'));", transaction: trans);
         conn.Execute(

@@ -30,9 +30,11 @@ public static partial class ServerDispatcher
 
             Db.ExecuteInTransaction((conn, trans) =>
             {
+                if (IsSchemaAtVersion(conn, trans, ScheduleSchemaKey, ScheduleSchemaVersion)) return;
                 conn.Execute(ddl, transaction: trans);
                 conn.Execute(SqlPayrollCalendarSchema, transaction: trans);
                 EnsureStandingDutyProjects(conn, trans);
+                RecordSchemaVersion(conn, trans, ScheduleSchemaKey, ScheduleSchemaVersion);
             });
             _scheduleSchemaEnsured = true;
         }

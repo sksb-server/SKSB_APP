@@ -93,9 +93,15 @@ END $$;";
         {
             if (_schemaEnsured) return;
             using var conn = OpenConnection();
+            if (ServerDispatcher.IsSchemaAtVersion(conn, null, ServerDispatcher.ProvenanceSchemaKey, ServerDispatcher.ProvenanceSchemaVersion))
+            {
+                _schemaEnsured = true;
+                return;
+            }
             using var trans = conn.BeginTransaction();
             conn.Execute("SELECT pg_advisory_xact_lock(hashtext(@k))", new { k = $"sksb_provenance_schema_{Schema}" }, trans);
             conn.Execute(BuildSchemaSql(), transaction: trans);
+            ServerDispatcher.RecordSchemaVersion(conn, trans, ServerDispatcher.ProvenanceSchemaKey, ServerDispatcher.ProvenanceSchemaVersion);
             trans.Commit();
             _schemaEnsured = true;
         }
