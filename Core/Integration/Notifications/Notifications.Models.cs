@@ -38,6 +38,7 @@ public static class NotificationActions
     public const string OpenBugInbox = "open_bug_inbox";
     public const string OpenOfficeManager = "open_office_manager";
     public const string OpenDictionary = "open_dictionary";
+    public const string UpdateOraclePassword = "update_oracle_password";
 }
 
 public sealed class UserNotification

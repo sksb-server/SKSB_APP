@@ -2157,6 +2157,14 @@ public class PortalForm : Form
 
     private void HandleNotificationActivate(UserNotification item)
     {
+        if (item.ActionType == NotificationActions.UpdateOraclePassword)
+        {
+            // Not dismissed upfront: the server resolves it once the password is saved.
+            using var dlg = new OraclePasswordDialog(item.ActionPayload);
+            if (dlg.ShowDialog(this) == DialogResult.OK)
+                RefreshNotificationsInBackground();
+            return;
+        }
         if (!item.IsSticky) DismissNotification(item);
         if (item.ActionType == NotificationActions.OpenManager)
         {

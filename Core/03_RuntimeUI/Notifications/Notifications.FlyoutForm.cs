@@ -481,6 +481,7 @@ public sealed class NotificationFlyoutForm : Form
             NotificationActions.OpenBugInbox => "Open Bug Inbox →",
             NotificationActions.OpenOfficeManager => "Open Office Manager →",
             NotificationActions.OpenDictionary => "Open Dictionary →",
+            NotificationActions.UpdateOraclePassword => "Update Oracle Password →",
             _ => null
         };
         if (hintText != null)
