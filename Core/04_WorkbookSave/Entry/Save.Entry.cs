@@ -507,6 +507,25 @@ public static class SaveEntry
         }
     }
 
+    /// <summary>
+    /// True when the workbook has already been saved and has no pending local edits/drafts
+    /// (and no unuploaded offline snapshot while online). Fail-safe: false on uncertainty.
+    /// </summary>
+    private static bool IsCleanSavedWorkbook<T>(SaveContract<T> contract, object wbObj, bool wasSavedBeforeValidate)
+    {
+        try
+        {
+            if (!wasSavedBeforeValidate) return false;
+            if (WorkbookDraft.HasDraft<T>()) return false;
+            if (ServerEnvironment.IsOnline && OfflineSnapshot.HasPendingSnapshot<T>()) return false;
+            return !HasLocalEditsForUpdate(contract, wbObj);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     /// <summary>Uses the module's concurrency-aware save when wired, else the plain <see cref="SaveContract{T}.SaveToServer"/>.</summary>
     private static (bool Success, string ErrorMessage, IReadOnlyList<ConcurrencyConflict>? Conflicts) CommitToServer<T>(
         SaveContract<T> contract, T data, bool forceOverwrite)
@@ -929,6 +948,11 @@ public static class SaveEntry
 
             while (true)
             {
+                // Capture Saved state BEFORE validation: ExtractAndValidate runs with EnableEvents=false and cell
+                // writes there may flip wb.Saved, which would otherwise defeat the clean-saved fast path.
+                bool wasSavedBeforeValidate = false;
+                try { wasSavedBeforeValidate = (bool)wb.Saved; } catch { }
+
                 // 2. Freeze screen updating and event processing during multi-sheet validation
                 try { xlApp.ScreenUpdating = false; } catch { }
                 try { xlApp.EnableEvents = false; } catch { }
@@ -965,6 +989,17 @@ public static class SaveEntry
                 if (data == null || contract.IsDatasetEmpty(data))
 #endif
                 {
+                    isExiting = true;
+                    unEventHooks();
+                    wb.Saved = true;
+                    cancel = false;
+                    QuitExcelIfLastWorkbook();
+                    return;
+                }
+
+                if (IsCleanSavedWorkbook(contract, (object)wb, wasSavedBeforeValidate))
+                {
+                    AppLogger.Info($"[{contract.ModuleName}] Close: workbook already saved with no validation issues or changes; exiting.");
                     isExiting = true;
                     unEventHooks();
                     wb.Saved = true;
