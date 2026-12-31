@@ -216,7 +216,8 @@ public static class ValidationTaskPaneManager
 
             // Stacked-history edits: default one-click actions that fix the sheet, then re-validate (macro thread).
             Action? revertAction = onRevertHistoryEdits;
-            Action? cloneAction = onCloneHistoryAsNewRows;
+            bool isScheduleManager = string.Equals(moduleName, "Schedule Manager", StringComparison.OrdinalIgnoreCase);
+            Action? cloneAction = isScheduleManager ? null : onCloneHistoryAsNewRows;
             var stackedWarnings = warnings.Where(w => w.IsStackedHistoryEdit).ToList();
             if (stackedWarnings.Count > 0)
             {
@@ -225,6 +226,7 @@ public static class ValidationTaskPaneManager
                     StackedEntryGuard.RevertStackedEdits(wbObj, stackedWarnings);
                     onRevalidate?.Invoke();
                 };
+                if (!isScheduleManager && stackedWarnings.Any(w => StackedEntryGuard.CanCloneTable(w.TableName)))
                 cloneAction ??= () =>
                 {
                     StackedEntryGuard.CloneStackedEditsAsNewRows(wbObj, stackedWarnings);

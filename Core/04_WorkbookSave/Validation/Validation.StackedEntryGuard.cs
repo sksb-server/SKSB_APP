@@ -50,6 +50,15 @@ public static class StackedEntryGuard
     public static bool IsStackedTable(string? tableName) =>
         !string.IsNullOrWhiteSpace(tableName) && StackedTables.ContainsKey(tableName!);
 
+    // Stacked tables that keep history guard + revert, but must not offer "Clone Edits as New Rows".
+    private static readonly HashSet<string> NonCloneableStackedTables = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "AttendanceEntriesTable",
+    };
+
+    public static bool CanCloneTable(string? tableName) =>
+        IsStackedTable(tableName) && !NonCloneableStackedTables.Contains(tableName!);
+
     // =========================================================================
     // 2. SNAPSHOT STATE
     // =========================================================================
@@ -648,7 +657,7 @@ public static class StackedEntryGuard
         object? wbObj = wb;
         if (wbObj == null || stackedIssues == null) return 0;
         var groups = stackedIssues
-            .Where(i => i.IsStackedHistoryEdit && i.ExcelRow > 0)
+            .Where(i => i.IsStackedHistoryEdit && i.ExcelRow > 0 && CanCloneTable(i.TableName))
             .GroupBy(i => (i.SheetName, i.TableName))
             .ToList();
         if (groups.Count == 0) return 0;
