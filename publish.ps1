@@ -13,7 +13,10 @@ param(
     [string[]]$ReleaseNotes = @(),
 
     [Parameter(Mandatory = $false, HelpMessage = "Skip trimming merged local/remote branches after a successful deploy.")]
-    [switch]$SkipBranchTrim
+    [switch]$SkipBranchTrim,
+
+    [Parameter(Mandatory = $false, HelpMessage = "Allow publishing despite unmerged branches / dirty tree / non-main branch (warn only).")]
+    [switch]$AllowUnmergedBranches
 )
 
 $ErrorActionPreference = "Stop"
@@ -22,6 +25,122 @@ $StagingDir = Join-Path $ScriptDir "publish_staging"
 $ZipOut = Join-Path $ScriptDir "SKSB_Release_Package.zip"
 $VersionFile = Join-Path $ScriptDir "version.json"
 $ReleaseNotesFile = Join-Path $ScriptDir "release_notes.json"
+
+function Invoke-PrePublishBranchCheck {
+    [CmdletBinding()]
+    param(
+        [string]$RepoDir,
+        [string]$BaseBranch = "main",
+        [string]$Remote = "origin",
+        [switch]$Strict,
+        [switch]$AllowUnmerged
+    )
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $prevPrompt = $env:GIT_TERMINAL_PROMPT
+    $env:GIT_TERMINAL_PROMPT = "0"
+    try {
+        $inside = (git -C $RepoDir rev-parse --is-inside-work-tree 2>$null)
+        if ($LASTEXITCODE -ne 0 -or "$inside".Trim() -ne "true") {
+            Write-Host "Pre-publish branch check skipped: '$RepoDir' is not a git repository." -ForegroundColor Yellow
+            $global:LASTEXITCODE = 0
+            return
+        }
+        $topLevel = ("$(git -C $RepoDir rev-parse --show-toplevel 2>$null)".Trim() -replace '/', '\').TrimEnd('\')
+        $repoPath = ((Resolve-Path -LiteralPath $RepoDir).Path -replace '/', '\').TrimEnd('\')
+        if ($topLevel -ine $repoPath) {
+            if ($Strict -and -not $AllowUnmerged) {
+                throw "Pre-publish branch check failed: '$RepoDir' is not a git repository root."
+            }
+            Write-Host "Pre-publish branch check skipped: '$RepoDir' is not a git repository root." -ForegroundColor Yellow
+            $global:LASTEXITCODE = 0
+            return
+        }
+        $hasRemote = (@(git -C $RepoDir remote 2>$null | ForEach-Object { "$_".Trim() }) -contains $Remote)
+        $global:LASTEXITCODE = 0
+        if ($hasRemote) {
+            git -C $RepoDir fetch $Remote --prune 2>$null | Out-Null
+            if ($LASTEXITCODE -ne 0) { Write-Host "Pre-publish check: fetch from '$Remote' failed (offline?); using last known remote state." -ForegroundColor Yellow }
+            $global:LASTEXITCODE = 0
+        }
+
+        Write-Host "== Pre-Publish Branch & Git Check ==" -ForegroundColor Cyan
+        $issues = @()
+
+        # 1. Current branch
+        $currentBranch = "$(git -C $RepoDir rev-parse --abbrev-ref HEAD 2>$null)".Trim()
+        $global:LASTEXITCODE = 0
+        if ($currentBranch -ne $BaseBranch) { $issues += "Current branch is '$currentBranch' (expected '$BaseBranch')." }
+
+        # 2. Dirty working tree
+        $dirty = @(git -C $RepoDir status --porcelain 2>$null | Where-Object { "$_".Trim() })
+        $global:LASTEXITCODE = 0
+        if ($dirty.Count -gt 0) {
+            Write-Host "Uncommitted changes ($($dirty.Count)):" -ForegroundColor Yellow
+            $dirty | Select-Object -First 10 | ForEach-Object { Write-Host "   $_" -ForegroundColor Yellow }
+            if ($dirty.Count -gt 10) { Write-Host "   ... and $($dirty.Count - 10) more" -ForegroundColor Yellow }
+            $issues += "Working tree has uncommitted changes."
+        }
+
+        # 3. Sync with remote base
+        $compareRef = $BaseBranch
+        git -C $RepoDir rev-parse --verify --quiet "refs/remotes/$Remote/$BaseBranch" 2>$null | Out-Null
+        $remoteBaseOk = ($LASTEXITCODE -eq 0)
+        $global:LASTEXITCODE = 0
+        if ($remoteBaseOk) {
+            $compareRef = "$Remote/$BaseBranch"
+            $counts = "$(git -C $RepoDir rev-list --left-right --count "$Remote/$BaseBranch...HEAD" 2>$null)".Trim() -split '\s+'
+            $global:LASTEXITCODE = 0
+            if ($counts.Count -ge 2) {
+                $behind = [int]$counts[0]; $ahead = [int]$counts[1]
+                if ($behind -gt 0) { $issues += "Local '$BaseBranch' is $behind commit(s) behind '$Remote/$BaseBranch'. Pull first." }
+                if ($ahead -gt 0) { Write-Host "Local '$BaseBranch' is $ahead commit(s) ahead of '$Remote/$BaseBranch' (unpushed)." -ForegroundColor Yellow }
+            }
+        }
+
+        # 4/5. Unmerged local and remote branches
+        $fmt = "%(refname:short)|%(committerdate:short)|%(committerdate:relative)|%(subject)"
+        $show = {
+            param($rows, $label)
+            foreach ($row in $rows) {
+                $p = "$row".Split('|', 4)
+                $old = ""
+                $dt = [datetime]::MinValue
+                if ([datetime]::TryParseExact($p[1], "yyyy-MM-dd", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$dt) -and ((Get-Date) - $dt).TotalDays -gt 7) { $old = " [INACTIVE >7d]" }
+                Write-Host ("   {0}: {1} ({2}){3} - {4}" -f $label, $p[0], $p[2], $old, $p[3]) -ForegroundColor Yellow
+            }
+        }
+        git -C $RepoDir rev-parse --verify --quiet "$compareRef^{commit}" 2>$null | Out-Null
+        $compareRefOk = ($LASTEXITCODE -eq 0)
+        $global:LASTEXITCODE = 0
+        if (-not $compareRefOk) { $issues += "Base ref '$compareRef' not found; cannot verify unmerged branches." }
+        $localRows = @(if ($compareRefOk) { git -C $RepoDir for-each-ref "--no-merged=$compareRef" "--format=$fmt" refs/heads/ 2>$null | Where-Object { $_ -and ("$_".Split('|')[0] -ne $BaseBranch) } })
+        $global:LASTEXITCODE = 0
+        $remoteRows = @(if ($compareRefOk) { git -C $RepoDir for-each-ref "--no-merged=$compareRef" "--format=$fmt" "refs/remotes/$Remote/" 2>$null | Where-Object { $_ -and ("$_".Split('|')[0] -notin @("$Remote/HEAD", "$Remote/$BaseBranch", "$Remote")) } })
+        $global:LASTEXITCODE = 0
+        if ($localRows.Count -gt 0) { Write-Host "Unmerged local branches (vs $compareRef):" -ForegroundColor Yellow; & $show $localRows "local" }
+        if ($remoteRows.Count -gt 0) { Write-Host "Unmerged remote branches (vs $compareRef):" -ForegroundColor Yellow; & $show $remoteRows "remote" }
+        if ($localRows.Count -gt 0 -or $remoteRows.Count -gt 0) {
+            $issues += "Unmerged branches found: $($localRows.Count) local, $($remoteRows.Count) remote."
+        }
+
+        if ($issues.Count -gt 0) {
+            if ($Strict -and -not $AllowUnmerged) {
+                $msg = "PRE-PUBLISH CHECK FAILED:`n" + (($issues | ForEach-Object { "  - $_" }) -join "`n") +
+                    "`nResolve by merging or deleting the listed branches, committing/stashing changes, switching to '$BaseBranch' and pulling, or pass -AllowUnmergedBranches to override."
+                throw $msg
+            }
+            foreach ($i in $issues) { Write-Host "WARNING: $i" -ForegroundColor Yellow }
+        } else {
+            Write-Host "Pre-publish branch & git check passed (on $BaseBranch, clean, no unmerged branches)." -ForegroundColor Green
+        }
+    } finally {
+        $ErrorActionPreference = $prevEap
+        if ($null -eq $prevPrompt) { Remove-Item Env:GIT_TERMINAL_PROMPT -ErrorAction SilentlyContinue } else { $env:GIT_TERMINAL_PROMPT = $prevPrompt }
+        $global:LASTEXITCODE = 0
+    }
+}
+
 
 Write-Host "==========================================================" -ForegroundColor Cyan
 Write-Host " [SKSB System] Building Production Release Package" -ForegroundColor Cyan
@@ -46,6 +165,10 @@ if (-not $SkipUpload) {
     }
     Write-Host "Update server: $ServerHost" -ForegroundColor Green
 }
+
+# 0b. Fail fast on unmerged branches / dirty or non-main state (warn only with -SkipUpload or -AllowUnmergedBranches)
+Invoke-PrePublishBranchCheck -RepoDir $ScriptDir -Strict:(-not $SkipUpload) -AllowUnmerged:$AllowUnmergedBranches
+
 # 1. Clean previous staging artifacts
 if (Test-Path $StagingDir) { Remove-Item $StagingDir -Recurse -Force }
 if (Test-Path $ZipOut) { Remove-Item $ZipOut -Force }
@@ -88,16 +211,37 @@ if (-not [string]::IsNullOrWhiteSpace($CleanExplicitVer)) {
     Write-Host "Auto-Incremented Version: v$CurrentVerStr -> v$FinalVersion" -ForegroundColor Yellow
 }
 
+# 2b. Pre-publish code check: whitespace/conflict hygiene
+Write-Host "== Pre-Publish Code Check ==" -ForegroundColor Cyan
+& git -C $ScriptDir diff --check
+if ($LASTEXITCODE -ne 0) { throw "git diff --check failed (exit code $LASTEXITCODE). Fix whitespace errors / conflict markers. Aborting publish." }
+& git -C $ScriptDir diff --cached --check
+if ($LASTEXITCODE -ne 0) { throw "git diff --cached --check failed (exit code $LASTEXITCODE). Fix staged whitespace errors. Aborting publish." }
+& git -C $ScriptDir grep -nE "^(<<<<<<< |>>>>>>> )"
+if ($LASTEXITCODE -eq 0) { throw "Merge conflict markers found in tracked files (see above). Aborting publish." }
+if ($LASTEXITCODE -gt 1) { throw "git grep for conflict markers failed (exit code $LASTEXITCODE). Aborting publish." }
+Write-Host "Code check passed (no whitespace errors or conflict markers)." -ForegroundColor Green
+
 # 3. Build everything in Release (deterministic: never package stale/Debug binaries)
 function Invoke-ReleaseBuild([string]$Target) {
     Write-Host "Building (Release): $Target" -ForegroundColor Cyan
-    & dotnet build $Target -c Release --nologo -v:minimal
+    & dotnet build $Target -c Release --no-incremental --nologo -v:minimal
     if ($LASTEXITCODE -ne 0) { throw "Release build failed for '$Target' (exit code $LASTEXITCODE). Aborting publish." }
 }
 
 $SlnxPath = Join-Path $ScriptDir "SKSB_App.slnx"
 $SlnxText = Get-Content $SlnxPath -Raw
 Invoke-ReleaseBuild $SlnxPath
+$TestProjects = @(Get-ChildItem -Path $ScriptDir -Filter "*Tests.csproj" -File -Recurse | Where-Object { $_.FullName -notmatch '\\(bin|obj|publish_staging)\\' })
+if ($TestProjects.Count -gt 0) {
+    foreach ($tp in $TestProjects) {
+        Write-Host "Testing: $($tp.Name)" -ForegroundColor Cyan
+        & dotnet test $tp.FullName -c Release --nologo -v:minimal
+        if ($LASTEXITCODE -ne 0) { throw "dotnet test failed for '$($tp.Name)' (exit code $LASTEXITCODE). Aborting publish." }
+    }
+} else {
+    Write-Host "No *Tests.csproj projects found; skipping dotnet test." -ForegroundColor Gray
+}
 # Out-of-solution modules are optional: a failed build skips the module (its stale output is never packaged).
 $SkippedModules = @()
 foreach ($extra in @("ProjectManager", "ScheduleManager", "ClaimManager", "InventoryManager")) {
