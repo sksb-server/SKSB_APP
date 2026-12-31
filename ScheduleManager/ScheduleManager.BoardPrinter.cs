@@ -408,7 +408,20 @@ internal static class BoardPrinter
     private static void WriteLeavesTable(dynamic ws, int leaveStart, int maxSlotCount, DateOnly date)
     {
         const int grey = 0xD1D5DB;
-        var items = (SheetMapper.LeavesFor(date)?.Values ?? Enumerable.Empty<StaffLeaveEntry>())
+        IReadOnlyDictionary<long, StaffLeaveEntry>? leaveMap = null;
+        try
+        {
+            var fresh = ServerSyncCommands.FetchLeavesForDate(date);
+            if (fresh != null)
+            {
+                SheetMapper.UpdateCachedLeaves(date, fresh);
+                leaveMap = SheetMapper.BuildLeavesByStaff(fresh);
+            }
+        }
+        catch (Exception ex) { AppLogger.Warn($"[BoardPrinter] Leaves refresh failed, using cache: {ex.Message}"); }
+        leaveMap ??= SheetMapper.LeavesFor(date);
+
+        var items = (leaveMap?.Values ?? Enumerable.Empty<StaffLeaveEntry>())
             .Select(l => (Name: Roster.NameOf(l.StaffID, $"#{l.StaffID}"), Leave: l))
             .OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase)
             .Select(x => $"{x.Name} ({FormatLeaveCode(x.Leave)})")
@@ -469,15 +482,16 @@ internal static class BoardPrinter
     private static string FormatLeaveCode(StaffLeaveEntry l)
     {
         string raw = (l.LeaveType ?? string.Empty).Trim();
-        string u = raw.ToUpperInvariant();
+        string u = raw.Replace('_', ' ').ToUpperInvariant();
         string code = u switch
         {
             "AL" or "ANNUAL" or "ANNUAL LEAVE" => "AL",
-            "MC" or "SICK" or "MEDICAL" or "SICK LEAVE" => "MC",
+            "MC" or "SICK" or "MEDICAL" or "SICK LEAVE" or "MEDICAL LEAVE" => "MC",
             "UL" or "UNPAID" or "UNPAID LEAVE" => "UL",
-            "HL" or "HOSPITALISATION" or "HOSPITALIZATION" => "HL",
+            "HL" or "HOSPITALISATION" or "HOSPITALIZATION" or "HOSPITALISATION LEAVE" or "HOSPITALIZATION LEAVE" => "HL",
             "ML" or "MATERNITY" or "MATERNITY LEAVE" => "ML",
             "T/O" or "TO" or "TIME OFF" => "T/O",
+            "ON LEAVE" => "Leave",
             _ => raw
         };
         if (l.LeaveDay > 0 && l.LeaveDay != 1m) code += $" {l.LeaveDay:0.##}";

@@ -546,7 +546,7 @@ internal static class ServerSyncCommands
     /// by StaffManager). SQL Payroll LV_APP is never queried or mirrored here. Null when the query failed (the caller
     /// keeps the offline snapshot's leaves).
     /// </summary>
-    private static List<StaffLeaveEntry>? FetchLeavesForDate(DateOnly date)
+    internal static List<StaffLeaveEntry>? FetchLeavesForDate(DateOnly date)
     {
         if (!ServerEnvironment.IsOnline) return null;
 

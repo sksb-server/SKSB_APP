@@ -1201,11 +1201,26 @@ internal static partial class SheetMapper
         _calendarLeaves = (record.Leaves ?? new List<StaffLeaveEntry>()).Where(l => l != null && l.StaffID > 0).ToList();
         foreach (var l in _calendarLeaves) l.MappedStatus = PayrollLeaveMapper.MapLeaveType(l.LeaveType);
 
-        // Several applications on one day (e.g. two half days): the largest portion wins, then the latest document.
-        _calendarLeavesByStaffId = _calendarLeaves
+        _calendarLeavesByStaffId = BuildLeavesByStaff(_calendarLeaves);
+    }
+
+    // Several applications on one day (e.g. two half days): the largest portion wins, then the latest document.
+    internal static Dictionary<long, StaffLeaveEntry> BuildLeavesByStaff(IEnumerable<StaffLeaveEntry> leaves)
+    {
+        var valid = leaves.Where(l => l != null && l.StaffID > 0).ToList();
+        foreach (var l in valid) l.MappedStatus = PayrollLeaveMapper.MapLeaveType(l.LeaveType);
+        return valid
             .Where(l => PayrollLeaveMapper.IsLeave(l.MappedStatus))
             .GroupBy(l => l.StaffID)
             .ToDictionary(g => g.Key, g => g.OrderByDescending(l => l.LeaveDay).ThenByDescending(l => l.DocKey).First());
+    }
+
+    /// <summary>Refreshes the cached leaves when <paramref name="date"/> is the cached date.</summary>
+    internal static void UpdateCachedLeaves(DateOnly date, List<StaffLeaveEntry> leaves)
+    {
+        if (_calendarDate != date) return;
+        _calendarLeaves = leaves.Where(l => l != null && l.StaffID > 0).ToList();
+        _calendarLeavesByStaffId = BuildLeavesByStaff(_calendarLeaves);
     }
 
     /// <summary>Leaves of the cached date by staff, or null when <paramref name="date"/> is not the cached date.</summary>
