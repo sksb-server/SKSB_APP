@@ -18,6 +18,7 @@ public sealed class AiUserSignature
     public Dictionary<string, bool> ApprovePermissions { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public List<string> ApprovableManagers { get; set; } = new();
     public ProjectFocusConfig? EffectiveProjectFocus { get; set; }
+    public List<string> Tags { get; set; } = new();
     /// <summary>Gatekeeper-issued <c>X-User-Signature</c> token, when known.</summary>
     public string? SignedToken { get; set; }
 
@@ -33,7 +34,8 @@ public sealed class AiUserSignature
             Username = s.Username ?? string.Empty,
             DisplayName = s.DisplayName ?? string.Empty,
             IsAdmin = s.IsAdmin,
-            EffectiveProjectFocus = s.EffectiveProjectFocus
+            EffectiveProjectFocus = s.EffectiveProjectFocus,
+            Tags = (s.Tags ?? new()).OrderBy(t => t, StringComparer.OrdinalIgnoreCase).ToList()
         };
         foreach (var k in ManagerKeys.All)
         {
@@ -70,6 +72,9 @@ public sealed class AiUserSignature
             ? "all"
             : $"general=[{Join(f.General)}]; internal=[{Join(f.Internal)}]";
 
+        string mode = f == null || f.IsEmpty ? "all"
+            : IsAdmin || Tags.Contains("soft_project_focus", StringComparer.OrdinalIgnoreCase) ? "soft" : "hard";
+
         var sb = new StringBuilder("<user_signature>");
         sb.Append("user_id=").Append(UserId)
           .Append("; username=").Append(Clean(Username))
@@ -81,6 +86,8 @@ public sealed class AiUserSignature
           .Append("; access=").Append(string.Join(",", Permissions.Select(p => $"{Clean(p.Key)}:{Clean(p.Value)}")))
           .Append("; coverage_grants=").Append(string.Join(",", CoverageGrants.Select(p => $"{Clean(p.Key)}:{Clean(p.Value)}")))
           .Append("; project_focus=").Append(focus)
+          .Append("; tags=").Append(Join(Tags))
+          .Append("; project_focus_mode=").Append(mode)
           .Append("</user_signature>");
         return sb.ToString();
     }

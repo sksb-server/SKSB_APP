@@ -79,6 +79,7 @@ public static class AuthRepository
             catch (PostgresException) { /* staff_master missing or non-owner client */ }
             try { conn.Execute("ALTER TABLE IF EXISTS app.users ADD COLUMN IF NOT EXISTS preferred_language VARCHAR(16);"); } catch (PostgresException) { }
             try { conn.Execute("ALTER TABLE IF EXISTS app.users ADD COLUMN IF NOT EXISTS project_focus JSONB;"); } catch (PostgresException) { }
+            try { conn.Execute("ALTER TABLE IF EXISTS app.users ADD COLUMN IF NOT EXISTS permission_tags text[] NOT NULL DEFAULT '{}'::text[];"); } catch (PostgresException) { }
             try { conn.Execute("ALTER TABLE IF EXISTS app.known_devices ADD COLUMN IF NOT EXISTS mac_address VARCHAR(32);"); } catch (PostgresException) { }
             try { conn.Execute("ALTER TABLE IF EXISTS app.known_devices ADD COLUMN IF NOT EXISTS wol_interface VARCHAR(32);"); } catch (PostgresException) { }
             try { conn.Execute("ALTER TABLE IF EXISTS public.staff_telegram_links ADD COLUMN IF NOT EXISTS preferred_language VARCHAR(16);"); } catch (PostgresException) { }
@@ -130,7 +131,8 @@ public static class AuthRepository
         COALESCE(NULLIF(TRIM(s.nickname), ''), NULLIF(TRIM(s.short_name), ''), u.display_name) AS display_name,
         COALESCE(NULLIF(TRIM(s.email), ''), u.email) AS email,
         u.email_notify_mode, u.fallback_managers, u.password_hash, u.is_admin, u.is_active, u.erp_username,
-        u.must_change_password, u.password_expires_at, u.created_at, u.updated_at, u.last_login_at, u.preferred_language, u.project_focus::text AS project_focus_json";
+        u.must_change_password, u.password_expires_at, u.created_at, u.updated_at, u.last_login_at, u.preferred_language, u.project_focus::text AS project_focus_json,
+        COALESCE(u.permission_tags, '{}'::text[]) AS permission_tags";
 
     public static bool HasAnyAdminUser()
     {
@@ -186,25 +188,43 @@ public static class AuthRepository
             catch (PostgresException) { }
         }
         string? projectFocusJson = ProjectFocusConfig.ToJson(ProjectFocusConfig.ParseJson(u.ProjectFocusJson));
+        string[] permissionTags = NormalizeTags(u.PermissionTags);
         if (u.UserId <= 0)
         {
             return conn.ExecuteScalar<int>(@"
                 INSERT INTO app.users (staff_id, username, display_name, email, email_notify_mode, fallback_managers,
-                                       is_admin, is_active, erp_username, must_change_password, project_focus)
+                                       is_admin, is_active, erp_username, must_change_password, project_focus, permission_tags)
                 VALUES (@StaffId, @username, @DisplayName, @Email, @EmailNotifyMode, @FallbackManagers,
-                        @IsAdmin, @IsActive, @ErpUsername, @MustChangePassword, CAST(@ProjectFocusJson AS jsonb))
+                        @IsAdmin, @IsActive, @ErpUsername, @MustChangePassword, CAST(@ProjectFocusJson AS jsonb), @PermissionTags)
                 RETURNING user_id",
-                new { u.StaffId, username, DisplayName = displayName, Email = email, u.EmailNotifyMode, u.FallbackManagers, u.IsAdmin, u.IsActive, u.ErpUsername, u.MustChangePassword, ProjectFocusJson = projectFocusJson });
+                new { u.StaffId, username, DisplayName = displayName, Email = email, u.EmailNotifyMode, u.FallbackManagers, u.IsAdmin, u.IsActive, u.ErpUsername, u.MustChangePassword, ProjectFocusJson = projectFocusJson, PermissionTags = permissionTags });
         }
         conn.Execute(@"
             UPDATE app.users SET staff_id = @StaffId, username = @username, display_name = @DisplayName, email = @Email,
                 email_notify_mode = @EmailNotifyMode, fallback_managers = @FallbackManagers, is_admin = @IsAdmin,
                 is_active = @IsActive, erp_username = @ErpUsername, must_change_password = @MustChangePassword,
                 project_focus = CAST(@ProjectFocusJson AS jsonb),
+                permission_tags = @PermissionTags,
                 updated_at = CURRENT_TIMESTAMP
             WHERE user_id = @UserId",
-            new { u.UserId, u.StaffId, username, DisplayName = displayName, Email = email, u.EmailNotifyMode, u.FallbackManagers, u.IsAdmin, u.IsActive, u.ErpUsername, u.MustChangePassword, ProjectFocusJson = projectFocusJson });
+            new { u.UserId, u.StaffId, username, DisplayName = displayName, Email = email, u.EmailNotifyMode, u.FallbackManagers, u.IsAdmin, u.IsActive, u.ErpUsername, u.MustChangePassword, ProjectFocusJson = projectFocusJson, PermissionTags = permissionTags });
         return u.UserId;
+    }
+
+    private static string[] NormalizeTags(IEnumerable<string>? tags)
+        => (tags ?? Array.Empty<string>())
+            .Select(t => (t ?? string.Empty).Trim().ToLowerInvariant())
+            .Where(t => t.Length > 0).Distinct().ToArray();
+
+    private static bool IsTeamLeader(NpgsqlConnection conn, long? staffId)
+    {
+        if (!staffId.HasValue) return false;
+        try
+        {
+            return conn.ExecuteScalar<bool>(@"SELECT EXISTS (SELECT 1 FROM public.daily_project_schedules WHERE schedule_date = CURRENT_DATE AND team_leader_staff_id = @sid)
+                OR EXISTS (SELECT 1 FROM public.teams_master WHERE team_leader_staff_id = @sid)", new { sid = staffId.Value });
+        }
+        catch (PostgresException) { return false; }
     }
 
     public static void SetPassword(int userId, string newPassword, bool mustChangePassword)
@@ -1417,6 +1437,7 @@ public static class AuthRepository
     {
         if (!perms.TryGetValue(ManagerKeys.Project, out var projLvl) || projLvl == ManagerAccessLevel.None) return null;
         var own = ProjectFocusConfig.ParseJson(user.ProjectFocusJson);
+        bool softOverride = user.PermissionTags?.Any(t => string.Equals(t?.Trim(), PermissionTagNames.SoftProjectFocus, StringComparison.OrdinalIgnoreCase)) == true;
 
         var delegatorConfigs = new List<ProjectFocusConfig?>();
         try
@@ -1444,7 +1465,7 @@ public static class AuthRepository
             if (own != null) sources.Add(own);
             sources.AddRange(delegatorConfigs);
 
-            var merged = new ProjectFocusConfig { HardGate = own?.HardGate ?? false };
+            var merged = new ProjectFocusConfig();
             if (sources.All(s => s != null && s.HasGeneralFocus))
             {
                 var general = new List<string>();
@@ -1462,10 +1483,15 @@ public static class AuthRepository
                     if (!internals.Contains(e, StringComparer.OrdinalIgnoreCase)) internals.Add(e);
                 merged.Internal = internals;
             }
+            merged.HardGate = !softOverride && !merged.IsEmpty;
             return merged.IsEmpty ? null : merged;
         }
 
-        if (own != null) return own;
+        if (own != null)
+        {
+            own.HardGate = !softOverride && !own.IsEmpty;
+            return own;
+        }
 
         if (coverageGrants.TryGetValue(ManagerKeys.Project, out var grant)
             && string.Equals(grant, CoverageText, StringComparison.Ordinal))
@@ -1485,14 +1511,21 @@ public static class AuthRepository
     {
         var perms = ResolveEffectivePermissions(user, out var coverage, out var signatures, out var approvePerms);
         ProjectFocusConfig? focus = null;
+        var permTags = new HashSet<string>(NormalizeTags(user.PermissionTags), StringComparer.OrdinalIgnoreCase);
+        var tags = new HashSet<string>(permTags, StringComparer.OrdinalIgnoreCase) { PermissionTagNames.OfficeUser };
+        if (user.IsAdmin || (perms.TryGetValue(ManagerKeys.Schedule, out var schedLv) && schedLv >= ManagerAccessLevel.Edit))
+            tags.Add(PermissionTagNames.ScheduleEditor);
         try
         {
             using var focusConn = OpenEnsured();
             focus = ResolveEffectiveProjectFocus(focusConn, user, perms, coverage);
+            if (IsTeamLeader(focusConn, user.StaffId)) tags.Add(PermissionTagNames.TeamLeader);
         }
         catch (Exception ex) when (ex is PostgresException || ServerEnvironment.IsConnectionException(ex)) { }
         return new AuthSessionSnapshot
         {
+            PermissionTags = permTags,
+            Tags = tags,
             UserId = user.UserId,
             StaffId = user.StaffId,
             Username = user.Username,

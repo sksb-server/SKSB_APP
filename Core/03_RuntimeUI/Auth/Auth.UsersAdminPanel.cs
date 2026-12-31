@@ -298,7 +298,7 @@ public sealed class UsersAdminPanel : UserControl
         AddSpan(focusTbl, _tvFocus);
         _chkFocusHardGate = new CheckBox
         {
-            Text = "Hard-gate focus (lock Show All / Sort & Filter)", AutoSize = true, Margin = new Padding(0, 4, 0, 4)
+            Text = "Soft gate (allow viewing all projects)", AutoSize = true, Margin = new Padding(0, 4, 0, 4)
         };
         AddSpan(focusTbl, _chkFocusHardGate);
         _btnClearFocus = MakeButton("Clear All (All Projects)", false);
@@ -623,7 +623,8 @@ public sealed class UsersAdminPanel : UserControl
         _tvFocus.BeginUpdate();
         try
         {
-            _chkFocusHardGate.Checked = saved?.HardGate ?? false;
+            _chkFocusHardGate.Checked = _current?.PermissionTags?.Any(t =>
+                string.Equals(t?.Trim(), PermissionTagNames.SoftProjectFocus, StringComparison.OrdinalIgnoreCase)) == true;
             _tvFocus.Nodes.Clear();
             var general = saved?.General ?? new List<string>();
             foreach (string cat in FocusCategories)
@@ -676,9 +677,19 @@ public sealed class UsersAdminPanel : UserControl
         }
     }
 
+    private string[] BuildPermissionTags()
+    {
+        var tags = (_current?.PermissionTags ?? Array.Empty<string>())
+            .Select(t => (t ?? string.Empty).Trim().ToLowerInvariant())
+            .Where(t => t.Length > 0 && t != PermissionTagNames.SoftProjectFocus)
+            .ToList();
+        if (_chkFocusHardGate.Checked) tags.Add(PermissionTagNames.SoftProjectFocus);
+        return tags.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
     private string? ReadProjectFocusFromTree()
     {
-        var cfg = new ProjectFocusConfig { HardGate = _chkFocusHardGate.Checked };
+        var cfg = new ProjectFocusConfig();
         foreach (TreeNode parent in _tvFocus.Nodes)
         {
             string tag = parent.Tag as string ?? string.Empty;
@@ -698,6 +709,7 @@ public sealed class UsersAdminPanel : UserControl
                         if (c.Checked && c.Tag is string ct) cfg.Internal.Add(ct[2..]);
             }
         }
+        cfg.HardGate = !_chkFocusHardGate.Checked && !cfg.IsEmpty;
         return ProjectFocusConfig.ToJson(cfg);
     }
 
@@ -1286,7 +1298,8 @@ public sealed class UsersAdminPanel : UserControl
                 IsActive = _chkActive.Checked,
                 ErpUsername = erp.Length == 0 ? null : erp,
                 MustChangePassword = _current.MustChangePassword,
-                ProjectFocusJson = ReadProjectFocusFromTree()
+                ProjectFocusJson = ReadProjectFocusFromTree(),
+                PermissionTags = BuildPermissionTags()
             };
             int id = AuthRepository.UpsertUser(u);
             AuthRepository.SetUserPermissions(id, perms, AuthContext.ResolvedUsername, approvePerms);

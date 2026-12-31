@@ -121,7 +121,8 @@ public static class AuthContext
     public static bool CanComment(string managerKey) => GetAccess(managerKey) >= ManagerAccessLevel.ReadOnly;
     public static bool CanViewSensitive(string managerKey) => IsAdmin || GetAccess(managerKey) is ManagerAccessLevel.ReadFull or ManagerAccessLevel.EditFull;
     public static bool CanModerateComments(string managerKey) => GetAccess(managerKey) >= ManagerAccessLevel.Edit;
-    public static bool IsProjectFocusHardGated => !IsAdmin && (EffectiveProjectFocus?.HardGate ?? false);
+    public static bool HasTag(string tag) => !string.IsNullOrWhiteSpace(tag) && CurrentSession?.Tags.Any(t => string.Equals(t, tag.Trim(), StringComparison.OrdinalIgnoreCase)) == true;
+    public static bool IsProjectFocusHardGated => !IsAdmin && EffectiveProjectFocus is { IsEmpty: false } && !HasTag(PermissionTagNames.SoftProjectFocus);
 
     /// <summary>Edit signature (delegation / auto-fallback / switched-user) for the manager; null for plain direct edits.</summary>
     public static string? GetAccessSignature(string? managerKey = null)

@@ -97,6 +97,17 @@ public sealed class UserAccount
     public string? PreferredLanguage { get; set; }
     /// <summary>Raw <c>project_focus</c> JSONB (<see cref="ProjectFocusConfig"/>); null = All Projects.</summary>
     public string? ProjectFocusJson { get; set; }
+    /// <summary>Explicit permission tags (<c>app.users.permission_tags text[]</c>).</summary>
+    public string[] PermissionTags { get; set; } = Array.Empty<string>();
+}
+
+public static class PermissionTagNames
+{
+    public const string OfficeUser = "office_user";
+    public const string TelegramOnly = "telegram_only";
+    public const string ScheduleEditor = "schedule_editor";
+    public const string TeamLeader = "team_leader";
+    public const string SoftProjectFocus = "soft_project_focus";
 }
 
 /// <summary>Per-user Project Manager focus (which General/Internal projects auto-filter on open). Empty = All.</summary>
@@ -113,7 +124,8 @@ public sealed class ProjectFocusConfig
     public List<string> General { get; set; } = new();
     /// <summary>Entries from <c>Vehicle</c>, <c>Office</c>, <c>Other</c>, or <c>*</c>.</summary>
     public List<string> Internal { get; set; } = new();
-    /// <summary>When true, non-admin users cannot bypass the focus (Show All / Sort &amp; Filter locked).</summary>
+    /// <summary>Kept for backward-compatible JSON. Hard-gate is now enforced by default for any non-empty focus
+    /// unless the user has the <c>soft_project_focus</c> permission tag.</summary>
     public bool HardGate { get; set; }
 
     [JsonIgnore] public bool HasGeneralFocus => General is { Count: > 0 };
@@ -483,6 +495,10 @@ public sealed class AuthSessionSnapshot
     public Dictionary<string, string> AccessSignatures { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public DateTime IssuedAtUtc { get; set; } = DateTime.UtcNow;
     public ProjectFocusConfig? EffectiveProjectFocus { get; set; }
+    /// <summary>Explicit DB tags (<c>app.users.permission_tags</c>), trimmed + lowercased.</summary>
+    public HashSet<string> PermissionTags { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Derived + explicit tags (office_user, schedule_editor, team_leader, ...).</summary>
+    public HashSet<string> Tags { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 public sealed class CachedAuthProfile
