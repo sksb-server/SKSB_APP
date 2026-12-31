@@ -2405,7 +2405,7 @@ internal static class ScheduleBoardMapper
         object wbObj = ws.Parent;
         dynamic? entriesSheet = SheetMapperHelper.ResolveSheetSafely(wbObj, SheetMapper.EntriesAliases, "Attendance Entries");
         return entriesSheet != null
-            ? TableMapper.ExtractFromTable<AttendanceEntry>((object)entriesSheet!, SheetMapper.EntriesTableName)
+            ? ScheduleFilesCoordinator.StripProofPlaceholders(TableMapper.ExtractFromTable<AttendanceEntry>((object)entriesSheet!, SheetMapper.EntriesTableName))
             : new List<AttendanceEntry>();
     }
 

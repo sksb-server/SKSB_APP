@@ -26,7 +26,7 @@ internal static class ScheduleFilesCoordinator
 {
     public const string ProofHeader = "Photo / Proof";
     public const string LegacyProofHeader = "WhatsApp Picture";
-    public const string AttachLabel = "↑ Attach";
+    public const string AttachLabel = FileButtonCellStyler.AttachLabel;
     public const string ReviewStatusHeader = "Review Status";
     /// <summary>Legacy boolean column on old .xltx workbooks (fallback when "Review Status" is absent).</summary>
     public const string ApprovedHeader = "Is Approved";
@@ -119,8 +119,8 @@ internal static class ScheduleFilesCoordinator
     /// <summary>Blank for empty / placeholder; otherwise a File Tree relative path (prefixed with AttendanceProofs/ when needed).</summary>
     internal static string NormalizeProofRelativePath(string? rawValue)
     {
-        string v = (rawValue ?? string.Empty).Trim().Replace('\\', '/');
-        if (v.Length == 0 || v.Equals(AttachLabel, StringComparison.Ordinal) || v.StartsWith("↑", StringComparison.Ordinal)) return string.Empty;
+        string v = FileButtonCellStyler.StripAttachPlaceholder(rawValue).Replace('\\', '/');
+        if (v.Length == 0) return string.Empty;
         v = v.TrimStart('/');
         if (v.StartsWith("AttendanceProofs/", StringComparison.OrdinalIgnoreCase)
             || v.StartsWith("ScheduleSheets/", StringComparison.OrdinalIgnoreCase)) return v;
@@ -130,21 +130,63 @@ internal static class ScheduleFilesCoordinator
     // =========================================================================
     // 3. CELL STYLING (value stays the raw photo_key so ExtractFromTable keeps round-tripping it)
     // =========================================================================
-    internal static FileButtonState ClassifyCellValue(string? text) =>
-        string.IsNullOrWhiteSpace(text) ? FileButtonState.Empty : FileButtonState.Preview;
+    internal static FileButtonState ClassifyCellValue(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return FileButtonState.Empty;
+        return FileButtonCellStyler.IsAttachPlaceholder(text) ? FileButtonState.Upload : FileButtonState.Preview;
+    }
+
+    /// <summary>Strips "↑ Attach" placeholders from extracted entries so they never reach the DB or fingerprints.</summary>
+    internal static List<AttendanceEntry> StripProofPlaceholders(List<AttendanceEntry> entries)
+    {
+        foreach (var e in entries) e.WhatsAppPicture = FileButtonCellStyler.StripAttachPlaceholder(e.WhatsAppPicture);
+        return entries;
+    }
 
     internal static void StyleProofColumn(dynamic entriesSheet)
     {
         try
         {
             using var _ = SheetOperations.Freeze();
-            FileButtonCellStyler.StyleTableColumns(entriesSheet, SheetMapper.EntriesTableName, new[] { ProofHeader, LegacyProofHeader },
-                (Func<string, FileButtonState>)ClassifyCellValue);
+            bool writable = !AuthContext.IsCurrentWorkbookReadOnly;
+            bool[]? hasStaff = writable ? ReadStaffIdPresence(entriesSheet) : null;
+            FileButtonCellStyler.StyleTableColumns(entriesSheet, new[] { SheetMapper.EntriesTableName }, new[] { ProofHeader, LegacyProofHeader },
+                new FileButtonColumnOptions
+                {
+                    WriteAttachOnEmpty = writable && hasStaff != null,
+                    Classify = ClassifyCellValue,
+                    ShouldWriteAttach = r => hasStaff != null && r >= 1 && r <= hasStaff.Length && hasStaff[r - 1]
+                });
         }
         catch (Exception ex)
         {
             AppLogger.Warn($"[ScheduleFiles] Style proof column failed: {ex.Message}");
         }
+    }
+
+    /// <summary>Per data-body row: true when the "Staff ID" cell holds a positive number (null when the column is absent).</summary>
+    private static bool[]? ReadStaffIdPresence(dynamic entriesSheet)
+    {
+        try
+        {
+            dynamic lo = entriesSheet.ListObjects[SheetMapper.EntriesTableName];
+            dynamic? body = lo.DataBodyRange;
+            if (body == null) return null;
+            int rows = (int)body.Rows.Count, cols = (int)lo.Range.Columns.Count;
+            object[,] hdr = TableMapper.GetRange2DValues((object)lo.HeaderRowRange, 1, cols);
+            string key = TableMapper.NormalizeHeader("Staff ID");
+            for (int c = 1; c <= cols; c++)
+            {
+                if (!string.Equals(TableMapper.NormalizeHeader(hdr[1, c]?.ToString() ?? string.Empty), key, StringComparison.OrdinalIgnoreCase)) continue;
+                object[,] v = TableMapper.GetRange2DValues((object)body.Columns[c], rows, 1);
+                var res = new bool[rows];
+                for (int r = 1; r <= rows; r++)
+                    res[r - 1] = v[r, 1] is double d ? d > 0 : long.TryParse(v[r, 1]?.ToString(), NumberStyles.Any, CultureInfo.InvariantCulture, out var l) && l > 0;
+                return res;
+            }
+        }
+        catch (Exception ex) { AppLogger.Warn($"[ScheduleFiles] Staff ID presence read failed: {ex.Message}"); }
+        return null;
     }
 
     // =========================================================================
@@ -255,7 +297,7 @@ internal static class ScheduleFilesCoordinator
                 Source = source,
                 OverrideReason = S("Override Reason"),
                 ReviewStatus = review,
-                WhatsAppPicture = proofColIndex > 0 ? (V(ProofHeader) ?? V(LegacyProofHeader))?.ToString()?.Trim() ?? string.Empty : string.Empty
+                WhatsAppPicture = proofColIndex > 0 ? FileButtonCellStyler.StripAttachPlaceholder((V(ProofHeader) ?? V(LegacyProofHeader))?.ToString()) : string.Empty
             };
             lock (_sync)
             {
@@ -714,8 +756,18 @@ internal static class ScheduleFilesCoordinator
             dynamic? hit = xlApp.Intersect(target, proofBody);
             if (hit == null) return;
             using var _ = SheetOperations.Freeze();
+            bool writable = !AuthContext.IsCurrentWorkbookReadOnly;
             foreach (dynamic c in hit.Cells)
-                FileButtonCellStyler.StyleSingleCell(c, ClassifyCellValue(Convert.ToString(c.Value2)));
+            {
+                string text = Convert.ToString(c.Value2) ?? string.Empty;
+                if (writable && string.IsNullOrWhiteSpace(text)
+                    && TryReadRowAt(entriesSheetObj, (int)c.Row, out AttendanceEntry re, out int _, out int _) && re.StaffID > 0)
+                {
+                    FileButtonCellStyler.WriteAndStyleCell(entriesSheetObj, (int)c.Row, (int)c.Column, AttachLabel, ClassifyCellValue);
+                    continue;
+                }
+                FileButtonCellStyler.StyleSingleCell(c, ClassifyCellValue(text));
+            }
         }
         catch (Exception ex)
         {

@@ -5,6 +5,7 @@ using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.Integration.Database;
+using SKSB_App.Core.RuntimeUI.FileButton;
 using SKSB_App.Core.RuntimeUI.DropDown;
 using SKSB_App.Core.RuntimeUI.Progress;
 using SKSB_App.Core.RuntimeUI.RuleEngine;
@@ -177,7 +178,7 @@ internal static partial class SheetMapper
             e.EntryType, e.Source,
             (e.OverrideReason ?? string.Empty).Trim(),
             e.ReviewStatus,
-            (e.WhatsAppPicture ?? string.Empty).Trim(),
+            FileButtonCellStyler.StripAttachPlaceholder(e.WhatsAppPicture),
             (e.CheckInLocation ?? string.Empty).Trim());
 
     // -------------------------------------------------------------------------
@@ -202,7 +203,7 @@ internal static partial class SheetMapper
             (e.ProjectID ?? string.Empty).Trim().ToUpperInvariant(),
             e.EntryType, e.Source,
             (e.OverrideReason ?? string.Empty).Trim(),
-            (e.WhatsAppPicture ?? string.Empty).Trim());
+            FileButtonCellStyler.StripAttachPlaceholder(e.WhatsAppPicture));
 
     private static void CaptureEntryApprovalBaseline(IEnumerable<AttendanceEntry> entries)
     {
@@ -432,7 +433,7 @@ internal static partial class SheetMapper
                 ClearTableFilter(entriesSheet, EntriesTableName);
                 try
                 {
-                    record.AttendanceEntries = TableMapper.ExtractFromTable<AttendanceEntry>((object)entriesSheet!, EntriesTableName);
+                    record.AttendanceEntries = ScheduleFilesCoordinator.StripProofPlaceholders(TableMapper.ExtractFromTable<AttendanceEntry>((object)entriesSheet!, EntriesTableName));
                     ScheduleFilesCoordinator.RestoreProofMetadata(record.AttendanceEntries);
                 }
                 finally
@@ -991,7 +992,7 @@ internal static partial class SheetMapper
                 var projectSlots = ScheduleBoardMapper.Read((object)board!, date.Value);
                 var dutySlots = dutyBoard != null ? ScheduleBoardMapper.Read((object)dutyBoard!, date.Value) : new List<DailyProjectSchedule>();
                 var entries = entriesSheet != null
-                    ? TableMapper.ExtractFromTable<AttendanceEntry>((object)entriesSheet!, EntriesTableName)
+                    ? ScheduleFilesCoordinator.StripProofPlaceholders(TableMapper.ExtractFromTable<AttendanceEntry>((object)entriesSheet!, EntriesTableName))
                     : new List<AttendanceEntry>();
                 var prefs = BoardContext.Preferences.ToList();
 
@@ -1960,7 +1961,7 @@ internal static partial class SheetMapper
                 var slots = ScheduleBoardMapper.MergeBoardSlots(projectSlots, dutySlots);
 
                 var entries = entriesSheet != null
-                    ? TableMapper.ExtractFromTable<AttendanceEntry>((object)entriesSheet!, EntriesTableName)
+                    ? ScheduleFilesCoordinator.StripProofPlaceholders(TableMapper.ExtractFromTable<AttendanceEntry>((object)entriesSheet!, EntriesTableName))
                     : new List<AttendanceEntry>();
 
                 if (ensureAdminEntries && rollup && entriesSheet != null)
@@ -2720,7 +2721,7 @@ internal static partial class SheetMapper
         NormalizeApprovals(entriesSheet);
         SheetOperations.RunFrozen(() =>
         {
-            var existing = TableMapper.ExtractFromTable<AttendanceEntry>((object)entriesSheet!, EntriesTableName);
+            var existing = ScheduleFilesCoordinator.StripProofPlaceholders(TableMapper.ExtractFromTable<AttendanceEntry>((object)entriesSheet!, EntriesTableName));
             var (clean, removedExistingDuplicates) = DeviceSyncManager.DeduplicateExisting(existing, dayStart);
             var result = DeviceSyncManager.BuildEntries(punches, clean, id => Roster.FindAttendanceStaff(id) != null, dayStart);
             added = result.NewEntries.Count;
@@ -2752,7 +2753,7 @@ internal static partial class SheetMapper
         if (wb == null) return new List<AttendanceEntry>();
         dynamic? entriesSheet = SheetMapperHelper.ResolveSheetSafely((object)wb!, EntriesAliases, "Attendance Entries");
         if (entriesSheet == null) return new List<AttendanceEntry>();
-        return TableMapper.ExtractFromTable<AttendanceEntry>((object)entriesSheet!, EntriesTableName);
+        return ScheduleFilesCoordinator.StripProofPlaceholders(TableMapper.ExtractFromTable<AttendanceEntry>((object)entriesSheet!, EntriesTableName));
     }
 
     /// <summary>
@@ -2779,7 +2780,7 @@ internal static partial class SheetMapper
         NormalizeApprovals(entriesSheet);
         SheetOperations.RunFrozen(() =>
         {
-            var existing = TableMapper.ExtractFromTable<AttendanceEntry>((object)entriesSheet!, EntriesTableName);
+            var existing = ScheduleFilesCoordinator.StripProofPlaceholders(TableMapper.ExtractFromTable<AttendanceEntry>((object)entriesSheet!, EntriesTableName));
             var (clean, removedExistingDuplicates) = DeviceSyncManager.DeduplicateExisting(existing, DeviceSyncManager.DefaultDayStartTime);
             var toAdd = persistedEntries.Where(n => !clean.Any(c =>
                 (c.Date == n.Date && c.Time == n.Time && c.StaffID == n.StaffID && c.EntryType == n.EntryType && c.Source == n.Source) ||

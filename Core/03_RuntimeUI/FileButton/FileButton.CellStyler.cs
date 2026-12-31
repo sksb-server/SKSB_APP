@@ -6,6 +6,21 @@ using SKSB_App.Core.WorkbookSave.SheetMapper;
 
 public enum FileButtonState { Empty, Upload, Preview, Pending, Offline, Draft }
 
+/// <summary>Per-column hooks for <c>FileButtonCellStyler.StyleTableColumns</c>.</summary>
+public sealed class FileButtonColumnOptions
+{
+    /// <summary>Placeholder written into / recognised in empty cells.</summary>
+    public string AttachLabel { get; init; } = FileButtonCellStyler.AttachLabel;
+    /// <summary>When true, blank cells get <see cref="AttachLabel"/> written (one batched COM write per column).</summary>
+    public bool WriteAttachOnEmpty { get; init; } = false;
+    /// <summary>Optional row filter (1-based data body row index) for placeholder writes.</summary>
+    public Func<int, bool>? ShouldWriteAttach { get; init; }
+    /// <summary>Optional classifier; defaults to <c>ClassifyDefault(s, AttachLabel)</c>.</summary>
+    public Func<string, FileButtonState>? Classify { get; init; }
+    /// <summary>Optional hook after styling: (worksheet, absolute sheet row, state). Skipped when null.</summary>
+    public Action<dynamic, int, FileButtonState>? OnCellStyled { get; init; }
+}
+
 // =========================================================================
 // SOFT-TINTED "BUTTON" CELL STYLING FOR FILE-ACTION COLUMNS
 // =========================================================================
@@ -30,6 +45,22 @@ public static class FileButtonCellStyler
 
     /// <summary>Label of an empty, attachable file cell on a saved row.</summary>
     public const string AttachLabel = "↑ Attach";
+
+    /// <summary>True when <paramref name="raw"/> is an Attach placeholder (never a real file key).</summary>
+    public static bool IsAttachPlaceholder(string? raw, string? customLabel = null)
+    {
+        // Exact/prefix only — never Contains("Attach"), so real proof file names are not treated as placeholders.
+        string t = (raw ?? string.Empty).Trim();
+        if (t.Length == 0) return false;
+        return t.Equals(AttachLabel, StringComparison.Ordinal)
+            || t.Equals(DraftAttachLabel, StringComparison.Ordinal)
+            || (!string.IsNullOrWhiteSpace(customLabel) && t.Equals(customLabel.Trim(), StringComparison.Ordinal))
+            || t.StartsWith("↑", StringComparison.Ordinal);
+    }
+
+    /// <summary>Empty for placeholders, otherwise the trimmed value.</summary>
+    public static string StripAttachPlaceholder(string? raw, string? customLabel = null)
+        => IsAttachPlaceholder(raw, customLabel) ? string.Empty : (raw ?? string.Empty).Trim();
 
     public static bool IsPendingLabel(string? text)
     {
@@ -136,8 +167,28 @@ public static class FileButtonCellStyler
         catch (Exception ex) { AppLogger.Warn($"[FileButton] Table resolve failed: {ex.Message}"); }
     }
 
-    public static void StyleTableColumns(dynamic ws, string tableName, IReadOnlyList<string> columnHeaders, Func<string, FileButtonState> classify)
+    public static void StyleTableColumns(dynamic ws, IEnumerable<string> fallbackTableNames, IReadOnlyList<string> columnHeaders, FileButtonColumnOptions options)
     {
+        try
+        {
+            foreach (string name in fallbackTableNames)
+            {
+                bool exists = false;
+                try { dynamic lo = ws.ListObjects[name]; exists = lo != null; } catch { }
+                if (!exists) continue;
+                StyleTableColumns(ws, name, columnHeaders, options);
+                return;
+            }
+        }
+        catch (Exception ex) { AppLogger.Warn($"[FileButton] Table resolve failed: {ex.Message}"); }
+    }
+
+    public static void StyleTableColumns(dynamic ws, string tableName, IReadOnlyList<string> columnHeaders, Func<string, FileButtonState> classify)
+        => StyleTableColumns(ws, tableName, columnHeaders, new FileButtonColumnOptions { Classify = classify });
+
+    public static void StyleTableColumns(dynamic ws, string tableName, IReadOnlyList<string> columnHeaders, FileButtonColumnOptions options)
+    {
+        Func<string, FileButtonState> classify = options.Classify ?? (s => ClassifyDefault(s, options.AttachLabel));
         try
         {
             dynamic table = ws.ListObjects[tableName];
@@ -158,12 +209,55 @@ public static class FileButtonCellStyler
                 if (!wanted.Contains(h)) continue;
 
                 object[,] vals = TableMapper.GetRange2DValues((object)body.Columns[c], rowCount, 1);
+                HashSet<int>? written = null;
+                if (options.WriteAttachOnEmpty)
+                {
+                    // Collect only the 1-based data rows that are blank (and pass the filter); never touch other cells/formulas.
+                    var toWrite = new List<int>();
+                    for (int r = 1; r <= rowCount; r++)
+                    {
+                        if (!string.IsNullOrWhiteSpace(vals[r, 1]?.ToString())) continue;
+                        if (options.ShouldWriteAttach != null && !options.ShouldWriteAttach(r)) continue;
+                        toWrite.Add(r);
+                    }
+
+                    // Write contiguous runs in batches: one COM write per run (single cell when start == end).
+                    int absCol = bodyCol + c - 1;
+                    int i = 0;
+                    while (i < toWrite.Count)
+                    {
+                        int start = toWrite[i], end = start;
+                        i++;
+                        while (i < toWrite.Count && toWrite[i] == end + 1) { end = toWrite[i]; i++; }
+                        try
+                        {
+                            if (start == end)
+                            {
+                                dynamic one = ws.Cells[bodyRow + start - 1, absCol];
+                                one.Value2 = options.AttachLabel;
+                            }
+                            else
+                            {
+                                dynamic from = ws.Cells[bodyRow + start - 1, absCol];
+                                dynamic to = ws.Cells[bodyRow + end - 1, absCol];
+                                dynamic run = ws.Range[from, to];
+                                run.Value2 = options.AttachLabel;
+                            }
+                            for (int r = start; r <= end; r++) (written ??= new()).Add(r);
+                        }
+                        catch (Exception ex) { AppLogger.Warn($"[FileButton] Attach write failed (rows {start}-{end}): {ex.Message}"); }
+                    }
+                }
+                FileButtonState Cls(int r) => written != null && written.Contains(r)
+                    ? FileButtonState.Upload
+                    : classify(vals[r, 1]?.ToString() ?? string.Empty);
+
                 var runs = new Dictionary<FileButtonState, List<(int Start, int End)>>();
                 int runStart = 1;
-                FileButtonState runState = classify(vals[1, 1]?.ToString() ?? string.Empty);
+                FileButtonState runState = Cls(1);
                 for (int r = 2; r <= rowCount + 1; r++)
                 {
-                    FileButtonState s = r <= rowCount ? classify(vals[r, 1]?.ToString() ?? string.Empty) : (FileButtonState)(-1);
+                    FileButtonState s = r <= rowCount ? Cls(r) : (FileButtonState)(-1);
                     if (s == runState) continue;
                     if (!runs.TryGetValue(runState, out var list)) runs[runState] = list = new();
                     list.Add((runStart, r - 1));
@@ -179,6 +273,13 @@ public static class FileButtonCellStyler
                         try { ApplyStyle(ws.Range[address], state); }
                         catch (Exception ex) { AppLogger.Warn($"[FileButton] Run style failed ({address}): {ex.Message}"); }
                     }
+                    if (options.OnCellStyled == null) continue;
+                    foreach (var (start, end) in list)
+                        for (int r = start; r <= end; r++)
+                        {
+                            try { options.OnCellStyled(ws, bodyRow + r - 1, state); }
+                            catch (Exception ex) { AppLogger.Warn($"[FileButton] OnCellStyled failed: {ex.Message}"); }
+                        }
                 }
             }
         }

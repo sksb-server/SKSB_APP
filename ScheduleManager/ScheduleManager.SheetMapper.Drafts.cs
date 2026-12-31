@@ -381,7 +381,7 @@ internal static partial class SheetMapper
                         SheetOperations.RunFrozen(() =>
                         {
                             ClearTableFilter(entriesSheet, EntriesTableName);
-                            try { sheetEntries = TableMapper.ExtractFromTable<AttendanceEntry>((object)entriesSheet!, EntriesTableName); }
+                            try { sheetEntries = ScheduleFilesCoordinator.StripProofPlaceholders(TableMapper.ExtractFromTable<AttendanceEntry>((object)entriesSheet!, EntriesTableName)); }
                             finally { ApplyDateFilter(entriesSheet, EntriesTableName, targetDate); }
                         });
                         ScheduleFilesCoordinator.RestoreProofMetadata(sheetEntries);
