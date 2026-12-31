@@ -242,37 +242,53 @@ public static class SheetMapper
         var items = (dataset?.Items ?? new List<InventoryItemRecord>())
             .Where(i => !string.IsNullOrWhiteSpace(i.ItemCode))
             .GroupBy(i => i.ItemCode.Trim().ToUpperInvariant())
-            .ToDictionary(g => g.Key, g => g.First());
+            .ToDictionary(g => g.Key, g => g.OrderByDescending(i => i.IsActive).First());
 
         var moves = (dataset?.CheckIns ?? new List<InventoryCheckInRecord>())
             .Select(t => (t.ItemCode, t.LocationCode, Delta: Math.Abs(t.Qty)))
             .Concat((dataset?.CheckOuts ?? new List<InventoryCheckOutRecord>())
                 .Select(t => (t.ItemCode, t.LocationCode, Delta: -Math.Abs(t.Qty))));
 
-        return moves
+        var validMoves = moves
             .Where(t => !string.IsNullOrWhiteSpace(t.ItemCode) && !string.IsNullOrWhiteSpace(t.LocationCode))
-            .GroupBy(t => (Item: t.ItemCode!.Trim().ToUpperInvariant(), Loc: t.LocationCode.Trim().ToUpperInvariant()))
-            .Select(g =>
+            .ToList();
+
+        InventoryStockBalanceRow Build(string code, string loc, decimal qty)
+        {
+            items.TryGetValue(code, out var item);
+            decimal cost = item?.StandardCost ?? 0m;
+            decimal reorder = item?.ReorderLevel ?? 0m;
+            return new InventoryStockBalanceRow
             {
-                items.TryGetValue(g.Key.Item, out var item);
-                decimal qty = g.Sum(t => t.Delta);
-                decimal cost = item?.StandardCost ?? 0m;
-                decimal reorder = item?.ReorderLevel ?? 0m;
-                return new InventoryStockBalanceRow
-                {
-                    ItemCode = g.Key.Item,
-                    ItemName = item?.ItemName ?? string.Empty,
-                    Category = item?.Category ?? string.Empty,
-                    Uom = item?.Uom ?? string.Empty,
-                    LocationCode = g.Key.Loc,
-                    BinLocation = item != null ? InventoryLocationFormatter.FormatBinLocation(item.StorageRoom, item.ShelfCode, item.ShelfRow, item.ShelfCol) : string.Empty,
-                    QtyOnHand = qty,
-                    StandardCost = cost,
-                    StockValue = Math.Round(qty * cost, 2),
-                    ReorderLevel = reorder,
-                    IsLowStock = item != null && reorder > 0 && qty <= reorder
-                };
-            })
+                ItemCode = code,
+                ItemName = item?.ItemName ?? string.Empty,
+                Category = item?.Category ?? string.Empty,
+                Uom = item?.Uom ?? string.Empty,
+                LocationCode = loc,
+                BinLocation = item != null ? InventoryLocationFormatter.FormatBinLocation(item.StorageRoom, item.ShelfCode, item.ShelfRow, item.ShelfCol) : string.Empty,
+                QtyOnHand = qty,
+                StandardCost = cost,
+                StockValue = Math.Round(qty * cost, 2),
+                ReorderLevel = reorder,
+                IsLowStock = qty < 0m || (item != null && reorder > 0m && qty <= reorder)
+            };
+        }
+
+        var rows = validMoves
+            .GroupBy(t => (Item: t.ItemCode!.Trim().ToUpperInvariant(), Loc: t.LocationCode.Trim().ToUpperInvariant()))
+            .Select(g => Build(g.Key.Item, g.Key.Loc, g.Sum(t => t.Delta)))
+            .ToList();
+
+        // Active items with no movement rows still appear as 0-qty rows.
+        var moved = new HashSet<string>(rows.Select(r => r.ItemCode), StringComparer.Ordinal);
+        foreach (var kv in items)
+        {
+            if (!kv.Value.IsActive || moved.Contains(kv.Key)) continue;
+            string loc = string.IsNullOrWhiteSpace(kv.Value.DefaultLocationCode) ? string.Empty : kv.Value.DefaultLocationCode.Trim().ToUpperInvariant();
+            rows.Add(Build(kv.Key, loc, 0m));
+        }
+
+        return rows
             .OrderBy(r => r.ItemCode, StringComparer.Ordinal).ThenBy(r => r.LocationCode, StringComparer.Ordinal)
             .ToList();
     }
