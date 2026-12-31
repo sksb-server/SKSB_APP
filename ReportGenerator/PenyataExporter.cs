@@ -25,13 +25,21 @@ public static class PenyataExporter
         new PenyataTemplateOption(Prefix + "Penyata_Hikmat_Duta_Team_A.xltm", "Hikmat Duta Team A", "HIKMAT DUTA SDN BHD (TEAM A)")
     };
 
-    public static PenyataTemplateOption SuggestTemplateForTeam(string? team)
+    public static PenyataTemplateOption? TryMatchTemplateForTeam(string? team)
     {
         var t = (team ?? string.Empty).Trim().ToUpperInvariant();
-        if (t.Contains("CHK")) return Templates[2];
-        if (t.Contains("HIKMAT") || t.Contains("HDSM")) return Templates[3];
-        if (t == "B" || Regex.IsMatch(t, @"\bTEAM\s*B\b") || Regex.IsMatch(t, @"\(\s*B\s*\)")) return Templates[1];
-        return Templates[0];
+        bool chk = t.Contains("CHK");
+        bool hikmat = t.Contains("HIKMAT") || t.Contains("HDSM");
+        bool teamB = t == "B" || Regex.IsMatch(t, @"\bTEAM\s*B\b") || Regex.IsMatch(t, @"\(\s*B\s*\)");
+        bool teamA = t == "A" || Regex.IsMatch(t, @"\bTEAM\s*A\b") || Regex.IsMatch(t, @"\(\s*A\s*\)");
+
+        // Ambiguous combinations (e.g. "HIKMAT DUTA TEAM B", "HIKMAT / CHK", "TEAM A / TEAM B") open the picker.
+        if (hikmat) return teamB || chk ? null : Templates[3];
+        if (chk) return teamA || teamB ? null : Templates[2];
+        if (teamA && teamB) return null;
+        if (teamB) return Templates[1];
+        if (teamA) return Templates[0];
+        return null;
     }
 
     public static string BuildDefaultFileName(BrktFormRecord record, PenyataTemplateOption template)

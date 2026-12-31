@@ -704,16 +704,16 @@ public sealed class BrktFormPickerDialog : Form
             Text = "Select Penyata Template", StartPosition = FormStartPosition.CenterParent,
             FormBorderStyle = FormBorderStyle.FixedDialog, MinimizeBox = false, MaximizeBox = false,
             ShowInTaskbar = false, AutoScaleMode = AutoScaleMode.None, BackColor = Slate50, ForeColor = Slate900,
-            Font = Font, ClientSize = new Size(S(380), S(170))
+            Font = Font
         };
         var lbl = new Label
         {
-            Left = S(16), Top = S(14), Width = S(348), Height = S(60),
+            Left = S(16), Top = S(14), AutoSize = true, MaximumSize = new Size(S(348), 0), Font = Font,
             Text = $"The form's team (\"{(string.IsNullOrWhiteSpace(team) ? "(blank)" : team.Trim())}\") did not match a known Penyata template.\nChoose the template to use:"
         };
         var cmb = new ComboBox
         {
-            Left = S(16), Top = S(80), Width = S(348), DropDownStyle = ComboBoxStyle.DropDownList
+            Left = S(16), Width = S(348), DropDownStyle = ComboBoxStyle.DropDownList, Font = Font
         };
         foreach (var t in PenyataExporter.Templates) cmb.Items.Add(t);
         cmb.SelectedIndex = 0;
@@ -721,9 +721,12 @@ public sealed class BrktFormPickerDialog : Form
         btnExport.DialogResult = DialogResult.OK;
         var btnCancel = MakeButton("Cancel", false);
         btnCancel.DialogResult = DialogResult.Cancel;
-        btnExport.Location = new Point(S(364) - btnExport.PreferredSize.Width, S(122));
-        btnCancel.Location = new Point(btnExport.Left - S(8) - btnCancel.PreferredSize.Width, S(122));
         dlg.Controls.AddRange(new Control[] { lbl, cmb, btnCancel, btnExport });
+        cmb.Top = lbl.Top + lbl.PreferredSize.Height + S(10);
+        var buttonTop = cmb.Top + cmb.PreferredSize.Height + S(14);
+        btnExport.Location = new Point(S(364) - btnExport.PreferredSize.Width, buttonTop);
+        btnCancel.Location = new Point(btnExport.Left - S(8) - btnCancel.PreferredSize.Width, buttonTop);
+        dlg.ClientSize = new Size(S(380), btnExport.Bottom + S(14));
         dlg.AcceptButton = btnExport;
         dlg.CancelButton = btnCancel;
         return dlg.ShowDialog(this) == DialogResult.OK ? cmb.SelectedItem as PenyataTemplateOption : null;
