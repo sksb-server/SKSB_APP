@@ -88,10 +88,6 @@ public sealed record ValidationIssue(
         if (IsStackedHistoryEdit) return ValidationIssueCategory.HistoryEdit;
 
         string m = Message ?? string.Empty;
-        if (HasAny(m, "permission", "approval", "not allowed to", "unauthorized", "only admin", "cannot approve", "blocked"))
-            return ValidationIssueCategory.PermissionOrApproval;
-        if (HasAny(m, "source file", "attachment", "proof", "supporting doc", "document missing", "file not found"))
-            return ValidationIssueCategory.SourceFile;
         if (HasAny(m, "is required", "cannot be empty", "required field", "missing required"))
             return ValidationIssueCategory.MissingRequired;
         if (HasAny(m, "not a valid option", "invalid option", "dropdown", "not found in list"))
@@ -101,6 +97,10 @@ public sealed record ValidationIssue(
             return ValidationIssueCategory.InvalidFormat;
         if (HasAny(m, "duplicate", "already exists", "conflict", "overlap"))
             return ValidationIssueCategory.DuplicateOrConflict;
+        if (HasAny(m, "permission", "approval", "not allowed to", "unauthorized", "only admin", "cannot approve", "blocked"))
+            return ValidationIssueCategory.PermissionOrApproval;
+        if (HasAny(m, "source file", "attachment", "proof", "supporting doc", "document missing", "file not found"))
+            return ValidationIssueCategory.SourceFile;
         return ValidationIssueCategory.Other;
     }
 

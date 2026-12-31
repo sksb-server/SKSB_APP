@@ -724,7 +724,7 @@ public class ValidationTaskPaneControl : UserControl, IValidationTaskPaneControl
         int textLeft = firstCol.Left + 4;
         int right = lastCol.Right - 8;
 
-        var oldClip = g.Clip;
+        using var oldClip = g.Clip;
         g.SetClip(cell);
         string badge = h.Count.ToString();
         var badgeSize = TextRenderer.MeasureText(g, badge, BoldFont);
