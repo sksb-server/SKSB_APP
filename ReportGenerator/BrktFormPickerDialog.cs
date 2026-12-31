@@ -42,8 +42,6 @@ public sealed class BrktFormPickerDialog : Form
     private Button _btnCancel = null!;
     private Button _btnFill = null!;
     private Button _btnExportPenyata = null!;
-    private ComboBox _cmbPenyataTemplate = null!;
-    private long _penyataSuggestedForId = -1;
     private Timer? _copyTimer;
     private bool _suppressFilter;
 
@@ -158,11 +156,10 @@ public sealed class BrktFormPickerDialog : Form
         // Footer
         var footer = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 7, RowCount = 1,
+            Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 6, RowCount = 1,
             Margin = new Padding(0, S(10), 0, 0)
         };
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));      // Copy
-        footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));      // Penyata template
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));      // Export BRKT
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));      // Export Penyata
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f)); // spacer
@@ -170,13 +167,6 @@ public sealed class BrktFormPickerDialog : Form
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));      // Fill
         _btnCopy = MakeButton("Copy Details", false);
         _btnCopy.Click += (_, _) => CopyDetails();
-        _cmbPenyataTemplate = new ComboBox
-        {
-            Width = S(150), DropDownStyle = ComboBoxStyle.DropDownList, Anchor = AnchorStyles.Left,
-            Margin = new Padding(S(8), 0, 0, 0)
-        };
-        foreach (var t in PenyataExporter.Templates) _cmbPenyataTemplate.Items.Add(t);
-        _cmbPenyataTemplate.SelectedIndex = 0;
         _btnExport = MakeButton("Export BRKT Form", false);
         _btnExport.Margin = new Padding(S(8), 0, 0, 0);
         _btnExport.Click += (_, _) => ExportSelectedForm();
@@ -187,11 +177,10 @@ public sealed class BrktFormPickerDialog : Form
         _btnFill = MakeButton("Fill Active Sheet", true);
         _btnFill.Click += (_, _) => ConfirmAndAccept(CurrentRecord());
         footer.Controls.Add(_btnCopy, 0, 0);
-        footer.Controls.Add(_cmbPenyataTemplate, 1, 0);
-        footer.Controls.Add(_btnExport, 2, 0);
-        footer.Controls.Add(_btnExportPenyata, 3, 0);
-        footer.Controls.Add(_btnCancel, 5, 0);
-        footer.Controls.Add(_btnFill, 6, 0);
+        footer.Controls.Add(_btnExport, 1, 0);
+        footer.Controls.Add(_btnExportPenyata, 2, 0);
+        footer.Controls.Add(_btnCancel, 4, 0);
+        footer.Controls.Add(_btnFill, 5, 0);
         root.Controls.Add(footer, 0, 2);
 
         Controls.Add(root);
@@ -464,13 +453,6 @@ public sealed class BrktFormPickerDialog : Form
         _btnCopy.Enabled = r != null;
         if (_btnExport.Text == "Export BRKT Form") _btnExport.Enabled = r != null;
         if (_btnExportPenyata.Text == "Export Penyata") _btnExportPenyata.Enabled = r != null;
-        _cmbPenyataTemplate.Enabled = r != null;
-        if (r != null && r.Id != _penyataSuggestedForId)
-        {
-            _penyataSuggestedForId = r.Id; // auto-pick only on row change; manual override persists for the same row
-            int idx = _cmbPenyataTemplate.Items.IndexOf(PenyataExporter.SuggestTemplateForTeam(r.Team));
-            if (idx >= 0) _cmbPenyataTemplate.SelectedIndex = idx;
-        }
         AcceptButton = r != null ? _btnFill : null;
         _detail.Visible = r != null;
         _lblEmpty.Visible = r == null;
@@ -606,7 +588,15 @@ public sealed class BrktFormPickerDialog : Form
         if (r == null) return;
 
         const string Title = "Export BRKT Form";
+        using var sfd = new SaveFileDialog
+        {
+            Title = Title, Filter = "PDF Document (*.pdf)|*.pdf", DefaultExt = "pdf", AddExtension = true,
+            FileName = BrktFormPdfExporter.BuildDefaultFileName(r) + ".pdf"
+        };
+        if (sfd.ShowDialog(this) != DialogResult.OK) return;
+
         string? tempDir = null;
+        bool handedOff = false;
         SetExporting(true);
         try
         {
@@ -624,7 +614,16 @@ public sealed class BrktFormPickerDialog : Form
             var tempPdf = Path.Combine(tempDir, BrktFormPdfExporter.BuildDefaultFileName(r) + ".pdf");
             await BrktFormPdfExporter.ExportToPdfAsync(BrktFormHtmlRenderer.Render(full), tempPdf, this);
             if (IsDisposed) return;
-            await UploadOrSaveAsync(r, tempPdf, "03_Reports", Title, "PDF Document (*.pdf)|*.pdf", "pdf");
+
+            File.Copy(tempPdf, sfd.FileName, true);
+            string uploadDir = tempDir;
+            handedOff = true; // background task now owns tempDir
+            _ = Task.Run(() => SilentUploadToOneDriveAsync(r, uploadDir, tempPdf, "03_Reports"));
+
+            var open = MessageBox.Show(this, $"BRKT form exported to:\n{sfd.FileName}\n\nOpen it now?",
+                Title, MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+            if (open == DialogResult.Yes)
+                TryOpenExportedFile(sfd.FileName, Title);
         }
         catch (Exception ex)
         {
@@ -635,7 +634,7 @@ public sealed class BrktFormPickerDialog : Form
         }
         finally
         {
-            TryDeleteDir(tempDir);
+            if (!handedOff) TryDeleteDir(tempDir);
             SetExporting(false);
         }
     }
@@ -645,8 +644,17 @@ public sealed class BrktFormPickerDialog : Form
         var r = CurrentRecord();
         if (r == null) return;
         const string Title = "Export Penyata";
-        var template = _cmbPenyataTemplate.SelectedItem as PenyataTemplateOption ?? PenyataExporter.SuggestTemplateForTeam(r.Team);
+        var template = PenyataExporter.TryMatchTemplateForTeam(r.Team) ?? PromptPenyataTemplate(r.Team);
+        if (template == null) return;
+        using var sfd = new SaveFileDialog
+        {
+            Title = Title, Filter = "Excel Macro-Enabled Workbook (*.xlsm)|*.xlsm", DefaultExt = "xlsm", AddExtension = true,
+            FileName = PenyataExporter.BuildDefaultFileName(r, template)
+        };
+        if (sfd.ShowDialog(this) != DialogResult.OK) return;
+
         string? tempDir = null;
+        bool handedOff = false;
         SetExporting(true);
         try
         {
@@ -664,7 +672,16 @@ public sealed class BrktFormPickerDialog : Form
             var tempXlsm = Path.Combine(tempDir, PenyataExporter.BuildDefaultFileName(r, template));
             PenyataExporter.ExportToXlsm(full, template, tempXlsm); // Excel COM on the UI (STA) thread
             if (IsDisposed) return;
-            await UploadOrSaveAsync(r, tempXlsm, "05_Claims", Title, "Excel Macro-Enabled Workbook (*.xlsm)|*.xlsm", "xlsm");
+
+            File.Copy(tempXlsm, sfd.FileName, true);
+            string uploadDir = tempDir;
+            handedOff = true; // background task now owns tempDir
+            _ = Task.Run(() => SilentUploadToOneDriveAsync(r, uploadDir, tempXlsm, "05_Claims"));
+
+            var open = MessageBox.Show(this, $"Penyata exported to:\n{sfd.FileName}\n\nOpen it now?",
+                Title, MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+            if (open == DialogResult.Yes)
+                TryOpenExportedFile(sfd.FileName, Title);
         }
         catch (Exception ex)
         {
@@ -675,9 +692,41 @@ public sealed class BrktFormPickerDialog : Form
         }
         finally
         {
-            TryDeleteDir(tempDir);
+            if (!handedOff) TryDeleteDir(tempDir);
             SetExporting(false);
         }
+    }
+
+    private PenyataTemplateOption? PromptPenyataTemplate(string? team)
+    {
+        using var dlg = new Form
+        {
+            Text = "Select Penyata Template", StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog, MinimizeBox = false, MaximizeBox = false,
+            ShowInTaskbar = false, AutoScaleMode = AutoScaleMode.None, BackColor = Slate50, ForeColor = Slate900,
+            Font = Font, ClientSize = new Size(S(380), S(170))
+        };
+        var lbl = new Label
+        {
+            Left = S(16), Top = S(14), Width = S(348), Height = S(60),
+            Text = $"The form's team (\"{(string.IsNullOrWhiteSpace(team) ? "(blank)" : team.Trim())}\") did not match a known Penyata template.\nChoose the template to use:"
+        };
+        var cmb = new ComboBox
+        {
+            Left = S(16), Top = S(80), Width = S(348), DropDownStyle = ComboBoxStyle.DropDownList
+        };
+        foreach (var t in PenyataExporter.Templates) cmb.Items.Add(t);
+        cmb.SelectedIndex = 0;
+        var btnExport = MakeButton("Export", true);
+        btnExport.DialogResult = DialogResult.OK;
+        var btnCancel = MakeButton("Cancel", false);
+        btnCancel.DialogResult = DialogResult.Cancel;
+        btnExport.Location = new Point(S(364) - btnExport.PreferredSize.Width, S(122));
+        btnCancel.Location = new Point(btnExport.Left - S(8) - btnCancel.PreferredSize.Width, S(122));
+        dlg.Controls.AddRange(new Control[] { lbl, cmb, btnCancel, btnExport });
+        dlg.AcceptButton = btnExport;
+        dlg.CancelButton = btnCancel;
+        return dlg.ShowDialog(this) == DialogResult.OK ? cmb.SelectedItem as PenyataTemplateOption : null;
     }
 
     private void SetExporting(bool busy)
@@ -686,36 +735,41 @@ public sealed class BrktFormPickerDialog : Form
         bool has = CurrentRecord() != null;
         _btnExport.Enabled = !busy && has;
         _btnExportPenyata.Enabled = !busy && has;
-        _cmbPenyataTemplate.Enabled = !busy && has;
         Cursor = busy ? Cursors.WaitCursor : Cursors.Default;
     }
 
-    /// <summary>Uploads the temp export to OneDrive; on offline/failed upload falls back to SaveFileDialog.</summary>
-    private async Task UploadOrSaveAsync(BrktFormRecord r, string tempFile, string subFolder, string title, string filter, string defExt)
+    private void TryOpenExportedFile(string path, string title)
     {
-        var (ok, rel, err) = await BrktOneDriveUploader.UploadExportAsync(r, tempFile, subFolder);
-        if (IsDisposed) return;
-        if (ok && !string.IsNullOrWhiteSpace(rel))
+        try
         {
-            var ask = MessageBox.Show(this, $"Uploaded to OneDrive:\n{rel}\n\nOpen in OneDrive now?",
-                title, MessageBoxButtons.YesNo, MessageBoxIcon.Information);
-            if (ask == DialogResult.Yes) await BrktOneDriveUploader.OpenInOneDriveAsync(rel!, this);
-            return;
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
         }
-
-        MessageBox.Show(this, $"OneDrive upload unavailable ({err ?? "unknown error"}).\nPlease choose where to save the file locally.",
-            title, MessageBoxButtons.OK, MessageBoxIcon.Information);
-        using var sfd = new SaveFileDialog
+        catch (Exception ex)
         {
-            Title = title, Filter = filter, DefaultExt = defExt, AddExtension = true,
-            FileName = Path.GetFileName(tempFile)
-        };
-        if (sfd.ShowDialog(this) != DialogResult.OK) return;
-        File.Copy(tempFile, sfd.FileName, true);
-        var open = MessageBox.Show(this, $"Exported to:\n{sfd.FileName}\n\nOpen it now?",
-            title, MessageBoxButtons.YesNo, MessageBoxIcon.Information);
-        if (open == DialogResult.Yes)
-            Process.Start(new ProcessStartInfo(sfd.FileName) { UseShellExecute = true });
+            Logger.LogException("BrktFormPickerDialog.OpenExportedFile", ex);
+            if (!IsDisposed)
+                MessageBox.Show(this, $"File was saved to:\n{path}\n\nCould not open it automatically:\n{ex.Message}",
+                    title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+    }
+
+    /// <summary>Silently uploads a copy of the export to OneDrive in the background. Never shows UI, never throws; owns and deletes tempDir.</summary>
+    private static async Task SilentUploadToOneDriveAsync(BrktFormRecord r, string tempDir, string tempFile, string subFolder)
+    {
+        try
+        {
+            var (ok, rel, err) = await BrktOneDriveUploader.UploadExportAsync(r, tempFile, subFolder);
+            if (ok) Logger.Log($"Background OneDrive upload succeeded: {rel}");
+            else Logger.Log($"Background OneDrive upload failed ({err ?? "unknown error"}): {tempFile}");
+        }
+        catch (Exception ex)
+        {
+            try { Logger.LogException("BrktFormPickerDialog.SilentUpload", ex); } catch { }
+        }
+        finally
+        {
+            TryDeleteDir(tempDir);
+        }
     }
 
     private static void TryDeleteDir(string? dir)
