@@ -1,5 +1,13 @@
-﻿{
+{
   "releases": [
+    {
+        "version":  "1.7.14",
+        "date":  "2026-12-31",
+        "notes":  [
+                      "Fixed false history-edit warnings on blank Attach / Draft Attach file cells",
+                      "Hidden \"Clone Edits as New Rows\" in Schedule Manager (Revert remains available)"
+                  ]
+    },
     {
         "version":  "1.7.13",
         "date":  "2026-12-31",
