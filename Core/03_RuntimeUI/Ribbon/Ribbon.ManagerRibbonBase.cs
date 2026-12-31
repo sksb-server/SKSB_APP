@@ -639,10 +639,56 @@ public abstract class ManagerRibbonBase : ExcelRibbon
         }
         ExcelAsyncUtil.QueueAsMacro(() =>
         {
-            using var dlg = new WorkflowGuideDialog(spec, showStartupLoader: false);
-            dlg.ShowDialog();
+            WorkflowGuideDialog? existing;
+            lock (_workflowGuideGate) existing = _openWorkflowGuide;
+            if (existing is { IsDisposed: false })
+            {
+                try
+                {
+                    if (existing.WindowState == FormWindowState.Minimized) existing.WindowState = FormWindowState.Normal;
+                    existing.BringToFront();
+                    existing.Activate();
+                    return;
+                }
+                catch { }
+            }
+
+            WorkflowGuideDialog? dlg = null;
+            try
+            {
+                dlg = new WorkflowGuideDialog(spec, showStartupLoader: false)
+                {
+                    ShowInTaskbar = true,
+                    TopMost = false
+                };
+                var created = dlg;
+                created.FormClosed += (_, _) =>
+                {
+                    lock (_workflowGuideGate)
+                    {
+                        if (ReferenceEquals(_openWorkflowGuide, created)) _openWorkflowGuide = null;
+                    }
+                    try { created.Dispose(); } catch { }
+                };
+                lock (_workflowGuideGate) _openWorkflowGuide = created;
+                created.Show(); // modeless, no owner: never blocks Excel
+            }
+            catch
+            {
+                var failed = dlg;
+                if (failed != null)
+                {
+                    lock (_workflowGuideGate)
+                    {
+                        if (ReferenceEquals(_openWorkflowGuide, failed)) _openWorkflowGuide = null;
+                    }
+                    try { failed.Dispose(); } catch { }
+                }
+            }
         });
     }
+
+    private static WorkflowGuideDialog? _openWorkflowGuide;
 
     /// <summary>Starts the startup guide (with loader strip) inside this Excel process. Excel COM is never touched on the guide thread.</summary>
     public static StartupGuideSession? StartInProcessStartupGuide(string managerKey, IntPtr excelHwnd)

@@ -27,6 +27,7 @@ public sealed class StartupGuideSession
     private WorkflowGuideDialog? _dlg;
     private volatile bool _closed;
     private bool _topMostWanted = true;
+    private bool _completed;
     private readonly TaskCompletionSource<bool> _closedTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private IntPtr _lockedExcelHwnd;
     private bool _excelLocked;
@@ -81,7 +82,7 @@ public sealed class StartupGuideSession
                     else
                     {
                         bool allowed;
-                        lock (_gate) allowed = !_closed && !_suspended && _lockedExcelHwnd == hwnd;
+                        lock (_gate) allowed = !_closed && !_completed && !_suspended && _lockedExcelHwnd == hwnd;
                         if (allowed && IsWindow(hwnd)) EnableWindow(hwnd, false);
                     }
                 }
@@ -101,7 +102,7 @@ public sealed class StartupGuideSession
         {
             lock (_gate)
             {
-                if (_closed || _dlg == null) return;
+                if (_closed || _completed || _dlg == null) return;
                 if (_lockedExcelHwnd == hwnd && (_excelLocked || _suspended)) return;
                 if (_lockedExcelHwnd != IntPtr.Zero && _lockedExcelHwnd != hwnd && _excelLocked)
                     release = _lockedExcelHwnd;
@@ -233,6 +234,7 @@ public sealed class StartupGuideSession
         IntPtr hwnd;
         lock (_gate)
         {
+            if (_completed) return;
             _topMostWanted = !suspended;
             _suspended = suspended;
             hwnd = _lockedExcelHwnd;
@@ -243,20 +245,33 @@ public sealed class StartupGuideSession
         if (!suspended) BringToFront();
     }
 
-    public void Complete(string? readyText = null) => With(d => d.MarkLoadingComplete(readyText));
+    public void Complete(string? readyText = null)
+    {
+        lock (_gate)
+        {
+            _completed = true;
+            _topMostWanted = false;
+        }
+        UnlockExcel(restoreFocus: false);
+        With(d => d.MarkLoadingComplete(readyText));
+    }
 
     public void Dismiss() => With(d => d.DismissSilently());
 
     public void SetTopMost(bool topMost)
     {
-        lock (_gate) _topMostWanted = topMost;
+        lock (_gate)
+        {
+            if (_completed) return;
+            _topMostWanted = topMost;
+        }
         OnUi(d => d.TopMost = topMost);
     }
 
     public void BringToFront()
     {
         bool topMost;
-        lock (_gate) topMost = _topMostWanted;
+        lock (_gate) topMost = _topMostWanted && !_completed;
         OnUi(d =>
         {
             if (topMost)

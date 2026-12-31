@@ -30,9 +30,11 @@ public static partial class ServerDispatcher
 
             Db.ExecuteInTransaction((conn, trans) =>
             {
+                if (IsSchemaAtVersion(conn, trans, ScheduleSchemaKey, ScheduleSchemaVersion)) return;
                 conn.Execute(ddl, transaction: trans);
                 conn.Execute(SqlPayrollCalendarSchema, transaction: trans);
                 EnsureStandingDutyProjects(conn, trans);
+                RecordSchemaVersion(conn, trans, ScheduleSchemaKey, ScheduleSchemaVersion);
             });
             _scheduleSchemaEnsured = true;
         }
@@ -648,6 +650,33 @@ public static partial class ServerDispatcher
             a.IsAllocated
         }).ToList();
         long[] activeAttendanceIds = attendances.Select(a => a.StaffId).ToArray();
+
+        // Safety guard: an empty roster (e.g. Roster failed to load) must never wipe existing attendance rows.
+        if (activeAttendanceIds.Length == 0)
+        {
+            int existingAttendanceCount = conn.ExecuteScalar<int>(
+                "SELECT COUNT(*) FROM daily_attendances WHERE schedule_date = @ScheduleDate;",
+                new { ScheduleDate = date }, trans);
+            if (existingAttendanceCount > 0)
+            {
+                AppLogger.Error($"[ServerDispatcher.Schedule] Blocked destructive empty-attendance save for {date:yyyy-MM-dd}: refusing to wipe {existingAttendanceCount} existing daily_attendances rows.");
+                throw new InvalidOperationException(
+                    $"Save blocked for {date:yyyy-MM-dd}: cannot replace {existingAttendanceCount} existing attendance records with an empty list. Reload Schedule Manager and try again.");
+            }
+        }
+
+        if (activeAttendanceIds.Length == 0 && activeSlotKeys.Length == 0)
+        {
+            int existingSlotCount = conn.ExecuteScalar<int>(
+                "SELECT COUNT(*) FROM daily_project_schedules WHERE schedule_date = @ScheduleDate;",
+                new { ScheduleDate = date }, trans);
+            if (existingSlotCount > 0)
+            {
+                AppLogger.Error($"[ServerDispatcher.Schedule] Blocked destructive empty-schedule save for {date:yyyy-MM-dd}: refusing to wipe {existingSlotCount} existing daily_project_schedules rows.");
+                throw new InvalidOperationException(
+                    $"Save blocked for {date:yyyy-MM-dd}: cannot replace {existingSlotCount} existing schedule slots with an empty board and empty attendance list. Reload Schedule Manager and try again.");
+            }
+        }
 
         ScheduleSettingsSnapshot? prevSettings = null;
         bool prevReadFailed = false;

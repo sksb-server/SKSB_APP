@@ -324,7 +324,8 @@ $Manifest = @{
     environment = "Production"
 }
 $ManifestJson = $Manifest | ConvertTo-Json -Depth 2
-$ManifestJson | Out-File (Join-Path $StagingDir "version.json") -Encoding utf8
+$Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText((Join-Path $StagingDir "version.json"), $ManifestJson, $Utf8NoBom)
 
 $CleanNotes = @($ReleaseNotes | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim() })
 $ReleaseNotesJson = $null
@@ -385,7 +386,7 @@ if ($curlCmd -and $curlCmd.Source) {
     if (-not $resp.IsSuccessStatusCode) { throw "Server upload returned status: $($resp.StatusCode)" }
 }
 
-$ManifestJson | Out-File $VersionFile -Encoding utf8
+[System.IO.File]::WriteAllText($VersionFile, $ManifestJson, $Utf8NoBom)
 if ($ReleaseNotesJson) { $ReleaseNotesJson | Out-File $ReleaseNotesFile -Encoding utf8 }
 Write-Host "DEPLOYMENT SUCCESS! Server activated version: v$FinalVersion" -ForegroundColor Green
 Write-Host "Distributable Launcher: $LauncherExe" -ForegroundColor Green

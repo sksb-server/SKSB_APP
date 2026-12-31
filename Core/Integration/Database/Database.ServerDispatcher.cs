@@ -89,6 +89,7 @@ public static partial class ServerDispatcher
     private static bool EnsureVehicleSchemaAndSequences(System.Data.IDbConnection conn, System.Data.IDbTransaction trans)
     {
         if (_vehicleSchemaEnsured) return false;
+        if (IsSchemaAtVersion(conn, trans, VehicleSchemaKey, VehicleSchemaVersion)) return true; // already current: caller flags after commit
 
         conn.Execute(@"
 CREATE TABLE IF NOT EXISTS vehicle_insurance_claims (
@@ -129,14 +130,14 @@ CREATE TABLE IF NOT EXISTS vehicle_services (
         conn.Execute(@"
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'vehicle_master' AND column_name = 'current_odometer' AND data_type = 'integer') THEN
+    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'vehicle_master' AND column_name = 'current_odometer' AND data_type = 'integer') THEN
         ALTER TABLE vehicle_master ALTER COLUMN current_odometer TYPE NUMERIC(12,1) USING current_odometer::numeric(12,1);
     END IF;
-    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'vehicle_maintenance' AND column_name = 'odometer_in' AND data_type = 'integer') THEN
+    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'vehicle_maintenance' AND column_name = 'odometer_in' AND data_type = 'integer') THEN
         ALTER TABLE vehicle_maintenance ALTER COLUMN odometer_in TYPE NUMERIC(12,1) USING odometer_in::numeric(12,1);
         ALTER TABLE vehicle_maintenance ALTER COLUMN odometer_out TYPE NUMERIC(12,1) USING odometer_out::numeric(12,1);
     END IF;
-    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'vehicle_odometers' AND column_name = 'current_odometer' AND data_type = 'integer') THEN
+    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'vehicle_odometers' AND column_name = 'current_odometer' AND data_type = 'integer') THEN
         ALTER TABLE vehicle_odometers ALTER COLUMN odometer_before TYPE NUMERIC(12,1) USING odometer_before::numeric(12,1);
         ALTER TABLE vehicle_odometers ALTER COLUMN current_odometer TYPE NUMERIC(12,1) USING current_odometer::numeric(12,1);
     END IF;
@@ -214,6 +215,7 @@ ALTER TABLE vehicle_insurance_claims ADD COLUMN IF NOT EXISTS project_code VARCH
                     (SELECT COUNT(*) > 0 FROM {table}) OR (SELECT is_called FROM {sequence}));", transaction: trans);
         }
 
+        RecordSchemaVersion(conn, trans, VehicleSchemaKey, VehicleSchemaVersion);
         return true;
     }
 
@@ -1102,6 +1104,7 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
     private static bool EnsureStaffHistoryConstraints(System.Data.IDbConnection conn, System.Data.IDbTransaction trans)
     {
         if (_staffHistoryConstraintsEnsured) return false;
+        if (IsSchemaAtVersion(conn, trans, StaffSchemaKey, StaffSchemaVersion)) return true; // already current: caller flags after commit
 
         conn.Execute("ALTER TABLE IF EXISTS staff_master ADD COLUMN IF NOT EXISTS email VARCHAR(200) NOT NULL DEFAULT '';", transaction: trans);
         conn.Execute("ALTER TABLE IF EXISTS staff_master ADD COLUMN IF NOT EXISTS company VARCHAR(120) NOT NULL DEFAULT '';", transaction: trans);
@@ -1286,6 +1289,7 @@ WHERE UPPER(TRIM(vehicle_plate)) = @Plate;", new { FileId = fileId, FileName = n
                     ON CONFLICT DO NOTHING;
                 END IF;
             END $$;", transaction: trans);
+        RecordSchemaVersion(conn, trans, StaffSchemaKey, StaffSchemaVersion);
         return true;
     }
 
@@ -3718,6 +3722,8 @@ WHERE EXISTS (SELECT 1 FROM unnest(dismissed_projects) AS x WHERE UPPER(TRIM(x))
     private static volatile bool _projectSchemaEnsured;
     private static readonly object _projectSchemaLock = new();
     private static readonly object _vehicleSchemaLock = new();
+    private static volatile bool _companySchemaEnsured;
+    private static readonly object _companySchemaLock = new();
 
     /// <summary>
     /// Runs the project_master migration once per process (General / Internal Projects layout: project_name,
@@ -3746,9 +3752,16 @@ WHERE EXISTS (SELECT 1 FROM unnest(dismissed_projects) AS x WHERE UPPER(TRIM(x))
         }
     }
 
+    /// <summary>Runs the company migration once per process (skipped when <c>schema_versions</c> is current); flags success only after commit.</summary>
     public static void EnsureCompanySchema()
     {
-        Db.ExecuteInTransaction((conn, trans) => EnsureCompanySchema(conn, trans));
+        if (_companySchemaEnsured) return;
+        lock (_companySchemaLock)
+        {
+            if (_companySchemaEnsured) return;
+            Db.ExecuteInTransaction((conn, trans) => EnsureCompanySchema(conn, trans));
+            _companySchemaEnsured = true;
+        }
     }
 
     /// <summary>Clears every per-process schema-ensured flag so the next ensure re-runs the idempotent migrations.</summary>
@@ -3758,6 +3771,8 @@ WHERE EXISTS (SELECT 1 FROM unnest(dismissed_projects) AS x WHERE UPPER(TRIM(x))
         _claimSchemaEnsured = false;
         _vehicleSchemaEnsured = false;
         _projectSchemaEnsured = false;
+        _companySchemaEnsured = false;
+        _staffHistoryConstraintsEnsured = false;
         SKSB_App.Core.Integration.Comments.CommentsRepository.ResetSchemaCache();
         SKSB_App.Core.Integration.Notifications.NotificationsRepository.ResetSchemaCache();
         SKSB_App.Core.WorkbookSave.Provenance.ProvenanceRepository.ResetSchemaCache();
@@ -3786,6 +3801,7 @@ WHERE EXISTS (SELECT 1 FROM unnest(dismissed_projects) AS x WHERE UPPER(TRIM(x))
     /// <summary>Safe on a fresh database and on the legacy project_master layout.</summary>
     private static void EnsureProjectSchema(System.Data.IDbConnection conn, System.Data.IDbTransaction trans)
     {
+        if (IsSchemaAtVersion(conn, trans, ProjectSchemaKey, ProjectSchemaVersion)) return;
         conn.Execute(@"
 CREATE TABLE IF NOT EXISTS project_master (
     project_id      VARCHAR(64) PRIMARY KEY,
@@ -3872,10 +3888,12 @@ CREATE TRIGGER trg_project_master_reset_schedule_mode
     BEFORE INSERT OR UPDATE OF status, schedule_mode ON project_master
     FOR EACH ROW EXECUTE FUNCTION reset_project_schedule_mode_on_post_work();
 ALTER TABLE project_master ALTER COLUMN company_id DROP NOT NULL;", transaction: trans);
+        RecordSchemaVersion(conn, trans, ProjectSchemaKey, ProjectSchemaVersion);
     }
 
     private static void EnsureCompanySchema(System.Data.IDbConnection conn, System.Data.IDbTransaction trans)
     {
+        if (IsSchemaAtVersion(conn, trans, CompanySchemaKey, CompanySchemaVersion)) return;
         conn.Execute(@"
 CREATE TABLE IF NOT EXISTS company_master (
     company_id         BIGINT PRIMARY KEY,
@@ -3939,6 +3957,7 @@ ALTER TABLE company_bank_accounts ADD COLUMN IF NOT EXISTS review_status   VARCH
 ALTER TABLE company_bank_accounts ADD COLUMN IF NOT EXISTS reviewed_by     VARCHAR(100) NOT NULL DEFAULT '';
 ALTER TABLE company_bank_accounts ADD COLUMN IF NOT EXISTS reviewed_at     TIMESTAMPTZ  NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS ux_company_bank_accounts_one_primary ON company_bank_accounts (company_id) WHERE is_primary = TRUE AND is_active = TRUE;", transaction: trans);
+        RecordSchemaVersion(conn, trans, CompanySchemaKey, CompanySchemaVersion);
     }
 
     // =========================================================================

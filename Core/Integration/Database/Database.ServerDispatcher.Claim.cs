@@ -110,7 +110,19 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_claims_master_erp_dtlkey
     ON claims_master (erp_dtlkey) WHERE erp_dtlkey IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS ux_claims_master_erp_doc
     ON claims_master (erp_source_table, erp_dockey) WHERE erp_source_table IN ('AP_PI', 'AR_IV') AND erp_dockey IS NOT NULL;
-ALTER TABLE claims_master ALTER COLUMN status TYPE VARCHAR(32);
+DO $mig$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'claims_master'
+          AND column_name = 'status'
+          AND COALESCE(character_maximum_length, 0) < 32
+    ) THEN
+        ALTER TABLE claims_master ALTER COLUMN status TYPE VARCHAR(32);
+    END IF;
+END
+$mig$;
 ALTER TABLE claims_master ALTER COLUMN status SET DEFAULT 'Pending_Approval';
 UPDATE claims_master SET status = 'Unpaid' WHERE erp_source_table = 'AP_PI' AND status IN ('Draft', 'Pending_Approval');
 UPDATE claims_master SET status = 'Pending_Approval' WHERE status = 'Draft';
@@ -171,8 +183,10 @@ WHERE m.max_id IS NOT NULL
     private static bool EnsureClaimSchemaAndSequences(IDbConnection conn, IDbTransaction trans)
     {
         if (_claimSchemaEnsured) return false;
+        if (IsSchemaAtVersion(conn, trans, ClaimSchemaKey, ClaimSchemaVersion)) return true; // already current: caller flags after commit
         conn.Execute(SqlEnsureClaimSchema, transaction: trans);
         conn.Execute(SqlSyncClaimSequence, transaction: trans);
+        RecordSchemaVersion(conn, trans, ClaimSchemaKey, ClaimSchemaVersion);
         return true;
     }
 
@@ -187,8 +201,10 @@ WHERE m.max_id IS NOT NULL
             if (_claimSchemaEnsured) return;
             Db.ExecuteInTransaction((conn, trans) =>
             {
+                if (IsSchemaAtVersion(conn, trans, ClaimSchemaKey, ClaimSchemaVersion)) return;
                 conn.Execute(SqlEnsureClaimSchema, transaction: trans);
                 conn.Execute(SqlSyncClaimSequence, transaction: trans);
+                RecordSchemaVersion(conn, trans, ClaimSchemaKey, ClaimSchemaVersion);
             });
             _claimSchemaEnsured = true;
         }

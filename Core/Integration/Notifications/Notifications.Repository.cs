@@ -94,13 +94,19 @@ public static partial class NotificationsRepository
         lock (_schemaLock)
         {
             if (_schemaEnsured) return;
-            string sql = LoadSchemaSql();
             using var conn = OpenConnection();
+            if (ServerDispatcher.IsSchemaAtVersion(conn, null, ServerDispatcher.NotificationsSchemaKey, ServerDispatcher.NotificationsSchemaVersion))
+            {
+                _schemaEnsured = true;
+                return;
+            }
+            string sql = LoadSchemaSql();
             // Serialize concurrent client startups so CREATE OR REPLACE FUNCTION / ALTER TABLE never race.
             using (var trans = conn.BeginTransaction())
             {
                 conn.Execute("SELECT pg_advisory_xact_lock(hashtext(@k))", new { k = $"sksb_notif_schema_{Schema}" }, trans);
                 conn.Execute(sql, transaction: trans);
+                ServerDispatcher.RecordSchemaVersion(conn, trans, ServerDispatcher.NotificationsSchemaKey, ServerDispatcher.NotificationsSchemaVersion);
                 trans.Commit();
             }
             _schemaEnsured = true;

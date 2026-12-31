@@ -158,10 +158,12 @@ static class Program
         EnsureExcelTrustedLocation();
         RemoveLegacyPhotoReportAddInRegistration();
 
-        bool isFirstInstall = !File.Exists(PortalExePath) || !File.Exists(VersionFilePath);
+        bool portalExists = File.Exists(PortalExePath);
+        bool versionExists = File.Exists(VersionFilePath);
+        bool isFirstInstall = !portalExists || !versionExists;
         if (isFirstInstall)
         {
-            Log(null, "[Silent] First install detected; silent mode only updates existing installs. Exiting.");
+            Log(null, $"[Silent] Install incomplete (portalExists={portalExists}, versionExists={versionExists}); silent mode only updates existing installs. Exiting.");
             return;
         }
 
@@ -269,18 +271,31 @@ static class Program
 
         if (!await EnsureDotNetRuntimeAsync(form)) return;
 
-        bool isFirstInstall = !File.Exists(PortalExePath) || !File.Exists(VersionFilePath);
+        bool portalExists = File.Exists(PortalExePath);
+        bool versionExists = File.Exists(VersionFilePath);
+        bool isFirstInstall = !portalExists || !versionExists;
 
         if (isFirstInstall)
         {
-            form.SetTitle("Setting up SKSB Operations Hub...");
-            form.SetSubtitle("First-time installation");
+            if (!portalExists)
+            {
+                form.SetTitle("Setting up SKSB Operations Hub...");
+                form.SetSubtitle("First-time installation");
+                Log(form, $"[Install] Starting first-time install (portalExists={portalExists}, versionExists={versionExists}).");
+            }
+            else
+            {
+                form.SetTitle("Updating SKSB Operations Hub...");
+                form.SetSubtitle("Repairing installation...");
+                Log(form, $"[Install] Starting repair install (version.json missing; portalExists={portalExists}, versionExists={versionExists}).");
+            }
 
             while (true)
             {
                 try
                 {
                     await RunFullInstallationAsync(form);
+                    Log(form, $"[Install] Completed (installed version: v{ReadVersionManifest()?.Version ?? "unknown"}).");
                     break;
                 }
                 catch (InstallServerOfflineException ex)
@@ -483,7 +498,7 @@ static class Program
             }
             else
             {
-                form.AppendLog($"Up to date (v{localVer}).");
+                Log(form, $"Up to date (v{localVer}).");
             }
             return;
         }

@@ -122,7 +122,7 @@ ALTER TABLE inventory_tools ADD COLUMN IF NOT EXISTS shelf_row    VARCHAR(20) NO
 ALTER TABLE inventory_tools ADD COLUMN IF NOT EXISTS shelf_col    VARCHAR(20) NOT NULL DEFAULT '';";
 
     /// <summary>Runs the idempotent inventory DDL once per process on the supplied connection.</summary>
-    public static void EnsureInventorySchema(IDbConnection conn)
+    public static void EnsureInventorySchema(IDbConnection conn, IDbTransaction? trans = null)
     {
         if (_inventorySchemaEnsured) return;
         lock (_inventorySchemaLock)
@@ -130,7 +130,20 @@ ALTER TABLE inventory_tools ADD COLUMN IF NOT EXISTS shelf_col    VARCHAR(20) NO
             if (_inventorySchemaEnsured) return;
             try
             {
-                conn.Execute(SqlEnsureInventorySchema);
+                if (IsSchemaAtVersion(conn, trans, InventorySchemaKey, InventorySchemaVersion))
+                {
+                    _inventorySchemaEnsured = true;
+                    return;
+                }
+                IDbTransaction? own = trans == null ? conn.BeginTransaction() : null;
+                var tx = trans ?? own!;
+                try
+                {
+                    conn.Execute(SqlEnsureInventorySchema, transaction: tx);
+                    RecordSchemaVersion(conn, tx, InventorySchemaKey, InventorySchemaVersion);
+                    own?.Commit();
+                }
+                finally { own?.Dispose(); }
                 _inventorySchemaEnsured = true;
             }
             catch (Exception ex)
@@ -173,7 +186,7 @@ ALTER TABLE inventory_tools ADD COLUMN IF NOT EXISTS shelf_col    VARCHAR(20) NO
         {
             Db.ExecuteInTransaction((conn, trans) =>
             {
-                EnsureInventorySchema(conn);
+                EnsureInventorySchema(conn, trans);
 
                 foreach (var r in conn.Query("SELECT * FROM inventory_locations ORDER BY location_code;", transaction: trans))
                 {
@@ -330,7 +343,7 @@ ALTER TABLE inventory_tools ADD COLUMN IF NOT EXISTS shelf_col    VARCHAR(20) NO
         {
             Db.ExecuteInTransaction((conn, trans) =>
             {
-                EnsureInventorySchema(conn);
+                EnsureInventorySchema(conn, trans);
 
                 var locs = dataset.Locations.Where(x => !string.IsNullOrWhiteSpace(x.LocationCode)).Select(x => new
                 {

@@ -875,11 +875,29 @@ internal static class ScheduleBoardMapper
                     if (!string.IsNullOrWhiteSpace(matchValue))
                     {
                         dynamic ws = wsObj;
-                        for (int r = first; r <= last; r++)
+                        string target = matchValue.Trim();
+                        bool CellMatches(int r, int c)
                         {
-                            string text = ((object?)ws.Cells[r, col].Value2)?.ToString()?.Trim() ?? string.Empty;
+                            string text = ((object?)ws.Cells[r, c].Value2)?.ToString()?.Trim() ?? string.Empty;
                             if (worker) text = ScheduleMatchEngine.StripPercent(text);
-                            if (text.Equals(matchValue.Trim(), StringComparison.OrdinalIgnoreCase)) { row = r; break; }
+                            return text.Equals(target, StringComparison.OrdinalIgnoreCase);
+                        }
+
+                        for (int r = first; r <= last; r++)
+                            if (CellMatches(r, col)) { row = r; return true; }
+
+                        // Spillover continuation slots ("(2/6)", ...) of the same logical slot hold the remaining rows.
+                        string baseProject = ParseHeaderParts(GetSlotHeaderText(wsObj, band.HeaderRow, slotIndex), out int baseTeam, out _, out _);
+                        if (baseProject.Length > 0)
+                        {
+                            for (int s = slotIndex + 1; s < MaxScanSlots; s++)
+                            {
+                                int colS = SlotColumn(s);
+                                string project = ParseHeaderParts(GetSlotHeaderText(wsObj, band.HeaderRow, s), out int team, out int chunk, out _);
+                                if (chunk <= 1 || team != baseTeam || !project.Equals(baseProject, StringComparison.OrdinalIgnoreCase)) break;
+                                for (int r = first; r <= last; r++)
+                                    if (CellMatches(r, colS)) { row = r; col = colS; return true; }
+                            }
                         }
                     }
                     return true;

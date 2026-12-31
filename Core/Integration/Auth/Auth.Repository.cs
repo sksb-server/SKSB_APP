@@ -56,46 +56,63 @@ public static class AuthRepository
             string sql = reader.ReadToEnd();
 
             using var conn = OpenConnection();
-            conn.Execute(sql);
-            try { conn.Execute("ALTER TABLE IF EXISTS staff_master ADD COLUMN IF NOT EXISTS email VARCHAR(200) NOT NULL DEFAULT '';"); } catch (PostgresException) { }
-            try
+            if (!ServerDispatcher.IsSchemaAtVersion(conn, null, ServerDispatcher.AuthSchemaKey, ServerDispatcher.AuthSchemaVersion))
             {
-                conn.Execute(@"
-                    CREATE TABLE IF NOT EXISTS public.staff_telegram_links (
-                        telegram_user_id BIGINT UNIQUE,
-                        staff_id BIGINT PRIMARY KEY REFERENCES public.staff_master(staff_id),
-                        user_id BIGINT,
-                        link_code VARCHAR(32) UNIQUE,
-                        link_code_expires_at TIMESTAMPTZ,
-                        reference_photo_key TEXT NOT NULL DEFAULT '',
-                        face_embedding REAL[],
-                        profile_photo_status VARCHAR(32) NOT NULL DEFAULT 'Unset',
-                        profile_photo_updated_at TIMESTAMPTZ,
-                        is_active BOOLEAN NOT NULL DEFAULT TRUE,
-                        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                        updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-                    );");
+                // Best-effort statements run outside any transaction (a caught PostgresException must not abort a tx).
+                // The version is recorded only when every statement succeeded, so a missing table / non-owner client retries next start.
+                bool allOk = true;
+                conn.Execute(sql);
+                try { conn.Execute("ALTER TABLE IF EXISTS staff_master ADD COLUMN IF NOT EXISTS email VARCHAR(200) NOT NULL DEFAULT '';"); } catch (PostgresException) { allOk = false; }
+                try
+                {
+                    conn.Execute(@"
+                        CREATE TABLE IF NOT EXISTS public.staff_telegram_links (
+                            telegram_user_id BIGINT UNIQUE,
+                            staff_id BIGINT PRIMARY KEY REFERENCES public.staff_master(staff_id),
+                            user_id BIGINT,
+                            link_code VARCHAR(32) UNIQUE,
+                            link_code_expires_at TIMESTAMPTZ,
+                            reference_photo_key TEXT NOT NULL DEFAULT '',
+                            face_embedding REAL[],
+                            profile_photo_status VARCHAR(32) NOT NULL DEFAULT 'Unset',
+                            profile_photo_updated_at TIMESTAMPTZ,
+                            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+                            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                            updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+                        );");
+                }
+                catch (PostgresException) { allOk = false; /* staff_master missing or non-owner client */ }
+                try { conn.Execute("ALTER TABLE IF EXISTS app.users ADD COLUMN IF NOT EXISTS preferred_language VARCHAR(16);"); } catch (PostgresException) { allOk = false; }
+                try { conn.Execute("ALTER TABLE IF EXISTS app.users ADD COLUMN IF NOT EXISTS project_focus JSONB;"); } catch (PostgresException) { allOk = false; }
+                try { conn.Execute("ALTER TABLE IF EXISTS app.users ADD COLUMN IF NOT EXISTS permission_tags text[] NOT NULL DEFAULT '{}'::text[];"); } catch (PostgresException) { allOk = false; }
+                try { conn.Execute("ALTER TABLE IF EXISTS app.known_devices ADD COLUMN IF NOT EXISTS mac_address VARCHAR(32);"); } catch (PostgresException) { allOk = false; }
+                try { conn.Execute("ALTER TABLE IF EXISTS app.known_devices ADD COLUMN IF NOT EXISTS wol_interface VARCHAR(32);"); } catch (PostgresException) { allOk = false; }
+                try { conn.Execute("ALTER TABLE IF EXISTS public.staff_telegram_links ADD COLUMN IF NOT EXISTS preferred_language VARCHAR(16);"); } catch (PostgresException) { allOk = false; }
+                try { conn.Execute("ALTER TABLE IF EXISTS public.staff_telegram_links ADD COLUMN IF NOT EXISTS language_locked BOOLEAN NOT NULL DEFAULT FALSE;"); } catch (PostgresException) { allOk = false; }
+                try
+                {
+                    conn.Execute(@"
+                        UPDATE app.users u
+                        SET staff_id = stl.staff_id, updated_at = CURRENT_TIMESTAMP
+                        FROM public.staff_telegram_links stl
+                        WHERE u.staff_id IS NULL
+                          AND stl.user_id = u.user_id
+                          AND stl.staff_id > 0
+                          AND NOT EXISTS (SELECT 1 FROM app.users u2 WHERE u2.staff_id = stl.staff_id);");
+                }
+                catch (PostgresException) { allOk = false; }
+                if (allOk)
+                {
+                    // A non-owner client cannot write schema_versions; never let that abort EnsureSchema before the 'he' bootstrap.
+                    try
+                    {
+                        using var tx = conn.BeginTransaction();
+                        ServerDispatcher.RecordSchemaVersion(conn, tx, ServerDispatcher.AuthSchemaKey, ServerDispatcher.AuthSchemaVersion);
+                        tx.Commit();
+                    }
+                    catch (PostgresException) { /* non-owner client; version retried next start */ }
+                }
             }
-            catch (PostgresException) { /* staff_master missing or non-owner client */ }
-            try { conn.Execute("ALTER TABLE IF EXISTS app.users ADD COLUMN IF NOT EXISTS preferred_language VARCHAR(16);"); } catch (PostgresException) { }
-            try { conn.Execute("ALTER TABLE IF EXISTS app.users ADD COLUMN IF NOT EXISTS project_focus JSONB;"); } catch (PostgresException) { }
-            try { conn.Execute("ALTER TABLE IF EXISTS app.users ADD COLUMN IF NOT EXISTS permission_tags text[] NOT NULL DEFAULT '{}'::text[];"); } catch (PostgresException) { }
-            try { conn.Execute("ALTER TABLE IF EXISTS app.known_devices ADD COLUMN IF NOT EXISTS mac_address VARCHAR(32);"); } catch (PostgresException) { }
-            try { conn.Execute("ALTER TABLE IF EXISTS app.known_devices ADD COLUMN IF NOT EXISTS wol_interface VARCHAR(32);"); } catch (PostgresException) { }
-            try { conn.Execute("ALTER TABLE IF EXISTS public.staff_telegram_links ADD COLUMN IF NOT EXISTS preferred_language VARCHAR(16);"); } catch (PostgresException) { }
-            try { conn.Execute("ALTER TABLE IF EXISTS public.staff_telegram_links ADD COLUMN IF NOT EXISTS language_locked BOOLEAN NOT NULL DEFAULT FALSE;"); } catch (PostgresException) { }
-        try
-        {
-            conn.Execute(@"
-                UPDATE app.users u
-                SET staff_id = stl.staff_id, updated_at = CURRENT_TIMESTAMP
-                FROM public.staff_telegram_links stl
-                WHERE u.staff_id IS NULL
-                  AND stl.user_id = u.user_id
-                  AND stl.staff_id > 0
-                  AND NOT EXISTS (SELECT 1 FROM app.users u2 WHERE u2.staff_id = stl.staff_id);");
-        }
-        catch (PostgresException) { }
             if (conn.ExecuteScalar<int?>("SELECT 1 FROM app.users WHERE username = 'he'") == null)
             {
                 string? bootstrapPwd = Environment.GetEnvironmentVariable("SKSB_BOOTSTRAP_ADMIN_PASSWORD");

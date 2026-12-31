@@ -104,6 +104,14 @@ public sealed class PayrollRunLifecycleService(PostgreSqlService db)
 
     public void EnsureLifecycleSchema()
     {
+        bool gated = false;
+        db.ExecuteInTransaction((conn, trx) =>
+        {
+            gated = ServerDispatcher.IsSchemaAtVersion(conn, trx, ServerDispatcher.PayrollLifecycleSchemaKey, ServerDispatcher.PayrollLifecycleSchemaVersion);
+        });
+        if (gated) return;
+
+        bool allOk = true;
         bool ok = HasTable("payroll_run_audit_log");
         foreach (var col in new[] { "run_status", "is_locked", "voided_by", "voided_at", "void_reason", "replaces_run_id" })
             ok = ok && HasColumn("payroll_runs", col);
@@ -137,7 +145,7 @@ public sealed class PayrollRunLifecycleService(PostgreSqlService db)
                         );", transaction: trx);
                 });
             }
-            catch { /* non-owner role or missing base table; re-check below */ }
+            catch { allOk = false; /* non-owner role or missing base table; re-check below */ }
 
             ok = HasTable("payroll_run_audit_log");
             foreach (var col in new[] { "run_status", "is_locked", "voided_by", "voided_at", "void_reason", "replaces_run_id" })
@@ -145,28 +153,40 @@ public sealed class PayrollRunLifecycleService(PostgreSqlService db)
         }
         if (!ok)
             throw new InvalidOperationException("Payroll lifecycle schema migration has not been applied yet. Please run Core/Integration/Database/Schema/payroll_schema.sql.");
-        try { db.ExecuteInTransaction((conn, trx) => EnsurePendingReviewConstraint(conn, trx)); }
-        catch { /* best-effort upgrade */ }
+        try { db.ExecuteInTransaction((conn, trx) => { if (!EnsurePendingReviewConstraint(conn, trx)) allOk = false; }); }
+        catch { allOk = false; /* best-effort upgrade */ }
         try { db.ExecuteInTransaction((conn, trx) => EnsureSettledPayrollColumn(conn, trx)); }
-        catch { /* best-effort upgrade */ }
+        catch { allOk = false; /* best-effort upgrade */ }
+        // Record the version only when every DDL step succeeded; otherwise the next call retries.
+        if (allOk)
+        {
+            try
+            {
+                db.ExecuteInTransaction((conn, trx) =>
+                    ServerDispatcher.RecordSchemaVersion(conn, trx, ServerDispatcher.PayrollLifecycleSchemaKey, ServerDispatcher.PayrollLifecycleSchemaVersion));
+            }
+            catch { /* non-owner role cannot create schema_versions; retry next call */ }
+        }
     }
 
     /// <summary>Idempotently upgrades the run_status CHECK constraint/default to include 'Pending Review' and backfills legacy rows.</summary>
-    internal static void EnsurePendingReviewConstraint(IDbConnection conn, IDbTransaction? trx = null)
+    /// <returns>true when the constraint is current or was upgraded; false when the DDL failed (caller must not record the schema version).</returns>
+    internal static bool EnsurePendingReviewConstraint(IDbConnection conn, IDbTransaction? trx = null)
     {
         try
         {
             bool needs = conn.ExecuteScalar<int>(@"SELECT COUNT(*)::int FROM pg_constraint
                 WHERE conrelid = to_regclass('payroll_runs') AND conname = 'ck_payroll_runs_run_status'
                   AND pg_get_constraintdef(oid) NOT LIKE '%Pending Review%'", transaction: trx) > 0;
-            if (!needs) return;
+            if (!needs) return true;
             conn.Execute("ALTER TABLE payroll_runs DROP CONSTRAINT ck_payroll_runs_run_status", transaction: trx);
             conn.Execute(@"ALTER TABLE payroll_runs ADD CONSTRAINT ck_payroll_runs_run_status
                 CHECK (run_status IN ('Pending Review', 'Shadow', 'Draft', 'Approved', 'Finalized', 'Voided'))", transaction: trx);
             conn.Execute("ALTER TABLE payroll_runs ALTER COLUMN run_status SET DEFAULT 'Pending Review'", transaction: trx);
             conn.Execute("UPDATE payroll_runs SET run_status = 'Pending Review' WHERE run_status IN ('Shadow', 'Draft')", transaction: trx);
+            return true;
         }
-        catch { /* read-only or non-owner role; skip */ }
+        catch { /* read-only or non-owner role; skip */ return false; }
     }
 
     // =========================================================================

@@ -345,8 +345,17 @@ RETURNING avg_ms;";
         lock (_schemaLock)
         {
             if (_schemaBootstrapped) return;
-            using var cmd = new NpgsqlCommand(SchemaDdl, conn);
-            cmd.ExecuteNonQuery();
+            if (ServerDispatcher.IsSchemaAtVersion(conn, null, ServerDispatcher.ProgressSchemaKey, ServerDispatcher.ProgressSchemaVersion))
+            {
+                _schemaBootstrapped = true;
+                return;
+            }
+            using (var tx = conn.BeginTransaction())
+            {
+                using (var cmd = new NpgsqlCommand(SchemaDdl, conn, tx)) cmd.ExecuteNonQuery();
+                ServerDispatcher.RecordSchemaVersion(conn, tx, ServerDispatcher.ProgressSchemaKey, ServerDispatcher.ProgressSchemaVersion);
+                tx.Commit();
+            }
             _schemaBootstrapped = true;
         }
     }
