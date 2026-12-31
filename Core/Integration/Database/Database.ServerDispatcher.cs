@@ -2591,7 +2591,7 @@ WHERE {idCol} = @Id;", new { FileId = fileId, Id = rowId }, trans);
         public static List<FieldConflict> ForProject(System.Data.IDbConnection conn, System.Data.IDbTransaction trans, ProjectRecord local)
         {
             var diffs = new List<FieldConflict>();
-            var row = QueryRow(conn, trans, "SELECT * FROM project_master WHERE project_id = @ProjectId;",
+            var row = QueryRow(conn, trans, "SELECT * FROM project_master WHERE UPPER(project_id) = @ProjectId;",
                 new { ProjectId = NormalizeProjectCode(local.ProjectCode) });
             if (row == null) return diffs;
 
@@ -3143,7 +3143,7 @@ WHERE {idCol} = @Id;", new { FileId = fileId, Id = rowId }, trans);
             CreatedBy = createdBy,
             ApprovedBy = approvedBy,
             ApprovedAt = approvedAt,
-            ProjectId = NormalizeProjectCode(p.ProjectCode),
+            ProjectId = KeepIJobCase(p.ProjectCode),
             Category = p.Category.ToString(),
             ProjectName = d.ProjectName?.Trim() ?? string.Empty,
             ReferenceNo = d.ReferenceNo ?? string.Empty,
@@ -3342,7 +3342,7 @@ UPDATE project_master SET
     status_manual_override = @StatusManualOverride,
     schedule_mode       = @ScheduleMode,
     updated_at         = GREATEST(clock_timestamp(), updated_at + INTERVAL '1 millisecond')
-WHERE project_id = @ProjectId
+WHERE UPPER(project_id) = UPPER(@ProjectId)
   AND ABS(EXTRACT(EPOCH FROM (updated_at - @ExpectedUpdatedAt))) < 0.001;";
 
     /// <summary>Renames <c>project_id</c> (@OldProjectId -> @ProjectId) and writes all other project columns.</summary>
@@ -3596,13 +3596,14 @@ WHERE EXISTS (SELECT 1 FROM unnest(dismissed_projects) AS x WHERE UPPER(TRIM(x))
             void AddProjectConflict(ProjectRecord p, string what, DateTime? expected)
             {
                 string code = NormalizeProjectCode(p.ProjectCode);
-                var serverTs = ServerUpdatedAt("SELECT updated_at FROM project_master WHERE project_id = @ProjectId;", new { ProjectId = code });
-                conflicts.Add(new ConcurrencyConflict("project_master", $"Project {code}",
-                    $"Project {code} {what}",
+                string displayCode = KeepIJobCase(p.ProjectCode);
+                var serverTs = ServerUpdatedAt("SELECT updated_at FROM project_master WHERE UPPER(project_id) = @ProjectId;", new { ProjectId = code });
+                conflicts.Add(new ConcurrencyConflict("project_master", $"Project {displayCode}",
+                    $"Project {displayCode} {what}",
                     expected, serverTs,
                     ExcelTableName: ProjectExcelTable(p.Category),
                     KeyColumnHeader: "Project Code",
-                    RawKeyValue: code,
+                    RawKeyValue: displayCode,
                     FieldDiffs: ConflictDiff.ForProject(conn, trans, p)));
             }
 
@@ -3625,18 +3626,19 @@ WHERE EXISTS (SELECT 1 FROM unnest(dismissed_projects) AS x WHERE UPPER(TRIM(x))
                 if (conn.Execute(sql, ToProjectRenameRow(rename, oldCode), trans) == 0)
                 {
                     var serverTs = ServerUpdatedAt("SELECT updated_at FROM project_master WHERE UPPER(project_id) = @OldCode;", new { OldCode = oldCode });
+                    string displayNew = KeepIJobCase(rename.NewProjectCode);
                     conflicts.Add(new ConcurrencyConflict("project_master", $"Project {oldCode}",
                         serverTs.HasValue
-                            ? $"Project {oldCode} was modified on the server (cannot rename to {newCode})."
-                            : $"Project {oldCode} no longer exists on the server (cannot rename to {newCode}).",
+                            ? $"Project {oldCode} was modified on the server (cannot rename to {displayNew})."
+                            : $"Project {oldCode} no longer exists on the server (cannot rename to {displayNew}).",
                         rename.ExpectedUpdatedAt, serverTs,
                         ExcelTableName: ProjectExcelTable(rename.Record.Category),
                         KeyColumnHeader: "Project Code",
-                        RawKeyValue: newCode));
+                        RawKeyValue: displayNew));
                     continue;
                 }
 
-                var cascadeArgs = new { OldCode = oldCode, NewCode = newCode };
+                var cascadeArgs = new { OldCode = oldCode, NewCode = KeepIJobCase(rename.NewProjectCode) };
                 var tableExists = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
                 foreach (var (table, cascadeSql) in SqlProjectRenameCascade)
                 {

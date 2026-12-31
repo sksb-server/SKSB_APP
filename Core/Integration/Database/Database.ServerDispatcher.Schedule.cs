@@ -807,7 +807,7 @@ public static partial class ServerDispatcher
     private static string KeepIJobCase(string? id)
     {
         string t = (id ?? string.Empty).Trim();
-        return t.StartsWith("iJob-", StringComparison.OrdinalIgnoreCase) ? "iJob-" + t[5..] : t.ToUpperInvariant();
+        return t.StartsWith("iJob-", StringComparison.OrdinalIgnoreCase) ? "iJob-" + t[5..].ToUpperInvariant() : t.ToUpperInvariant();
     }
 
     private static string RewritePlaceholders(string text, Dictionary<DailyProjectSchedule, string> promoted)
