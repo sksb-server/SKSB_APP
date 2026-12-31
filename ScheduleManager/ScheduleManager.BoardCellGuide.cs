@@ -1,5 +1,6 @@
 namespace SKSB_App.ScheduleManager;
 
+using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Localization;
 using SKSB_App.Core.RuntimeUI.Guide;
 using SKSB_App.Core.Types;
@@ -27,12 +28,13 @@ internal static class ScheduleBoardCellGuide
     private static CellGuideSnapshot? TryInspect(dynamic sheet, dynamic cell, CellGuideSnapshot snap)
     {
         object wsObj = (object)sheet;
-        if (!ScheduleBoardMapper.IsBoardSheet(wsObj)) return null;
-
         int row = 0, col = 0;
         try { row = Convert.ToInt32(cell.Row); } catch { }
         try { col = Convert.ToInt32(cell.Column); } catch { }
         if (row <= 0 || col <= 0) return null;
+
+        if (!ScheduleBoardMapper.IsBoardSheet(wsObj))
+            return TryInspectSettings(sheet, row, col, snap);
 
         bool isDuty = ScheduleBoardMapper.IsDutyBoardSheet(wsObj);
         string board = Loc.Tip(isDuty ? "guide.board.name.duty" : "guide.board.name.project");
@@ -87,6 +89,83 @@ internal static class ScheduleBoardCellGuide
             default: InspectVehicle(snap, within, Fill); break;
         }
         return snap;
+    }
+
+    /// <summary>Daily Attendances C2/D2/E2: Day Start / Late Cut-Off / OT Start settings with their change history.</summary>
+    private static CellGuideSnapshot? TryInspectSettings(dynamic sheet, int row, int col, CellGuideSnapshot snap)
+    {
+        if (row != 2 || col < 3 || col > 5) return null;
+        string name;
+        try { name = Convert.ToString(sheet.Name) ?? string.Empty; } catch { return null; }
+        if (!ScheduleManager.SheetMapper.MasterSheetAliases.Any(a => string.Equals(a, name, StringComparison.OrdinalIgnoreCase))) return null;
+
+        string fieldKey, body, rule;
+        switch (col)
+        {
+            case 3:
+                fieldKey = "Day Start Time";
+                body = "Time the working day starts. Workers clocking in at or before this time are on time.";
+                rule = "You type this value (HH:mm). Default 06:00.";
+                break;
+            case 4:
+                fieldKey = "Late Cut-Off Time";
+                body = "Clock-ins after this time are treated as late.";
+                rule = "You type this value (HH:mm). Default 10:30.";
+                break;
+            default:
+                fieldKey = "OT Start Time";
+                body = "Hours worked after this time count as overtime.";
+                rule = "You type this value (HH:mm). Default 18:00.";
+                break;
+        }
+
+        snap.Zone = CellZone.Data;
+        snap.TableName = AttendanceSheet;
+        snap.ColumnHeader = fieldKey;
+        snap.WorkflowGuidanceTitle = fieldKey;
+        snap.WorkflowGuidanceBody = body;
+        snap.ProvenanceRuleLine = rule;
+
+        try
+        {
+            DateOnly date = ScheduleManager.SheetMapper.LoadedDate ?? ScheduleManager.Events.CurrentDate();
+            string tk = SKSB_App.Core.WorkbookSave.Provenance.ProvenanceRepository.ScheduleSettingsTableKey;
+            string rk = SKSB_App.Core.WorkbookSave.Provenance.ProvenanceRepository.ScheduleSettingsRowKey(date);
+            var (rec, allHistory) = LoadSettingsProvenance(tk, rk);
+            if (rec != null)
+            {
+                if (rec.Fields.TryGetValue(fieldKey, out var fe))
+                {
+                    snap.LiveOriginKind = fe.Origin;
+                    snap.ProvenanceTags.Add(new ProvenanceTag(fe.Origin, ProvenanceTagTone.Manual));
+                }
+                snap.RowProvenanceLine = $"Created by {rec.CreatedBy ?? "?"}; last updated by {rec.UpdatedBy ?? "?"}";
+                snap.RowProvenanceTags.Add(new ProvenanceTag(date.ToString("yyyy-MM-dd")));
+            }
+            snap.HistoryEntries = allHistory
+                .Where(h => string.Equals(h.FieldKey, fieldKey, StringComparison.OrdinalIgnoreCase))
+                .Take(8).ToList();
+        }
+        catch (Exception ex) { AppLogger.Warn($"[ScheduleBoardCellGuide] Settings provenance/history load failed: {ex.Message}"); }
+        return snap;
+    }
+
+    private static readonly TimeSpan SettingsCacheTtl = TimeSpan.FromSeconds(5);
+    private static string? _settingsCacheKey;
+    private static DateTime _settingsCacheAt;
+    private static (SKSB_App.Core.WorkbookSave.Provenance.RowProvenanceRecord? Rec, List<SKSB_App.Core.WorkbookSave.Provenance.ProvenanceHistoryEntry> History) _settingsCache;
+
+    /// <summary>One PostgreSQL round-trip per date per 5 s; C2/D2/E2 selection changes filter the cached history in memory.</summary>
+    private static (SKSB_App.Core.WorkbookSave.Provenance.RowProvenanceRecord? Rec, List<SKSB_App.Core.WorkbookSave.Provenance.ProvenanceHistoryEntry> History) LoadSettingsProvenance(string tk, string rk)
+    {
+        string key = tk + "|" + rk;
+        if (key == _settingsCacheKey && DateTime.UtcNow - _settingsCacheAt < SettingsCacheTtl) return _settingsCache;
+        var rec = SKSB_App.Core.WorkbookSave.Provenance.ProvenanceRepository.LoadRow(tk, rk);
+        var hist = SKSB_App.Core.WorkbookSave.Provenance.ProvenanceRepository.LoadHistory(tk, rk, fieldKey: null, limit: 30);
+        _settingsCache = (rec, hist);
+        _settingsCacheKey = key;
+        _settingsCacheAt = DateTime.UtcNow;
+        return _settingsCache;
     }
 
     private static void InspectHeader(CellGuideSnapshot snap, dynamic cell, Shifts shift, int within, string projectId,

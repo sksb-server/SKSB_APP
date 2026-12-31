@@ -20,6 +20,7 @@ public static class ProvenanceRepository
     private const string Schema = "app";
 #endif
     private const string Table = Schema + ".row_provenance";
+    private const string HistoryTable = Schema + ".row_provenance_history";
 
     private static readonly object _schemaLock = new();
     private static bool _schemaEnsured;
@@ -70,14 +71,30 @@ ALTER TABLE {Table} ADD COLUMN IF NOT EXISTS approved_by TEXT NOT NULL DEFAULT '
 CREATE INDEX IF NOT EXISTS ix_row_provenance_table_updated
     ON {Table} (table_key, updated_at DESC);
 
+CREATE TABLE IF NOT EXISTS {HistoryTable} (
+    id         BIGSERIAL   PRIMARY KEY,
+    table_key  TEXT        NOT NULL,
+    row_key    TEXT        NOT NULL,
+    field_key  TEXT        NOT NULL,
+    old_value  TEXT        NULL,
+    new_value  TEXT        NULL,
+    changed_by TEXT        NOT NULL DEFAULT '',
+    changed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    via        TEXT        NULL
+);
+CREATE INDEX IF NOT EXISTS ix_row_prov_hist_lookup
+    ON {HistoryTable} (table_key, row_key, field_key, changed_at DESC);
+
 DO $$ BEGIN
     ALTER TABLE {Table} OWNER TO sksb_server;
+    ALTER TABLE {HistoryTable} OWNER TO sksb_server;
 EXCEPTION WHEN insufficient_privilege THEN NULL;
 END $$;
 
 DO $$ BEGIN
     GRANT USAGE ON SCHEMA {Schema} TO sksb_ai_reader;
     GRANT SELECT ON {Table} TO sksb_ai_reader;
+    GRANT SELECT ON {HistoryTable} TO sksb_ai_reader;
 EXCEPTION WHEN OTHERS THEN NULL;
 END $$;";
 
@@ -98,6 +115,18 @@ END $$;";
             conn.Execute(BuildSchemaSql(), transaction: trans);
             trans.Commit();
             _schemaEnsured = true;
+        }
+    }
+
+    /// <summary>Best-effort schema ensure; call BEFORE opening a domain transaction. Never throws.</summary>
+    public static bool TryEnsureSchema()
+    {
+        if (!Available) return false;
+        try { EnsureSchema(); return true; }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ProvenanceRepository] TryEnsureSchema failed: {ex.Message}");
+            return false;
         }
     }
 
@@ -307,10 +336,142 @@ ON CONFLICT (table_key, row_key) DO UPDATE SET
     }
 
     // =========================================================================
+    // 4b. IN-TRANSACTION UPSERT, SINGLE-ROW LOAD & APPEND-ONLY FIELD HISTORY
+    // =========================================================================
+
+    /// <summary>Upserts one provenance row inside a shared transaction (SAVEPOINT-guarded). Never throws.</summary>
+    public static void UpsertRowInTransaction(IDbConnection conn, IDbTransaction? trans, RowProvenanceRecord row)
+    {
+        if (ProvenanceTracker.IsDisabled) return;
+        if (row == null || string.IsNullOrWhiteSpace(row.TableKey) || string.IsNullOrWhiteSpace(row.RowKey)) return;
+        bool sp = trans != null;
+        try
+        {
+            if (sp) conn.Execute("SAVEPOINT sp_prov_upsert", transaction: trans);
+            conn.Execute(UpsertSql, ToParams(row, row.TableKey, row.RowKey), trans);
+            if (sp) conn.Execute("RELEASE SAVEPOINT sp_prov_upsert", transaction: trans);
+        }
+        catch (Exception ex)
+        {
+            if (sp) { try { conn.Execute("ROLLBACK TO SAVEPOINT sp_prov_upsert", transaction: trans); } catch { } }
+            AppLogger.Warn($"[ProvenanceRepository] UpsertRowInTransaction({row.TableKey}|{row.RowKey}) skipped: {ex.Message}");
+        }
+    }
+
+    /// <summary>Loads one provenance row by primary key; null when offline / missing / on error.</summary>
+    public static RowProvenanceRecord? LoadRow(string tableKey, string rowKey)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(tableKey) || string.IsNullOrWhiteSpace(rowKey) || !Available) return null;
+            EnsureSchema();
+            using var conn = OpenConnection();
+            var r = conn.QueryFirstOrDefault<Row>(
+                $"SELECT table_key, row_key, row_source, created_by, created_at, updated_by, updated_at, fields::text AS fields, approved_by, approved_at FROM {Table} WHERE table_key = @tableKey AND row_key = @rowKey;",
+                new { tableKey, rowKey });
+            if (r == null) return null;
+            var rec = new RowProvenanceRecord
+            {
+                TableKey = r.TableKey, RowKey = r.RowKey,
+                RowSource = string.IsNullOrEmpty(r.RowSource) ? null : r.RowSource,
+                CreatedBy = string.IsNullOrEmpty(r.CreatedBy) ? null : r.CreatedBy,
+                CreatedAt = r.CreatedAt.HasValue ? Iso(r.CreatedAt) : null,
+                UpdatedBy = string.IsNullOrEmpty(r.UpdatedBy) ? null : r.UpdatedBy,
+                UpdatedAt = r.UpdatedAt.HasValue ? Iso(r.UpdatedAt) : null,
+                ApprovedBy = string.IsNullOrEmpty(r.ApprovedBy) ? null : r.ApprovedBy,
+                ApprovedAt = r.ApprovedAt.HasValue ? Iso(r.ApprovedAt) : null
+            };
+            try
+            {
+                var f = string.IsNullOrWhiteSpace(r.Fields) ? null : JsonSerializer.Deserialize<Dictionary<string, FieldProvenanceEntry>>(r.Fields, Json);
+                if (f != null) rec.Fields = new Dictionary<string, FieldProvenanceEntry>(f, StringComparer.OrdinalIgnoreCase);
+            }
+            catch (Exception ex) { AppLogger.Warn($"[ProvenanceRepository] Bad fields JSON for {r.TableKey}|{r.RowKey}: {ex.Message}"); }
+            return rec;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ProvenanceRepository] LoadRow({tableKey}|{rowKey}) failed: {ex.Message}");
+            return null;
+        }
+    }
+
+    private sealed class HistoryRow
+    {
+        public string FieldKey { get; set; } = "";
+        public string? OldValue { get; set; }
+        public string? NewValue { get; set; }
+        public string? ChangedBy { get; set; }
+        public DateTime? ChangedAt { get; set; }
+        public string? Via { get; set; }
+    }
+
+    /// <summary>Newest-first change history of a row (optionally one field). Empty when offline / missing table / error.</summary>
+    public static List<ProvenanceHistoryEntry> LoadHistory(string tableKey, string rowKey, string? fieldKey = null, int limit = 10)
+    {
+        var result = new List<ProvenanceHistoryEntry>();
+        try
+        {
+            if (string.IsNullOrWhiteSpace(tableKey) || string.IsNullOrWhiteSpace(rowKey) || !Available) return result;
+            EnsureSchema();
+            using var conn = OpenConnection();
+            bool byField = !string.IsNullOrWhiteSpace(fieldKey);
+            var rows = conn.Query<HistoryRow>(
+                $"SELECT field_key, old_value, new_value, changed_by, changed_at, via FROM {HistoryTable} " +
+                $"WHERE table_key = @tableKey AND row_key = @rowKey{(byField ? " AND field_key = @fieldKey" : "")} " +
+                "ORDER BY changed_at DESC, id DESC LIMIT @limit;",
+                new { tableKey, rowKey, fieldKey, limit = Math.Max(1, limit) });
+            foreach (var h in rows)
+                result.Add(new ProvenanceHistoryEntry
+                {
+                    FieldKey = h.FieldKey, OldValue = h.OldValue, NewValue = h.NewValue,
+                    ChangedBy = h.ChangedBy ?? string.Empty,
+                    ChangedAt = h.ChangedAt.HasValue ? Iso(h.ChangedAt) : null,
+                    Via = h.Via
+                });
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[ProvenanceRepository] LoadHistory({tableKey}|{rowKey}) failed: {ex.Message}");
+            result.Clear();
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Appends one field change to <c>row_provenance_history</c>; no-op when old == new. SAVEPOINT-guarded inside a shared
+    /// transaction so a missing table can never abort the domain save. Never throws.
+    /// </summary>
+    public static void RecordHistory(IDbConnection conn, IDbTransaction? trans, string tableKey, string rowKey, string fieldKey,
+        string? oldValue, string? newValue, string? changedBy = null, string? via = null)
+    {
+        if (ProvenanceTracker.IsDisabled) return;
+        if (string.Equals(oldValue ?? string.Empty, newValue ?? string.Empty, StringComparison.Ordinal)) return;
+        bool sp = trans != null;
+        try
+        {
+            if (sp) conn.Execute("SAVEPOINT sp_prov_hist", transaction: trans);
+            conn.Execute(
+                $"INSERT INTO {HistoryTable} (table_key, row_key, field_key, old_value, new_value, changed_by, via) VALUES (@tableKey, @rowKey, @fieldKey, @oldValue, @newValue, @changedBy, @via);",
+                new { tableKey, rowKey, fieldKey, oldValue, newValue, changedBy = changedBy ?? Integration.Auth.AuthContext.ResolvedUsername ?? string.Empty, via }, trans);
+            if (sp) conn.Execute("RELEASE SAVEPOINT sp_prov_hist", transaction: trans);
+        }
+        catch (Exception ex)
+        {
+            if (sp) { try { conn.Execute("ROLLBACK TO SAVEPOINT sp_prov_hist", transaction: trans); } catch { } }
+            AppLogger.Warn($"[ProvenanceRepository] RecordHistory({tableKey}|{rowKey}|{fieldKey}) skipped: {ex.Message}");
+        }
+    }
+
+    // =========================================================================
     // 5. DAILY PROJECT SCHEDULE SLOTS
     // =========================================================================
 
     public const string ScheduleTableKey = "DailyProjectSchedule";
+
+    public const string ScheduleSettingsTableKey = "DailyScheduleSettings";
+
+    public static string ScheduleSettingsRowKey(DateOnly date) => $"{date:yyyy-MM-dd}";
 
     public static string ScheduleRowKey(DateOnly date, string projectCode, int slotIndex) =>
         $"{date:yyyy-MM-dd}|{(projectCode ?? string.Empty).Trim().ToUpperInvariant()}|{slotIndex}";

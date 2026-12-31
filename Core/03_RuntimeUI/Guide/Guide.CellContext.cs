@@ -3,6 +3,7 @@ namespace SKSB_App.Core.RuntimeUI.Guide;
 using SKSB_App.Core.Localization;
 using SKSB_App.Core.RuntimeUI.TableRowManager;
 using SKSB_App.Core.Types.Attributes;
+using SKSB_App.Core.WorkbookSave.Provenance;
 
 /// <summary>Where the active cell sits relative to an Excel table (ListObject).</summary>
 public enum CellZone
@@ -125,6 +126,8 @@ public sealed class CellGuideSnapshot
     public string? LiveRowSource { get; set; }
     /// <summary>Row-level creation / update / source line.</summary>
     public string? RowProvenanceLine { get; set; }
+    /// <summary>Append-only change history (newest first) of this cell/field; empty when untracked.</summary>
+    public List<ProvenanceHistoryEntry> HistoryEntries { get; set; } = new();
     /// <summary>Compact tag/badge form of the cell's provenance (tooltips carry the full sentences).</summary>
     public List<ProvenanceTag> ProvenanceTags { get; set; } = new();
     /// <summary>Compact tag/badge form of the row-level provenance.</summary>
