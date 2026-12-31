@@ -570,6 +570,68 @@ public sealed class PortalSearchWindow : Form
             root.Controls.Add(btnConfirm);
             root.Controls.Add(btnCancel);
         }
+        else if (pendingAction != null && string.Equals(pendingAction.ActionType, "issue_vpn", StringComparison.OrdinalIgnoreCase))
+        {
+            var captured = pendingAction;
+            lblPending = new Label
+            {
+                Text = !string.IsNullOrWhiteSpace(captured.Body) ? captured.Body : "Generate a temporary 1-day VPN config",
+                AutoSize = false, Font = _fBody, ForeColor = Ink, BackColor = Color.White, UseMnemonic = false
+            };
+            btnConfirm = MakeButton("Confirm & Generate VPN", Color.FromArgb(22, 163, 74), Color.White, Color.Empty, Color.FromArgb(21, 128, 61), bold: true);
+            btnCancel = MakeButton("Cancel", Color.White, Ink, BorderGray, IndigoSoft);
+            var bc = btnConfirm; var bx = btnCancel; var lp = lblPending;
+            bc.Click += async (s, e) =>
+            {
+                bc.Enabled = bx.Enabled = false;
+                lp.Text = "Generating VPN…";
+                try
+                {
+                    var (ok, msg, filename, config) = await AiServiceClient.IssueVpnAsync(_userId);
+                    if (IsDisposed || Disposing) return;
+                    string? path = ok ? AiServiceClient.SaveVpnConfigToDownloads(filename ?? string.Empty, config ?? string.Empty) : null;
+                    if (ok && path == null) { ok = false; msg = "VPN lease was issued, but the config file could not be saved (retrying will replace the lease)."; }
+                    lp.Text = ok ? $"✓ {msg} · Saved: {path}" : msg;
+                    if (ok) bc.Text = "✓ Generated";
+                    else bc.Enabled = bx.Enabled = true;
+                }
+                catch (Exception ex) { if (!IsDisposed && !Disposing) { lp.Text = ex.Message; bc.Enabled = bx.Enabled = true; } }
+            };
+            bx.Click += (s, e) => { bc.Enabled = bx.Enabled = false; lp.Text = "Cancelled"; };
+            root.Controls.Add(lblPending);
+            root.Controls.Add(btnConfirm);
+            root.Controls.Add(btnCancel);
+        }
+        else if (pendingAction != null && string.Equals(pendingAction.ActionType, "revoke_vpn", StringComparison.OrdinalIgnoreCase))
+        {
+            var captured = pendingAction;
+            lblPending = new Label
+            {
+                Text = !string.IsNullOrWhiteSpace(captured.Body) ? captured.Body : "Revoke your temporary VPN lease",
+                AutoSize = false, Font = _fBody, ForeColor = Ink, BackColor = Color.White, UseMnemonic = false
+            };
+            btnConfirm = MakeButton("Confirm & Revoke VPN", Color.FromArgb(220, 38, 38), Color.White, Color.Empty, Color.FromArgb(185, 28, 28), bold: true);
+            btnCancel = MakeButton("Cancel", Color.White, Ink, BorderGray, IndigoSoft);
+            var bc = btnConfirm; var bx = btnCancel; var lp = lblPending;
+            bc.Click += async (s, e) =>
+            {
+                bc.Enabled = bx.Enabled = false;
+                lp.Text = "Revoking VPN…";
+                try
+                {
+                    var (ok, msg) = await AiServiceClient.RevokeVpnAsync(_userId);
+                    if (IsDisposed || Disposing) return;
+                    lp.Text = ok ? "✓ " + msg : msg;
+                    if (ok) bc.Text = "✓ Revoked";
+                    else bc.Enabled = bx.Enabled = true;
+                }
+                catch (Exception ex) { if (!IsDisposed && !Disposing) { lp.Text = ex.Message; bc.Enabled = bx.Enabled = true; } }
+            };
+            bx.Click += (s, e) => { bc.Enabled = bx.Enabled = false; lp.Text = "Cancelled"; };
+            root.Controls.Add(lblPending);
+            root.Controls.Add(btnConfirm);
+            root.Controls.Add(btnCancel);
+        }
 
         Label? lblCmd = null;
         Button? btnCmdRun = null, btnCmdCancel = null;

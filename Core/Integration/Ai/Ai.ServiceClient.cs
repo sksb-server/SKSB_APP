@@ -186,6 +186,24 @@ public static class AiServiceClient
         [JsonPropertyName("detail")] public string? Detail { get; set; }
     }
 
+    private sealed class VpnIssueResponseDto
+    {
+        [JsonPropertyName("config_text")] public string ConfigText { get; set; } = string.Empty;
+        [JsonPropertyName("filename")] public string Filename { get; set; } = string.Empty;
+        [JsonPropertyName("peer_name")] public string PeerName { get; set; } = string.Empty;
+        [JsonPropertyName("tunnel_ip")] public string TunnelIp { get; set; } = string.Empty;
+        [JsonPropertyName("expires_at")] public string ExpiresAt { get; set; } = string.Empty;
+        [JsonPropertyName("replaced_previous")] public bool ReplacedPrevious { get; set; }
+        [JsonPropertyName("detail")] public string? Detail { get; set; }
+    }
+
+    private sealed class VpnRevokeResponseDto
+    {
+        [JsonPropertyName("revoked")] public bool Revoked { get; set; }
+        [JsonPropertyName("peer_name")] public string? PeerName { get; set; }
+        [JsonPropertyName("detail")] public string? Detail { get; set; }
+    }
+
     private sealed class FeedbackDto
     {
         [JsonPropertyName("log_id")] public long LogId { get; set; }
@@ -377,6 +395,100 @@ public static class AiServiceClient
         {
             AppLogger.Warn($"[AiService] cancel-watch failed ({ex.GetType().Name}: {ex.Message})");
             return (false, ex.Message);
+        }
+    }
+
+    public static async Task<(bool Ok, string Message, string? Filename, string? ConfigText)> IssueVpnAsync(int userId, CancellationToken ct = default)
+    {
+        try
+        {
+            if (ServerEnvironment.IsOffline) return (false, "Offline.", null, null);
+            var (baseUrl, token) = AiSettingsRepository.GetAiServiceConfig();
+            if (string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(token)) return (false, "AI service is not configured.", null, null);
+
+            using var req = BuildRequest(baseUrl + "/internal/ai/vpn/issue", token, userId, new { });
+            using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+            string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            VpnIssueResponseDto? r = null;
+            try { r = JsonSerializer.Deserialize<VpnIssueResponseDto>(body, _json); } catch { }
+            if (!resp.IsSuccessStatusCode || r == null || string.IsNullOrWhiteSpace(r.ConfigText))
+            {
+                string err = r?.Detail ?? $"HTTP {(int)resp.StatusCode}";
+                AppLogger.Warn($"[AiService] vpn-issue failed: {err}");
+                return (false, err, null, null);
+            }
+            return (true, $"VPN ready ({r.TunnelIp}, expires {r.ExpiresAt})" + (r.ReplacedPrevious ? " — previous lease replaced" : ""), r.Filename, r.ConfigText);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[AiService] vpn-issue failed ({ex.GetType().Name}: {ex.Message})");
+            return (false, ex.Message, null, null);
+        }
+    }
+
+    public static async Task<(bool Ok, string Message)> RevokeVpnAsync(int userId, CancellationToken ct = default)
+    {
+        try
+        {
+            if (ServerEnvironment.IsOffline) return (false, "Offline.");
+            var (baseUrl, token) = AiSettingsRepository.GetAiServiceConfig();
+            if (string.IsNullOrWhiteSpace(baseUrl) || string.IsNullOrWhiteSpace(token)) return (false, "AI service is not configured.");
+
+            using var req = BuildRequest(baseUrl + "/internal/ai/vpn/revoke", token, userId, new { });
+            using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+            string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            VpnRevokeResponseDto? r = null;
+            try { r = JsonSerializer.Deserialize<VpnRevokeResponseDto>(body, _json); } catch { }
+            if (!resp.IsSuccessStatusCode || r == null)
+            {
+                string err = r?.Detail ?? $"HTTP {(int)resp.StatusCode}";
+                AppLogger.Warn($"[AiService] vpn-revoke failed: {err}");
+                return (false, err);
+            }
+            return (true, r.Revoked ? "VPN lease revoked." : "No active VPN lease found.");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[AiService] vpn-revoke failed ({ex.GetType().Name}: {ex.Message})");
+            return (false, ex.Message);
+        }
+    }
+
+    public static string? SaveVpnConfigToDownloads(string filename, string configText)
+    {
+        try
+        {
+            string name = Path.GetFileName(filename ?? string.Empty);
+            if (string.IsNullOrWhiteSpace(name) || name == "." || name == ".." || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) return null;
+            if (!string.Equals(Path.GetExtension(name), ".conf", StringComparison.OrdinalIgnoreCase))
+                name = Path.ChangeExtension(name, ".conf");
+            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+            if (!Directory.Exists(dir)) dir = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            if (string.IsNullOrWhiteSpace(dir)) return null;
+
+            string stem = Path.GetFileNameWithoutExtension(name);
+            string ext = Path.GetExtension(name);
+            byte[] bytes = new UTF8Encoding(false).GetBytes(configText);
+            for (int i = 0; i < 100; i++)
+            {
+                string candidate = i == 0 ? name : $"{stem} ({i}){ext}";
+                string path = Path.Combine(dir, candidate);
+                try
+                {
+                    using var fs = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                    fs.Write(bytes, 0, bytes.Length);
+                    return path;
+                }
+                catch (IOException) when (File.Exists(path)) { }
+            }
+            return null;
+        }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[AiService] save vpn config failed ({ex.GetType().Name}: {ex.Message})");
+            return null;
         }
     }
 
