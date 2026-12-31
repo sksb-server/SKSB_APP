@@ -183,9 +183,10 @@ public static class PenyataExporter
         using (var fs = File.Create(tempXltm))
             s.CopyTo(fs);
 
+        var sw = System.Diagnostics.Stopwatch.StartNew();
         dynamic? app = null; dynamic? wb = null;
         bool? ev = null, da = null, su = null;
-        int? calc = null;
+        int? calc = null, autoSec = null;
         try
         {
             app = ExcelDnaUtil.Application;
@@ -194,18 +195,34 @@ public static class PenyataExporter
             app.EnableEvents = false; app.DisplayAlerts = false; app.ScreenUpdating = false;
             try { app.Calculation = -4135; } catch { }
 
+            try { autoSec = (int)app.AutomationSecurity; app.AutomationSecurity = 3; } catch { autoSec = null; }
+            Logger.Log("[PenyataExporter] template extracted (" + sw.ElapsedMilliseconds + "ms)");
+
             wb = app.Workbooks.Add(tempXltm);
+            Logger.Log("[PenyataExporter] Workbooks.Add done (" + sw.ElapsedMilliseconds + "ms)");
             WriteSheet(wb, "BRKT", BuildBrktSheetUpdates(full, template));
+            Logger.Log("[PenyataExporter] WriteSheet BRKT done (" + sw.ElapsedMilliseconds + "ms)");
             WriteSheet(wb, "INPUT", BuildInputSheetUpdates(full, template));
-            try { app.Calculate(); } catch { }
+            Logger.Log("[PenyataExporter] WriteSheet INPUT done (" + sw.ElapsedMilliseconds + "ms)");
+            foreach (var sn in new[] { "BRKT", "INPUT", "PENYATA", "INVOICE" })
+            {
+                dynamic? cws = null;
+                try { cws = wb.Worksheets[sn]; cws.Calculate(); } catch { }
+                finally { Release(cws); }
+            }
+            Logger.Log("[PenyataExporter] Calculate done (" + sw.ElapsedMilliseconds + "ms)");
 
             if (File.Exists(outputPath)) File.Delete(outputPath);
-            wb.SaveAs(outputPath, 52); // xlOpenXMLWorkbookMacroEnabled
+            try { wb.SaveAs(outputPath, 52); } // xlOpenXMLWorkbookMacroEnabled
+            catch (Exception ex) { Logger.LogException("PenyataExporter.SaveAs", ex); throw; }
+            Logger.Log("[PenyataExporter] SaveAs done (" + sw.ElapsedMilliseconds + "ms)");
             wb.Close(false);
             Release(wb); wb = null;
+            Logger.Log("[PenyataExporter] Close done (" + sw.ElapsedMilliseconds + "ms)");
         }
         finally
         {
+            try { if (app != null && autoSec.HasValue) app.AutomationSecurity = autoSec.Value; } catch { }
             try { if (wb != null) { wb.Close(false); Release(wb); } } catch { }
             try { if (app != null) { if (ev.HasValue) app.EnableEvents = ev.Value; } } catch { }
             try { if (app != null) { if (da.HasValue) app.DisplayAlerts = da.Value; } } catch { }
@@ -229,10 +246,14 @@ public static class PenyataExporter
                 {
                     cell = ws.Range[kv.Key];
                     if (cell.HasFormula is true) continue; // never overwrite formulas
-                    string? nf = null;
-                    try { nf = cell.NumberFormat as string; } catch { }
-                    if (string.IsNullOrEmpty(nf) || string.Equals(nf, "General", StringComparison.OrdinalIgnoreCase))
-                        cell.NumberFormat = "@";
+                    try
+                    {
+                        string? nf = null;
+                        try { nf = cell.NumberFormat as string; } catch { }
+                        if (string.IsNullOrEmpty(nf) || string.Equals(nf, "General", StringComparison.OrdinalIgnoreCase))
+                            cell.NumberFormat = "@";
+                    }
+                    catch { /* sheet protection may block NumberFormat on unlocked cells; still write Value2 */ }
                     cell.Value2 = kv.Value;
                 }
                 catch (Exception ex) { Logger.LogException("PenyataExporter.WriteCell " + sheetName + "!" + kv.Key, ex); }
