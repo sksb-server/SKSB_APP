@@ -979,7 +979,17 @@ static class Program
                     try
                     {
                         File.Move(dst, oldPath);
-                        File.Copy(src, dst, overwrite: true);
+                        try
+                        {
+                            File.Copy(src, dst, overwrite: true);
+                        }
+                        catch
+                        {
+                            // Restore the original file if copying the replacement fails so dst is never left missing.
+                            if (!File.Exists(dst) && File.Exists(oldPath))
+                                try { File.Move(oldPath, dst); } catch { }
+                            throw;
+                        }
                         LogLauncher($"[Dispatch] Renamed locked {label} aside to {Path.GetFileName(oldPath)} and installed replacement.");
                         return;
                     }
