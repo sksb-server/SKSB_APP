@@ -47,6 +47,12 @@ public class ValidationTaskPaneControl : UserControl, IValidationTaskPaneControl
 
     private enum IssueFilter { All, Errors, Warnings }
 
+    private sealed record GroupHeaderTag(string GroupKey, ValidationSeverity Severity, ValidationIssueCategory Category, int Count, bool IsExpanded);
+
+    private const int AutoExpandThreshold = 8;
+    private readonly HashSet<string> _expandedGroups = new();
+    private readonly Button _btnToggleAll;
+
     private readonly Panel _toolbar;
     private readonly Label _summaryLabel;
     private readonly Button _btnAll;
@@ -148,6 +154,11 @@ public class ValidationTaskPaneControl : UserControl, IValidationTaskPaneControl
         leftFlow.Controls.Add(_btnAll);
         leftFlow.Controls.Add(_btnErrors);
         leftFlow.Controls.Add(_btnWarnings);
+
+        _btnToggleAll = CreateToolbarButton(EscapeMnemonic(Loc.T("valPane.btn.expandAll")));
+        _btnToggleAll.Visible = false;
+        _btnToggleAll.Click += (_, _) => ToggleAllGroups();
+        leftFlow.Controls.Add(_btnToggleAll);
 
         var rightFlow = new FlowLayoutPanel
         {
@@ -266,7 +277,6 @@ public class ValidationTaskPaneControl : UserControl, IValidationTaskPaneControl
         _grid.DefaultCellStyle.SelectionBackColor = SelectionBack;
         _grid.DefaultCellStyle.SelectionForeColor = TextPrimary;
         _grid.DefaultCellStyle.Padding = new Padding(4, 0, 4, 0);
-        _grid.AlternatingRowsDefaultCellStyle.BackColor = AltRowBack;
 
         _grid.Columns.Add(CreateColumn("colType", Loc.T("valPane.col.type"), 78));
         _grid.Columns.Add(CreateColumn("colSheet", Loc.T("valPane.col.sheet"), 140));
@@ -278,8 +288,9 @@ public class ValidationTaskPaneControl : UserControl, IValidationTaskPaneControl
         _grid.Columns.Add(details);
 
         _grid.CellFormatting += OnGridCellFormatting;
+        _grid.CellPainting += OnGridCellPainting;
         _grid.CellClick += OnGridCellActivated;
-        _grid.CellDoubleClick += OnGridCellActivated;
+        _grid.CellDoubleClick += OnGridCellDoubleClick;
         _grid.KeyDown += OnGridKeyDown;
 
         Controls.Add(_grid);
@@ -370,6 +381,13 @@ public class ValidationTaskPaneControl : UserControl, IValidationTaskPaneControl
         if (_filter == IssueFilter.Errors && _errors.Count == 0) _filter = IssueFilter.All;
         if (_filter == IssueFilter.Warnings && _warnings.Count == 0) _filter = IssueFilter.All;
 
+        // Few issues: show everything expanded. Many issues: calm collapsed overview.
+        _expandedGroups.Clear();
+        if (_errors.Count + _warnings.Count <= AutoExpandThreshold)
+        {
+            foreach (var i in _errors.Concat(_warnings)) _expandedGroups.Add(GroupKey(i.Severity, i.Category));
+        }
+
         RefreshToolbar();
         RebuildRows();
     }
@@ -458,6 +476,12 @@ public class ValidationTaskPaneControl : UserControl, IValidationTaskPaneControl
         StyleFilterButton(_btnAll, _filter == IssueFilter.All);
         StyleFilterButton(_btnErrors, _filter == IssueFilter.Errors);
         StyleFilterButton(_btnWarnings, _filter == IssueFilter.Warnings);
+
+        var groups = BuildGroups();
+        bool allExpanded = groups.Count > 0 && groups.All(g => _expandedGroups.Contains(GroupKey(g.Key.Severity, g.Key.Category)));
+        _btnToggleAll.Text = EscapeMnemonic(Loc.T(allExpanded ? "valPane.btn.collapseAll" : "valPane.btn.expandAll"));
+        _btnToggleAll.Visible = _hasValidationRun && groups.Count > 0;
+        _btnToggleAll.Enabled = _btnToggleAll.Visible;
 
         _btnKeepServer.Text = EscapeMnemonic(Loc.T("valPane.btn.keepServer"));
         _btnRevalidate.Text = EscapeMnemonic(Loc.T("valPane.btn.revalidate"));
@@ -560,7 +584,15 @@ public class ValidationTaskPaneControl : UserControl, IValidationTaskPaneControl
         btn.Font = active ? BoldFont : RegularFont;
     }
 
-    private void RebuildRows()
+    private static string GroupKey(ValidationSeverity severity, ValidationIssueCategory category) => $"{(int)severity}:{(int)category}";
+
+    private static string PillText(ValidationSeverity severity, ValidationIssueCategory category) =>
+        severity == ValidationSeverity.Error ? Loc.T("valPane.pill.error")
+            : category == ValidationIssueCategory.ConcurrencyConflict ? Loc.T("valPane.pill.conflict")
+            : Loc.T("valPane.pill.warning");
+
+    /// <summary>Groups the filtered issues by (severity, category): errors first, then category order; items sorted by location.</summary>
+    private List<IGrouping<(ValidationSeverity Severity, ValidationIssueCategory Category), ValidationIssue>> BuildGroups()
     {
         IEnumerable<ValidationIssue> source = _filter switch
         {
@@ -568,24 +600,49 @@ public class ValidationTaskPaneControl : UserControl, IValidationTaskPaneControl
             IssueFilter.Warnings => _warnings,
             _ => _errors.Concat(_warnings)
         };
+        return source
+            .GroupBy(i => (i.Severity, i.Category))
+            .OrderBy(g => g.Key.Severity)
+            .ThenBy(g => ValidationIssue.CategorySortOrder(g.Key.Category))
+            .ToList();
+    }
+
+    private void RebuildRows()
+    {
+        var groups = BuildGroups();
 
         _grid.SuspendLayout();
         try
         {
             _grid.Rows.Clear();
-            foreach (var issue in source)
+            foreach (var group in groups)
             {
-                int idx = _grid.Rows.Add(
-                    issue.Severity == ValidationSeverity.Error ? Loc.T("valPane.pill.error")
-                        : issue.IsConcurrencyConflict ? Loc.T("valPane.pill.conflict")
-                        : Loc.T("valPane.pill.warning"),
-                    issue.SheetName,
-                    issue.CellAddress,
-                    issue.ColumnHeader,
-                    issue.Message);
-                var row = _grid.Rows[idx];
-                row.Tag = issue;
-                row.Cells[4].ToolTipText = issue.Message;
+                string key = GroupKey(group.Key.Severity, group.Key.Category);
+                bool expanded = _expandedGroups.Contains(key);
+                int count = group.Count();
+                int hIdx = _grid.Rows.Add(
+                    PillText(group.Key.Severity, group.Key.Category),
+                    $"{(expanded ? "▾" : "▸")} {Loc.T(ValidationIssue.CategoryLocKey(group.Key.Category))}",
+                    string.Empty, string.Empty, $"{count}");
+                _grid.Rows[hIdx].Tag = new GroupHeaderTag(key, group.Key.Severity, group.Key.Category, count, expanded);
+
+                if (!expanded) continue;
+                foreach (var issue in group
+                    .OrderBy(i => i.SheetName, StringComparer.OrdinalIgnoreCase)
+                    .ThenBy(i => i.ExcelRow)
+                    .ThenBy(i => i.ExcelCol)
+                    .ThenBy(i => i.Message, StringComparer.Ordinal))
+                {
+                    int idx = _grid.Rows.Add(
+                        PillText(issue.Severity, issue.Category),
+                        issue.SheetName,
+                        issue.CellAddress,
+                        issue.ColumnHeader,
+                        issue.Message);
+                    var row = _grid.Rows[idx];
+                    row.Tag = issue;
+                    row.Cells[4].ToolTipText = issue.Message;
+                }
             }
             _grid.ClearSelection();
         }
@@ -595,10 +652,49 @@ public class ValidationTaskPaneControl : UserControl, IValidationTaskPaneControl
         }
     }
 
+    private void ToggleGroup(string key)
+    {
+        if (!_expandedGroups.Remove(key)) _expandedGroups.Add(key);
+        RebuildRows();
+        RefreshToolbar();
+        // Keep keyboard focus on the toggled header.
+        foreach (DataGridViewRow r in _grid.Rows)
+        {
+            if (r.Tag is GroupHeaderTag h && h.GroupKey == key)
+            {
+                try { _grid.CurrentCell = r.Cells[0]; } catch { }
+                break;
+            }
+        }
+    }
+
+    private void ToggleAllGroups()
+    {
+        var keys = BuildGroups().Select(g => GroupKey(g.Key.Severity, g.Key.Category)).ToList();
+        if (keys.Count == 0) return;
+        if (keys.All(_expandedGroups.Contains)) foreach (var k in keys) _expandedGroups.Remove(k);
+        else foreach (var k in keys) _expandedGroups.Add(k);
+        RebuildRows();
+        RefreshToolbar();
+    }
+
     private void OnGridCellFormatting(object? sender, DataGridViewCellFormattingEventArgs e)
     {
-        if (e.RowIndex < 0 || e.ColumnIndex != 0 || e.CellStyle == null) return;
-        if (_grid.Rows[e.RowIndex].Tag is not ValidationIssue issue) return;
+        if (e.RowIndex < 0 || e.CellStyle == null) return;
+        var tag = _grid.Rows[e.RowIndex].Tag;
+        if (tag is GroupHeaderTag h)
+        {
+            if (e.ColumnIndex != 0) return;
+            bool err = h.Severity == ValidationSeverity.Error;
+            e.CellStyle.BackColor = err ? ErrorBack : WarningBack;
+            e.CellStyle.ForeColor = err ? ErrorFore : WarningFore;
+            e.CellStyle.SelectionBackColor = e.CellStyle.BackColor;
+            e.CellStyle.SelectionForeColor = e.CellStyle.ForeColor;
+            e.CellStyle.Font = PillFont;
+            e.CellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
+            return;
+        }
+        if (tag is not ValidationIssue issue || e.ColumnIndex != 0) return;
 
         bool isError = issue.Severity == ValidationSeverity.Error;
         e.CellStyle.BackColor = isError ? ErrorBack : WarningBack;
@@ -609,18 +705,70 @@ public class ValidationTaskPaneControl : UserControl, IValidationTaskPaneControl
         e.CellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
     }
 
+    /// <summary>Paints group header rows as one banner: tint + divider + chevron/title spanning columns 1-4 + count badge.</summary>
+    private void OnGridCellPainting(object? sender, DataGridViewCellPaintingEventArgs e)
+    {
+        if (e.RowIndex < 0 || e.ColumnIndex < 1 || e.Graphics == null) return;
+        if (_grid.Rows[e.RowIndex].Tag is not GroupHeaderTag h) return;
+
+        bool err = h.Severity == ValidationSeverity.Error;
+        var tint = err ? ErrorBack : WarningBack;
+        var fore = err ? ErrorFore : WarningFore;
+        var g = e.Graphics;
+        var cell = e.CellBounds;
+        using (var back = new SolidBrush(tint)) g.FillRectangle(back, cell);
+        using (var pen = new Pen(Divider)) g.DrawLine(pen, cell.Left, cell.Bottom - 1, cell.Right, cell.Bottom - 1);
+
+        var firstCol = _grid.GetColumnDisplayRectangle(1, false);
+        var lastCol = _grid.GetColumnDisplayRectangle(_grid.Columns.Count - 1, false);
+        int textLeft = firstCol.Left + 4;
+        int right = lastCol.Right - 8;
+
+        var oldClip = g.Clip;
+        g.SetClip(cell);
+        string badge = h.Count.ToString();
+        var badgeSize = TextRenderer.MeasureText(g, badge, BoldFont);
+        var badgeRect = new Rectangle(right - badgeSize.Width, cell.Top, badgeSize.Width, cell.Height);
+        string title = $"{(h.IsExpanded ? "▾" : "▸")} {Loc.T(ValidationIssue.CategoryLocKey(h.Category))}";
+        var titleRect = new Rectangle(textLeft, cell.Top, Math.Max(0, badgeRect.Left - textLeft - 6), cell.Height);
+        const TextFormatFlags fl = TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+        TextRenderer.DrawText(g, title, BoldFont, titleRect, fore, fl | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
+        TextRenderer.DrawText(g, badge, BoldFont, badgeRect, TextMuted, fl | TextFormatFlags.Right);
+        g.Clip = oldClip;
+        e.Handled = true;
+    }
+
     // =========================================================================
     // 5. NAVIGATION
     // =========================================================================
     private void OnGridCellActivated(object? sender, DataGridViewCellEventArgs e)
     {
         if (e.RowIndex < 0 || e.RowIndex >= _grid.Rows.Count) return;
-        RaiseIssueSelected(_grid.Rows[e.RowIndex]);
+        var row = _grid.Rows[e.RowIndex];
+        if (row.Tag is GroupHeaderTag header) ToggleGroup(header.GroupKey);
+        else RaiseIssueSelected(row);
+    }
+
+    /// <summary>Group headers toggle on single click only; double-click must not toggle twice.</summary>
+    private void OnGridCellDoubleClick(object? sender, DataGridViewCellEventArgs e)
+    {
+        if (e.RowIndex < 0 || e.RowIndex >= _grid.Rows.Count) return;
+        var row = _grid.Rows[e.RowIndex];
+        if (row.Tag is GroupHeaderTag) return;
+        RaiseIssueSelected(row);
     }
 
     private void OnGridKeyDown(object? sender, KeyEventArgs e)
     {
-        if (e.KeyCode != Keys.Enter || _grid.CurrentRow == null) return;
+        if (_grid.CurrentRow == null) return;
+        if (_grid.CurrentRow.Tag is GroupHeaderTag header)
+        {
+            if (e.KeyCode != Keys.Enter && e.KeyCode != Keys.Space) return;
+            e.Handled = true;
+            ToggleGroup(header.GroupKey);
+            return;
+        }
+        if (e.KeyCode != Keys.Enter) return;
         e.Handled = true;
         RaiseIssueSelected(_grid.CurrentRow);
     }

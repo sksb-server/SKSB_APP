@@ -10,6 +10,19 @@ public enum ValidationSeverity
     Warning
 }
 
+public enum ValidationIssueCategory
+{
+    ConcurrencyConflict,
+    MissingRequired,
+    InvalidFormat,
+    InvalidOption,
+    DuplicateOrConflict,
+    PermissionOrApproval,
+    HistoryEdit,
+    SourceFile,
+    Other
+}
+
 /// <summary>
 /// One structured validation finding. Carries the exact sheet / cell location so the Validation Task Pane
 /// can navigate straight to the offending cell. For <see cref="IsConcurrencyConflict"/> issues,
@@ -63,6 +76,66 @@ public sealed record ValidationIssue(
     }
 
     public override string ToString() => ToDisplayString();
+
+    // =========================================================================
+    // 1b. CATEGORY CLASSIFICATION (computed; does not alter the constructor)
+    // =========================================================================
+    public ValidationIssueCategory Category => ClassifyCategory();
+
+    private ValidationIssueCategory ClassifyCategory()
+    {
+        if (IsConcurrencyConflict) return ValidationIssueCategory.ConcurrencyConflict;
+        if (IsStackedHistoryEdit) return ValidationIssueCategory.HistoryEdit;
+
+        string m = Message ?? string.Empty;
+        if (HasAny(m, "permission", "approval", "not allowed to", "unauthorized", "only admin", "cannot approve", "blocked"))
+            return ValidationIssueCategory.PermissionOrApproval;
+        if (HasAny(m, "source file", "attachment", "proof", "supporting doc", "document missing", "file not found"))
+            return ValidationIssueCategory.SourceFile;
+        if (HasAny(m, "is required", "cannot be empty", "required field", "missing required"))
+            return ValidationIssueCategory.MissingRequired;
+        if (HasAny(m, "not a valid option", "invalid option", "dropdown", "not found in list"))
+            return ValidationIssueCategory.InvalidOption;
+        if (HasAny(m, "must be a valid number", "cannot be negative", "must be on or after", "must be strictly later",
+                "invalid date", "invalid format", "invalid number", "must be a valid date", "must be greater than", "must be less than"))
+            return ValidationIssueCategory.InvalidFormat;
+        if (HasAny(m, "duplicate", "already exists", "conflict", "overlap"))
+            return ValidationIssueCategory.DuplicateOrConflict;
+        return ValidationIssueCategory.Other;
+    }
+
+    private static bool HasAny(string text, params string[] needles)
+    {
+        foreach (var n in needles)
+            if (text.Contains(n, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    public static string CategoryLocKey(ValidationIssueCategory category) => category switch
+    {
+        ValidationIssueCategory.ConcurrencyConflict => "valPane.cat.concurrencyConflict",
+        ValidationIssueCategory.MissingRequired => "valPane.cat.missingRequired",
+        ValidationIssueCategory.InvalidFormat => "valPane.cat.invalidFormat",
+        ValidationIssueCategory.InvalidOption => "valPane.cat.invalidOption",
+        ValidationIssueCategory.DuplicateOrConflict => "valPane.cat.duplicateOrConflict",
+        ValidationIssueCategory.PermissionOrApproval => "valPane.cat.permissionOrApproval",
+        ValidationIssueCategory.HistoryEdit => "valPane.cat.historyEdit",
+        ValidationIssueCategory.SourceFile => "valPane.cat.sourceFile",
+        _ => "valPane.cat.other"
+    };
+
+    public static int CategorySortOrder(ValidationIssueCategory category) => category switch
+    {
+        ValidationIssueCategory.ConcurrencyConflict => 0,
+        ValidationIssueCategory.MissingRequired => 1,
+        ValidationIssueCategory.InvalidFormat => 2,
+        ValidationIssueCategory.InvalidOption => 3,
+        ValidationIssueCategory.DuplicateOrConflict => 4,
+        ValidationIssueCategory.PermissionOrApproval => 5,
+        ValidationIssueCategory.HistoryEdit => 6,
+        ValidationIssueCategory.SourceFile => 7,
+        _ => 8
+    };
 
     // =========================================================================
     // 2. LEGACY STRING MESSAGE CONVERSION
