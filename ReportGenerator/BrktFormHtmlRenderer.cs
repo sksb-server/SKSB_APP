@@ -28,11 +28,11 @@ public static class BrktFormHtmlRenderer
     private const string Tick = "&#10003;";
 
     private const string Css =
-        "@page{size:A4 portrait;margin:5mm}" +
+        "@page{size:A4 portrait;margin:6mm}" +
         "*{box-sizing:border-box}" +
         "html,body{margin:0;padding:0;-webkit-print-color-adjust:exact;print-color-adjust:exact}" +
         "body{font-family:Arial,Helvetica,sans-serif;font-size:6.8pt;line-height:1.15;color:#111;background:#fff}" +
-        ".page{width:200mm;margin:0 auto;break-inside:avoid;page-break-inside:avoid}" +
+        ".page{width:100%;max-width:198mm;margin:0 auto;break-inside:avoid;page-break-inside:avoid}" +
         ".banner{background:#1f2d46;color:#fff;text-align:center;font-weight:bold;font-style:italic;text-transform:uppercase;" +
         "font-size:11.5pt;padding:1.8mm 2mm;position:relative;letter-spacing:.3px}" +
         ".banner .ref{position:absolute;right:2mm;bottom:.7mm;font-size:5.5pt;font-style:normal;font-weight:normal;opacity:.8;text-transform:none}" +
@@ -51,14 +51,15 @@ public static class BrktFormHtmlRenderer
         ".ci{padding:.12mm 0;white-space:nowrap}" +
         ".ci b{font-weight:bold;margin-left:.5mm}" +
         ".sub{background:#eef1f6;font-weight:bold;text-align:center}" +
-        ".v{font-weight:bold}" +
-        ".note{writing-mode:vertical-rl;transform:rotate(180deg);font-size:5.2pt;text-align:center;vertical-align:middle!important;" +
-        "white-space:nowrap;width:4.5mm;padding:1mm .4mm;border-left:.2mm solid #666!important;line-height:1.1}" +
+        ".v{font-weight:bold;overflow-wrap:anywhere;word-break:break-word}" +
+        ".note{width:6mm;padding:0;position:relative;border-left:.2mm solid #666!important}" +
+        ".note-in{position:absolute;inset:.8mm .4mm;display:flex;align-items:center;justify-content:center;" +
+        "writing-mode:vertical-rl;transform:rotate(180deg);font-size:4.6pt;line-height:1.15;text-align:center}" +
         ".sig{height:9mm}" +
-        ".muted{color:#555;font-size:5.8pt;margin-top:.6mm}" +
-        ".cat{white-space:pre-wrap;min-height:11mm;padding:.8mm 1.4mm;flex:1}" +
+        ".muted{color:#555;font-size:5.8pt;margin-top:.6mm;overflow-wrap:anywhere;word-break:break-word}" +
+        ".cat{white-space:pre-wrap;min-height:11mm;padding:.8mm 1.4mm;flex:1;overflow-wrap:anywhere;word-break:break-word}" +
         ".bot{display:flex;gap:1.2mm;margin-top:1mm;align-items:stretch;break-inside:avoid;page-break-inside:avoid}" +
-        ".bot>.sec{margin-top:0;display:flex;flex-direction:column}";
+        ".bot>.sec{margin-top:0;min-width:0;display:flex;flex-direction:column}";
 
     private static readonly string[] MesinCol1 = { "Mesin Pemotong Jalan", "Mesin Pemampat", "Mesin Pemecah Batu", "Mesin Kimpal" };
     private static readonly string[] MesinCol2 = { "Pemotong Paip", "Pam Air", "Kren", "Jengkaut" };
@@ -120,9 +121,14 @@ public static class BrktFormHtmlRenderer
             l.Add((b.Size, b.Qty));
         }
 
+        int catLines = (record.Catatan ?? string.Empty).Replace("\r", string.Empty)
+            .Split('\n').Sum(l => 1 + l.Length / 100);
+        int locLines = (record.Lokasi ?? string.Empty).Replace("\r", string.Empty)
+            .Split('\n').Sum(l => 1 + l.Length / 120);
+        int fitExtraLines = fitted.Values.Sum(l => Math.Max(0, l.Count - 1));
         int extraRows = Math.Max(0, overflow.Count - 8) + Math.Max(0, p.Lubang.Count - 3)
-            + (record.Catatan?.Length ?? 0) / 110 + (record.Lokasi?.Length ?? 0) / 130;
-        double zoom = Math.Max(0.7, 1.0 - 0.02 * extraRows);
+            + Math.Max(0, catLines - 4) + Math.Max(0, locLines - 2) + fitExtraLines;
+        double zoom = Math.Max(0.65, 1.0 - 0.022 * extraRows);
 
         var sb = new StringBuilder(16 * 1024);
         sb.Append("<!DOCTYPE html><html lang=\"ms\"><head><meta charset=\"utf-8\"><title>BRKT - ")
@@ -315,9 +321,9 @@ public static class BrktFormHtmlRenderer
             foreach (var col in cols) sb.Append(i < col.Count ? col[i] : blank);
             sb.Append("</tr>");
         }
-        sb.Append("</table></td><td class=\"note\">")
+        sb.Append("</table></td><td class=\"note\"><div class=\"note-in\">")
           .Append(E("Sila Pastikan Saiz Adalah Dalam Unit Milimeter (MM) Dan Kuantiti di Tulis Dengan Jelas."))
-          .Append("</td></tr></table></div>");
+          .Append("</div></td></tr></table></div>");
     }
 
     private static void AppendTurapan(StringBuilder sb, Payload p)
