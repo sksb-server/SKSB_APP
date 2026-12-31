@@ -99,6 +99,20 @@ public sealed class WorkflowGuideDialog : Form
             return;
         }
         if (!IsHandleCreated) return;
+        bool complete;
+        lock (_loadGate) complete = _loadComplete;
+        if (complete)
+        {
+            try
+            {
+                TopMost = false;
+                if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+                BringToFront();
+                Activate();
+            }
+            catch { }
+            return;
+        }
         try
         {
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
@@ -475,7 +489,10 @@ public sealed class WorkflowGuideDialog : Form
             }
             else
             {
-                BringToFrontTopMost();
+                TopMost = false;
+                if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+                BringToFront();
+                Activate();
             }
         });
     }
