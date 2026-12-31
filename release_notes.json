@@ -1,6 +1,18 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.7.11",
+        "date":  "2026-12-31",
+        "notes":  [
+                      "Added BRKT form viewer, Penyata XLSM export, and automatic local + OneDrive saving",
+                      "Added worker Request Made columns, summary views, and desktop notifications",
+                      "Added Company Capabilities and editable Registrations sheets for tender readiness",
+                      "Added Oracle portal password update tool and VPN issue/revoke actions in Portal",
+                      "Grouped validation issues by severity/category with richer error checks \u0026 faster closes",
+                      "Improved Inventory zero-stock views, schedule leave refresh, and updater reliability"
+                  ]
+    },
+    {
         "version":  "1.7.10",
         "date":  "2026-12-30",
         "notes":  [
