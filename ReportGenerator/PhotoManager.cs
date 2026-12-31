@@ -2079,7 +2079,7 @@ public static class PhotoManager
             shpTxt.Height = (float)Math.Max(1.0, Math.Min(4.0, finalH));
             shpTxt.Left = (float)finalLeft;
             shpTxt.Top = (float)finalTop;
-            shpTxt.Placement = 2;
+            TryStyleBadge("Placement", () => shpTxt.Placement = 2);
             return;
         }
         try
@@ -2096,11 +2096,12 @@ public static class PhotoManager
         var shown = fullLines.Select(x => x.Length > maxChars ? x.Substring(0, maxChars - 1) + "\u2026" : x);
 
         shpTxt.DrawingObject.Text = string.Join("\n", shown);
-        shpTxt.DrawingObject.Font.Name = "Consolas";
-        shpTxt.DrawingObject.Font.Size = 8;
-        shpTxt.DrawingObject.Font.Bold = true;
-        shpTxt.DrawingObject.Font.Color = 255 | (170 << 8) | (0 << 16);
-        shpTxt.DrawingObject.HorizontalAlignment = -4108;
+        // Cosmetic only: Excel can reject these (0x800A03EC), which must not abort sizing or the caller's re-layout.
+        TryStyleBadge("Font.Name", () => shpTxt.DrawingObject.Font.Name = "Consolas");
+        TryStyleBadge("Font.Size", () => shpTxt.DrawingObject.Font.Size = 8);
+        TryStyleBadge("Font.Bold", () => shpTxt.DrawingObject.Font.Bold = true);
+        TryStyleBadge("Font.Color", () => shpTxt.DrawingObject.Font.Color = 255 | (170 << 8) | (0 << 16));
+        TryStyleBadge("HorizontalAlignment", () => shpTxt.DrawingObject.HorizontalAlignment = -4108);
         try
         {
             // Pin the badge size; autosize/margins could otherwise grow it past the photo.
@@ -2114,7 +2115,13 @@ public static class PhotoManager
         shpTxt.Height = badgeH;
         shpTxt.Left = (float)(finalLeft + finalW - badgeW - margin);
         shpTxt.Top = (float)(finalTop + finalH - badgeH - margin);
-        shpTxt.Placement = 2;
+        TryStyleBadge("Placement", () => shpTxt.Placement = 2);
+    }
+
+    private static void TryStyleBadge(string property, Action apply)
+    {
+        try { apply(); }
+        catch (Exception ex) { Logger.Log($"Badge {property} not applied: {ex.Message}"); }
     }
 
     private static string[] ReadBadgeLines(dynamic shpTxt)
