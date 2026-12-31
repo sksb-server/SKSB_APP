@@ -104,15 +104,35 @@ internal static class PayrollExporter
                 r["resign_date"] is null or DBNull ? null : ToDate(r["resign_date"]));
         }
 
-        var payrollByStaff = new Dictionary<long, PayrollEmployeeRow>();
-        // Multi-company SQL Payroll: never let a secondary-DB / resigned row overwrite an Active or primary-DB row.
-        foreach (var e in new FirebirdPayrollService().FetchPayrollSnapshot().Employees)
+        // Salary basis/rate from Staff Manager (PostgreSQL); no Firebird/SQL Payroll dependency.
+        var payrollByStaff = new Dictionary<long, PayrollSalaryRow>();
+        var empCodeByStaff = new Dictionary<long, string>();
+        var activeEmploymentByStaff = new Dictionary<long, long>();
+        foreach (IDictionary<string, object> r in db.Query<dynamic>(
+                     @"SELECT DISTINCT ON (staff_id) staff_id, employment_id, payroll_emp_code FROM staff_employment_history
+                       WHERE effective_from <= @End AND (effective_to IS NULL OR effective_to >= @Start)
+                       ORDER BY staff_id, effective_from DESC, employment_id DESC;", param))
         {
-            if (!long.TryParse(e.Code.Trim(), out long empId)) continue;
-            if (!payrollByStaff.TryGetValue(empId, out var prev)
-                || (!prev.IsActive && e.IsActive)
-                || (prev.DbIndex != 0 && e.DbIndex == 0 && e.IsActive))
-                payrollByStaff[empId] = e;
+            long sid = Convert.ToInt64(r["staff_id"]);
+            if (r["employment_id"] is not null and not DBNull) activeEmploymentByStaff[sid] = Convert.ToInt64(r["employment_id"]);
+            string c = Text(r["payroll_emp_code"]).Trim();
+            if (c.Length > 0) empCodeByStaff[sid] = c;
+        }
+        // Prefer the salary row linked to the active employment; fall back to the latest effective_date <= @End.
+        var salaryFallbackSeen = new HashSet<long>();
+        var salaryMatched = new HashSet<long>();
+        foreach (IDictionary<string, object> r in db.Query<dynamic>(
+                     @"SELECT staff_id, employment_id, salary_basis, salary_rate FROM staff_salaries
+                       WHERE effective_date <= @End ORDER BY staff_id, effective_date DESC, salary_id DESC;", param))
+        {
+            long id = Convert.ToInt64(r["staff_id"]);
+            bool matches = activeEmploymentByStaff.TryGetValue(id, out var activeEmp)
+                && r["employment_id"] is not null and not DBNull && Convert.ToInt64(r["employment_id"]) == activeEmp;
+            if (salaryMatched.Contains(id)) continue;
+            if (!matches && !salaryFallbackSeen.Add(id)) continue;
+            if (matches) salaryMatched.Add(id);
+            payrollByStaff[id] = new PayrollSalaryRow(empCodeByStaff.TryGetValue(id, out var code) ? code : id.ToString(CultureInfo.InvariantCulture),
+                NormalizeSalaryBasis(Text(r["salary_basis"])), Dec(r["salary_rate"]));
         }
 
         // (date, short name) -> which slots the staff member is scheduled in.
@@ -159,14 +179,14 @@ internal static class PayrollExporter
             if (staff.ResignDate is { } rs && date > rs) continue;
             if (!payrollByStaff.TryGetValue(staffId, out var emp))
             {
-                if (warnedStaff.Add(staffId)) warnings.Add($"Staff {staffId} ({staff.ShortName}) not found in SQL Payroll; skipped.");
+                if (warnedStaff.Add(staffId)) warnings.Add($"Staff {staffId} ({staff.ShortName}) no active salary record found in Staff Manager (not found in staff_salaries / no salary configured); skipped.");
                 continue;
             }
-            staffSeen.Add(staffId);
+            if (staffSeen.Add(staffId) && !empCodeByStaff.ContainsKey(staffId))
+                warnings.Add($"Staff {staffId} ({staff.ShortName}) has blank payroll_emp_code; falling back to staff_id '{staffId}'.");
             string empCode = emp.Code.Trim();
 
-            bool isDaily = emp.WagesType.Trim().Equals("DW-X", StringComparison.OrdinalIgnoreCase) ||
-                           emp.WagesType.Trim().Equals("DAILY", StringComparison.OrdinalIgnoreCase);
+            bool isDaily = IsDailyBasis(emp.WagesType);
             bool isWorker = Roster.IsFieldDepartment(staff.Department);
 
             Enum.TryParse(Text(row["attendance_status"]), true, out AttendanceStatus status);
@@ -255,8 +275,7 @@ internal static class PayrollExporter
         {
             var emp = payrollByStaff[staffId];
             string empCode = emp.Code.Trim();
-            bool isDaily = emp.WagesType.Trim().Equals("DW-X", StringComparison.OrdinalIgnoreCase) ||
-                           emp.WagesType.Trim().Equals("DAILY", StringComparison.OrdinalIgnoreCase);
+            bool isDaily = IsDailyBasis(emp.WagesType);
             var mine = days.Where(kv => kv.Key.Item1 == staffId && kv.Value.Units > 0).OrderBy(kv => kv.Key.Item2, StringComparer.Ordinal).ToList();
 
             if (isDaily)
@@ -364,6 +383,14 @@ internal static class PayrollExporter
     // =========================================================================
     // 4. VALUE HELPERS
     // =========================================================================
+    private sealed record PayrollSalaryRow(string Code, string WagesType, decimal Wages);
+
+    private static string NormalizeSalaryBasis(string? basis) =>
+        IsDailyBasis(basis) ? "DW-X" : "MONTHLY";
+
+    private static bool IsDailyBasis(string? basis) =>
+        (basis ?? string.Empty).Trim().ToUpperInvariant() is "DW-X" or "DAILY" or "DAY";
+
     private sealed record StaffRow(long Id, string ShortName, string Department, DateOnly? JoinDate, DateOnly? ResignDate);
 
     private static string Text(object? v) => v is null or DBNull ? string.Empty : v.ToString() ?? string.Empty;

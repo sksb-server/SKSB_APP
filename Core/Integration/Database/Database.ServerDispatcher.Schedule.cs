@@ -1054,6 +1054,75 @@ public static partial class ServerDispatcher
         return written;
     }
 
+    /// <summary>Standalone read of <c>public_holidays</c> (optionally one calendar year), ordered by date.</summary>
+    public static List<PublicHolidayRecord> GetPublicHolidays(int? year = null)
+    {
+        EnsureScheduleSchema();
+        var list = new List<PublicHolidayRecord>();
+        Db.ExecuteInTransaction((conn, trans) =>
+        {
+            var rows = conn.Query(
+                year.HasValue
+                    ? "SELECT holiday_date, description FROM public_holidays WHERE EXTRACT(YEAR FROM holiday_date) = @Year ORDER BY holiday_date;"
+                    : "SELECT holiday_date, description FROM public_holidays ORDER BY holiday_date;",
+                new { Year = (double?)year }, trans);
+            foreach (var r in rows)
+                list.Add(new PublicHolidayRecord
+                {
+                    HolidayDate = DateOnly.FromDateTime((DateTime)r.holiday_date),
+                    Description = (string?)r.description ?? string.Empty
+                });
+        });
+        return list;
+    }
+
+    /// <summary>Inserts/updates a single holiday by date. Returns rows written (0 when unchanged).</summary>
+    public static int UpsertPublicHoliday(DateOnly date, string description)
+    {
+        EnsureScheduleSchema();
+        int written = 0;
+        var p = new { HolidayDate = date.ToDateTime(TimeOnly.MinValue), Description = (description ?? string.Empty).Trim() };
+        Db.ExecuteInTransaction((conn, trans) => { written = conn.Execute(SqlPublicHolidayUpsert, p, trans); });
+        return written;
+    }
+
+    /// <summary>Explicitly deletes one holiday by date. Returns true when a row was removed.</summary>
+    public static bool DeletePublicHoliday(DateOnly date)
+    {
+        EnsureScheduleSchema();
+        int n = 0;
+        Db.ExecuteInTransaction((conn, trans) =>
+        {
+            n = conn.Execute("DELETE FROM public_holidays WHERE holiday_date = @HolidayDate;",
+                new { HolidayDate = date.ToDateTime(TimeOnly.MinValue) }, trans);
+        });
+        return n > 0;
+    }
+
+    /// <summary>
+    /// Copies holidays from <paramref name="sourceYear"/> to <paramref name="targetYear"/> (same month/day);
+    /// existing target dates are never overwritten. Feb 29 is skipped when the target is not a leap year.
+    /// </summary>
+    public static int CopyPublicHolidaysToYear(int sourceYear, int targetYear)
+    {
+        if (sourceYear == targetYear || targetYear < 2000) return 0;
+        int written = 0;
+        foreach (var h in GetPublicHolidays(sourceYear))
+        {
+            if (h.HolidayDate.Month == 2 && h.HolidayDate.Day == 29 && !DateTime.IsLeapYear(targetYear)) continue;
+            var target = new DateOnly(targetYear, h.HolidayDate.Month, h.HolidayDate.Day);
+            Db.ExecuteInTransaction((conn, trans) =>
+            {
+                written += conn.Execute(
+                    @"INSERT INTO public_holidays (holiday_date, description, updated_at)
+                      VALUES (@HolidayDate, @Description, CURRENT_TIMESTAMP)
+                      ON CONFLICT (holiday_date) DO NOTHING;",
+                    new { HolidayDate = target.ToDateTime(TimeOnly.MinValue), h.Description }, trans);
+            });
+        }
+        return written;
+    }
+
     /// <summary>
     /// Makes <c>staff_leaves</c> for <paramref name="date"/> match SQL Payroll: upserts by <c>payroll_dockey</c> and
     /// deletes rows of that date no longer present in SQL Payroll (a cache, not user data). Returns rows upserted.

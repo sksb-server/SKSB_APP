@@ -3,7 +3,7 @@ namespace SKSB_App.Core.Integration.Payroll;
 /// <summary>Pure deterministic Malaysian statutory payroll calculations (no DB/COM/Excel).</summary>
 public static class PayrollStatutoryEngine
 {
-    private static PayCodeRule R(string c, PayrollPayCategory cat, bool epf, bool socso, bool eis, bool pcb, bool hrdf = false) => new(c, cat, epf, socso, eis, pcb, hrdf);
+    private static PayCodeRule R(string c, PayrollPayCategory cat, bool epf, bool socso, bool eis, bool pcb, bool hrdf = false, bool isAdditionalRemuneration = false) => new(c, cat, epf, socso, eis, pcb, hrdf, isAdditionalRemuneration);
 
     /// <summary>Default pay code rules, matching payroll_pay_codes after the UL and COMM fixes.</summary>
     public static IReadOnlyDictionary<string, PayCodeRule> DefaultPayCodeRules { get; } =
@@ -21,8 +21,8 @@ public static class PayrollStatutoryEngine
             R("IJOB_ADD", PayrollPayCategory.Earning, false, true, true, true),
             R("PAID_LEAVE", PayrollPayCategory.Earning, false, true, true, true),
             R("COMM", PayrollPayCategory.Earning, false, true, true, true),
-            R("BONUS", PayrollPayCategory.Earning, true, false, false, true),
-            R("DIR_FEE", PayrollPayCategory.Earning, false, false, false, true),
+            R("BONUS", PayrollPayCategory.Earning, true, false, false, true, isAdditionalRemuneration: true),
+            R("DIR_FEE", PayrollPayCategory.Earning, false, false, false, true, isAdditionalRemuneration: true),
             R("CLAIM", PayrollPayCategory.Earning, false, false, false, false),
             R("ADV_PAID", PayrollPayCategory.Deduction, false, false, false, false),
             R("LOAN", PayrollPayCategory.Deduction, false, false, false, false),
@@ -128,37 +128,71 @@ public static class PayrollStatutoryEngine
     }
 
     /// <summary>Simplified annualized monthly PCB, rounded down to RM 0.05.</summary>
-    public static decimal CalculateMonthlyPcb(decimal monthlyTaxableWage, decimal monthlyEpfEmployee, PayrollEmployeeInput employee, PcbRuleConfig config)
+    public static decimal CalculateMonthlyPcb(decimal monthlyTaxableWage, decimal monthlyEpfEmployee, PayrollEmployeeInput employee, PcbRuleConfig config, decimal additionalRemuneration = 0m)
     {
         if (employee.MonthlyPcbOverride.HasValue) return employee.MonthlyPcbOverride.Value;
-        if (employee.YtdContext != null) return CalculateCumulativeYtdPcb(monthlyTaxableWage, monthlyEpfEmployee, employee, config).PcbMonthly;
-        var grossAnnual = Math.Max(0m, monthlyTaxableWage) * 12m;
+        if (employee.IsTaxNonResident) return CalculateNonResidentPcb(monthlyTaxableWage, config);
+        if (employee.YtdContext != null) return CalculateCumulativeYtdPcb(monthlyTaxableWage, monthlyEpfEmployee, employee, config, additionalRemuneration).PcbMonthly;
+        var normalWage = Math.Max(0m, monthlyTaxableWage - additionalRemuneration);
+        var addWage = Math.Max(0m, additionalRemuneration);
         var reliefs = config.PersonalRelief
             + Math.Min(config.EpfReliefCap, Math.Max(0m, monthlyEpfEmployee) * 12m)
             + (employee.IsMarriedSpouseNotWorking ? config.SpouseRelief : 0m)
             + Math.Max(0, employee.QualifyingChildren) * config.ChildRelief;
-        var chargeable = Math.Max(0m, grossAnnual - reliefs);
 
-        decimal tax = 0m, lower = 0m;
+        decimal AnnualTax(decimal annualIncome)
+        {
+            var chargeable = Math.Max(0m, annualIncome - reliefs);
+            decimal tax = 0m, lower = 0m;
+            foreach (var b in config.Brackets)
+            {
+                if (chargeable <= lower) break;
+                tax += (Math.Min(chargeable, b.UpperLimit) - lower) * b.MarginalRate;
+                lower = b.UpperLimit;
+            }
+            if (chargeable <= config.RebateThreshold) tax = Math.Max(0m, tax - config.RebateAmount);
+            return tax;
+        }
+
+        var taxNormal = AnnualTax(normalWage * 12m);
+        var monthly = taxNormal / 12m;
+        if (addWage > 0m) monthly += Math.Max(0m, AnnualTax(normalWage * 12m + addWage) - taxNormal);
+        return Math.Floor(monthly * 20m) / 20m;
+    }
+
+    /// <summary>Non-resident flat-rate PCB: no reliefs or rebates, rounded down to RM 0.05.</summary>
+    public static decimal CalculateNonResidentPcb(decimal monthlyTaxableWage, PcbRuleConfig config) =>
+        Math.Floor(Math.Max(0m, monthlyTaxableWage) * config.NonResidentFlatRate * 20m) / 20m;
+
+    private static decimal ComputeAnnualTax(decimal chargeable, PcbRuleConfig config, decimal rebate, out decimal taxBefore)
+    {
+        taxBefore = 0m;
+        decimal lower = 0m;
         foreach (var b in config.Brackets)
         {
             if (chargeable <= lower) break;
-            tax += (Math.Min(chargeable, b.UpperLimit) - lower) * b.MarginalRate;
+            taxBefore += (Math.Min(chargeable, b.UpperLimit) - lower) * b.MarginalRate;
             lower = b.UpperLimit;
         }
-        if (chargeable <= config.RebateThreshold) tax = Math.Max(0m, tax - config.RebateAmount);
-        return Math.Floor(tax / 12m * 20m) / 20m;
+        return Math.Max(0m, taxBefore - rebate);
     }
 
-    /// <summary>LHDN cumulative YTD PCB/MTD: projects annual income, applies reliefs/brackets/rebates, then spreads the remaining tax over the remaining months.</summary>
-    public static PcbCalculationBreakdown CalculateCumulativeYtdPcb(decimal monthlyTaxableWage, decimal monthlyEpfEmployee, PayrollEmployeeInput employee, PcbRuleConfig config)
+    /// <summary>LHDN cumulative YTD PCB/MTD: projects annual income, applies reliefs/brackets/rebates, then spreads the remaining tax over the remaining months. <paramref name="additionalRemuneration"/> (bonus/director fee, part of <paramref name="monthlyTaxableWage"/>) is taxed once, not projected.</summary>
+    public static PcbCalculationBreakdown CalculateCumulativeYtdPcb(decimal monthlyTaxableWage, decimal monthlyEpfEmployee, PayrollEmployeeInput employee, PcbRuleConfig config, decimal additionalRemuneration = 0m)
     {
         var ytd = employee.YtdContext ?? new PcbYtdContext();
         var profile = employee.TaxProfile ?? new StaffTaxProfile();
         int remainingMonths = Math.Max(0, 12 - Math.Clamp(ytd.PayMonth, 1, 12));
         var wage = Math.Max(0m, monthlyTaxableWage);
         var ytdTaxable = Math.Max(0m, ytd.YtdTaxableGross + ytd.YtdBik + wage);
-        var projectedAnnual = ytdTaxable + wage * remainingMonths;
+
+        if (employee.IsTaxNonResident && !employee.MonthlyPcbOverride.HasValue)
+            return new PcbCalculationBreakdown(CalculateNonResidentPcb(wage, config), ytdTaxable, wage * 12m, 0m, 0m, wage * 12m, wage * 12m * config.NonResidentFlatRate, 0m, ytd.YtdPcbPaid, remainingMonths);
+
+        var addWage = Math.Min(wage, Math.Max(0m, additionalRemuneration));
+        var normalWage = Math.Max(0m, wage - addWage);
+        var projectedAnnualNormal = Math.Max(0m, ytd.YtdTaxableGross + ytd.YtdBik + normalWage) + normalWage * remainingMonths;
+        var projectedAnnual = projectedAnnualNormal + addWage;
         var epfReliefUsed = Math.Min(config.EpfReliefCap, Math.Max(0m, ytd.YtdEpfEmployee) + Math.Max(0m, monthlyEpfEmployee) * (1 + remainingMonths));
 
         bool married = string.Equals(profile.MaritalStatus, "Married", StringComparison.OrdinalIgnoreCase);
@@ -173,21 +207,30 @@ public static class PayrollStatutoryEngine
             + Math.Max(0, profile.ChildrenDisabled) * 8000m
             + epfReliefUsed
             + Math.Max(0m, profile.AdditionalReliefsAnnual);
-        var chargeable = Math.Max(0m, projectedAnnual - reliefs);
+        decimal Rebate(decimal chargeableIncome) => chargeableIncome <= config.RebateThreshold ? config.RebateAmount + (spouseNotWorking ? config.RebateAmount : 0m) : 0m;
 
-        decimal taxBefore = 0m, lower = 0m;
-        foreach (var b in config.Brackets)
+        // Baseline: normal remuneration projected over the remaining months.
+        var chargeableNormal = Math.Max(0m, projectedAnnualNormal - reliefs);
+        var taxNormal = ComputeAnnualTax(chargeableNormal, config, Rebate(chargeableNormal), out var taxBeforeNormal);
+        var chargeable = chargeableNormal;
+        var taxBefore = taxBeforeNormal;
+
+        // Prior months' zakat is deducted from annual tax once; this month's zakat is deducted after spreading.
+        var rawMonthly = (taxNormal - ytd.YtdPcbPaid - ytd.YtdZakatPaid) / (remainingMonths + 1) - profile.ZakatMonthly;
+        var pcb = Math.Max(0m, Math.Floor(rawMonthly * 20m) / 20m);
+
+        // Additional remuneration (bonus/director fee): taxed once as the incremental annual tax, not multiplied by remaining months.
+        if (addWage > 0m)
         {
-            if (chargeable <= lower) break;
-            taxBefore += (Math.Min(chargeable, b.UpperLimit) - lower) * b.MarginalRate;
-            lower = b.UpperLimit;
+            chargeable = Math.Max(0m, projectedAnnual - reliefs);
+            var taxWithAdd = ComputeAnnualTax(chargeable, config, Rebate(chargeable), out taxBefore);
+            // Zakat (YtdZakatPaid/ZakatMonthly) is applied only to the regular monthly portion above; the one-off additional tax is not zakat-offset.
+            var additionalPcb = Math.Max(0m, Math.Floor((taxWithAdd - taxNormal) * 20m) / 20m);
+            pcb += additionalPcb;
         }
-        decimal rebate = chargeable <= config.RebateThreshold ? config.RebateAmount + (spouseNotWorking ? config.RebateAmount : 0m) : 0m;
-        var taxAfter = Math.Max(0m, taxBefore - rebate);
 
         var ytdZakat = Math.Max(0m, ytd.YtdZakatPaid + profile.ZakatMonthly);
-        var rawMonthly = (taxAfter - ytd.YtdPcbPaid) / (remainingMonths + 1) - profile.ZakatMonthly;
-        var pcb = employee.MonthlyPcbOverride ?? Math.Max(0m, Math.Floor(rawMonthly * 20m) / 20m);
+        pcb = employee.MonthlyPcbOverride ?? pcb;
         return new PcbCalculationBreakdown(pcb, ytdTaxable, projectedAnnual, reliefs, epfReliefUsed, chargeable, taxBefore, ytdZakat, ytd.YtdPcbPaid, remainingMonths);
     }
 
@@ -211,7 +254,7 @@ public static class PayrollStatutoryEngine
         var hrdfCfg = hrdfConfig ?? GetDefaultHrdfConfig(group);
 
         var warnings = new List<string>();
-        decimal gross = 0m, nonStat = 0m, epfW = 0m, hrdfW = 0m, socsoW = 0m, eisW = 0m, pcbW = 0m;
+        decimal gross = 0m, nonStat = 0m, epfW = 0m, hrdfW = 0m, socsoW = 0m, eisW = 0m, pcbW = 0m, pcbNormalW = 0m, pcbAddW = 0m;
 
         foreach (var line in lines)
         {
@@ -228,17 +271,23 @@ public static class PayrollStatutoryEngine
             if (rule.IsHrdfApplicable) hrdfW += sign * amt;
             if (line.SocsoOverride ?? rule.IsSocsoApplicable) socsoW += sign * amt;
             if (line.EisOverride ?? rule.IsEisApplicable) eisW += sign * amt;
-            if (line.PcbOverride ?? rule.IsPcbApplicable) pcbW += sign * amt;
+            if (line.PcbOverride ?? rule.IsPcbApplicable)
+            {
+                pcbW += sign * amt;
+                if (line.IsAdditionalRemunerationOverride ?? rule.IsAdditionalRemuneration) pcbAddW += sign * amt;
+                else pcbNormalW += sign * amt;
+            }
         }
 
         epfW = Math.Max(0m, epfW); hrdfW = Math.Max(0m, hrdfW); socsoW = Math.Max(0m, socsoW);
         eisW = Math.Max(0m, eisW); pcbW = Math.Max(0m, pcbW);
+        pcbAddW = Math.Clamp(pcbAddW, 0m, pcbW);
 
         var (epfEe, epfEr) = CalculateEpf(epfW, epfCfg, employee.EpfEmployeeRateOverride);
         var (socEe, socEr) = CalculateSocso(socsoW, socsoCfg);
         var (eisEe, eisEr) = CalculateEis(eisW, eisCfg);
-        var pcbBreakdown = employee.YtdContext != null ? CalculateCumulativeYtdPcb(pcbW, epfEe, employee, pcbCfg) : null;
-        var pcb = pcbBreakdown?.PcbMonthly ?? CalculateMonthlyPcb(pcbW, epfEe, employee, pcbCfg);
+        var pcbBreakdown = employee.YtdContext != null ? CalculateCumulativeYtdPcb(pcbW, epfEe, employee, pcbCfg, pcbAddW) : null;
+        var pcb = pcbBreakdown?.PcbMonthly ?? CalculateMonthlyPcb(pcbW, epfEe, employee, pcbCfg, pcbAddW);
         var hrdfEr = CalculateHrdf(hrdfW, hrdfCfg);
 
         var totalDed = nonStat + epfEe + socEe + eisEe + pcb;

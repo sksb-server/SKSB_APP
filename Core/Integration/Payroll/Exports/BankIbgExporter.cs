@@ -16,6 +16,23 @@ public sealed record BankIbgFormatConfig(
 
     public static BankIbgFormatConfig GenericIbg { get; } = new(
         "GENERIC_IBG", "Generic Bank Bulk IBG CSV", "GENERIC", null, false);
+
+    public static BankIbgFormatConfig Maybank2E { get; } = new(
+        "MAYBANK_2E", "Maybank2E Bulk IBG", "MBB2E", "Maybank", true);
+
+    public static BankIbgFormatConfig CimbBizChannel { get; } = new(
+        "CIMB_BIZCHANNEL", "CIMB BizChannel Bulk IBG", "CIMB", "CIMB", true);
+
+    public static BankIbgFormatConfig PublicBankPbe { get; } = new(
+        "PBB_PBE", "Public Bank PBe Bulk IBG", "PBB", "Public Bank", true);
+
+    public static BankIbgFormatConfig RhbReflex { get; } = new(
+        "RHB_REFLEX", "RHB Reflex Bulk IBG", "RHB", "RHB", true);
+
+    public static IReadOnlyList<BankIbgFormatConfig> AllFormats { get; } = new[]
+    {
+        HongLeongBank, Maybank2E, CimbBizChannel, PublicBankPbe, RhbReflex, GenericIbg
+    };
 }
 
 public sealed class BankIbgExporter : IPayrollExporter
@@ -51,7 +68,21 @@ public sealed class BankIbgExporter : IPayrollExporter
         ("RHB", "RHB Bank"), ("BSN", "Bank Simpanan Nasional"), ("BIMB", "Bank Islam"),
     };
 
-    public static BankIbgFormatConfig ResolveDefaultFormat(CompanyExportProfile profile) => BankIbgFormatConfig.HongLeongBank;
+    public static BankIbgFormatConfig ResolveDefaultFormat(CompanyExportProfile profile)
+    {
+        string code = (profile?.BankCode ?? string.Empty).Trim();
+        string name = (profile?.DebitBankName ?? string.Empty).Trim();
+        bool Is(string bic, string alias, string nameHint) =>
+            string.Equals(code, bic, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(code, alias, StringComparison.OrdinalIgnoreCase)
+            || (name.Length > 0 && name.Contains(nameHint, StringComparison.OrdinalIgnoreCase));
+
+        if (Is("MBBEMYKL", "MBB", "Maybank")) return BankIbgFormatConfig.Maybank2E;
+        if (Is("CIBBMYKL", "CIMB", "CIMB")) return BankIbgFormatConfig.CimbBizChannel;
+        if (Is("PBBEMYKL", "PBB", "Public Bank")) return BankIbgFormatConfig.PublicBankPbe;
+        if (Is("RHBBMYKL", "RHB", "RHB")) return BankIbgFormatConfig.RhbReflex;
+        return BankIbgFormatConfig.HongLeongBank;
+    }
 
     public static string? LookupBic(string? bankName, IReadOnlyDictionary<string, string>? map = null)
     {
@@ -77,6 +108,9 @@ public sealed class BankIbgExporter : IPayrollExporter
         var warnings = new List<string>();
         var p = run.CompanyProfile;
         char d = cfg.Delimiter;
+
+        if (cfg.FormatKey != BankIbgFormatConfig.HongLeongBank.FormatKey && cfg.FormatKey != BankIbgFormatConfig.GenericIbg.FormatKey)
+            warnings.Add($"{cfg.DisplayName}: CSV uses the generic BIC+IBG layout; verify against the bank portal's import template on first upload.");
 
         if (string.IsNullOrWhiteSpace(p.DebitAccountNo))
             warnings.Add("Company primary debit bank account is not configured in company_bank_accounts.");
@@ -129,7 +163,7 @@ public sealed class BankIbgExporter : IPayrollExporter
                 bool primary = !string.IsNullOrWhiteSpace(cfg.PrimaryBankMatch)
                     && l.BankName.Contains(cfg.PrimaryBankMatch!, StringComparison.OrdinalIgnoreCase);
                 cells.Add(LookupBic(l.BankName, cfg.BicMap) ?? "");
-                cells.Add(primary ? "HLB" : "IBG");
+                cells.Add(primary ? cfg.FileSlug : "IBG");
             }
             rows.Add(PayrollExportWriter.CsvLine(cells, d));
         }

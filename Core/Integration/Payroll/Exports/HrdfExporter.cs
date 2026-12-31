@@ -29,6 +29,8 @@ public sealed class HrdfExporter : IPayrollExporter
         if (string.IsNullOrWhiteSpace(p.EffectiveHrdfEmployerNo))
             warnings.Add("Missing HRDF employer number (company_master.hrdf_employer_no) and BRN fallback.");
 
+        warnings.Add("HRD Corp levy CSV is for reconciliation and e-TRiS portal entry; verify portal upload template on first submission.");
+
         var included = new List<PayrollExportLine>();
         foreach (var l in run.OrderedLines)
         {
