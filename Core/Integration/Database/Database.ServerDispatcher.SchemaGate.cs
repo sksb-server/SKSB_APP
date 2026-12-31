@@ -30,7 +30,7 @@ public static partial class ServerDispatcher
     internal const string NotificationsSchemaKey = "notifications";
     internal const int NotificationsSchemaVersion = 1;
     internal const string ProvenanceSchemaKey = "provenance";
-    internal const int ProvenanceSchemaVersion = 1;
+    internal const int ProvenanceSchemaVersion = 2;
     internal const string ProgressSchemaKey = "progress";
     internal const int ProgressSchemaVersion = 1;
 
