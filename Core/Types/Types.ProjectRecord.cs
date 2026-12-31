@@ -428,6 +428,13 @@ public record ProjectDetails
     [ColumnOrigin(DataOriginKind.Derived, Detail = "Linked outbound claims", AllowManualOverride = false)]
     public decimal? ClaimCost { get; set; }
 
+    /// <summary>(derived, read-only) Summary of Telegram project requests from public.worker_requests; never written to project_master.</summary>
+    [JsonIgnore]
+    [ExcelColumn("Request Made", isRequired: false)]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    [ColumnOrigin(DataOriginKind.Derived, Detail = "public.worker_requests (Telegram Project Requests)", AllowManualOverride = false)]
+    public string RequestMade { get; set; } = string.Empty;
+
     [ExcelColumn("Parts Cost")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
     [ColumnOrigin(DataOriginKind.Derived, Detail = "Inventory parts check-out rollup", AllowManualOverride = false)]
@@ -682,6 +689,16 @@ public record ProjectSummaryRow
     [ExcelColumn("Rejected Claims")]
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
     public string RejectedClaims { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    [ExcelColumn("Requests Made")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string RequestsMade { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    [ExcelColumn("Pending Requests")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public int? PendingRequests { get; set; }
 
     [JsonIgnore]
     [ExcelColumn("Claim Files")]

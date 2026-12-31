@@ -573,6 +573,7 @@ internal static class ServerSyncCommands
             ApplyDerivedLabourCosts(db, projects);
 
             ApplyDerivedClaimCosts(projects);
+            ApplyDerivedRequestCounts(projects);
 
             ApplyDerivedInventoryCosts(projects);
 
@@ -955,6 +956,41 @@ internal static class ServerSyncCommands
         }
     }
 
+    // Derived "Request Made" (Telegram public.worker_requests); never persisted to project_master.
+    private static void ApplyDerivedRequestCounts(List<ProjectRecord> projects)
+    {
+        try
+        {
+            var db = new PostgreSqlService();
+            var counts = new Dictionary<string, (int Pending, int Total)>(StringComparer.OrdinalIgnoreCase);
+            foreach (var r in db.Query<dynamic>(
+                @"SELECT UPPER(TRIM(COALESCE(project_id, ''))) AS project_code,
+                         COUNT(*) FILTER (WHERE status = 'pending')::int AS pending_cnt,
+                         COUNT(*)::int AS total_cnt
+                  FROM public.worker_requests
+                  WHERE status <> 'cancelled' AND TRIM(COALESCE(project_id, '')) <> ''
+                  GROUP BY UPPER(TRIM(COALESCE(project_id, '')));"))
+            {
+                string code = ((string?)(r.project_code ?? string.Empty) ?? string.Empty).Trim();
+                if (code.Length == 0) continue;
+                counts[code] = (Convert.ToInt32((object)r.pending_cnt, CultureInfo.InvariantCulture),
+                                Convert.ToInt32((object)r.total_cnt, CultureInfo.InvariantCulture));
+            }
+            foreach (var project in projects)
+            {
+                string code = RowDelta.NormUpperKey(project.ProjectCode);
+                if (!counts.TryGetValue(code, out var c)) { project.ProjectDetails.RequestMade = string.Empty; continue; }
+                project.ProjectDetails.RequestMade = c.Pending > 0 ? $"{c.Pending} pending / {c.Total}"
+                    : c.Total > 0 ? c.Total.ToString(CultureInfo.InvariantCulture) : string.Empty;
+            }
+        }
+        catch (Exception ex)
+        {
+            if (ServerEnvironment.IsConnectionException(ex)) throw;
+            AppLogger.Warn($"[{Module}] Derived request counts skipped: {ex.Message}");
+        }
+    }
+
     private static void ApplyDerivedInventoryCosts(List<ProjectRecord> projects)
     {
         try
@@ -1322,6 +1358,49 @@ internal static class ServerSyncCommands
             {
                 AppLogger.Warn($"[{Module}] Project summary: claims lookup skipped: {ex.Message}");
             }
+
+            // 2c. Telegram requests per creation date (Asia/Singapore); request-only dates get their own row.
+            var requestsByDate = new Dictionary<DateOnly, (int Pending, List<string> Items)>();
+            try
+            {
+                foreach (var r in db.Query<dynamic>(
+                    @"SELECT (r.created_at AT TIME ZONE 'Asia/Singapore')::date AS req_date,
+                             COALESCE(r.request_type, '') AS request_type, COALESCE(r.title, '') AS title,
+                             r.quantity AS qty, COALESCE(r.uom, '') AS uom, COALESCE(r.status, '') AS status,
+                             COALESCE(NULLIF(TRIM(m.short_name), ''), TRIM(m.staff_name), '') AS requester
+                      FROM public.worker_requests r
+                      LEFT JOIN staff_master m ON m.staff_id = r.staff_id
+                      WHERE UPPER(TRIM(COALESCE(r.project_id, ''))) = @Code AND r.status <> 'cancelled'
+                      ORDER BY r.created_at DESC;",
+                    new { Code = codeUpper }))
+                {
+                    DateOnly d = ServerSyncHelper.DateOrDefault((object?)r.req_date, DateOnly.MinValue);
+                    if (d == DateOnly.MinValue) continue;
+                    if (!requestsByDate.TryGetValue(d, out var agg)) agg = (0, new List<string>());
+                    string type = ((string?)r.request_type ?? string.Empty).Trim();
+                    string title = ((string?)r.title ?? string.Empty).Trim();
+                    string status = ((string?)r.status ?? string.Empty).Trim();
+                    string who = ((string?)r.requester ?? string.Empty).Trim();
+                    string uom = ((string?)r.uom ?? string.Empty).Trim();
+                    string text = type.Length > 0 && title.Length > 0 ? $"{type}: {title}" : type + title;
+                    if ((object?)r.qty != null)
+                    {
+                        string qty = Convert.ToDecimal((object)r.qty, CultureInfo.InvariantCulture).ToString("0.##", CultureInfo.InvariantCulture);
+                        text += $" x {qty}{(uom.Length > 0 ? " " + uom : string.Empty)}";
+                    }
+                    if (status.Length > 0) text += $" [{status}]";
+                    if (who.Length > 0) text += $" — {who}";
+                    agg.Items.Add(text);
+                    if (status.Equals("pending", StringComparison.OrdinalIgnoreCase)) agg.Pending++;
+                    requestsByDate[d] = agg;
+                    dates.Add(d);
+                }
+            }
+            catch (Exception ex)
+            {
+                if (ServerEnvironment.IsConnectionException(ex)) throw;
+                AppLogger.Warn($"[{Module}] Project summary: requests lookup skipped: {ex.Message}");
+            }
             if (dates.Count == 0) return rows;
 
             DateTime[] dateArr = dates.Select(d => d.ToDateTime(TimeOnly.MinValue)).ToArray();
@@ -1485,6 +1564,7 @@ internal static class ServerSyncCommands
                     (o.Project == codeUpper || (o.Project.Length == 0 && plates.Contains(o.Plate)))).ToList();
 
                 bool hasClaims = claimsByDate.TryGetValue(date, out var cl);
+                bool hasRequests = requestsByDate.TryGetValue(date, out var rq);
                 rows.Add(new ProjectSummaryRow
                 {
                     Date = date,
@@ -1505,7 +1585,9 @@ internal static class ServerSyncCommands
                     ClaimsMade = hasClaims && cl.Made != 0m ? cl.Made : null,
                     PendingClaims = hasClaims && cl.Pending != 0m ? cl.Pending : null,
                     ClaimType = hasClaims ? FormatClaimTypeCounts(cl.MadeTypes) : string.Empty,
-                    RejectedClaims = hasClaims ? FormatClaimTypeCounts(cl.RejectedTypes) : string.Empty
+                    RejectedClaims = hasClaims ? FormatClaimTypeCounts(cl.RejectedTypes) : string.Empty,
+                    RequestsMade = hasRequests ? string.Join("; ", rq.Items) : string.Empty,
+                    PendingRequests = hasRequests && rq.Pending > 0 ? rq.Pending : null
                 });
             }
         }

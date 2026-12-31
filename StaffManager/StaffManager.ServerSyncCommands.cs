@@ -1156,6 +1156,7 @@ public static class ServerSyncCommands
                     salaried = MergeClaimRows(salaried, claimRows);
                 }
                 catch (Exception ex) { AppLogger.Warn($"[StaffManager] Staff summary claims skipped: {ex.Message}"); }
+                salaried = ApplyRequestsToSummaryRows(db, staff.StaffID, salaried);
                 AppendEmploymentSpellRows(db, staff.StaffID, salaried);
                 return salaried;
             }
@@ -1294,6 +1295,59 @@ public static class ServerSyncCommands
             rows.Add(new StaffSummaryRow { Date = date, Time = "Claim", Status = null, Projects = string.Join(", ", c.Projects), ClaimMade = c.Total });
         }
         return rows.OrderByDescending(r => r.Date).ToList();
+    }
+
+    /// <summary>Sets Request Made on dates with Telegram requests and adds a "Request" row per request-only date; re-sorted newest first. Never throws except connection errors.</summary>
+    private static List<StaffSummaryRow> ApplyRequestsToSummaryRows(PostgreSqlService db, long staffId, List<StaffSummaryRow> rows)
+    {
+        try
+        {
+            var byDate = new Dictionary<DateOnly, (List<string> Items, List<string> Projects)>();
+            foreach (var r in db.Query<dynamic>(
+                @"SELECT (created_at AT TIME ZONE 'Asia/Singapore')::date AS req_date,
+                         COALESCE(TRIM(project_id), '') AS project_id,
+                         COALESCE(request_type, '') AS request_type, COALESCE(title, '') AS title,
+                         quantity AS qty, COALESCE(uom, '') AS uom, COALESCE(status, '') AS status
+                  FROM public.worker_requests
+                  WHERE staff_id = @StaffId AND status <> 'cancelled'
+                  ORDER BY created_at DESC;", new { StaffId = staffId }))
+            {
+                DateOnly d = ToDateOnly((object?)r.req_date);
+                if (d == DateOnly.MinValue) continue;
+                if (!byDate.TryGetValue(d, out var agg)) byDate[d] = agg = (new List<string>(), new List<string>());
+                string proj = ((string?)r.project_id ?? string.Empty).Trim();
+                string type = ((string?)r.request_type ?? string.Empty).Trim();
+                string title = ((string?)r.title ?? string.Empty).Trim();
+                string uom = ((string?)r.uom ?? string.Empty).Trim();
+                string status = ((string?)r.status ?? string.Empty).Trim();
+                string text = (proj.Length > 0 ? $"[{proj}] " : string.Empty)
+                    + (type.Length > 0 && title.Length > 0 ? $"{type}: {title}" : type + title);
+                if ((object?)r.qty != null)
+                {
+                    string qty = Convert.ToDecimal((object)r.qty, CultureInfo.InvariantCulture).ToString("0.##", CultureInfo.InvariantCulture);
+                    text += $" x {qty}{(uom.Length > 0 ? " " + uom : string.Empty)}";
+                }
+                if (status.Length > 0) text += $" [{status}]";
+                agg.Items.Add(text);
+                if (proj.Length > 0 && !agg.Projects.Contains(proj, StringComparer.OrdinalIgnoreCase)) agg.Projects.Add(proj);
+            }
+            if (byDate.Count == 0) return rows;
+            var used = new HashSet<DateOnly>();
+            foreach (var row in rows)
+                if (byDate.TryGetValue(row.Date, out var a) && used.Add(row.Date)) row.RequestMade = string.Join("; ", a.Items);
+            foreach (var (date, a) in byDate)
+            {
+                if (used.Contains(date)) continue;
+                rows.Add(new StaffSummaryRow { Date = date, Time = "Request", Status = null, Projects = string.Join(", ", a.Projects), RequestMade = string.Join("; ", a.Items) });
+            }
+            return rows.OrderByDescending(r => r.Date).ToList();
+        }
+        catch (Exception ex)
+        {
+            if (ServerEnvironment.IsConnectionException(ex)) throw;
+            AppLogger.Warn($"[StaffManager] Staff summary requests skipped: {ex.Message}");
+            return rows;
+        }
     }
 
     // =========================================================================

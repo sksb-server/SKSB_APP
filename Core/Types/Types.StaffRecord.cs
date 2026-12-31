@@ -1010,4 +1010,9 @@ public record StaffSummaryRow
     [ColumnRule(IsRequired = false, IsReadOnly = true)]
     [ColumnFormat(ColumnFormatKind.Currency)]
     public decimal? ClaimMade { get; set; }
+
+    [JsonIgnore]
+    [ExcelColumn("Request Made")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string RequestMade { get; set; } = string.Empty;
 }

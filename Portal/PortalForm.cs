@@ -1833,6 +1833,7 @@ public class PortalForm : Form
                     }
                     catch { }
                     try { NotificationsRepository.EvaluateClaimErpSyncNotification(); } catch { }
+                    try { NotificationsRepository.EvaluateWorkerRequestsNotification(); } catch { }
                     try { NotificationsRepository.EvaluateScheduleMissingNotification(); } catch { }
                     snap = NotificationsRepository.FetchUnresolved(uid);
                     if (!snap.IsOffline)
