@@ -10,7 +10,10 @@ param(
     [switch]$SkipUpload,
 
     [Parameter(Mandatory = $false, HelpMessage = "Optional list of user-facing update notes bundled into release_notes.json.")]
-    [string[]]$ReleaseNotes = @()
+    [string[]]$ReleaseNotes = @(),
+
+    [Parameter(Mandatory = $false, HelpMessage = "Skip trimming merged local/remote branches after a successful deploy.")]
+    [switch]$SkipBranchTrim
 )
 
 $ErrorActionPreference = "Stop"
@@ -242,3 +245,101 @@ $ManifestJson | Out-File $VersionFile -Encoding utf8
 if ($ReleaseNotesJson) { $ReleaseNotesJson | Out-File $ReleaseNotesFile -Encoding utf8 }
 Write-Host "DEPLOYMENT SUCCESS! Server activated version: v$FinalVersion" -ForegroundColor Green
 Write-Host "Distributable Launcher: $LauncherExe" -ForegroundColor Green
+
+function Invoke-TrimMergedBranches {
+    [CmdletBinding()]
+    param(
+        [string]$RepoDir,
+        [string]$BaseBranch = "main",
+        [string]$Remote = "origin"
+    )
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $prevPrompt = $env:GIT_TERMINAL_PROMPT
+    $env:GIT_TERMINAL_PROMPT = "0"
+    try {
+        $inside = (git -C $RepoDir rev-parse --is-inside-work-tree 2>$null)
+        if ($LASTEXITCODE -ne 0 -or "$inside".Trim() -ne "true") { $global:LASTEXITCODE = 0; return }
+        $topLevel = ("$(git -C $RepoDir rev-parse --show-toplevel 2>$null)".Trim() -replace '/', '\').TrimEnd('\')
+        $repoPath = ((Resolve-Path $RepoDir).Path -replace '/', '\').TrimEnd('\')
+        if ($topLevel -ine $repoPath) {
+            Write-Host "Branch trim skipped: '$RepoDir' is not a git repository root." -ForegroundColor Yellow
+            $global:LASTEXITCODE = 0
+            return
+        }
+        git -C $RepoDir show-ref --verify --quiet "refs/heads/$BaseBranch" 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "Branch trim skipped: local '$BaseBranch' not found." -ForegroundColor Yellow
+            $global:LASTEXITCODE = 0
+            return
+        }
+        $hasRemote = (@(git -C $RepoDir remote 2>$null | ForEach-Object { "$_".Trim() }) -contains $Remote)
+        $global:LASTEXITCODE = 0
+        $fetchOk = $false
+        if ($hasRemote) {
+            git -C $RepoDir fetch $Remote --prune 2>$null | Out-Null
+            $fetchOk = ($LASTEXITCODE -eq 0)
+            if (-not $fetchOk) {
+                Write-Host "Branch trim: fetch from '$Remote' failed; skipping remote branch deletion." -ForegroundColor Yellow
+                $global:LASTEXITCODE = 0
+            }
+        }
+        $currentBranch = "$(git -C $RepoDir rev-parse --abbrev-ref HEAD 2>$null)".Trim()
+        $global:LASTEXITCODE = 0
+        $wtBranches = @()
+        foreach ($line in @(git -C $RepoDir worktree list --porcelain 2>$null)) {
+            if ("$line" -match '^branch refs/heads/(.+)$') { $wtBranches += $Matches[1].Trim() }
+        }
+        $global:LASTEXITCODE = 0
+        $protected = @("main", "master", $BaseBranch, $currentBranch)
+        $delLocal = 0; $delRemote = 0; $skipped = 0
+
+        foreach ($raw in @(git -C $RepoDir branch --merged $BaseBranch --format="%(refname:short)" 2>$null)) {
+            $b = "$raw".Trim()
+            if (-not $b -or $b.StartsWith("(") -or ($protected -ccontains $b)) { continue }
+            if ($wtBranches -ccontains $b) {
+                $skipped++
+                Write-Host "Branch trim: keeping '$b' (checked out in a worktree)." -ForegroundColor Yellow
+                continue
+            }
+            git -C $RepoDir branch -d $b 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) { $delLocal++; Write-Host "Deleted local branch: $b" -ForegroundColor Green }
+            else { Write-Host "Could not delete local branch '$b' (warning)." -ForegroundColor Yellow; $global:LASTEXITCODE = 0 }
+        }
+        $global:LASTEXITCODE = 0
+
+        $remoteBaseOk = $false
+        if ($hasRemote -and $fetchOk) {
+            git -C $RepoDir rev-parse --verify "refs/remotes/$Remote/$BaseBranch" 2>$null | Out-Null
+            $remoteBaseOk = ($LASTEXITCODE -eq 0)
+            $global:LASTEXITCODE = 0
+            if (-not $remoteBaseOk) { Write-Host "Branch trim: '$Remote/$BaseBranch' not found; skipping remote branch deletion." -ForegroundColor Yellow }
+        }
+        if ($hasRemote -and $fetchOk -and $remoteBaseOk) {
+            foreach ($raw in @(git -C $RepoDir branch -r --merged "$Remote/$BaseBranch" --format="%(refname:short)" 2>$null)) {
+                $r = "$raw".Trim()
+                if (-not $r.StartsWith("$Remote/")) { continue }
+                $rb = $r.Substring($Remote.Length + 1)
+                if (-not $rb -or $rb -eq "HEAD" -or $rb -match '\s' -or ($protected -ccontains $rb)) { continue }
+                git -C $RepoDir push $Remote --delete $rb 2>$null | Out-Null
+                if ($LASTEXITCODE -eq 0) { $delRemote++; Write-Host "Deleted remote branch: $Remote/$rb" -ForegroundColor Green }
+                else { Write-Host "Could not delete remote branch '$Remote/$rb' (warning)." -ForegroundColor Yellow; $global:LASTEXITCODE = 0 }
+            }
+            $global:LASTEXITCODE = 0
+        }
+
+        if ($delLocal -eq 0 -and $delRemote -eq 0 -and $skipped -eq 0) {
+            Write-Host "Branch trim: no merged branches to trim." -ForegroundColor Green
+        } else {
+            Write-Host "Branch trim: deleted $delLocal local, $delRemote remote merged branch(es) (skipped $skipped active worktree(s))." -ForegroundColor Green
+        }
+    } catch {
+        Write-Host "Branch trim skipped (warning): $($_.Exception.Message)" -ForegroundColor Yellow
+    } finally {
+        $ErrorActionPreference = $prevEap
+        if ($null -eq $prevPrompt) { Remove-Item Env:GIT_TERMINAL_PROMPT -ErrorAction SilentlyContinue } else { $env:GIT_TERMINAL_PROMPT = $prevPrompt }
+        $global:LASTEXITCODE = 0
+    }
+}
+
+if (-not $SkipBranchTrim -and -not $SkipUpload) { Invoke-TrimMergedBranches -RepoDir $ScriptDir }
