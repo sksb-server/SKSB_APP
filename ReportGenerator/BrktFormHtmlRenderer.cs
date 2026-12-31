@@ -28,34 +28,37 @@ public static class BrktFormHtmlRenderer
     private const string Tick = "&#10003;";
 
     private const string Css =
-        "@page{size:A4 portrait;margin:7mm}" +
+        "@page{size:A4 portrait;margin:5mm}" +
         "*{box-sizing:border-box}" +
         "html,body{margin:0;padding:0;-webkit-print-color-adjust:exact;print-color-adjust:exact}" +
-        "body{font-family:Arial,Helvetica,sans-serif;font-size:7pt;line-height:1.2;color:#111;background:#fff}" +
-        ".page{width:196mm;margin:0 auto}" +
+        "body{font-family:Arial,Helvetica,sans-serif;font-size:6.8pt;line-height:1.15;color:#111;background:#fff}" +
+        ".page{width:200mm;margin:0 auto;break-inside:avoid;page-break-inside:avoid}" +
         ".banner{background:#1f2d46;color:#fff;text-align:center;font-weight:bold;font-style:italic;text-transform:uppercase;" +
-        "font-size:12pt;padding:2.2mm 2mm;position:relative;letter-spacing:.3px}" +
-        ".banner .ref{position:absolute;right:2mm;bottom:.8mm;font-size:5.5pt;font-style:normal;font-weight:normal;opacity:.8;text-transform:none}" +
-        ".sec{border:.3mm solid #333;margin-top:1.2mm}" +
-        ".sh{background:#dfe5ee;font-weight:bold;padding:.5mm 1.5mm;border-bottom:.3mm solid #333;font-size:7pt}" +
+        "font-size:11.5pt;padding:1.8mm 2mm;position:relative;letter-spacing:.3px}" +
+        ".banner .ref{position:absolute;right:2mm;bottom:.7mm;font-size:5.5pt;font-style:normal;font-weight:normal;opacity:.8;text-transform:none}" +
+        ".sec{border:.3mm solid #333;margin-top:1mm;break-inside:avoid;page-break-inside:avoid}" +
+        ".sh{background:#dfe5ee;font-weight:bold;padding:.4mm 1.4mm;border-bottom:.3mm solid #333;font-size:6.8pt}" +
         "table{border-collapse:collapse;width:100%}" +
-        "td,th{border:.2mm solid #666;padding:.45mm 1.2mm;vertical-align:middle;text-align:left}" +
-        "th{background:#f0f3f8;font-weight:bold;font-size:6.5pt}" +
+        "td,th{border:.2mm solid #666;padding:.32mm 1.1mm;vertical-align:middle;text-align:left}" +
+        "th{background:#f0f3f8;font-weight:bold;font-size:6.4pt}" +
         "td.l{background:#f7f9fc;white-space:nowrap}" +
         "td.c,th.c{text-align:center}" +
-        "table.split{border:0}table.split>tbody>tr>td{border:0;padding:0;vertical-align:top}" +
+        "table.split{border:0;break-inside:avoid;page-break-inside:avoid}table.split>tbody>tr>td{border:0;padding:0;vertical-align:top}" +
         "table.split .gap{width:1.2mm}" +
         "table.nb td{border:0}" +
-        ".cb{display:inline-block;width:2.8mm;height:2.8mm;border:.25mm solid #222;text-align:center;line-height:2.5mm;" +
-        "font-size:6.5pt;font-weight:bold;vertical-align:middle;margin-right:1mm;background:#fff}" +
-        ".ci{padding:.2mm 0;white-space:nowrap}" +
+        ".cb{display:inline-block;width:2.7mm;height:2.7mm;border:.25mm solid #222;text-align:center;line-height:2.4mm;" +
+        "font-size:6.2pt;font-weight:bold;vertical-align:middle;margin-right:.9mm;background:#fff}" +
+        ".ci{padding:.12mm 0;white-space:nowrap}" +
         ".ci b{font-weight:bold;margin-left:.5mm}" +
         ".sub{background:#eef1f6;font-weight:bold;text-align:center}" +
         ".v{font-weight:bold}" +
-        ".note{writing-mode:vertical-rl;transform:rotate(180deg);font-size:5.5pt;text-align:center;width:4mm;padding:0 .5mm;border-left:.2mm solid #666}" +
-        ".sig{height:11mm}" +
-        ".muted{color:#555;font-size:6pt;margin-top:.8mm}" +
-        ".cat{white-space:pre-wrap;min-height:14mm;padding:1mm 1.5mm}";
+        ".note{writing-mode:vertical-rl;transform:rotate(180deg);font-size:5.2pt;text-align:center;vertical-align:middle!important;" +
+        "white-space:nowrap;width:4.5mm;padding:1mm .4mm;border-left:.2mm solid #666!important;line-height:1.1}" +
+        ".sig{height:9mm}" +
+        ".muted{color:#555;font-size:5.8pt;margin-top:.6mm}" +
+        ".cat{white-space:pre-wrap;min-height:11mm;padding:.8mm 1.4mm;flex:1}" +
+        ".bot{display:flex;gap:1.2mm;margin-top:1mm;align-items:stretch;break-inside:avoid;page-break-inside:avoid}" +
+        ".bot>.sec{margin-top:0;display:flex;flex-direction:column}";
 
     private static readonly string[] MesinCol1 = { "Mesin Pemotong Jalan", "Mesin Pemampat", "Mesin Pemecah Batu", "Mesin Kimpal" };
     private static readonly string[] MesinCol2 = { "Pemotong Paip", "Pam Air", "Kren", "Jengkaut" };
@@ -150,11 +153,11 @@ public static class BrktFormHtmlRenderer
         AppendLainAktiviti(sb, p);
         sb.Append("</td></tr></table>");
 
-        sb.Append("<table class=\"split\" style=\"margin-top:1.2mm\"><tr><td style=\"width:68%\">");
-        AppendCatatan(sb, record, p, extraPipeTypes);
-        sb.Append("</td><td class=\"gap\"></td><td style=\"width:32%\">");
-        AppendPengesahan(sb, record);
-        sb.Append("</td></tr></table>");
+        sb.Append("<div class=\"bot\"><div class=\"sec\" style=\"flex:68\">");
+        AppendCatatanBody(sb, record, p, extraPipeTypes);
+        sb.Append("</div><div class=\"sec\" style=\"flex:32\">");
+        AppendPengesahanBody(sb, record);
+        sb.Append("</div></div>");
 
         sb.Append("</div></body></html>");
         return sb.ToString();
@@ -312,7 +315,7 @@ public static class BrktFormHtmlRenderer
             foreach (var col in cols) sb.Append(i < col.Count ? col[i] : blank);
             sb.Append("</tr>");
         }
-        sb.Append("</table></td><td class=\"note\" style=\"width:5mm\">")
+        sb.Append("</table></td><td class=\"note\">")
           .Append(E("Sila Pastikan Saiz Adalah Dalam Unit Milimeter (MM) Dan Kuantiti di Tulis Dengan Jelas."))
           .Append("</td></tr></table></div>");
     }
@@ -382,9 +385,9 @@ public static class BrktFormHtmlRenderer
         sb.Append("</table></div>");
     }
 
-    private static void AppendCatatan(StringBuilder sb, BrktFormFullRecord r, Payload p, List<string> extraPipeTypes)
+    private static void AppendCatatanBody(StringBuilder sb, BrktFormFullRecord r, Payload p, List<string> extraPipeTypes)
     {
-        sb.Append("<div class=\"sec\" style=\"margin-top:0\"><div class=\"sh\">10.0 CATATAN KONTRAKTOR DITAPAK</div><div class=\"cat\">")
+        sb.Append("<div class=\"sh\">10.0 CATATAN KONTRAKTOR DITAPAK</div><div class=\"cat\">")
           .Append(E((r.Catatan ?? string.Empty).Replace("\r", string.Empty).Trim())).Append("</div>");
 
         var meta = new List<string> { $"Rujukan: {r.Rujukan} (v{r.Versi})" };
@@ -393,17 +396,17 @@ public static class BrktFormHtmlRenderer
         if (extraPipeTypes.Count > 0) meta.Add("Jenis Paip: " + string.Join(", ", extraPipeTypes));
         var lub = p.Lubang.Select(x => x.Split('|')[0].Trim()).Where(x => x.Length > 0).ToList();
         if (lub.Count > 0) meta.Add("Lubang: " + string.Join("; ", lub));
-        sb.Append("<div class=\"muted\" style=\"padding:0 1.5mm 1mm\">").Append(E(string.Join(" · ", meta))).Append("</div></div>");
+        sb.Append("<div class=\"muted\" style=\"padding:0 1.4mm .8mm\">").Append(E(string.Join(" · ", meta))).Append("</div>");
     }
 
-    private static void AppendPengesahan(StringBuilder sb, BrktFormFullRecord r)
+    private static void AppendPengesahanBody(StringBuilder sb, BrktFormFullRecord r)
     {
-        sb.Append("<div class=\"sec\" style=\"margin-top:0\"><div class=\"sh\">11.0 PENGESAHAN KERJA SIAP</div><table>");
+        sb.Append("<div class=\"sh\">11.0 PENGESAHAN KERJA SIAP</div><table style=\"flex:1\">");
         sb.Append("<tr><td class=\"l\" colspan=\"2\">Tandatangan Pihak Kontraktor;</td></tr>");
         sb.Append("<tr><td colspan=\"2\" class=\"sig\"></td></tr>");
         sb.Append("<tr>").Append(L("Nama")).Append(V(r.NamaPengisi)).Append("</tr>");
         sb.Append("<tr>").Append(L("Tarikh")).Append(V(D(r.TarikhKerja))).Append("</tr>");
-        sb.Append("</table></div>");
+        sb.Append("</table>");
     }
 
     // ===========================================================================
