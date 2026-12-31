@@ -387,6 +387,9 @@ internal static class ExcelPopupWatcher
         // a2) Non-critical ribbon icon errors (bad imageMso / unknown built-in control ID) are noise.
         if (Has(title, "Custom UI Runtime Error") && (Has(body, "Unknown Office control ID") || Has(body, "imageMso"))) return null;
 
+        // a3) Excel's trust prompt for a third-party XLL (not under an SKSB_ folder) is a user security choice, not our error.
+        if (Has(title, "Security Notice") && Has(body, ".xll") && !Has(body, "SKSB_")) return null;
+
         // b) Explicit error popups by title/body.
         if (Has(title, "Diagnostic Display") || Has(title, "Excel-DNA")) return "Excel-DNA-Display";
         if (Has(title, "Unhandled exception") || Has(body, "Unhandled exception has occurred")) return "WinForms-Popup";
