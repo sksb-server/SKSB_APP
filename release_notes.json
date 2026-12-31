@@ -1,6 +1,18 @@
 ﻿{
   "releases": [
     {
+        "version":  "1.7.13",
+        "date":  "2026-12-31",
+        "notes":  [
+                      "Track daily schedule settings, table cells, holiday flag, and board slot change history in Cell Guide",
+                      "Keep Workflow Guide non-blocking so Excel stays responsive during startup",
+                      "Prevent Schedule Manager from clearing schedule cells when the roster is empty",
+                      "Fix Schedule Manager spillover cell lookup reliability",
+                      "Speed up manager startup with version-gated database schema checks",
+                      "Improve updater repair vs. first-install detection and logging"
+                  ]
+    },
+    {
         "version":  "1.7.12",
         "date":  "2026-12-31",
         "notes":  [
@@ -522,17 +534,6 @@
                       "Project Manager: Simplified project tables by removing unused Auto-Schedule and shift/hour columns",
                       "Collective Dictionary: Improved screen picker accuracy for Excel headers, comments, sheet tabs, and Cell Guide tips",
                       "Tooltips \u0026 Localization: Unified read-only column notes and updated translations across all 5 languages"
-                  ]
-    },
-    {
-        "version":  "1.2.1",
-        "date":  "2026-11-30",
-        "notes":  [
-                      "Hover over Excel sheet tabs to see what each sheet is for and whether it is editable.",
-                      "Import issue popups now group repeated warnings with expandable step-by-step fix guides.",
-                      "Portal now updates the launcher automatically and shows all missed update notes.",
-                      "Schedule Board now displays clear \u0027No Start Time\u0027 / \u0027No End Time\u0027 labels when times are blank.",
-                      "Added automatic office network switching for the server, ERP, and thumbprint terminal, plus updated templates."
                   ]
     }
 ]
