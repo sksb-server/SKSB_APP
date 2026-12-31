@@ -79,6 +79,9 @@ public sealed class UsersAdminPanel : UserControl
     private TreeView _tvFocus = null!;
     private Button _btnClearFocus = null!;
     private bool _updatingFocusTree;
+    private Label _lblSigTags = null!, _lblSigFocusMode = null!, _lblSigTelegram = null!;
+    private TextBox _txtExtraTags = null!;
+    private bool _cachedIsTeamLeader, _cachedTelegramLinked;
     private Dictionary<string, List<string>> _projectCategoryCompanies = new(StringComparer.OrdinalIgnoreCase);
 
     private Dictionary<long, StaffTelegramLink> _telegramLinks = new();
@@ -281,6 +284,22 @@ public sealed class UsersAdminPanel : UserControl
 
         // ===== Tab 2: Focus & Delegations =====
         var tabFocus = NewEditorTab("Focus & Delegations", out _, out var focusEditor);
+        var sigGroup = MakeGroup("Effective Signature");
+        var sigTbl = NewInnerTable();
+        _lblSigTags = new Label { AutoSize = true, MaximumSize = new Size(440, 0), ForeColor = Slate500 };
+        _lblSigFocusMode = new Label { AutoSize = true, ForeColor = Slate500 };
+        _lblSigTelegram = new Label { AutoSize = true, ForeColor = Slate500 };
+        _txtExtraTags = new TextBox { Dock = DockStyle.Fill };
+        AddRow(sigTbl, "Tags", _lblSigTags);
+        AddRow(sigTbl, "Focus mode", _lblSigFocusMode);
+        AddRow(sigTbl, "Telegram", _lblSigTelegram);
+        AddRow(sigTbl, "Extra tags (csv)", _txtExtraTags);
+        sigGroup.Controls.Add(sigTbl);
+        AddSpan(focusEditor, sigGroup);
+        _txtExtraTags.TextChanged += (s, e) => RefreshSignaturePreview();
+        _chkAdmin.CheckedChanged += (s, e) => RefreshSignaturePreview();
+        _matrix[ManagerKeys.Schedule].SelectedIndexChanged += (s, e) => RefreshSignaturePreview();
+
         _focusGroup = MakeGroup("Project Manager Focus");
         var focusTbl = NewInnerTable();
         var focusHint = new Label
@@ -295,18 +314,21 @@ public sealed class UsersAdminPanel : UserControl
             ShowLines = true, ShowPlusMinus = true, ShowRootLines = true
         };
         _tvFocus.AfterCheck += OnFocusAfterCheck;
+        _tvFocus.AfterCheck += (s, e) => RefreshSignaturePreview();
         AddSpan(focusTbl, _tvFocus);
         _chkFocusHardGate = new CheckBox
         {
             Text = "Soft gate (allow viewing all projects)", AutoSize = true, Margin = new Padding(0, 4, 0, 4)
         };
         AddSpan(focusTbl, _chkFocusHardGate);
+        _chkFocusHardGate.CheckedChanged += (s, e) => RefreshSignaturePreview();
         _btnClearFocus = MakeButton("Clear All (All Projects)", false);
         _btnClearFocus.Click += (s, e) =>
         {
             _updatingFocusTree = true;
             try { foreach (TreeNode n in _tvFocus.Nodes) { n.Checked = false; foreach (TreeNode c in n.Nodes) c.Checked = false; } }
             finally { _updatingFocusTree = false; }
+            RefreshSignaturePreview();
         };
         AddSpan(focusTbl, _btnClearFocus);
         _focusGroup.Controls.Add(focusTbl);
@@ -679,12 +701,37 @@ public sealed class UsersAdminPanel : UserControl
 
     private string[] BuildPermissionTags()
     {
-        var tags = (_current?.PermissionTags ?? Array.Empty<string>())
-            .Select(t => (t ?? string.Empty).Trim().ToLowerInvariant())
-            .Where(t => t.Length > 0 && t != PermissionTagNames.SoftProjectFocus)
-            .ToList();
+        var tags = ParseExtraTags();
         if (_chkFocusHardGate.Checked) tags.Add(PermissionTagNames.SoftProjectFocus);
         return tags.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    private List<string> ParseExtraTags() =>
+        (_txtExtraTags?.Text ?? string.Empty).Split(',')
+            .Select(t => t.Trim().ToLowerInvariant())
+            .Where(t => t.Length > 0 && t != PermissionTagNames.SoftProjectFocus)
+            .Distinct().ToList();
+
+    private void RefreshSignaturePreview()
+    {
+        if (_loading || _lblSigTags == null || _txtExtraTags == null || _chkAdmin == null || _chkFocusHardGate == null || _tvFocus == null) return;
+        if (_current == null)
+        {
+            _lblSigTags.Text = _lblSigFocusMode.Text = _lblSigTelegram.Text = "—";
+            return;
+        }
+        var tags = new List<string> { PermissionTagNames.OfficeUser };
+        if (_chkAdmin.Checked || (_matrix.TryGetValue(ManagerKeys.Schedule, out var sch) && FromMatrixIndex(sch.SelectedIndex) >= ManagerAccessLevel.Edit))
+            tags.Add(PermissionTagNames.ScheduleEditor);
+        if (_cachedIsTeamLeader) tags.Add(PermissionTagNames.TeamLeader);
+        if (_chkFocusHardGate.Checked) tags.Add(PermissionTagNames.SoftProjectFocus);
+        tags.AddRange(ParseExtraTags());
+        _lblSigTags.Text = string.Join(", ", tags.Distinct(StringComparer.OrdinalIgnoreCase));
+
+        var cfg = ProjectFocusConfig.ParseJson(ReadProjectFocusFromTree());
+        _lblSigFocusMode.Text = cfg == null || cfg.IsEmpty ? "ALL (no focus)"
+            : _chkAdmin.Checked || _chkFocusHardGate.Checked ? "SOFT (default filter)" : "HARD (enforced)";
+        _lblSigTelegram.Text = _current.UserId <= 0 ? "Unknown (new user)" : _cachedTelegramLinked ? "Linked" : "Not linked";
     }
 
     private string? ReadProjectFocusFromTree()
@@ -876,6 +923,13 @@ public sealed class UsersAdminPanel : UserControl
             catch (Exception ex) { SetStatus("Permissions load failed: " + ex.Message, true); }
         }
         RebuildProjectFocusTree(u == null ? null : ProjectFocusConfig.ParseJson(u.ProjectFocusJson));
+        _cachedIsTeamLeader = saved && AuthRepository.IsStaffTeamLeader(u!.StaffId);
+        _cachedTelegramLinked = saved && AuthRepository.IsTelegramLinked(u!.UserId, u.StaffId);
+        _txtExtraTags.Text = string.Join(", ", (u?.PermissionTags ?? Array.Empty<string>())
+            .Select(t => (t ?? string.Empty).Trim().ToLowerInvariant())
+            .Where(t => t.Length > 0 && t != PermissionTagNames.SoftProjectFocus).Distinct());
+        _txtExtraTags.Enabled = has;
+        RefreshSignaturePreview();
         UpdateProjectFocusEnabled();
         RenderPcs();
         RenderDelegations();

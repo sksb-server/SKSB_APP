@@ -224,7 +224,24 @@ public static class AuthRepository
             return conn.ExecuteScalar<bool>(@"SELECT EXISTS (SELECT 1 FROM public.daily_project_schedules WHERE schedule_date = CURRENT_DATE AND team_leader_staff_id = @sid)
                 OR EXISTS (SELECT 1 FROM public.teams_master WHERE team_leader_staff_id = @sid)", new { sid = staffId.Value });
         }
-        catch (PostgresException) { return false; }
+        catch { return false; }
+    }
+
+    public static bool IsStaffTeamLeader(long? staffId)
+    {
+        try { using var conn = OpenEnsured(); return IsTeamLeader(conn, staffId); }
+        catch { return false; }
+    }
+
+    public static bool IsTelegramLinked(int userId, long? staffId)
+    {
+        try
+        {
+            using var conn = OpenEnsured();
+            return conn.ExecuteScalar<bool>(@"SELECT EXISTS (SELECT 1 FROM public.staff_telegram_links WHERE is_active AND telegram_user_id IS NOT NULL
+                AND (user_id = @uid OR (@sid::bigint IS NOT NULL AND staff_id = @sid)))", new { uid = userId, sid = staffId });
+        }
+        catch { return false; }
     }
 
     public static void SetPassword(int userId, string newPassword, bool mustChangePassword)
