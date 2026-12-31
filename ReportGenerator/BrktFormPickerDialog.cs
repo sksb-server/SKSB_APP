@@ -52,19 +52,32 @@ public sealed class BrktFormPickerDialog : Form
         _reloadFunc = reloadFunc;
 
         Text = "BRKT Forms — Picker & Viewer";
-        ClientSize = new Size(920, 560);
-        MinimumSize = new Size(720, 440);
+        AutoScaleMode = AutoScaleMode.None; // single scaling path: S(...) via DeviceDpi
         StartPosition = FormStartPosition.CenterParent;
         KeyPreview = true;
         ShowInTaskbar = false;
-        AutoScaleMode = AutoScaleMode.Dpi;
         BackColor = Slate50;
         ForeColor = Slate900;
         Font = new Font("Segoe UI", 9.5f, FontStyle.Regular, GraphicsUnit.Point);
 
+        _ = Handle; // ensure DeviceDpi reflects the active monitor before calling S(...)
+        var wa = GetWorkingArea();
+        MinimumSize = new Size(Math.Min(S(800), wa.Width), Math.Min(S(500), wa.Height));
+        ClientSize = new Size(
+            Math.Min(S(1000), Math.Max(S(320), wa.Width - S(40))),
+            Math.Min(S(620), Math.Max(S(240), wa.Height - S(60))));
+
         BuildLayout();
         PopulateTeams();
         ApplyFilter();
+    }
+
+    private int S(int px) => Math.Max(1, (int)Math.Round(px * DeviceDpi / 96f));
+
+    private static Rectangle GetWorkingArea()
+    {
+        try { return Screen.FromPoint(Cursor.Position).WorkingArea; }
+        catch { return Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1280, 720); }
     }
 
     private void BuildLayout()
@@ -72,7 +85,7 @@ public sealed class BrktFormPickerDialog : Form
         var root = new TableLayoutPanel
         {
             Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3,
-            Padding = new Padding(16, 14, 16, 14), BackColor = Slate50
+            Padding = new Padding(S(16), S(14), S(16), S(14)), BackColor = Slate50
         };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -83,7 +96,7 @@ public sealed class BrktFormPickerDialog : Form
         var toolbar = new TableLayoutPanel
         {
             Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 4, RowCount = 2,
-            Margin = new Padding(0, 0, 0, 10)
+            Margin = new Padding(0, 0, 0, S(10))
         };
         toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -94,14 +107,14 @@ public sealed class BrktFormPickerDialog : Form
             Text = "Telegram BRKT Forms", AutoSize = true, ForeColor = Slate900,
             Font = new Font(Font.FontFamily, 13f, FontStyle.Bold, GraphicsUnit.Point)
         };
-        _lblSubtitle = new Label { AutoSize = true, ForeColor = Slate600, Margin = new Padding(3, 0, 3, 8) };
+        _lblSubtitle = new Label { AutoSize = true, ForeColor = Slate600, Margin = new Padding(3, 0, 3, S(8)) };
         toolbar.Controls.Add(title, 0, 0);
         toolbar.SetColumnSpan(title, 4);
         toolbar.Controls.Add(_lblSubtitle, 0, 1);
 
-        _txtSearch = new TextBox { Width = 220, Margin = new Padding(3, 0, 8, 0), BorderStyle = BorderStyle.FixedSingle };
+        _txtSearch = new TextBox { Width = S(240), Margin = new Padding(3, 0, S(8), 0), BorderStyle = BorderStyle.FixedSingle };
         _txtSearch.TextChanged += (_, _) => ApplyFilter();
-        _cmbTeam = new ComboBox { Width = 130, DropDownStyle = ComboBoxStyle.DropDownList, Margin = new Padding(0, 0, 8, 0) };
+        _cmbTeam = new ComboBox { Width = S(140), DropDownStyle = ComboBoxStyle.DropDownList, Margin = new Padding(0, 0, S(8), 0) };
         _cmbTeam.SelectedIndexChanged += (_, _) => ApplyFilter();
         _btnRefresh = MakeButton("Refresh", false);
         _btnRefresh.Enabled = _reloadFunc != null;
@@ -114,26 +127,28 @@ public sealed class BrktFormPickerDialog : Form
         // Split (defer Panel1MinSize/Panel2MinSize/SplitterDistance until laid out; default Width is 150px)
         var split = new SplitContainer
         {
-            Dock = DockStyle.Fill, BackColor = Slate200, SplitterWidth = 6,
+            Dock = DockStyle.Fill, BackColor = Slate200, SplitterWidth = S(6),
             Panel1MinSize = 0, Panel2MinSize = 0
         };
         split.Panel1.BackColor = Slate50;
         split.Panel2.BackColor = Slate50;
         Shown += (_, _) =>
         {
-            const int min1 = 280, min2 = 260;
+            int min1 = S(300), min2 = S(300);
             if (split.Width >= min1 + min2 + split.SplitterWidth)
             {
                 split.Panel1MinSize = min1;
                 split.Panel2MinSize = min2;
-                split.SplitterDistance = Math.Max(min1, Math.Min(470, split.Width - min2 - split.SplitterWidth));
+                int max = split.Width - min2 - split.SplitterWidth;
+                split.SplitterDistance = Math.Max(min1, Math.Min((int)(split.Width * 0.5), max));
             }
+            OnSelectionChanged(); // recompute multiline field heights using laid-out width
         };
 
         _grid = BuildGrid();
         split.Panel1.Controls.Add(_grid);
         BuildViewer();
-        split.Panel2.Padding = new Padding(8, 0, 0, 0);
+        split.Panel2.Padding = new Padding(S(8), 0, 0, 0);
         split.Panel2.Controls.Add(_viewer);
         root.Controls.Add(split, 0, 1);
 
@@ -141,7 +156,7 @@ public sealed class BrktFormPickerDialog : Form
         var footer = new TableLayoutPanel
         {
             Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 5, RowCount = 1,
-            Margin = new Padding(0, 10, 0, 0)
+            Margin = new Padding(0, S(10), 0, 0)
         };
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -149,16 +164,13 @@ public sealed class BrktFormPickerDialog : Form
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         _btnCopy = MakeButton("Copy Details", false);
-        _btnCopy.Width = 110;
         _btnCopy.Click += (_, _) => CopyDetails();
         _btnExport = MakeButton("Export BRKT Form", false);
-        _btnExport.Width = 140;
-        _btnExport.Margin = new Padding(8, 0, 0, 0);
+        _btnExport.Margin = new Padding(S(8), 0, 0, 0);
         _btnExport.Click += (_, _) => ExportSelectedForm();
         _btnCancel = MakeButton("Cancel", false);
         _btnCancel.DialogResult = DialogResult.Cancel;
         _btnFill = MakeButton("Fill Active Sheet", true);
-        _btnFill.Width = 140;
         _btnFill.Click += (_, _) => ConfirmAndAccept(CurrentRecord());
         footer.Controls.Add(_btnCopy, 0, 0);
         footer.Controls.Add(_btnExport, 1, 0);
@@ -191,8 +203,8 @@ public sealed class BrktFormPickerDialog : Form
             EnableHeadersVisualStyles = false,
             ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.Single,
             ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing,
-            ColumnHeadersHeight = 30,
-            RowTemplate = { Height = 28 },
+            ColumnHeadersHeight = S(34),
+            RowTemplate = { Height = S(32) },
             ShowCellToolTips = true
         };
         g.ColumnHeadersDefaultCellStyle.BackColor = Slate200;
@@ -204,16 +216,16 @@ public sealed class BrktFormPickerDialog : Form
         g.DefaultCellStyle.ForeColor = Slate900;
         g.DefaultCellStyle.SelectionBackColor = Indigo50;
         g.DefaultCellStyle.SelectionForeColor = Indigo700;
-        g.DefaultCellStyle.Padding = new Padding(4, 0, 4, 0);
+        g.DefaultCellStyle.Padding = new Padding(S(4), 0, S(4), 0);
         g.AlternatingRowsDefaultCellStyle.BackColor = Slate50;
         g.AlternatingRowsDefaultCellStyle.SelectionBackColor = Indigo50;
         g.AlternatingRowsDefaultCellStyle.SelectionForeColor = Indigo700;
 
-        g.Columns.Add(new DataGridViewTextBoxColumn { Name = "colAktiviti", HeaderText = "Aktiviti ID", Width = 125, SortMode = DataGridViewColumnSortMode.NotSortable });
-        g.Columns.Add(new DataGridViewTextBoxColumn { Name = "colTeam", HeaderText = "Team", Width = 80, SortMode = DataGridViewColumnSortMode.NotSortable });
-        g.Columns.Add(new DataGridViewTextBoxColumn { Name = "colDate", HeaderText = "Date", Width = 90, SortMode = DataGridViewColumnSortMode.NotSortable });
-        g.Columns.Add(new DataGridViewTextBoxColumn { Name = "colStatus", HeaderText = "Status", Width = 115, SortMode = DataGridViewColumnSortMode.NotSortable });
-        g.Columns.Add(new DataGridViewTextBoxColumn { Name = "colLokasi", HeaderText = "Lokasi", AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill, SortMode = DataGridViewColumnSortMode.NotSortable });
+        g.Columns.Add(new DataGridViewTextBoxColumn { Name = "colAktiviti", HeaderText = "Aktiviti ID", MinimumWidth = S(60), Width = S(140), SortMode = DataGridViewColumnSortMode.NotSortable });
+        g.Columns.Add(new DataGridViewTextBoxColumn { Name = "colTeam", HeaderText = "Team", MinimumWidth = S(60), Width = S(90), SortMode = DataGridViewColumnSortMode.NotSortable });
+        g.Columns.Add(new DataGridViewTextBoxColumn { Name = "colDate", HeaderText = "Date", MinimumWidth = S(60), Width = S(105), SortMode = DataGridViewColumnSortMode.NotSortable });
+        g.Columns.Add(new DataGridViewTextBoxColumn { Name = "colStatus", HeaderText = "Status", MinimumWidth = S(60), Width = S(120), SortMode = DataGridViewColumnSortMode.NotSortable });
+        g.Columns.Add(new DataGridViewTextBoxColumn { Name = "colLokasi", HeaderText = "Lokasi", MinimumWidth = S(80), AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill, SortMode = DataGridViewColumnSortMode.NotSortable });
 
         g.SelectionChanged += (_, _) => OnSelectionChanged();
         g.CellDoubleClick += (_, e) =>
@@ -235,7 +247,8 @@ public sealed class BrktFormPickerDialog : Form
         _detail = new Panel
         {
             Dock = DockStyle.Fill, BackColor = Color.White, AutoScroll = true,
-            BorderStyle = BorderStyle.FixedSingle, Padding = new Padding(14)
+            BorderStyle = BorderStyle.FixedSingle,
+            Padding = new Padding(S(14), S(14), S(14) + SystemInformation.VerticalScrollBarWidth, S(14))
         };
 
         var content = new TableLayoutPanel
@@ -259,7 +272,7 @@ public sealed class BrktFormPickerDialog : Form
         head.Controls.Add(_lblUsedTag);
         content.Controls.Add(head);
 
-        _lblRujukan = new Label { AutoSize = true, ForeColor = Slate600, Margin = new Padding(0, 2, 0, 10) };
+        _lblRujukan = new Label { AutoSize = true, ForeColor = Slate600, Margin = new Padding(0, S(2), 0, S(10)) };
         content.Controls.Add(_lblRujukan);
 
         _fields = new TableLayoutPanel
@@ -267,14 +280,14 @@ public sealed class BrktFormPickerDialog : Form
             Dock = DockStyle.Top, AutoSize = true, ColumnCount = 3, BackColor = Color.White,
             Margin = new Padding(0)
         };
-        _fields.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110f));
+        _fields.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(135)));
         _fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
         _fields.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         content.Controls.Add(_fields);
 
         var note = new Label
         {
-            AutoSize = true, ForeColor = Slate600, Margin = new Padding(0, 12, 0, 0),
+            AutoSize = true, ForeColor = Slate600, Margin = new Padding(0, S(12), 0, 0),
             Font = new Font(Font.FontFamily, 8.5f, FontStyle.Italic, GraphicsUnit.Point),
             Text = "Highlighted cell badges (e.g. B1) will be auto-filled on the active sheet."
         };
@@ -289,8 +302,10 @@ public sealed class BrktFormPickerDialog : Form
     {
         var b = new Button
         {
-            Text = text, Width = 90, Height = 32, FlatStyle = FlatStyle.Flat, UseVisualStyleBackColor = false,
-            Margin = new Padding(4, 0, 0, 0), Cursor = Cursors.Hand
+            Text = text, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            MinimumSize = new Size(S(88), S(34)), Padding = new Padding(S(10), S(2), S(10), S(2)),
+            FlatStyle = FlatStyle.Flat, UseVisualStyleBackColor = false,
+            Margin = new Padding(S(4), 0, 0, 0), Cursor = Cursors.Hand
         };
         if (primary)
         {
@@ -495,26 +510,30 @@ public sealed class BrktFormPickerDialog : Form
 
         _fields.Controls.Add(new Label
         {
-            Text = label, AutoSize = true, ForeColor = Slate600, Margin = new Padding(0, 6, 6, 6)
+            Text = label, AutoSize = true, ForeColor = Slate600, Margin = new Padding(0, S(6), S(6), S(6))
         }, 0, row);
 
         Control valueCtl;
         if (multiline)
         {
-            int lines = Math.Max(2, Math.Min(6, value.Length / 34 + 1));
+            int colW = Math.Max(S(120), _detail.ClientSize.Width - _detail.Padding.Horizontal - S(135) - S(70));
+            int textH = TextRenderer.MeasureText(value, Font, new Size(colW, int.MaxValue),
+                TextFormatFlags.WordBreak | TextFormatFlags.NoPadding).Height;
+            int maxH = Font.Height * 4;
             valueCtl = new TextBox
             {
                 Text = value, ReadOnly = true, Multiline = true, WordWrap = true, BorderStyle = BorderStyle.None,
-                BackColor = Color.White, ForeColor = Slate900, ScrollBars = ScrollBars.Vertical,
-                Dock = DockStyle.Fill, Height = lines * Font.Height + 6, Margin = new Padding(0, 6, 6, 6),
-                TabStop = false
+                BackColor = Color.White, ForeColor = Slate900,
+                ScrollBars = textH > maxH ? ScrollBars.Vertical : ScrollBars.None,
+                Dock = DockStyle.Fill, Height = Math.Min(Math.Max(textH, Font.Height), maxH) + S(8),
+                Margin = new Padding(0, S(6), S(6), S(6)), TabStop = false
             };
         }
         else
         {
             valueCtl = new Label
             {
-                Text = value, AutoSize = true, ForeColor = Slate900, Margin = new Padding(0, 6, 6, 6),
+                Text = value, AutoSize = true, ForeColor = Slate900, Margin = new Padding(0, S(6), S(6), S(6)),
                 MaximumSize = new Size(2000, 0)
             };
         }
@@ -525,7 +544,7 @@ public sealed class BrktFormPickerDialog : Form
             _fields.Controls.Add(new Label
             {
                 Text = badge, AutoSize = true, BackColor = Indigo50, ForeColor = Indigo700,
-                Padding = new Padding(5, 1, 5, 1), Margin = new Padding(0, 6, 0, 6),
+                Padding = new Padding(S(5), S(1), S(5), S(1)), Margin = new Padding(0, S(6), 0, S(6)),
                 Font = new Font(Font.FontFamily, 8.5f, FontStyle.Bold, GraphicsUnit.Point)
             }, 2, row);
         }
