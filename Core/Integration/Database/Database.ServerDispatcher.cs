@@ -3789,7 +3789,7 @@ WHERE EXISTS (SELECT 1 FROM unnest(dismissed_projects) AS x WHERE UPPER(TRIM(x))
         conn.Execute(@"
 CREATE TABLE IF NOT EXISTS project_master (
     project_id      VARCHAR(64) PRIMARY KEY,
-    project_type    VARCHAR(64) DEFAULT 'None',
+    project_type    VARCHAR(512) DEFAULT 'None',
     company_name    VARCHAR(256) DEFAULT '',
     start_date      DATE NOT NULL DEFAULT CURRENT_DATE,
     target_end_date DATE NOT NULL DEFAULT (CURRENT_DATE + INTERVAL '365 days'),
@@ -3807,8 +3807,21 @@ ALTER TABLE project_master ADD COLUMN IF NOT EXISTS company_id          BIGINT;
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS staff_id            BIGINT;
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS pic                 VARCHAR(128)  DEFAULT '';
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS district            VARCHAR(128)  DEFAULT 'None';
-ALTER TABLE project_master ALTER COLUMN project_type TYPE VARCHAR(512);
-ALTER TABLE project_master ADD COLUMN IF NOT EXISTS address             TEXT          DEFAULT '';
+DO $mig$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'project_master'
+          AND column_name = 'project_type'
+          AND data_type = 'character varying'
+          AND character_maximum_length < 512
+    ) THEN
+        ALTER TABLE project_master ALTER COLUMN project_type TYPE VARCHAR(512);
+    END IF;
+END
+$mig$;
+ALTER TABLE project_master ADD COLUMN IF NOT EXISTS address            TEXT          DEFAULT '';
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS geo_lat             DOUBLE PRECISION;
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS geo_lng             DOUBLE PRECISION;
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS geo_address_hash    TEXT;
