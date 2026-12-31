@@ -20,6 +20,12 @@ public enum ValidationIssueCategory
     PermissionOrApproval,
     HistoryEdit,
     SourceFile,
+    ReadFailure,
+    MissingReference,
+    IncompleteDetails,
+    StatutoryOrPayroll,
+    AccountingOrPosting,
+    StatusOrWorkflow,
     Other
 }
 
@@ -88,19 +94,32 @@ public sealed record ValidationIssue(
         if (IsStackedHistoryEdit) return ValidationIssueCategory.HistoryEdit;
 
         string m = Message ?? string.Empty;
+        if (HasAny(m, "failed reading", "insert failed", "was not found in workbook"))
+            return ValidationIssueCategory.ReadFailure;
         if (HasAny(m, "is required", "cannot be empty", "required field", "missing required"))
             return ValidationIssueCategory.MissingRequired;
         if (HasAny(m, "not a valid option", "invalid option", "dropdown", "not found in list"))
             return ValidationIssueCategory.InvalidOption;
         if (HasAny(m, "must be a valid number", "cannot be negative", "must be on or after", "must be strictly later",
-                "invalid date", "invalid format", "invalid number", "must be a valid date", "must be greater than", "must be less than"))
+                "invalid date", "invalid format", "invalid number", "must be a valid date", "must be greater than", "must be less than",
+                "cannot exceed 2 decimal", "must be non-zero", "non-positive", "not whole ringgit"))
             return ValidationIssueCategory.InvalidFormat;
-        if (HasAny(m, "duplicate", "already exists", "conflict", "overlap"))
+        if (HasAny(m, "duplicate", "already exists", "conflict", "overlap", "mismatch"))
             return ValidationIssueCategory.DuplicateOrConflict;
-        if (HasAny(m, "permission", "approval", "not allowed to", "unauthorized", "only admin", "cannot approve", "blocked"))
-            return ValidationIssueCategory.PermissionOrApproval;
         if (HasAny(m, "source file", "attachment", "proof", "supporting doc", "document missing", "file not found"))
             return ValidationIssueCategory.SourceFile;
+        if (HasAny(m, "permission", "not allowed to", "unauthorized", "only admin", "cannot approve", "is blocked", "save blocked", "approval"))
+            return ValidationIssueCategory.PermissionOrApproval;
+        if (HasAny(m, "does not exist in", "is not in the ", "was not found on the server", "unknown pay code", "no bic found", "no salary record", "not found"))
+            return ValidationIssueCategory.MissingReference;
+        if (HasAny(m, "is missing", "still needs", "missing ", "blank ", "incomplete ", "not configured", "age not derivable"))
+            return ValidationIssueCategory.IncompleteDetails;
+        if (HasAny(m, "epf", "kwsp", "socso", "eis", "pcb", "hrdf", "net pay", "nric", "statutory", "payroll"))
+            return ValidationIssueCategory.StatutoryOrPayroll;
+        if (HasAny(m, "not approved", "before approving", "review status", "excluded from", "skipped", "schedule mode", "exempt"))
+            return ValidationIssueCategory.StatusOrWorkflow;
+        if (HasAny(m, "gl code", "gl_cb", "journal", "debit", "credit", "sql accounting", "e-invoice", "doctype", "pv ", "payment account", "payout"))
+            return ValidationIssueCategory.AccountingOrPosting;
         return ValidationIssueCategory.Other;
     }
 
@@ -121,20 +140,32 @@ public sealed record ValidationIssue(
         ValidationIssueCategory.PermissionOrApproval => "valPane.cat.permissionOrApproval",
         ValidationIssueCategory.HistoryEdit => "valPane.cat.historyEdit",
         ValidationIssueCategory.SourceFile => "valPane.cat.sourceFile",
+        ValidationIssueCategory.ReadFailure => "valPane.cat.readFailure",
+        ValidationIssueCategory.MissingReference => "valPane.cat.missingReference",
+        ValidationIssueCategory.IncompleteDetails => "valPane.cat.incompleteDetails",
+        ValidationIssueCategory.StatutoryOrPayroll => "valPane.cat.statutoryOrPayroll",
+        ValidationIssueCategory.AccountingOrPosting => "valPane.cat.accountingOrPosting",
+        ValidationIssueCategory.StatusOrWorkflow => "valPane.cat.statusOrWorkflow",
         _ => "valPane.cat.other"
     };
 
     public static int CategorySortOrder(ValidationIssueCategory category) => category switch
     {
         ValidationIssueCategory.ConcurrencyConflict => 0,
-        ValidationIssueCategory.MissingRequired => 1,
-        ValidationIssueCategory.InvalidFormat => 2,
-        ValidationIssueCategory.InvalidOption => 3,
-        ValidationIssueCategory.DuplicateOrConflict => 4,
-        ValidationIssueCategory.PermissionOrApproval => 5,
-        ValidationIssueCategory.HistoryEdit => 6,
-        ValidationIssueCategory.SourceFile => 7,
-        _ => 8
+        ValidationIssueCategory.ReadFailure => 1,
+        ValidationIssueCategory.MissingRequired => 2,
+        ValidationIssueCategory.InvalidFormat => 3,
+        ValidationIssueCategory.InvalidOption => 4,
+        ValidationIssueCategory.DuplicateOrConflict => 5,
+        ValidationIssueCategory.MissingReference => 6,
+        ValidationIssueCategory.PermissionOrApproval => 7,
+        ValidationIssueCategory.HistoryEdit => 8,
+        ValidationIssueCategory.SourceFile => 9,
+        ValidationIssueCategory.IncompleteDetails => 10,
+        ValidationIssueCategory.AccountingOrPosting => 11,
+        ValidationIssueCategory.StatutoryOrPayroll => 12,
+        ValidationIssueCategory.StatusOrWorkflow => 13,
+        _ => 14
     };
 
     // =========================================================================
