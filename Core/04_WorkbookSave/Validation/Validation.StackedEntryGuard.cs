@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Text.Json.Serialization;
 using ExcelDna.Integration;
 using SKSB_App.Core.Diagnostics;
+using SKSB_App.Core.RuntimeUI.FileButton;
 using SKSB_App.Core.RuntimeUI.RuleEngine;
 using SKSB_App.Core.Types.Attributes;
 using SKSB_App.Core.WorkbookOpen.Sheet;
@@ -953,7 +954,8 @@ public static class StackedEntryGuard
         if (val is string raw)
         {
             string t = raw.Trim();
-            if (t.Length == 0 || t == "-" || t == "—") return string.Empty;
+            // Attach placeholders ("↑ Attach", "✎ Draft · ↑ Attach", "↑...") are UI-only, equivalent to blank.
+            if (t.Length == 0 || t == "-" || t == "—" || FileButtonCellStyler.IsAttachPlaceholder(t)) return string.Empty;
         }
 
         if (rule?.IsDateColumn == true && RuleDataCache.TryParseDate(val, out DateOnly date))
