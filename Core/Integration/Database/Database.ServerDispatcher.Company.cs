@@ -2,6 +2,7 @@ namespace SKSB_App.Core.Integration.Database;
 
 using System.Globalization;
 using Dapper;
+using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Types;
 
 // =========================================================================
@@ -187,6 +188,115 @@ public static partial class ServerDispatcher
                 ProjectTypesSummary = S("project_types_summary")
             };
         }).ToList();
+    }
+
+    /// <summary>Loads <c>public.company_registrations</c> joined to company_master for the short name.</summary>
+    public static List<CompanyRegistrationRecord> LoadCompanyRegistrations()
+    {
+        var rows = Db.Query<dynamic>(
+            "SELECT r.registration_id, r.company_id, COALESCE(c.short_company_name, '') AS short_company_name, r.scheme, r.grade_or_class, r.sub_codes, r.state_scope, r.certificate_no, r.issue_date, r.expiry_date, r.status, r.source_file_id, r.notes, r.updated_at FROM public.company_registrations r LEFT JOIN public.company_master c ON c.company_id = r.company_id ORDER BY r.company_id, r.scheme, r.expiry_date NULLS LAST, r.registration_id;");
+        return rows.Select(o =>
+        {
+            var r = (IDictionary<string, object>)o;
+            object? Raw(string c) => r.TryGetValue(c, out var v) && v is not DBNull ? v : null;
+            string S(string c) => (Convert.ToString(Raw(c), CultureInfo.InvariantCulture) ?? string.Empty).Trim();
+            long L(string c) => Raw(c) is { } v ? Convert.ToInt64(v, CultureInfo.InvariantCulture) : 0L;
+            DateOnly? Dt(string c) => Raw(c) switch { DateOnly d => d, DateTime dt => DateOnly.FromDateTime(dt), _ => null };
+            string codes = Raw("sub_codes") switch
+            {
+                string[] arr => string.Join(", ", arr.Select(x => (x ?? string.Empty).Trim()).Where(x => x.Length > 0)),
+                null => string.Empty,
+                var other => Convert.ToString(other, CultureInfo.InvariantCulture)?.Trim() ?? string.Empty
+            };
+            return new CompanyRegistrationRecord
+            {
+                RegistrationID = L("registration_id"),
+                CompanyID = L("company_id"),
+                ShortCompanyName = S("short_company_name"),
+                Scheme = S("scheme"),
+                GradeOrClass = S("grade_or_class"),
+                SubCodes = codes,
+                StateScope = S("state_scope"),
+                CertificateNo = S("certificate_no"),
+                IssueDate = Dt("issue_date"),
+                ExpiryDate = Dt("expiry_date"),
+                Status = S("status") is { Length: > 0 } st ? st : "Active",
+                SourceFileID = Raw("source_file_id") is { } sf ? Convert.ToInt64(sf, CultureInfo.InvariantCulture) : null,
+                Notes = S("notes"),
+                ServerUpdatedAt = Raw("updated_at") is DateTime u ? u : null
+            };
+        }).ToList();
+    }
+
+    private static readonly string[] RegistrationStatuses = { "Active", "Expired", "Pending", "Suspended" };
+
+    /// <summary>Updates rows with RegistrationID &gt; 0, inserts the rest; never deletes.</summary>
+    public static void UpsertCompanyRegistrations(IEnumerable<CompanyRegistrationRecord> registrations, bool forceOverwrite = false)
+    {
+        string? N(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
+        var input = registrations.ToList();
+        var valid = input.Where(r => r.CompanyID > 0 && !string.IsNullOrWhiteSpace(r.Scheme)).ToList();
+        int skipped = input.Count - valid.Count;
+        if (skipped > 0) AppLogger.Warn($"[ServerDispatcher] UpsertCompanyRegistrations skipped {skipped} invalid row(s).");
+        var list = valid.Select(r => new
+        {
+            Rec = r,
+            r.RegistrationID,
+            r.CompanyID,
+            Scheme = r.Scheme.Trim().ToUpperInvariant(),
+            GradeOrClass = N(r.GradeOrClass),
+            SubCodesDelim = string.Join("\x1f", (r.SubCodes ?? string.Empty).Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                .Distinct(StringComparer.OrdinalIgnoreCase)),
+            r.ServerUpdatedAt,
+            StateScope = N(r.StateScope),
+            CertificateNo = N(r.CertificateNo),
+            IssueDate = r.IssueDate?.ToDateTime(TimeOnly.MinValue),
+            ExpiryDate = r.ExpiryDate?.ToDateTime(TimeOnly.MinValue),
+            Status = RegistrationStatuses.FirstOrDefault(s => string.Equals(s, r.Status?.Trim(), StringComparison.OrdinalIgnoreCase)) ?? "Active",
+            r.SourceFileID,
+            Notes = N(r.Notes)
+        }).ToList();
+        if (list.Count == 0) return;
+
+        Db.ExecuteInTransaction((conn, trans) =>
+        {
+            const string subCodesSql = @"COALESCE(string_to_array(NULLIF(@SubCodesDelim, ''), E'\x1f'), '{}'::text[])";
+            foreach (var x in list)
+            {
+                var p = new
+                {
+                    x.RegistrationID, x.CompanyID, x.Scheme, x.GradeOrClass, x.SubCodesDelim, x.StateScope, x.CertificateNo,
+                    x.IssueDate, x.ExpiryDate, x.Status, x.SourceFileID, x.Notes, x.ServerUpdatedAt
+                };
+                if (x.RegistrationID > 0)
+                {
+                    bool guard = !forceOverwrite && x.ServerUpdatedAt.HasValue;
+                    var row = conn.QuerySingleOrDefault<dynamic>($@"
+                        UPDATE public.company_registrations SET company_id = @CompanyID, scheme = @Scheme, grade_or_class = @GradeOrClass,
+                            sub_codes = {subCodesSql}, state_scope = @StateScope, certificate_no = @CertificateNo, issue_date = @IssueDate,
+                            expiry_date = @ExpiryDate, status = @Status, source_file_id = @SourceFileID, notes = @Notes, updated_at = CURRENT_TIMESTAMP
+                        WHERE registration_id = @RegistrationID{(guard ? " AND updated_at = @ServerUpdatedAt" : "")}
+                        RETURNING updated_at;", p, trans);
+                    if (row == null)
+                    {
+                        if (guard)
+                            throw new InvalidOperationException($"Registration #{x.RegistrationID} was modified or deleted on the server by another user. Reload Company Manager and try again.");
+                        continue;
+                    }
+                    x.Rec.ServerUpdatedAt = (DateTime)row.updated_at;
+                }
+                else
+                {
+                    var row = conn.QuerySingle<dynamic>($@"
+                        INSERT INTO public.company_registrations (company_id, scheme, grade_or_class, sub_codes, state_scope, certificate_no,
+                                                                  issue_date, expiry_date, status, source_file_id, notes)
+                        VALUES (@CompanyID, @Scheme, @GradeOrClass, {subCodesSql}, @StateScope, @CertificateNo, @IssueDate, @ExpiryDate, @Status, @SourceFileID, @Notes)
+                        RETURNING registration_id, updated_at;", p, trans);
+                    x.Rec.RegistrationID = Convert.ToInt64(row.registration_id, CultureInfo.InvariantCulture);
+                    x.Rec.ServerUpdatedAt = (DateTime)row.updated_at;
+                }
+            }
+        });
     }
 
     /// <summary>Upserts ERP-owned bank accounts keyed by (company_id, source_role, account_no); never deletes.</summary>

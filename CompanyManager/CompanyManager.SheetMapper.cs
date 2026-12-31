@@ -29,6 +29,8 @@ public static partial class SheetMapper
     public const string VendorsTableName = "VendorsTable";
     public const string CapabilitiesSheetName = "Capabilities";
     public const string CapabilitiesTableName = "CompanyCapabilityTable";
+    public const string RegistrationsSheetName = "Registrations";
+    public const string RegistrationsTableName = "CompanyRegistrationsTable";
     public const string DataSheetName = "Data";
 
     internal static readonly string[] VendorCategories =
@@ -40,6 +42,7 @@ public static partial class SheetMapper
     internal static readonly string[] ClientsAliases = { "Clients" };
     internal static readonly string[] VendorsAliases = { "Vendors" };
     internal static readonly string[] CapabilitiesAliases = { "Capabilities", "Capability Matrix", "Tender Readiness" };
+    internal static readonly string[] RegistrationsAliases = { "Registrations", "Company Registrations", "Certificates" };
     internal static readonly string[] DataAliases = { "Data" };
 
     // =========================================================================
@@ -153,7 +156,52 @@ public static partial class SheetMapper
             banks = ServerSyncCommands.GetBaselineBanks();
             ServerSyncCommands.MergeInlineBankEdits(all, banks);
         }
-        return (new CompanyDataset { Companies = all.OrderBy(c => c.CompanyID).ToList(), BankAccounts = banks }, errors, warnings);
+        var registrations = ExtractRegistrations(wb, errors);
+        return (new CompanyDataset { Companies = all.OrderBy(c => c.CompanyID).ToList(), BankAccounts = banks, Registrations = registrations }, errors, warnings);
+    }
+
+    private static readonly string[] RegistrationSchemes = { "CIDB", "SPKK", "STB", "SCORE", "SPAN", "MOF", "TCC_LHDN", "UPEN", "OTHER" };
+    private static readonly string[] RegistrationStatuses = { "Active", "Expired", "Pending", "Suspended" };
+
+    /// <summary>Reads CompanyRegistrationsTable; a missing sheet/table yields an empty list (older templates).</summary>
+    private static List<CompanyRegistrationRecord> ExtractRegistrations(dynamic wb, List<ValidationIssue> errors)
+    {
+        var result = new List<CompanyRegistrationRecord>();
+        dynamic? ws = SheetMapperHelper.ResolveSheetSafely((object)wb, RegistrationsAliases, RegistrationsSheetName);
+        if (ws == null) return result;
+
+        List<CompanyRegistrationRecord> rows;
+        try { rows = TableMapper.ExtractFromTable<CompanyRegistrationRecord>((object)ws, RegistrationsTableName); }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[CompanyManager] Registrations table not readable: {ex.Message}");
+            return result;
+        }
+
+        int n = 0;
+        foreach (var r in rows)
+        {
+            n++;
+            if (r.RegistrationID <= 0 && r.CompanyID <= 0 && string.IsNullOrWhiteSpace(r.Scheme) && string.IsNullOrWhiteSpace(r.CertificateNo)) continue;
+
+            string who = $"Registrations row {n}";
+            if (r.CompanyID <= 0)
+                errors.Add(new ValidationIssue(ValidationSeverity.Error, RegistrationsSheetName, RegistrationsTableName, 0, 0, "Company ID", $"{who}: Company ID is required."));
+
+            string scheme = (r.Scheme ?? string.Empty).Trim().ToUpperInvariant();
+            if (!RegistrationSchemes.Contains(scheme, StringComparer.OrdinalIgnoreCase))
+                errors.Add(new ValidationIssue(ValidationSeverity.Error, RegistrationsSheetName, RegistrationsTableName, 0, 0, "Scheme",
+                    $"{who}: Scheme '{r.Scheme}' is invalid. Use one of: {string.Join(", ", RegistrationSchemes)}."));
+
+            string status = string.IsNullOrWhiteSpace(r.Status) ? "Active"
+                : RegistrationStatuses.FirstOrDefault(s => string.Equals(s, r.Status.Trim(), StringComparison.OrdinalIgnoreCase)) ?? string.Empty;
+            if (status.Length == 0)
+                errors.Add(new ValidationIssue(ValidationSeverity.Error, RegistrationsSheetName, RegistrationsTableName, 0, 0, "Status",
+                    $"{who}: Status '{r.Status}' is invalid. Use one of: {string.Join(", ", RegistrationStatuses)}."));
+
+            result.Add(r with { Scheme = scheme, Status = status.Length == 0 ? (r.Status ?? string.Empty) : status });
+        }
+        return result;
     }
 
     private static bool IsBlankRow(CompanyRecord c) =>
@@ -401,6 +449,7 @@ public static partial class SheetMapper
                 companies.Where(c => c.IsSupplier || c.IsWorkshop).OrderBy(c => c.LegalCompanyName, StringComparer.OrdinalIgnoreCase).Select(WithAttachLabel).ToList());
             PopulateOne((object)wb, SummaryAliases, SummarySheetName, SummaryTableName, BuildSummaryRows(companies, banks));
             PopulateOne((object)wb, CapabilitiesAliases, CapabilitiesSheetName, CapabilitiesTableName, data.Capabilities ?? new List<CompanyCapabilityRow>());
+            PopulateOne((object)wb, RegistrationsAliases, RegistrationsSheetName, RegistrationsTableName, data.Registrations ?? new List<CompanyRegistrationRecord>());
 
             StyleSourceColumns(wb);
         }

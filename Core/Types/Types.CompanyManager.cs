@@ -296,3 +296,67 @@ public record CompanyCapabilityRow
     [JsonIgnore]
     public DateTime? ServerUpdatedAt { get; set; }
 }
+
+/// <summary>Editable company registration / certificate row (<c>public.company_registrations</c>): CIDB, SPKK, MOF, SPAN, etc. Upsert-only; never deleted.</summary>
+[ColumnOrigin(DataOriginKind.Derived, Detail = "public.company_registrations", AllowManualOverride = true)]
+[TablePolicy(PrimaryKeyHeader = "Registration ID")]
+[ExcelTable("CompanyRegistrationsTable")]
+public record CompanyRegistrationRecord
+{
+    [ExcelColumn("Registration ID")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public long RegistrationID { get; set; }
+
+    [ExcelColumn("Company ID")]
+    [ColumnRule(IsRequired = true)]
+    public long CompanyID { get; set; }
+
+    /// <summary>Derived via JOIN to company_master; never persisted.</summary>
+    [ExcelColumn("Short Name")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string ShortCompanyName { get; set; } = string.Empty;
+
+    [ExcelColumn("Scheme")]
+    [ColumnRule(IsRequired = true)]
+    public string Scheme { get; set; } = string.Empty;
+
+    [ExcelColumn("Grade / Class")]
+    [ColumnRule(IsRequired = false)]
+    public string GradeOrClass { get; set; } = string.Empty;
+
+    /// <summary>Comma-separated representation of the <c>sub_codes TEXT[]</c> column.</summary>
+    [ExcelColumn("Sub Codes")]
+    [ColumnRule(IsRequired = false)]
+    public string SubCodes { get; set; } = string.Empty;
+
+    [ExcelColumn("State Scope")]
+    [ColumnRule(IsRequired = false)]
+    public string StateScope { get; set; } = string.Empty;
+
+    [ExcelColumn("Certificate No")]
+    [ColumnRule(IsRequired = false)]
+    public string CertificateNo { get; set; } = string.Empty;
+
+    [ExcelColumn("Issue Date")]
+    [ColumnRule(IsRequired = false)]
+    public DateOnly? IssueDate { get; set; }
+
+    [ExcelColumn("Expiry Date")]
+    [ColumnRule(IsRequired = false)]
+    public DateOnly? ExpiryDate { get; set; }
+
+    [ExcelColumn("Status")]
+    [ColumnRule(IsRequired = true)]
+    public string Status { get; set; } = "Active";
+
+    [ExcelColumn("Source File ID")]
+    [ColumnRule(IsRequired = false)]
+    public long? SourceFileID { get; set; }
+
+    [ExcelColumn("Notes")]
+    [ColumnRule(IsRequired = false)]
+    public string Notes { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    public DateTime? ServerUpdatedAt { get; set; }
+}

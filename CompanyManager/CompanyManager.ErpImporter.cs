@@ -120,7 +120,8 @@ internal static class ErpImporter
             {
                 Companies = companies.OrderBy(c => c.CompanyID).ToList(),
                 BankAccounts = bankByKey.Values.OrderBy(b => b.CompanyID).ThenBy(b => b.SourceRole).ThenBy(b => b.AccountNo, StringComparer.OrdinalIgnoreCase).ToList(),
-                Capabilities = existing?.Capabilities ?? new List<CompanyCapabilityRow>()
+                Capabilities = existing?.Capabilities ?? new List<CompanyCapabilityRow>(),
+                Registrations = existing?.Registrations ?? new List<CompanyRegistrationRecord>()
             },
             Added = added, Updated = updated, OverlapMerged = overlap, BankAccountsSynced = bankSynced, Advisories = advisories
         };

@@ -14,6 +14,9 @@ public record CompanyDataset
     /// <summary>Read-only, non-persisted tender-readiness rows from v_company_capability_matrix.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public List<CompanyCapabilityRow> Capabilities { get; set; } = new();
+    /// <summary>Editable registrations (company_registrations); persisted by its own upsert, not the offline JSON snapshot.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public List<CompanyRegistrationRecord> Registrations { get; set; } = new();
 }
 
 internal static class ServerSyncCommands
@@ -54,6 +57,16 @@ internal static class ServerSyncCommands
         RowDelta.Norm(b.ErpCode), RowDelta.Norm(b.BankName), RowDelta.Norm(b.AccountName), RowDelta.Norm(b.IsActive), RowDelta.Norm(b.IsPrimary),
         RowDelta.Norm(b.ProofFilePath), RowDelta.Norm(b.ReviewStatus), RowDelta.Norm(b.ReviewedBy),
         b.ReviewedAt?.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty);
+
+    // ---- Registration baseline (changed-row-only upserts) ----
+    private static List<CompanyRegistrationRecord> _baselineRegistrations = new();
+
+    internal static List<CompanyRegistrationRecord> GetBaselineRegistrations() => _baselineRegistrations.Select(r => r with { }).ToList();
+
+    private static string RegistrationFingerprint(CompanyRegistrationRecord r) => RowDelta.JoinFields(
+        RowDelta.Norm(r.CompanyID), RowDelta.Norm(r.Scheme), RowDelta.Norm(r.GradeOrClass), RowDelta.Norm(r.SubCodes),
+        RowDelta.Norm(r.StateScope), RowDelta.Norm(r.CertificateNo), RowDelta.Norm(r.IssueDate), RowDelta.Norm(r.ExpiryDate),
+        RowDelta.Norm(r.Status), RowDelta.Norm(r.SourceFileID), RowDelta.Norm(r.Notes));
 
     /// <summary>The account shown inline: the active primary, else the first active account (AP before AR, then account no).</summary>
     internal static CompanyBankAccountRecord? EffectivePrimary(IEnumerable<CompanyBankAccountRecord> companyBanks)
@@ -204,7 +217,15 @@ internal static class ServerSyncCommands
             AppLogger.Warn($"[{Module}] Failed to load v_company_capability_matrix: {ex.Message}");
             capabilities = new List<CompanyCapabilityRow>();
         }
-        return new CompanyDataset { Companies = companies, BankAccounts = banks, Capabilities = capabilities };
+        List<CompanyRegistrationRecord> registrations;
+        try { registrations = ServerDispatcher.LoadCompanyRegistrations(); }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[{Module}] Failed to load company_registrations: {ex.Message}");
+            registrations = new List<CompanyRegistrationRecord>();
+        }
+        _baselineRegistrations = registrations.Select(r => r with { }).ToList();
+        return new CompanyDataset { Companies = companies, BankAccounts = banks, Capabilities = capabilities, Registrations = registrations };
     }
 
     // =========================================================================
@@ -248,6 +269,26 @@ internal static class ServerSyncCommands
                     // A changed primary flag must also reach the demoted siblings so the one-primary index stays consistent.
                     if (changedBanks.Count > 0) ServerDispatcher.UpsertCompanyBankAccounts(changedBanks);
                     _baselineBanks = banks.Select(b => b with { }).ToList();
+                }
+
+                var regs = data?.Registrations;
+                if (regs != null && regs.Count > 0)
+                {
+                    var baseRegs = _baselineRegistrations.Where(b => b.RegistrationID > 0)
+                        .GroupBy(b => b.RegistrationID).ToDictionary(g => g.Key, g => RegistrationFingerprint(g.First()));
+                    var changedRegs = regs.Where(r => r.RegistrationID <= 0
+                        || !baseRegs.TryGetValue(r.RegistrationID, out var fp) || fp != RegistrationFingerprint(r)).ToList();
+                    if (changedRegs.Count > 0)
+                    {
+                        var baseTokens = _baselineRegistrations.Where(b => b.RegistrationID > 0 && b.ServerUpdatedAt.HasValue)
+                            .GroupBy(b => b.RegistrationID).ToDictionary(g => g.Key, g => g.First().ServerUpdatedAt);
+                        foreach (var r in changedRegs.Where(r => r.RegistrationID > 0 && !r.ServerUpdatedAt.HasValue))
+                            if (baseTokens.TryGetValue(r.RegistrationID, out var ts)) r.ServerUpdatedAt = ts;
+                        ServerDispatcher.UpsertCompanyRegistrations(changedRegs, forceOverwrite: force);
+                        // Committed. New rows have no ID yet; RefreshAfterSave re-fetches and re-baselines with real IDs.
+                        _baselineRegistrations = _baselineRegistrations.Where(b => !changedRegs.Any(c => c.RegistrationID == b.RegistrationID))
+                            .Concat(changedRegs.Where(c => c.RegistrationID > 0).Select(c => c with { })).ToList();
+                    }
                 }
             }
 
