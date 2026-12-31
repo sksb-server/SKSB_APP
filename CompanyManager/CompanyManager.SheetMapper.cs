@@ -27,6 +27,8 @@ public static partial class SheetMapper
     public const string ClientsTableName = "ClientsTable";
     public const string VendorsSheetName = "Vendors";
     public const string VendorsTableName = "VendorsTable";
+    public const string CapabilitiesSheetName = "Capabilities";
+    public const string CapabilitiesTableName = "CompanyCapabilityTable";
     public const string DataSheetName = "Data";
 
     internal static readonly string[] VendorCategories =
@@ -37,6 +39,7 @@ public static partial class SheetMapper
     internal static readonly string[] InternalCompaniesAliases = { "Internal Companies" };
     internal static readonly string[] ClientsAliases = { "Clients" };
     internal static readonly string[] VendorsAliases = { "Vendors" };
+    internal static readonly string[] CapabilitiesAliases = { "Capabilities", "Capability Matrix", "Tender Readiness" };
     internal static readonly string[] DataAliases = { "Data" };
 
     // =========================================================================
@@ -397,6 +400,7 @@ public static partial class SheetMapper
             PopulateOne((object)wb, VendorsAliases, VendorsSheetName, VendorsTableName,
                 companies.Where(c => c.IsSupplier || c.IsWorkshop).OrderBy(c => c.LegalCompanyName, StringComparer.OrdinalIgnoreCase).Select(WithAttachLabel).ToList());
             PopulateOne((object)wb, SummaryAliases, SummarySheetName, SummaryTableName, BuildSummaryRows(companies, banks));
+            PopulateOne((object)wb, CapabilitiesAliases, CapabilitiesSheetName, CapabilitiesTableName, data.Capabilities ?? new List<CompanyCapabilityRow>());
 
             StyleSourceColumns(wb);
         }

@@ -11,6 +11,9 @@ public record CompanyDataset
 {
     public List<CompanyRecord> Companies { get; set; } = new();
     public List<CompanyBankAccountRecord> BankAccounts { get; set; } = new();
+    /// <summary>Read-only, non-persisted tender-readiness rows from v_company_capability_matrix.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public List<CompanyCapabilityRow> Capabilities { get; set; } = new();
 }
 
 internal static class ServerSyncCommands
@@ -194,7 +197,14 @@ internal static class ServerSyncCommands
             _ => ServerDispatcher.LoadCompanyBankAccounts());
         _baselineBanks = banks.Select(b => b with { }).ToList();
         ApplyInlineBanks(companies, banks);
-        return new CompanyDataset { Companies = companies, BankAccounts = banks };
+        List<CompanyCapabilityRow> capabilities;
+        try { capabilities = ServerDispatcher.LoadCompanyCapabilities(); }
+        catch (Exception ex)
+        {
+            AppLogger.Warn($"[{Module}] Failed to load v_company_capability_matrix: {ex.Message}");
+            capabilities = new List<CompanyCapabilityRow>();
+        }
+        return new CompanyDataset { Companies = companies, BankAccounts = banks, Capabilities = capabilities };
     }
 
     // =========================================================================

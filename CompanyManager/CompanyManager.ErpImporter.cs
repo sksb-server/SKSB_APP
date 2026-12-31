@@ -119,7 +119,8 @@ internal static class ErpImporter
             Merged = new CompanyDataset
             {
                 Companies = companies.OrderBy(c => c.CompanyID).ToList(),
-                BankAccounts = bankByKey.Values.OrderBy(b => b.CompanyID).ThenBy(b => b.SourceRole).ThenBy(b => b.AccountNo, StringComparer.OrdinalIgnoreCase).ToList()
+                BankAccounts = bankByKey.Values.OrderBy(b => b.CompanyID).ThenBy(b => b.SourceRole).ThenBy(b => b.AccountNo, StringComparer.OrdinalIgnoreCase).ToList(),
+                Capabilities = existing?.Capabilities ?? new List<CompanyCapabilityRow>()
             },
             Added = added, Updated = updated, OverlapMerged = overlap, BankAccountsSynced = bankSynced, Advisories = advisories
         };

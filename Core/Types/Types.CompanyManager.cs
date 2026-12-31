@@ -166,3 +166,133 @@ public record CompanySummaryRow
     [JsonIgnore]
     public DateTime? ServerUpdatedAt { get; set; }
 }
+
+/// <summary>Read-only tender-readiness rollup from <c>public.v_company_capability_matrix</c>; never persisted.</summary>
+[ColumnOrigin(DataOriginKind.Derived, Detail = "public.v_company_capability_matrix", AllowManualOverride = false)]
+[TablePolicy(IsPersisted = false)]
+[ExcelTable("CompanyCapabilityTable")]
+public record CompanyCapabilityRow
+{
+    [ExcelColumn("Company ID")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public long CompanyID { get; set; }
+
+    [ExcelColumn("Short Name")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string ShortCompanyName { get; set; } = string.Empty;
+
+    [ExcelColumn("Legal Name")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string LegalCompanyName { get; set; } = string.Empty;
+
+    [ExcelColumn("BRN")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string Brn { get; set; } = string.Empty;
+
+    [ExcelColumn("Active")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public bool IsActive { get; set; }
+
+    [ExcelColumn("CIDB Grade")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string CidbGrade { get; set; } = string.Empty;
+
+    [ExcelColumn("CIDB Codes")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string CidbSubCodes { get; set; } = string.Empty;
+
+    [ExcelColumn("CIDB Expiry")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public DateOnly? CidbExpiryDate { get; set; }
+
+    [ExcelColumn("SPKK Status")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string SpkkStatus { get; set; } = string.Empty;
+
+    [ExcelColumn("SCORE")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string ScoreRating { get; set; } = string.Empty;
+
+    [ExcelColumn("MOF Status")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string MofStatus { get; set; } = string.Empty;
+
+    [ExcelColumn("MOF Codes")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public int MofCodeCount { get; set; }
+
+    [ExcelColumn("SPAN Active")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string SpanActiveSummary { get; set; } = string.Empty;
+
+    [ExcelColumn("SPAN Count")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public int SpanActiveCount { get; set; }
+
+    [ExcelColumn("TCC LHDN")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string TccLhdnStatus { get; set; } = string.Empty;
+
+    [ExcelColumn("UPEN")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string UpenStatus { get; set; } = string.Empty;
+
+    [ExcelColumn("Active Regs")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public int ActiveRegCount { get; set; }
+
+    [ExcelColumn("Expired Regs")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public int ExpiredRegCount { get; set; }
+
+    [ExcelColumn("Next Expiry")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public DateOnly? NextRegExpiryDate { get; set; }
+
+    [ExcelColumn("Owned Vehicles")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public int OwnedActiveVehicles { get; set; }
+
+    [ExcelColumn("Available Vehicles")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public int AvailableActiveVehicles { get; set; }
+
+    [ExcelColumn("Owned Tools")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public int OwnedAvailableTools { get; set; }
+
+    [ExcelColumn("Available Tools")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public int AvailableTools { get; set; }
+
+    [ExcelColumn("Owned Staff")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public int OwnedActiveStaff { get; set; }
+
+    [ExcelColumn("Available Staff")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public int AvailableActiveStaff { get; set; }
+
+    [ExcelColumn("Owned Skills")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string OwnedSkillsSummary { get; set; } = string.Empty;
+
+    [ExcelColumn("Available Skills")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string AvailableSkillsSummary { get; set; } = string.Empty;
+
+    [ExcelColumn("Projects")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public int ProjectCount { get; set; }
+
+    [ExcelColumn("Completed Projects")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public int CompletedProjectCount { get; set; }
+
+    [ExcelColumn("Project Types")]
+    [ColumnRule(IsRequired = false, IsReadOnly = true)]
+    public string ProjectTypesSummary { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    public DateTime? ServerUpdatedAt { get; set; }
+}

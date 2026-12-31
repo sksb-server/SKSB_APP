@@ -139,6 +139,56 @@ public static partial class ServerDispatcher
         }).ToList();
     }
 
+    /// <summary>Loads the read-only tender-readiness view <c>public.v_company_capability_matrix</c>.</summary>
+    public static List<CompanyCapabilityRow> LoadCompanyCapabilities()
+    {
+        var rows = Db.Query<dynamic>(
+            "SELECT company_id, short_company_name, legal_company_name, brn, is_active, cidb_grade, cidb_sub_codes, cidb_expiry_date, spkk_status, score_rating, mof_status, mof_code_count, span_active_summary, span_active_count, tcc_lhdn_status, upen_status, active_reg_count, expired_reg_count, next_reg_expiry_date, owned_active_vehicles, available_active_vehicles, owned_available_tools, available_tools, owned_active_staff, available_active_staff, owned_skills_summary, available_skills_summary, project_count, completed_project_count, project_types_summary FROM public.v_company_capability_matrix ORDER BY company_id;");
+        return rows.Select(o =>
+        {
+            var r = (IDictionary<string, object>)o;
+            object? Raw(string c) => r.TryGetValue(c, out var v) && v is not DBNull ? v : null;
+            string S(string c) => (Convert.ToString(Raw(c), CultureInfo.InvariantCulture) ?? string.Empty).Trim();
+            bool B(string c) => Raw(c) is bool b && b;
+            long L(string c) => Raw(c) is { } v ? Convert.ToInt64(v, CultureInfo.InvariantCulture) : 0L;
+            int I(string c) => (int)Math.Clamp(L(c), int.MinValue, int.MaxValue);
+            DateOnly? Dt(string c) => Raw(c) switch { DateOnly d => d, DateTime dt => DateOnly.FromDateTime(dt), _ => null };
+            return new CompanyCapabilityRow
+            {
+                CompanyID = L("company_id"),
+                ShortCompanyName = S("short_company_name"),
+                LegalCompanyName = S("legal_company_name"),
+                Brn = S("brn"),
+                IsActive = B("is_active"),
+                CidbGrade = S("cidb_grade"),
+                CidbSubCodes = S("cidb_sub_codes"),
+                CidbExpiryDate = Dt("cidb_expiry_date"),
+                SpkkStatus = S("spkk_status"),
+                ScoreRating = S("score_rating"),
+                MofStatus = S("mof_status"),
+                MofCodeCount = I("mof_code_count"),
+                SpanActiveSummary = S("span_active_summary"),
+                SpanActiveCount = I("span_active_count"),
+                TccLhdnStatus = S("tcc_lhdn_status"),
+                UpenStatus = S("upen_status"),
+                ActiveRegCount = I("active_reg_count"),
+                ExpiredRegCount = I("expired_reg_count"),
+                NextRegExpiryDate = Dt("next_reg_expiry_date"),
+                OwnedActiveVehicles = I("owned_active_vehicles"),
+                AvailableActiveVehicles = I("available_active_vehicles"),
+                OwnedAvailableTools = I("owned_available_tools"),
+                AvailableTools = I("available_tools"),
+                OwnedActiveStaff = I("owned_active_staff"),
+                AvailableActiveStaff = I("available_active_staff"),
+                OwnedSkillsSummary = S("owned_skills_summary"),
+                AvailableSkillsSummary = S("available_skills_summary"),
+                ProjectCount = I("project_count"),
+                CompletedProjectCount = I("completed_project_count"),
+                ProjectTypesSummary = S("project_types_summary")
+            };
+        }).ToList();
+    }
+
     /// <summary>Upserts ERP-owned bank accounts keyed by (company_id, source_role, account_no); never deletes.</summary>
     public static void UpsertCompanyBankAccounts(IEnumerable<CompanyBankAccountRecord> accounts)
     {
