@@ -37,6 +37,18 @@ public sealed class FieldProvenanceEntry
     [JsonPropertyName("prevFileId")] public long? PreviousFileId { get; set; }
 }
 
+/// <summary>One append-only cell/field change (old value → new value) from <c>row_provenance_history</c>.</summary>
+public sealed class ProvenanceHistoryEntry
+{
+    public string FieldKey { get; set; } = string.Empty;
+    public string? OldValue { get; set; }
+    public string? NewValue { get; set; }
+    public string ChangedBy { get; set; } = string.Empty;
+    /// <summary>ISO-8601 UTC.</summary>
+    public string? ChangedAt { get; set; }
+    public string? Via { get; set; }
+}
+
 /// <summary>Per-row provenance bundle (Layer 2).</summary>
 public sealed class RowProvenanceRecord
 {

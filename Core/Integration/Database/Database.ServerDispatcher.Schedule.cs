@@ -678,6 +678,23 @@ public static partial class ServerDispatcher
             }
         }
 
+        ScheduleSettingsSnapshot? prevSettings = null;
+        bool prevReadFailed = false;
+        try
+        {
+            conn.Execute("SAVEPOINT sp_prov_prev", transaction: trans);
+            prevSettings = conn.QueryFirstOrDefault<ScheduleSettingsSnapshot>(
+                "SELECT day_start_time, late_cut_off_time, ot_start_time, is_holiday FROM daily_schedule_settings WHERE schedule_date = @ScheduleDate FOR UPDATE;",
+                new { ScheduleDate = date }, trans);
+            conn.Execute("RELEASE SAVEPOINT sp_prov_prev", transaction: trans);
+        }
+        catch (Exception ex)
+        {
+            try { conn.Execute("ROLLBACK TO SAVEPOINT sp_prov_prev", transaction: trans); } catch { }
+            AppLogger.Warn($"[ServerDispatcher] Previous schedule settings read skipped: {ex.Message}");
+            prevReadFailed = true;
+        }
+
         conn.Execute(SqlScheduleSettingsUpsert, new
         {
             ScheduleDate = date,
@@ -690,6 +707,7 @@ public static partial class ServerDispatcher
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray()
         }, trans);
+        if (!prevReadFailed) SyncScheduleSettingsProvenance(conn, trans, schedule, prevSettings);
 
         // Date-scoped reconciliation: removed slots / workers disappear for THIS date only.
         conn.Execute(
@@ -703,6 +721,62 @@ public static partial class ServerDispatcher
         if (attendances.Count > 0) conn.Execute(SqlDailyAttendanceUpsert, attendances, trans);
         SyncScheduleSlotProvenance(schedule.DailyScheduleDate, slots.Select(s => (s.ProjectId, s.SlotIndex)));
         return (slots.Count, attendances.Count);
+    }
+
+    private sealed class ScheduleSettingsSnapshot
+    {
+        public TimeSpan? DayStartTime { get; set; }
+        public TimeSpan? LateCutOffTime { get; set; }
+        public TimeSpan? OtStartTime { get; set; }
+        public bool? IsHoliday { get; set; }
+    }
+
+    private static string FmtTime(TimeSpan t) => $"{(int)t.TotalHours % 24:00}:{t.Minutes:00}";
+    private static string? FmtTime(TimeSpan? t) => t.HasValue ? FmtTime(t.Value) : null;
+
+    /// <summary>
+    /// Appends per-field history (Day Start / Late Cut-Off / OT Start / Is Holiday) and upserts the row provenance of
+    /// <c>daily_schedule_settings</c> when anything changed (or on first insert). Never throws.
+    /// </summary>
+    private static void SyncScheduleSettingsProvenance(IDbConnection conn, IDbTransaction trans, ScheduleRecord schedule, ScheduleSettingsSnapshot? prev)
+    {
+        try
+        {
+            const string table = SKSB_App.Core.WorkbookSave.Provenance.ProvenanceRepository.ScheduleSettingsTableKey;
+            string rowKey = SKSB_App.Core.WorkbookSave.Provenance.ProvenanceRepository.ScheduleSettingsRowKey(schedule.DailyScheduleDate);
+            string user = SKSB_App.Core.Integration.Auth.AuthContext.ResolvedUsername ?? string.Empty;
+            string now = DateTimeOffset.UtcNow.ToString("o", CultureInfo.InvariantCulture);
+
+            var changes = new List<(string Field, string? Old, string New)>
+            {
+                ("Day Start Time", prev == null ? null : FmtTime(prev.DayStartTime), FmtTime(schedule.DayStartTime.ToTimeSpan())),
+                ("Late Cut-Off Time", prev == null ? null : FmtTime(prev.LateCutOffTime), FmtTime(schedule.LateCutOffTime.ToTimeSpan())),
+                ("OT Start Time", prev == null ? null : FmtTime(prev.OtStartTime), FmtTime(schedule.OTStartTime.ToTimeSpan())),
+                ("Is Holiday", prev == null ? null : (prev.IsHoliday.HasValue ? (prev.IsHoliday.Value ? "true" : "false") : null), schedule.IsHoliday ? "true" : "false")
+            };
+            // Re-saving an unchanged existing row must not spam history; a brand-new row records only non-trivial initial values via the row upsert.
+            var changed = changes.Where(c => c.Old == null ? true : !string.Equals(c.Old, c.New, StringComparison.Ordinal)).ToList();
+            if (changed.Count == 0) return;
+
+            // Schema is ensured by the caller before BeginTransaction (never inside the open transaction).
+            if (SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.IsDisabled) return;
+
+            var rec = new SKSB_App.Core.WorkbookSave.Provenance.RowProvenanceRecord
+            {
+                TableKey = table, RowKey = rowKey, CreatedBy = user, CreatedAt = now, UpdatedBy = user, UpdatedAt = now
+            };
+            foreach (var (field, oldVal, newVal) in changed)
+            {
+                SKSB_App.Core.WorkbookSave.Provenance.ProvenanceRepository.RecordHistory(conn, trans, table, rowKey, field, oldVal, newVal, user);
+                rec.Fields[field] = new SKSB_App.Core.WorkbookSave.Provenance.FieldProvenanceEntry
+                {
+                    Origin = SKSB_App.Core.WorkbookSave.Provenance.FieldProvenanceEntry.Manual,
+                    By = user, At = now, Previous = oldVal
+                };
+            }
+            SKSB_App.Core.WorkbookSave.Provenance.ProvenanceRepository.UpsertRowInTransaction(conn, trans, rec);
+        }
+        catch (Exception ex) { AppLogger.Warn($"[ServerDispatcher] Schedule settings provenance skipped: {ex.Message}"); }
     }
 
     /// <summary>Records slot-level row provenance <c>{yyyy-MM-dd}|{ProjectID}|{SlotIndex}</c> and prunes removed slots of that date. Never throws.</summary>
@@ -1194,9 +1268,18 @@ public static partial class ServerDispatcher
     public static void UpdateScheduleHolidayFlag(DateOnly date, bool isHoliday)
     {
         EnsureScheduleSchema();
-        Db.ExecuteInTransaction((conn, trans) => conn.Execute(
-            "UPDATE daily_schedule_settings SET is_holiday = @IsHoliday WHERE schedule_date = @D AND is_holiday IS DISTINCT FROM @IsHoliday;",
-            new { D = date.ToDateTime(TimeOnly.MinValue), IsHoliday = isHoliday }, trans));
+        SKSB_App.Core.WorkbookSave.Provenance.ProvenanceRepository.TryEnsureSchema();
+        Db.ExecuteInTransaction((conn, trans) =>
+        {
+            int updated = conn.Execute(
+                "UPDATE daily_schedule_settings SET is_holiday = @IsHoliday WHERE schedule_date = @D AND is_holiday IS DISTINCT FROM @IsHoliday;",
+                new { D = date.ToDateTime(TimeOnly.MinValue), IsHoliday = isHoliday }, trans);
+            if (updated > 0)
+                SKSB_App.Core.WorkbookSave.Provenance.ProvenanceRepository.RecordHistory(conn, trans,
+                    SKSB_App.Core.WorkbookSave.Provenance.ProvenanceRepository.ScheduleSettingsTableKey,
+                    SKSB_App.Core.WorkbookSave.Provenance.ProvenanceRepository.ScheduleSettingsRowKey(date),
+                    "Is Holiday", isHoliday ? "false" : "true", isHoliday ? "true" : "false", changedBy: "SQL Payroll", via: "payroll_sync");
+        });
     }
 
     // =========================================================================
@@ -1229,6 +1312,7 @@ public static partial class ServerDispatcher
         var promoted = new Dictionary<DailyProjectSchedule, string>(ReferenceEqualityComparer.Instance);
         int dispatchRules = 0;
 
+        SKSB_App.Core.WorkbookSave.Provenance.ProvenanceRepository.TryEnsureSchema();
         Db.ExecuteInTransaction((conn, trans) =>
         {
             dispatchRules = UpsertDailyDispatchRules(conn, trans, schedule.DailyDispatchRules);
@@ -1409,6 +1493,7 @@ public static partial class ServerDispatcher
         (int Slots, int Attendances) written = (0, 0);
         var promoted = new Dictionary<DailyProjectSchedule, string>(ReferenceEqualityComparer.Instance);
 
+        SKSB_App.Core.WorkbookSave.Provenance.ProvenanceRepository.TryEnsureSchema();
         Db.ExecuteInTransaction((conn, trans) =>
         {
             var conflicts = new List<ConcurrencyConflict>();

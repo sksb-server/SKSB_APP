@@ -297,6 +297,18 @@ public static class CellContextInspector
         bool hasValue = !string.IsNullOrWhiteSpace(snap.CurrentValuePreview);
         bool derived = o.Kind == DataOriginKind.Derived;
 
+        if (!derived && cr != null && !string.IsNullOrWhiteSpace(cr.RowKey) &&
+            !cr.RowKey.StartsWith(ProvenanceTracker.NewKeyPrefix, StringComparison.Ordinal))
+        {
+            try
+            {
+                snap.HistoryEntries = LoadHistoryCached(cr.TableKey, cr.RowKey)
+                    .Where(h => string.Equals(h.FieldKey, cr.Header, StringComparison.OrdinalIgnoreCase))
+                    .Take(8).ToList();
+            }
+            catch (Exception ex) { AppLogger.Warn($"[CellGuide] Change history load failed for {cr.TableKey}|{cr.RowKey}: {ex.Message}"); }
+        }
+
         // One 1xN row-slice read serves live upstream inputs and the legacy row-level "Source" fallback.
         string[]? headers = null;
         object?[]? values = null;
@@ -423,6 +435,24 @@ public static class CellContextInspector
             }
             if (rl.Count > 0) snap.RowProvenanceLine = string.Join("  •  ", rl);
         }
+    }
+
+    private static readonly TimeSpan HistoryCacheTtl = TimeSpan.FromSeconds(5);
+    private static string? _historyCacheKey;
+    private static DateTime _historyCacheAt = DateTime.MinValue;
+    private static List<ProvenanceHistoryEntry> _historyCache = new();
+
+    /// <summary>5s per-row cache so moving across cells of one row issues a single history query.</summary>
+    private static List<ProvenanceHistoryEntry> LoadHistoryCached(string tableKey, string rowKey)
+    {
+        if (SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.IsDisabled) return new();
+        string key = $"{tableKey}|{rowKey}";
+        if (_historyCacheKey == key && DateTime.UtcNow - _historyCacheAt < HistoryCacheTtl) return _historyCache;
+        var list = ProvenanceRepository.LoadHistory(tableKey, rowKey, fieldKey: null, limit: 30);
+        _historyCacheKey = key;
+        _historyCacheAt = DateTime.UtcNow;
+        _historyCache = list;
+        return list;
     }
 
     private static readonly string[] SourceFileHeaders = { "Source", "Claim Files", "Photo / Proof", "Files", "Source File", "Receipt", "Attachment" };

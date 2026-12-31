@@ -878,6 +878,23 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         }
         AddRow(ds);
 
+        // ---- 1b. Change History (append-only old → new) ----
+        if (s.HistoryEntries.Count > 0)
+        {
+            var hc = NewCard(width);
+            hc.Controls.Add(MakeSectionHeader("Change History", inner));
+            foreach (var h in s.HistoryEntries)
+            {
+                string when = DateTimeOffset.TryParse(h.ChangedAt, System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.AssumeUniversal, out var dto)
+                    ? dto.ToLocalTime().ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture)
+                    : "?";
+                string by = string.IsNullOrWhiteSpace(h.ChangedBy) ? "?" : h.ChangedBy;
+                hc.Controls.Add(MakeLabel($"{h.OldValue ?? "(new)"} → {h.NewValue ?? "—"}  ·  {by}  ·  {when}", inner, TextPrimary));
+            }
+            AddRow(hc);
+        }
+
         // ---- 2. Linked file / original source ----
         if (s.ShowSourceFilesCard)
         {
