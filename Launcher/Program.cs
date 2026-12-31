@@ -652,9 +652,13 @@ static class Program
 
         try
         {
-            foreach (string f in Directory.GetFiles(RootPath, "*.old", SearchOption.TopDirectoryOnly))
+            foreach (string dir in new[] { RootPath, AddInsFolder, TemplatesFolder })
             {
-                try { File.Delete(f); } catch { }
+                if (!Directory.Exists(dir)) continue;
+                foreach (string f in Directory.GetFiles(dir, "*.old", SearchOption.TopDirectoryOnly))
+                {
+                    try { File.Delete(f); } catch { }
+                }
             }
         }
         catch { }
@@ -923,6 +927,11 @@ static class Program
                 if (!beforeDispatch())
                     return (false, "ABORTED_BEFORE_DISPATCH");
             }
+            else
+            {
+                // Interactive mode: re-clear Portal/Excel in case one reopened during the download.
+                KillExistingProcesses();
+            }
 
             progress?.UpdateStatus("Configuring application environment...");
             await Task.Run(() => DispatchFilesToDestination(tempExtract));
@@ -960,6 +969,25 @@ static class Program
                     int delayMs = 250 * (i + 1);
                     LogLauncher($"[Dispatch] Retry {i + 1}/{maxAttempts - 1} copying {label} in {delayMs}ms: {ex.Message}");
                     Thread.Sleep(delayMs);
+                }
+                catch (Exception ex) when (i == maxAttempts - 1 && (ex is IOException or UnauthorizedAccessException) && File.Exists(dst))
+                {
+                    // On Windows, a loaded .xll/.exe/.dll can often be renamed aside even when overwrite fails.
+                    string oldPath = dst + ".old";
+                    try { if (File.Exists(oldPath)) File.Delete(oldPath); } catch { }
+                    if (File.Exists(oldPath)) oldPath = $"{dst}.{DateTime.UtcNow.Ticks}.old";
+                    try
+                    {
+                        File.Move(dst, oldPath);
+                        File.Copy(src, dst, overwrite: true);
+                        LogLauncher($"[Dispatch] Renamed locked {label} aside to {Path.GetFileName(oldPath)} and installed replacement.");
+                        return;
+                    }
+                    catch (Exception moveEx)
+                    {
+                        LogLauncher($"[Dispatch] FAILED copying {label} -> {dst} (rename-aside also failed: {moveEx.Message}): {ex.Message}");
+                        throw;
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -1047,18 +1075,20 @@ static class Program
 
     private static void KillExistingProcesses()
     {
+        bool killedAny = false;
         try
         {
             foreach (var p in Process.GetProcessesByName("Portal"))
             {
-                try { p.Kill(); p.WaitForExit(1000); } catch { }
+                try { p.Kill(); p.WaitForExit(3000); killedAny = true; } catch { }
             }
             foreach (var p in Process.GetProcessesByName("excel"))
             {
-                try { p.Kill(); p.WaitForExit(1000); } catch { }
+                try { p.Kill(); p.WaitForExit(3000); killedAny = true; } catch { }
             }
         }
         catch { }
+        if (killedAny) Thread.Sleep(200);
     }
 
     private static void LaunchOperationsPortal(IWin32Window? owner = null, bool background = false)
