@@ -22,6 +22,10 @@
 
 	<ItemGroup>
 		<EmbeddedResource Include="..\Templates\iJob_Report_Template.xltx" LogicalName="SKSB_App.ReportGenerator.Templates.iJob_Report_Template.xltx" />
+		<EmbeddedResource Include="..\Templates\Penyata_SKSB_Team_A.xltm" LogicalName="SKSB_App.ReportGenerator.Templates.Penyata_SKSB_Team_A.xltm" />
+		<EmbeddedResource Include="..\Templates\Penyata_SKSB_Team_B.xltm" LogicalName="SKSB_App.ReportGenerator.Templates.Penyata_SKSB_Team_B.xltm" />
+		<EmbeddedResource Include="..\Templates\Penyata_CHK.xltm" LogicalName="SKSB_App.ReportGenerator.Templates.Penyata_CHK.xltm" />
+		<EmbeddedResource Include="..\Templates\Penyata_Hikmat_Duta_Team_A.xltm" LogicalName="SKSB_App.ReportGenerator.Templates.Penyata_Hikmat_Duta_Team_A.xltm" />
 		<EmbeddedResource Include="Resources\brkt_form.html" LogicalName="SKSB_App.ReportGenerator.Resources.brkt_form.html" />
 	</ItemGroup>
 </Project>

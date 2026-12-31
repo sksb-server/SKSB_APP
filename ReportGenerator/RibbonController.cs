@@ -37,10 +37,10 @@ public class RibbonController : ExcelRibbon
                           screentip='Create a new workbook from the legacy iJob Report template'
                           onAction='OnNewIJobReportClicked' />
                   <button id='btnFillFromBrkt'
-                          label='Fill from BRKT'
+                          label='View BRKT Forms'
                           size='large'
                           imageMso='ImportSharePointList'
-                          screentip='Auto-fill case ID, team, date, times, and address from a submitted Telegram BRKT form'
+                          screentip='View submitted Telegram BRKT forms, export PDF / Penyata, or fill the active sheet'
                           onAction='OnFillFromBrktClicked' />
                   <button id='btnNewBrktForm'
                           label='New BRKT Form'
