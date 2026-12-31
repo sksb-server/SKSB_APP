@@ -609,6 +609,18 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
         }
     }
 
+    private static string? LocalizeOriginKind(string? kind) => kind switch
+    {
+        "Manual" => Loc.Tip("guide.prov.tag.manual"),
+        "Derived" => Loc.Tip("guide.prov.tag.calculated"),
+        "Default" => Loc.Tip("guide.prov.tag.default"),
+        "FromFile" => Loc.Tip("guide.prov.tag.file"),
+        "ExternalSystem" => Loc.Tip("guide.prov.tag.external"),
+        "FileSlot" => Loc.Tip("guide.prov.tag.rule.fileSlot"),
+        "SystemId" => Loc.Tip("guide.prov.tag.rule.systemId"),
+        _ => kind
+    };
+
     /// <summary>Passes the selected data cell (table/row key/field) to the embedded History control.</summary>
     private void PushCellContextToHistory()
     {
@@ -623,7 +635,7 @@ public class GuideTaskPaneControl : UserControl, IGuideTaskPaneControl
                 : $"{string.Format(Loc.T("history.label.approvedBy"), _snapshot.RowApprovedBy)} · {_snapshot.RowApprovedAt}";
         }
         _historyControl.SetSourceInfo(
-            data ? First(_snapshot.OriginDisplayName, _snapshot.LiveOriginKind, _snapshot.LiveRowSource, _snapshot.StaticOriginKind) : null,
+            data ? First(_snapshot.OriginDisplayName, _snapshot.LiveOriginKind, _snapshot.LiveRowSource, LocalizeOriginKind(_snapshot.StaticOriginKind)) : null,
             data ? First(_snapshot.SourceSummaryNote, _snapshot.ProvenanceHeadline, _snapshot.ProvenanceRuleLine) : null,
             data ? (_snapshot.LinkedFile?.DisplayName ?? _snapshot.OriginalSourceFile?.DisplayName ?? _snapshot.RowFileSlotText) : null,
             data ? _snapshot.RowProvenanceLine : null,

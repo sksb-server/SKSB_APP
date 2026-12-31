@@ -47,7 +47,7 @@ public class HistoryTaskPaneControl : UserControl, IHistoryTaskPaneControl
     private Panel? _header;
 
     private string _module = string.Empty;
-    private string? _tableKey, _rowKey, _field;
+    private string? _tableKey, _rowKey, _field, _displayTitle;
     private string? _srcOrigin, _srcHeadline, _srcFile, _srcRowLine, _srcApproved;
     private Control? _sourceCard;
     private int _offset;
@@ -204,6 +204,7 @@ public class HistoryTaskPaneControl : UserControl, IHistoryTaskPaneControl
                     || !string.Equals(f, _field, StringComparison.OrdinalIgnoreCase);
         if (!changed) return;
         _tableKey = t; _rowKey = r; _field = f;
+        _displayTitle = string.IsNullOrWhiteSpace(displayTitle) ? null : displayTitle.Trim();
         Reload();
     }
 
@@ -296,7 +297,7 @@ public class HistoryTaskPaneControl : UserControl, IHistoryTaskPaneControl
         ClearList();
         AddSourceCard();
         _offset = 0;
-        _cellLabel.Text = $"{_field} · {_rowKey}";
+        _cellLabel.Text = $"{_displayTitle ?? _field} · {_rowKey}";
         _ = LoadPageAsync();
     }
 

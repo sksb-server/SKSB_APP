@@ -308,7 +308,7 @@ public static class CellContextInspector
             var upstream = snap.CalculatedFromSources.Count > 0 ? snap.CalculatedFromSources : snap.SyncedFromSources;
             if (headers != null && values != null)
             {
-                foreach (var h in upstream.Take(4))
+                foreach (var h in upstream)
                 {
                     int i = RuleEvaluator.FindColumnByHeader(headers, h);
                     if (i >= 1 && i < values.Length)
@@ -326,6 +326,8 @@ public static class CellContextInspector
                     if (i >= 1 && i < values.Length)
                         snap.ProvenanceTags.Add(new ProvenanceTag($"{h} = {Truncate(values[i]?.ToString()?.Trim() ?? "—", 24)}"));
                 }
+                if (upstream.Count > 4)
+                    snap.ProvenanceTags.Add(new ProvenanceTag($"+{upstream.Count - 4} more", ProvenanceTagTone.Neutral, string.Join(", ", upstream.Skip(4))));
             }
             if (!string.IsNullOrWhiteSpace(rule.DisplayFormula))
                 snap.ProvenanceTags.Add(new ProvenanceTag(Loc.Tip("guide.prov.tag.formula", Truncate(rule.DisplayFormula!, 48)), ProvenanceTagTone.Neutral, rule.DisplayFormula));
@@ -334,7 +336,7 @@ public static class CellContextInspector
 
             var lines = new List<string>();
             if (parts.Count > 0) lines.Add(Loc.Tip("guide.prov.derived.inputs", string.Join(", ", parts)));
-            if (!string.IsNullOrWhiteSpace(rule.DisplayFormula)) lines.Add(Loc.Tip("guide.prov.derived.formula", Truncate(rule.DisplayFormula!, 160)));
+            if (!string.IsNullOrWhiteSpace(rule.DisplayFormula)) lines.Add(Loc.Tip("guide.prov.derived.formula", Truncate(rule.DisplayFormula!, 300)));
             else if (snap.RollupDescriptions.Count > 0) lines.Add(Loc.Tip("guide.prov.derived.rollup", string.Join(", ", snap.RollupDescriptions)));
             if (lines.Count > 0) snap.ProvenanceDetail = string.Join("\n", lines);
         }
@@ -589,7 +591,7 @@ public static class CellContextInspector
         string? tip = snap.ProvenanceRuleLine;
         bool lookup = o.Detail.StartsWith("Looked up", StringComparison.OrdinalIgnoreCase);
         string sources = string.Join(", ", snap.SyncedFromSources);
-        if (string.IsNullOrWhiteSpace(sources) && lookup) sources = o.Detail.Substring("Looked up from".Length).Trim();
+        if (string.IsNullOrWhiteSpace(sources) && lookup) sources = ExtractLookupSources(o.Detail);
 
         void Add(string key, ProvenanceTagTone tone, params object[] args)
         {
@@ -667,6 +669,19 @@ public static class CellContextInspector
                 }
                 break;
         }
+        if (!string.IsNullOrWhiteSpace(e.Via))
+        {
+            string via = e.Via!.Trim();
+            tags.Add(new ProvenanceTag(Truncate(via, 32), ProvenanceTagTone.Neutral, via));
+        }
+    }
+
+    private static string ExtractLookupSources(string detail)
+    {
+        string s = detail.Trim();
+        if (s.StartsWith("Looked up from", StringComparison.OrdinalIgnoreCase)) s = s.Substring("Looked up from".Length);
+        else if (s.StartsWith("Looked up", StringComparison.OrdinalIgnoreCase)) s = s.Substring("Looked up".Length);
+        return s.TrimStart(':', '-', ' ', '\t').Trim();
     }
 
     private static void AddApprovalTags(CellGuideSnapshot snap, RowProvenanceRecord? rowRec, FieldProvenanceEntry? entry, string approvalLine)
@@ -723,6 +738,12 @@ public static class CellContextInspector
 
     private static string BuildLiveHeadline(FieldProvenanceEntry e)
     {
+        string headline = BuildLiveHeadlineCore(e);
+        return string.IsNullOrWhiteSpace(e.Via) ? headline : $"{headline} ({e.Via!.Trim()})";
+    }
+
+    private static string BuildLiveHeadlineCore(FieldProvenanceEntry e)
+    {
         string by = string.IsNullOrWhiteSpace(e.By) ? Loc.Tip("guide.prov.unknownUser") : e.By!;
         string at = FormatWhen(e.At);
         switch (e.Origin)
@@ -763,7 +784,7 @@ public static class CellContextInspector
         var o = rule.Origin;
         bool lookup = o.Detail.StartsWith("Looked up", StringComparison.OrdinalIgnoreCase);
         string sources = string.Join(", ", snap.SyncedFromSources);
-        if (string.IsNullOrWhiteSpace(sources) && lookup) sources = o.Detail.Substring("Looked up from".Length).Trim();
+        if (string.IsNullOrWhiteSpace(sources) && lookup) sources = ExtractLookupSources(o.Detail);
 
         if (o.IsSyncLookupPartner && o.SyncPartnerHeaders.Length > 0)
             return Loc.Tip("guide.prov.static.partner", string.Join(", ", o.SyncPartnerHeaders));

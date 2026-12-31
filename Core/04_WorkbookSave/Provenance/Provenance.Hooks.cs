@@ -166,6 +166,11 @@ public static class ProvenanceHooks
             var ctx = BuildCtx(table);
             if (ctx == null) return;
 
+            bool requiresApproval = ProvenanceApprovalStyler.RequiresRowApproval(ctx.TableName);
+            var touched = new HashSet<int>();
+            var dataTouched = new HashSet<int>();
+            var approvalTouched = new HashSet<int>();
+
             foreach (dynamic area in range.Areas)
             {
                 int r0 = (int)area.Row, c0 = (int)area.Column;
@@ -173,15 +178,39 @@ public static class ProvenanceHooks
                 object? raw = area.Value2;
                 var rowKeys = new Dictionary<int, string>();
 
+                // Does this area include the PK column? If so, remap temp keys BEFORE any data column of the row is written.
+                int pkRel = RuleEvaluator.FindColumnByHeader(ctx.Headers, ctx.PkHeader);
+                int pkAbs = pkRel >= 1 ? ctx.StartCol + pkRel - 1 : -1;
+                bool pkInArea = pkAbs >= c0 && pkAbs < c0 + cols;
+
                 for (int r = 0; r < rows; r++)
                 {
                     int excelRow = r0 + r;
                     if (excelRow <= ctx.HeaderRow) continue;
+
+                    if (pkInArea && !rowKeys.ContainsKey(excelRow))
+                    {
+                        string pk = ReadRowKey(sheet, ctx, excelRow);
+                        rowKeys[excelRow] = pk;
+                        if (!pk.StartsWith(ProvenanceTracker.NewKeyPrefix, StringComparison.Ordinal))
+                            ProvenanceTracker.RemapKey(ctx.TableKey, ProvenanceTracker.NewKeyPrefix + excelRow.ToString(CultureInfo.InvariantCulture), pk);
+                    }
+
                     for (int c = 0; c < cols; c++)
                     {
                         int rel = c0 + c - ctx.StartCol + 1;
                         if (rel < 1 || rel >= ctx.Headers.Length) continue;
                         string header = ctx.Headers[rel];
+                        touched.Add(excelRow);
+
+                        if (requiresApproval &&
+                            (string.Equals(header, "Is Approved", StringComparison.OrdinalIgnoreCase) || string.Equals(header, "Approved", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            ProvenanceApprovalStyler.OnApprovalCellEdited(sheet, table, sheet.Cells[excelRow, c0 + c]);
+                            approvalTouched.Add(excelRow);
+                            continue;
+                        }
+
                         var rule = RuleRegistry.GetRule(ctx.TableName, header);
                         if (!Trackable(rule)) continue;
 
@@ -190,21 +219,17 @@ public static class ProvenanceHooks
 
                         object? v = raw is object[,] m ? m[m.GetLowerBound(0) + r, m.GetLowerBound(1) + c] : raw;
                         ApplyEdit(ctx.TableName, rk, header, v);
+                        dataTouched.Add(excelRow);
                     }
                 }
             }
 
-            if (ProvenanceApprovalStyler.RequiresRowApproval(ctx.TableName))
+            if (requiresApproval)
             {
-                var touched = new HashSet<int>();
-                foreach (dynamic area in range.Areas)
-                {
-                    int r0 = (int)area.Row, rc = (int)area.Rows.Count;
-                    for (int r = r0; r < r0 + rc; r++) touched.Add(r);
-                }
                 foreach (int r in touched)
                 {
-                    ProvenanceApprovalStyler.OnDataEdited(sheet, table, r);
+                    // A row whose approval cell was also pasted must not have OnDataEdited flip its approval back to false.
+                    if (dataTouched.Contains(r) && !approvalTouched.Contains(r)) ProvenanceApprovalStyler.OnDataEdited(sheet, table, r);
                     ProvenanceApprovalStyler.ApplyRowColors(sheet, table, r);
                 }
             }
