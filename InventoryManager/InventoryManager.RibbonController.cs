@@ -36,7 +36,33 @@ public class RibbonController : ManagerRibbonBase
                           onAction='OnScanBrktPdfs'
                           screentip='Scan BRKT PDFs'
                           supertip='Uses AI vision to extract parts (Section 7.0) and tools (Section 4.0) from scanned BRKT PDFs into reviewable draft Check Out rows. Defaults to projects starting 2026-11-01 or later.' />
+                </group>
+                <group id='grpInventorySummary' label='Stock Summary'>
+                  <button id='btnRefreshSummary' label='Refresh Summary' size='large' imageMso='RefreshAll'
+                          getEnabled='GetEditActionEnabled'
+                          onAction='OnRefreshSummary'
+                          screentip='Refresh Summary'
+                          supertip='Recalculates the Stock Summary from the Items, Check In and Check Out sheets in this workbook without contacting the database.' />
                 </group>";
+
+    /// <summary>Ribbon callback: rebuilds the Stock Summary table from workbook data.</summary>
+    public void OnRefreshSummary(IRibbonControl control)
+        => ExcelAsyncUtil.QueueAsMacro(() =>
+        {
+            try
+            {
+                SheetMapper.RefreshStockSummaryFromWorkbook();
+            }
+            catch (System.Exception ex)
+            {
+                Core.Diagnostics.AppLogger.Warn($"[InventoryManager] RefreshSummary failed: {ex.Message}");
+                System.Windows.Forms.MessageBox.Show(
+                    $"Failed to refresh Stock Summary:\n{ex.Message}",
+                    "Inventory Manager",
+                    System.Windows.Forms.MessageBoxButtons.OK,
+                    System.Windows.Forms.MessageBoxIcon.Warning);
+            }
+        });
 
     /// <summary>Ribbon callback: scans BRKT PDFs and appends draft Check Out rows.</summary>
     public void OnScanBrktPdfs(IRibbonControl control) => BrktExtractor.RunInteractiveScan();

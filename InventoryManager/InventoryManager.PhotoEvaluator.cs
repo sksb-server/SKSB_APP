@@ -152,9 +152,9 @@ internal static class InventoryPhotoEvaluator
     {
         string[] fields = entityType switch
         {
-            InventoryFileEntityType.Item => new[] { "Item Code", "Item Name", "Brand / Model", "Storage Room", "Shelf", "Row", "Col" },
+            InventoryFileEntityType.Item => new[] { "Item Code", "Item Name", "Category", "Item Type", "Storage Room", "Shelf", "Row", "Col" },
             InventoryFileEntityType.Tool => new[] { "Asset Code", "Tool Name", "Storage Room", "Shelf", "Row", "Col" },
-            _ => new[] { "Item Code", "Tool Asset Code", "Qty", "Location", "Unit Cost" }
+            _ => new[] { "Item Code", "Tool Asset Code", "Qty", "Location Code", "Unit Cost" }
         };
         var sb = new StringBuilder($"RECORD ({entityType} {entityId}):\n");
         foreach (var f in fields)

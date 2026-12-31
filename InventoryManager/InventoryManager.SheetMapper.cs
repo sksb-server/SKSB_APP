@@ -158,6 +158,22 @@ public static class SheetMapper
         return ds;
     }
 
+    /// <summary>Recomputes the Stock Summary table from the open workbook's Items/Check In/Check Out tables (no DB).</summary>
+    internal static void RefreshStockSummaryFromWorkbook()
+    {
+        dynamic xlApp = ExcelDnaUtil.Application;
+        dynamic? wb = xlApp.ActiveWorkbook;
+        if (wb == null) return;
+        var ds = new InventoryDataset
+        {
+            Items = ReadTable<InventoryItemRecord>((object)wb, MasterSheetAliases, MasterTableName).Where(r => !string.IsNullOrWhiteSpace(r.ItemCode)).ToList(),
+            CheckIns = ReadTable<InventoryCheckInRecord>((object)wb, CheckInAliases, CheckInsTableName),
+            CheckOuts = ReadTable<InventoryCheckOutRecord>((object)wb, CheckOutAliases, CheckOutsTableName)
+        };
+        using (SheetOperations.Freeze((object?)xlApp))
+            PopulateOne((object)wb, SummaryAliases, SummaryTableName, ComputeStockBalances(ds));
+    }
+
     /// <summary>Appends draft rows to the Check Out table (not saved to the database). Returns rows appended.</summary>
     internal static int AppendCheckOuts(List<InventoryCheckOutRecord> newRows)
         => AppendCheckOuts(newRows, null, out _);

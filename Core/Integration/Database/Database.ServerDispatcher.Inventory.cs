@@ -709,7 +709,7 @@ INSERT INTO inventory_transactions (
     project_id, tool_asset_code, vehicle_plate, staff_id, company_id, reference_no, claim_id, remarks
 )
 SELECT
-    @TxDate, 'PURCHASE', @ItemCode, @LocationCode, @Qty, @UnitCost, @TotalCost,
+    @TxDate, 'IN', @ItemCode, @LocationCode, @Qty, @UnitCost, @TotalCost,
     @ProjectId, @ToolAssetCode, @VehiclePlate, @StaffId, NULL, @ReferenceNo, @ClaimId, @Remarks
 WHERE NOT EXISTS (
     SELECT 1 FROM inventory_transactions WHERE claim_id = @ClaimId
