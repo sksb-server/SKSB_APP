@@ -2,6 +2,7 @@ namespace SKSB_App.ReportGenerator;
 
 using System.Diagnostics;
 using System.Text;
+using ExcelDna.Integration;
 using Timer = System.Windows.Forms.Timer;
 
 public sealed class BrktFormPickerDialog : Form
@@ -681,7 +682,21 @@ public sealed class BrktFormPickerDialog : Form
             var open = MessageBox.Show(this, $"Penyata exported to:\n{sfd.FileName}\n\nOpen it now?",
                 Title, MessageBoxButtons.YesNo, MessageBoxIcon.Information);
             if (open == DialogResult.Yes)
-                TryOpenExportedFile(sfd.FileName, Title);
+            {
+                string pathToOpen = sfd.FileName;
+                ExcelAsyncUtil.QueueAsMacro(() =>
+                {
+                    try { ((dynamic)ExcelDnaUtil.Application).Workbooks.Open(pathToOpen); }
+                    catch (Exception ex)
+                    {
+                        Logger.LogException("BrktFormPickerDialog.OpenPenyata", ex);
+                        MessageBox.Show(new ExcelWindowOwner(), $"File was saved to:\n{pathToOpen}\n\nCould not open it automatically:\n{ex.Message}",
+                            Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    }
+                });
+                DialogResult = DialogResult.Cancel;
+                Close();
+            }
         }
         catch (Exception ex)
         {
