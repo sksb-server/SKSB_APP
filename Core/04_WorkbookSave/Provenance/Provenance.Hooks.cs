@@ -4,6 +4,7 @@ using System.Globalization;
 using SKSB_App.Core.Diagnostics;
 using SKSB_App.Core.Integration.Auth;
 using SKSB_App.Core.RuntimeUI.RuleEngine;
+using SKSB_App.Core.RuntimeUI.Undo;
 using SKSB_App.Core.Types.Attributes;
 
 /// <summary>Resolved identity of one data cell for provenance lookups.</summary>
@@ -91,8 +92,38 @@ public static class ProvenanceHooks
         (rule.Origin.IsSyncLookupPartner ||
          rule.Origin.Detail.StartsWith("Looked up", StringComparison.OrdinalIgnoreCase));
 
-    private static void ApplyEdit(string tableName, string rowKey, string header, object? value)
+    private static string? FormatHistoryValue(object? val)
     {
+        switch (val)
+        {
+            case null:
+            case DBNull:
+                return null;
+            case string str when string.IsNullOrWhiteSpace(str):
+                return null;
+            case bool b:
+                return b ? "true" : "false";
+            case DateTime dt:
+                return dt.TimeOfDay == TimeSpan.Zero
+                    ? dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+                    : dt.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+            case IFormattable f:
+                return f.ToString(null, CultureInfo.InvariantCulture);
+        }
+        string? text = val.ToString()?.Trim();
+        if (string.IsNullOrEmpty(text)) return null;
+        return text.Length > 200 ? text[..200] : text;
+    }
+
+    private static string? SafeSheetName(dynamic sheet)
+    {
+        try { return (string?)(sheet.Name?.ToString()); } catch { return null; }
+    }
+
+    private static void ApplyEdit(string tableName, string rowKey, string header, object? value, object? oldValue = null, bool hasOldValue = false)
+    {
+        if (hasOldValue)
+            ProvenanceTracker.RecordValueChange(tableName, rowKey, header, FormatHistoryValue(oldValue), FormatHistoryValue(value), User, AuthContext.GetAccessSignature());
         bool empty = value == null || (value is string s && string.IsNullOrWhiteSpace(s));
         if (empty) ProvenanceTracker.ClearField(tableName, rowKey, header);
         else ProvenanceTracker.RecordManual(tableName, rowKey, header, User, DateTimeOffset.UtcNow, AuthContext.GetAccessSignature());
@@ -150,7 +181,8 @@ public static class ProvenanceHooks
 
             var rule = RuleRegistry.GetRule(ctx.TableName, header);
             if (!Trackable(rule)) return;
-            ApplyEdit(ctx.TableName, rowKey, header, (object?)cell.Value2);
+            bool hasOld = UndoManager.TryPeekBeforeValue(SafeSheetName(sheet), row, (int)cell.Column, out object? beforeVal);
+            ApplyEdit(ctx.TableName, rowKey, header, (object?)cell.Value2, beforeVal, hasOld);
             if (ProvenanceApprovalStyler.RequiresRowApproval(ctx.TableName))
                 ProvenanceApprovalStyler.OnDataEdited(sheet, table, row);
         }
@@ -166,6 +198,7 @@ public static class ProvenanceHooks
             var ctx = BuildCtx(table);
             if (ctx == null) return;
 
+            string? sheetName = SafeSheetName(sheet);
             bool requiresApproval = ProvenanceApprovalStyler.RequiresRowApproval(ctx.TableName);
             var touched = new HashSet<int>();
             var dataTouched = new HashSet<int>();
@@ -218,7 +251,8 @@ public static class ProvenanceHooks
                             rowKeys[excelRow] = rk = ReadRowKey(sheet, ctx, excelRow);
 
                         object? v = raw is object[,] m ? m[m.GetLowerBound(0) + r, m.GetLowerBound(1) + c] : raw;
-                        ApplyEdit(ctx.TableName, rk, header, v);
+                        bool hasOld = UndoManager.TryPeekBeforeValue(sheetName, excelRow, c0 + c, out object? beforeVal);
+                        ApplyEdit(ctx.TableName, rk, header, v, beforeVal, hasOld);
                         dataTouched.Add(excelRow);
                     }
                 }

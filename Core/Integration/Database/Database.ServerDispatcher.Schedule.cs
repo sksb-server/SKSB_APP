@@ -1239,9 +1239,18 @@ public static partial class ServerDispatcher
     public static void UpdateScheduleHolidayFlag(DateOnly date, bool isHoliday)
     {
         EnsureScheduleSchema();
-        Db.ExecuteInTransaction((conn, trans) => conn.Execute(
-            "UPDATE daily_schedule_settings SET is_holiday = @IsHoliday WHERE schedule_date = @D AND is_holiday IS DISTINCT FROM @IsHoliday;",
-            new { D = date.ToDateTime(TimeOnly.MinValue), IsHoliday = isHoliday }, trans));
+        SKSB_App.Core.WorkbookSave.Provenance.ProvenanceRepository.TryEnsureSchema();
+        Db.ExecuteInTransaction((conn, trans) =>
+        {
+            int updated = conn.Execute(
+                "UPDATE daily_schedule_settings SET is_holiday = @IsHoliday WHERE schedule_date = @D AND is_holiday IS DISTINCT FROM @IsHoliday;",
+                new { D = date.ToDateTime(TimeOnly.MinValue), IsHoliday = isHoliday }, trans);
+            if (updated > 0)
+                SKSB_App.Core.WorkbookSave.Provenance.ProvenanceRepository.RecordHistory(conn, trans,
+                    SKSB_App.Core.WorkbookSave.Provenance.ProvenanceRepository.ScheduleSettingsTableKey,
+                    SKSB_App.Core.WorkbookSave.Provenance.ProvenanceRepository.ScheduleSettingsRowKey(date),
+                    "Is Holiday", isHoliday ? "false" : "true", isHoliday ? "true" : "false", changedBy: "SQL Payroll", via: "payroll_sync");
+        });
     }
 
     // =========================================================================

@@ -88,7 +88,36 @@ internal static class ScheduleBoardCellGuide
             case 'W': InspectWorker(snap, shift, within, projectId, comment, Fill); break;
             default: InspectVehicle(snap, within, Fill); break;
         }
+
+        if (!string.IsNullOrWhiteSpace(projectId))
+        {
+            try
+            {
+                DateOnly date = ScheduleManager.SheetMapper.LoadedDate ?? ScheduleManager.Events.CurrentDate();
+                snap.HistoryEntries = LoadSlotHistory(
+                    SKSB_App.Core.WorkbookSave.Provenance.ProvenanceRepository.ScheduleTableKey,
+                    SKSB_App.Core.WorkbookSave.Provenance.ProvenanceRepository.ScheduleRowKey(date, projectId, slot))
+                    .Take(8).ToList();
+            }
+            catch (Exception ex) { AppLogger.Warn($"[ScheduleBoardCellGuide] Slot history load failed: {ex.Message}"); }
+        }
         return snap;
+    }
+
+    private static string? _slotHistCacheKey;
+    private static DateTime _slotHistCacheAt;
+    private static List<SKSB_App.Core.WorkbookSave.Provenance.ProvenanceHistoryEntry> _slotHistCache = new();
+
+    /// <summary>One history query per slot per 5 s (same TTL as <see cref="SettingsCacheTtl"/>).</summary>
+    private static List<SKSB_App.Core.WorkbookSave.Provenance.ProvenanceHistoryEntry> LoadSlotHistory(string tk, string rk)
+    {
+        if (SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.IsDisabled) return new();
+        string key = tk + "|" + rk;
+        if (key == _slotHistCacheKey && DateTime.UtcNow - _slotHistCacheAt < SettingsCacheTtl) return _slotHistCache;
+        _slotHistCache = SKSB_App.Core.WorkbookSave.Provenance.ProvenanceRepository.LoadHistory(tk, rk, fieldKey: null, limit: 30);
+        _slotHistCacheKey = key;
+        _slotHistCacheAt = DateTime.UtcNow;
+        return _slotHistCache;
     }
 
     /// <summary>Daily Attendances C2/D2/E2: Day Start / Late Cut-Off / OT Start settings with their change history.</summary>
@@ -158,6 +187,7 @@ internal static class ScheduleBoardCellGuide
     /// <summary>One PostgreSQL round-trip per date per 5 s; C2/D2/E2 selection changes filter the cached history in memory.</summary>
     private static (SKSB_App.Core.WorkbookSave.Provenance.RowProvenanceRecord? Rec, List<SKSB_App.Core.WorkbookSave.Provenance.ProvenanceHistoryEntry> History) LoadSettingsProvenance(string tk, string rk)
     {
+        if (SKSB_App.Core.WorkbookSave.Provenance.ProvenanceTracker.IsDisabled) return (null, new());
         string key = tk + "|" + rk;
         if (key == _settingsCacheKey && DateTime.UtcNow - _settingsCacheAt < SettingsCacheTtl) return _settingsCache;
         var rec = SKSB_App.Core.WorkbookSave.Provenance.ProvenanceRepository.LoadRow(tk, rk);

@@ -264,6 +264,7 @@ ON CONFLICT (table_key, row_key) DO UPDATE SET
     /// <summary>Upserts rows in one transaction. Returns true on success (also when there is nothing to do).</summary>
     public static bool UpsertBatch(IReadOnlyList<RowProvenanceRecord> dirtyRows)
     {
+        List<(string TableKey, string RowKey, ProvenanceHistoryEntry Entry)>? drained = null;
         try
         {
             var rows = (dirtyRows ?? Array.Empty<RowProvenanceRecord>()).Where(IsFlushable).ToList();
@@ -272,12 +273,18 @@ ON CONFLICT (table_key, row_key) DO UPDATE SET
             EnsureSchema();
             using var conn = OpenConnection();
             using var trans = conn.BeginTransaction();
+            drained = ProvenanceTracker.DrainPendingHistoryForRows(rows.Select(r => (r.TableKey, r.RowKey)));
             foreach (var r in rows) conn.Execute(UpsertSql, ToParams(r, r.TableKey, r.RowKey), trans);
+            bool histOk = RecordHistoryBatch(conn, trans, drained);
+            var toRestore = histOk ? null : drained;
             trans.Commit();
+            drained = null;
+            if (toRestore != null) ProvenanceTracker.RestorePendingHistory(toRestore);
             return true;
         }
         catch (Exception ex)
         {
+            ProvenanceTracker.RestorePendingHistory(drained);
             AppLogger.Warn($"[ProvenanceRepository] UpsertBatch failed (rows stay dirty): {ex.Message}");
             return false;
         }
@@ -463,6 +470,33 @@ ON CONFLICT (table_key, row_key) DO UPDATE SET
         }
     }
 
+    /// <summary>Appends queued field changes in one SAVEPOINT inside a shared transaction, preserving edit timestamps. Never throws.</summary>
+    internal static bool RecordHistoryBatch(IDbConnection conn, IDbTransaction trans,
+        IReadOnlyList<(string TableKey, string RowKey, ProvenanceHistoryEntry Entry)> entries)
+    {
+        if (ProvenanceTracker.IsDisabled || entries == null || entries.Count == 0) return true;
+        try
+        {
+            conn.Execute("SAVEPOINT sp_prov_hist", transaction: trans);
+            foreach (var (tableKey, rowKey, e) in entries)
+            {
+                DateTime? changedAt = DateTimeOffset.TryParse(e.ChangedAt, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var t) ? t.UtcDateTime : null;
+                conn.Execute(
+                    $"INSERT INTO {HistoryTable} (table_key, row_key, field_key, old_value, new_value, changed_by, via, changed_at) VALUES (@tableKey, @rowKey, @fieldKey, @oldValue, @newValue, @changedBy, @via, COALESCE(@changedAt, CURRENT_TIMESTAMP));",
+                    new { tableKey, rowKey, fieldKey = e.FieldKey, oldValue = e.OldValue, newValue = e.NewValue, changedBy = e.ChangedBy ?? string.Empty, via = e.Via, changedAt }, trans);
+            }
+            conn.Execute("RELEASE SAVEPOINT sp_prov_hist", transaction: trans);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            // If the rollback itself fails the exception propagates so the outer transaction aborts cleanly.
+            conn.Execute("ROLLBACK TO SAVEPOINT sp_prov_hist", transaction: trans);
+            AppLogger.Warn($"[ProvenanceRepository] RecordHistoryBatch skipped ({entries.Count} entries): {ex.Message}");
+            return false;
+        }
+    }
+
     // =========================================================================
     // 5. DAILY PROJECT SCHEDULE SLOTS
     // =========================================================================
@@ -479,6 +513,7 @@ ON CONFLICT (table_key, row_key) DO UPDATE SET
     /// <summary>Upserts the slot rows of one date and prunes that date's orphan provenance rows.</summary>
     public static void UpsertAndPruneScheduleDate(DateOnly scheduleDate, IReadOnlyList<RowProvenanceRecord> slotRows)
     {
+        List<(string TableKey, string RowKey, ProvenanceHistoryEntry Entry)>? drained = null;
         try
         {
             if (!Available) return;
@@ -487,13 +522,22 @@ ON CONFLICT (table_key, row_key) DO UPDATE SET
             string prefix = $"{scheduleDate:yyyy-MM-dd}|";
             using var conn = OpenConnection();
             using var trans = conn.BeginTransaction();
+            drained = ProvenanceTracker.DrainPendingHistoryForRows(rows.Select(r => (ScheduleTableKey, r.RowKey)));
             foreach (var r in rows) conn.Execute(UpsertSql, ToParams(r, ScheduleTableKey, r.RowKey), trans);
             conn.Execute(
                 $"DELETE FROM {Table} WHERE table_key = @tk AND row_key LIKE @pfx AND NOT (row_key = ANY(@active));",
                 new { tk = ScheduleTableKey, pfx = prefix + "%", active = rows.Select(r => r.RowKey).ToArray() }, trans);
+            bool histOk = RecordHistoryBatch(conn, trans, drained);
+            var toRestore = histOk ? null : drained;
             trans.Commit();
+            drained = null;
+            if (toRestore != null) ProvenanceTracker.RestorePendingHistory(toRestore);
             ProvenanceTracker.MarkClean(ScheduleTableKey, rows.Select(r => r.RowKey));
         }
-        catch (Exception ex) { AppLogger.Warn($"[ProvenanceRepository] UpsertAndPruneScheduleDate({scheduleDate}): {ex.Message}"); }
+        catch (Exception ex)
+        {
+            ProvenanceTracker.RestorePendingHistory(drained);
+            AppLogger.Warn($"[ProvenanceRepository] UpsertAndPruneScheduleDate({scheduleDate}): {ex.Message}");
+        }
     }
 }

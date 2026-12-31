@@ -350,6 +350,7 @@ public static class ProvenanceTracker
             if (BlockAuto || string.Equals(oldRowKey, newRowKey, StringComparison.OrdinalIgnoreCase)) return;
             string tk = ResolveTableKey(tableKey);
             var store = Store();
+            RemapPendingHistory(tk, oldRowKey, newRowKey);
             if (!store.TryRemove(MakeKey(tk, oldRowKey), out string? json)) return;
             var rec = Deserialize(json);
             rec.TableKey = tk;
@@ -369,6 +370,90 @@ public static class ProvenanceTracker
         {
             AppLogger.Warn($"[ProvenanceTracker] RemapKey failed: {ex.Message}");
         }
+    }
+
+    // =========================================================================
+    // PENDING FIELD-VALUE HISTORY (flushed with provenance rows)
+    // =========================================================================
+
+    // Shared via AppDomain data like the main store; entries are JSON strings so no Core type crosses AssemblyLoadContexts.
+    private const string HistoryStoreKey = "SKSB_PROVENANCE_HISTORY_V1";
+
+    private static List<(string TableKey, string RowKey, string Json)> HistoryStore()
+    {
+        if (AppDomain.CurrentDomain.GetData(HistoryStoreKey) is List<(string, string, string)> existing) return existing;
+        lock (AppDomain.CurrentDomain)
+        {
+            if (AppDomain.CurrentDomain.GetData(HistoryStoreKey) is List<(string, string, string)> again) return again;
+            var created = new List<(string TableKey, string RowKey, string Json)>();
+            AppDomain.CurrentDomain.SetData(HistoryStoreKey, created);
+            return created;
+        }
+    }
+
+    public static void RecordValueChange(string tableName, string rowKey, string fieldKey, string? oldValue, string? newValue, string? changedBy = null, string? via = null)
+    {
+        if (IsDisabled || string.IsNullOrWhiteSpace(tableName) || string.IsNullOrWhiteSpace(rowKey) || string.IsNullOrWhiteSpace(fieldKey)) return;
+        if (string.Equals(oldValue ?? string.Empty, newValue ?? string.Empty, StringComparison.Ordinal)) return;
+        string tableKey = ResolveTableKey(tableName);
+        var entry = new ProvenanceHistoryEntry
+        {
+            FieldKey = NormHeader(fieldKey),
+            OldValue = oldValue,
+            NewValue = newValue,
+            ChangedBy = changedBy ?? Integration.Auth.AuthContext.ResolvedUsername ?? string.Empty,
+            ChangedAt = DateTimeOffset.UtcNow.ToString("o", CultureInfo.InvariantCulture),
+            Via = string.IsNullOrWhiteSpace(via) ? null : via
+        };
+        var store = HistoryStore();
+        lock (store)
+        {
+            store.Add((tableKey, rowKey, JsonSerializer.Serialize(entry, Json)));
+            if (store.Count > 5000) store.RemoveRange(0, store.Count - 5000);
+        }
+    }
+
+    internal static List<(string TableKey, string RowKey, ProvenanceHistoryEntry Entry)> DrainPendingHistoryForRows(IEnumerable<(string TableKey, string RowKey)> keys)
+    {
+        var wanted = new HashSet<string>(keys.Select(k => MakeKey(k.TableKey, k.RowKey)), StringComparer.OrdinalIgnoreCase);
+        var drained = new List<(string TableKey, string RowKey, ProvenanceHistoryEntry Entry)>();
+        var store = HistoryStore();
+        lock (store)
+        {
+            for (int i = 0; i < store.Count;)
+            {
+                var h = store[i];
+                if (!wanted.Contains(MakeKey(h.TableKey, h.RowKey))) { i++; continue; }
+                store.RemoveAt(i);
+                try
+                {
+                    var e = JsonSerializer.Deserialize<ProvenanceHistoryEntry>(h.Json, Json);
+                    if (e != null) drained.Add((h.TableKey, h.RowKey, e));
+                }
+                catch (Exception ex) { AppLogger.Warn($"[ProvenanceTracker] Drain history deserialize failed for {h.TableKey}|{h.RowKey}: {ex.Message}"); }
+            }
+        }
+        return drained;
+    }
+
+    internal static void RestorePendingHistory(IEnumerable<(string TableKey, string RowKey, ProvenanceHistoryEntry Entry)>? entries)
+    {
+        if (entries == null) return;
+        var store = HistoryStore();
+        lock (store) store.InsertRange(0, entries.Select(e => (e.TableKey, e.RowKey, JsonSerializer.Serialize(e.Entry, Json))));
+    }
+
+    private static void RemapPendingHistory(string tableKey, string oldRowKey, string newRowKey)
+    {
+        var store = HistoryStore();
+        lock (store)
+            for (int i = 0; i < store.Count; i++)
+            {
+                var h = store[i];
+                if (string.Equals(h.TableKey, tableKey, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(h.RowKey, oldRowKey, StringComparison.OrdinalIgnoreCase))
+                    store[i] = (h.TableKey, newRowKey, h.Json);
+            }
     }
 
     // =========================================================================

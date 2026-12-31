@@ -211,6 +211,25 @@ public static class UndoManager
         }
     }
 
+    /// <summary>Pure in-memory read of the pre-edit value of (row, col) from the pending snapshot. Never throws.</summary>
+    public static bool TryPeekBeforeValue(string? sheetName, int row, int col, out object? value)
+    {
+        value = null;
+        try
+        {
+            var snap = _pendingSnapshot;
+            if (snap == null || string.IsNullOrEmpty(sheetName) ||
+                !string.Equals(snap.SheetName, sheetName, StringComparison.OrdinalIgnoreCase)) return false;
+            int r = row - snap.TopRow, c = col - snap.LeftCol;
+            if (r < 0 || c < 0 || r >= snap.RowCount || c >= snap.ColCount) return false;
+            var vals = snap.Values;
+            if (r >= vals.GetLength(0) || c >= vals.GetLength(1)) return false;
+            value = vals[r, c];
+            return true;
+        }
+        catch { value = null; return false; }
+    }
+
     public static void CaptureCellSnapshot(dynamic sh, dynamic singleCell)
     {
         CaptureSelectionSnapshot(sh, singleCell);
