@@ -910,7 +910,8 @@ public static class PhotoManager
         string groupName = (string)s.Name;
         string picName = childNames[picIndex - 1];
 
-        s.Ungroup();
+        // Keep the returned ShapeRange: regrouping by name fails when copied cells leave duplicate shape names.
+        dynamic ungrouped = s.Ungroup();
         try
         {
             dynamic pic = ws.Shapes.Item(picName);
@@ -959,17 +960,9 @@ public static class PhotoManager
             // Always put the group back together, even if a step above failed.
             try
             {
-                var existing = new List<string>();
-                foreach (string name in childNames)
-                {
-                    try { var probe = ws.Shapes.Item(name); existing.Add(name); } catch { }
-                }
-                if (existing.Count > 1)
-                {
-                    dynamic newGroup = ws.Shapes.Range(existing.ToArray()).Group();
-                    try { newGroup.Name = groupName; } catch { }
-                    newGroup.Placement = 2;
-                }
+                dynamic newGroup = ungrouped.Group();
+                try { newGroup.Name = groupName; } catch { }
+                newGroup.Placement = 2;
             }
             catch (Exception ex) { Logger.LogException("FitShapeToArea regroup", ex); }
         }
