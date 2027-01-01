@@ -203,7 +203,8 @@ internal static class ExcelPopupWatcher
         "row deletion is disabled for", "categorized as an additive / transaction log table",
         "individual rows cannot be deleted", "preserves historical records",
         "enter a valid date", "or pick one from the dropdown arrow",
-        "generated through formula", "cannot be edited manually"
+        "generated through formula", "cannot be edited manually",
+        "is on a protected sheet"
     };
 
     private static readonly string[] IgnoredTitlePhrases =
