@@ -3824,6 +3824,10 @@ ALTER TABLE project_master ADD COLUMN IF NOT EXISTS staff_id            BIGINT;
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS pic                 VARCHAR(128)  DEFAULT '';
 ALTER TABLE project_master ADD COLUMN IF NOT EXISTS district            VARCHAR(128)  DEFAULT 'None';
 DO $mig$
+DECLARE
+    v             record;
+    stmt          text;
+    restore_stmts text[] = '{}';
 BEGIN
     IF EXISTS (
         SELECT 1 FROM information_schema.columns
@@ -3833,7 +3837,39 @@ BEGIN
           AND data_type = 'character varying'
           AND character_maximum_length < 512
     ) THEN
+        -- Views reading project_type (e.g. v_company_capability_matrix) block the type change:
+        -- capture definition, owner and grants, drop, widen, then recreate.
+        FOR v IN
+            SELECT c.oid::regclass::text AS view_name, pg_get_viewdef(c.oid) AS view_def,
+                   pg_get_userbyid(c.relowner) AS view_owner, c.relacl
+            FROM pg_class c
+            WHERE c.relkind = 'v'
+              AND c.oid IN (
+                  SELECT r.ev_class
+                  FROM pg_depend d
+                  JOIN pg_rewrite r ON r.oid = d.objid
+                  JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid
+                  WHERE d.classid = 'pg_rewrite'::regclass
+                    AND d.refclassid = 'pg_class'::regclass
+                    AND d.refobjid = 'project_master'::regclass
+                    AND a.attname = 'project_type')
+        LOOP
+            restore_stmts = restore_stmts
+                || format('CREATE VIEW %s AS %s', v.view_name, v.view_def)
+                || format('ALTER VIEW %s OWNER TO %I', v.view_name, v.view_owner)
+                || ARRAY(
+                    SELECT format('GRANT %s ON %s TO %s', g.privilege_type, v.view_name,
+                                  CASE WHEN g.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(g.grantee)) END)
+                    FROM aclexplode(v.relacl) g
+                );
+            EXECUTE format('DROP VIEW %s', v.view_name);
+        END LOOP;
+
         ALTER TABLE project_master ALTER COLUMN project_type TYPE VARCHAR(512);
+
+        FOREACH stmt IN ARRAY restore_stmts LOOP
+            EXECUTE stmt;
+        END LOOP;
     END IF;
 END
 $mig$;

@@ -10,7 +10,7 @@ public static partial class ServerDispatcher
     // =========================================================================
     // NOTE: any future DDL change in a domain's Ensure*Schema must bump the corresponding *SchemaVersion constant.
     internal const string ProjectSchemaKey = "project";
-    internal const int ProjectSchemaVersion = 1;
+    internal const int ProjectSchemaVersion = 2;
     internal const string VehicleSchemaKey = "vehicle";
     internal const int VehicleSchemaVersion = 1;
     internal const string CompanySchemaKey = "company";
